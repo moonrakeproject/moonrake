@@ -95,6 +95,45 @@ func TestCrossOriginRequestsAreRejected(t *testing.T) {
 	}
 }
 
+func TestCrossOriginProtectionBypassedOnlyForNonCookieBearer(t *testing.T) {
+	h := testServer(t)
+
+	// Log in via browser cookie first.
+	loginReq := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/auth/login", strings.NewReader(`{"username":"admin","password":"correct-horse-battery"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	cookie := loginRec.Result().Cookies()[0]
+
+	// Cross-site POST with Bearer header and NO session cookie bypasses CSRF (reaches auth middleware -> 401 for fake token, NOT 403 CSRF).
+	cliReq := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/projects", strings.NewReader(`{"name":"demo"}`))
+	cliReq.Header.Set("Content-Type", "application/json")
+	cliReq.Header.Set("Authorization", "Bearer fake-cli-token")
+	cliReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	cliReq.Header.Set("Origin", "https://evil.example")
+	cliRec := httptest.NewRecorder()
+	h.ServeHTTP(cliRec, cliReq)
+	if cliRec.Code != http.StatusUnauthorized {
+		t.Fatalf("cross-site bearer without cookie = %d (%s), want 401 (CSRF bypassed)", cliRec.Code, cliRec.Body.String())
+	}
+
+	// Cross-site POST with BOTH session cookie AND Bearer header must STILL be blocked by CSRF (403).
+	cookieAndBearerReq := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/projects", strings.NewReader(`{"name":"demo"}`))
+	cookieAndBearerReq.Header.Set("Content-Type", "application/json")
+	cookieAndBearerReq.Header.Set("Authorization", "Bearer fake-cli-token")
+	cookieAndBearerReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	cookieAndBearerReq.Header.Set("Origin", "https://evil.example")
+	cookieAndBearerReq.AddCookie(cookie)
+	cookieAndBearerRec := httptest.NewRecorder()
+	h.ServeHTTP(cookieAndBearerRec, cookieAndBearerReq)
+	if cookieAndBearerRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site with cookie + bearer = %d (%s), want 403 (CSRF enforced)", cookieAndBearerRec.Code, cookieAndBearerRec.Body.String())
+	}
+}
+
 func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"nobody can log in":     {"AUTH_ADMIN_ENABLED": "false"},

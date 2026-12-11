@@ -26,6 +26,7 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/oci"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/pluginrpc"
 )
 
 const (
@@ -48,6 +49,9 @@ type Handler struct {
 	operatorNS    string
 	adminSettings AdminSettingsConfig
 	plugins       oci.PluginRegistry
+	actionProxy   pluginrpc.ActionProxy
+	outputs       OutputsReader
+	devTunnels    *devTunnelRegistry
 }
 
 // Option customizes a Handler constructed with New.
@@ -68,17 +72,42 @@ func WithPluginRegistry(reg oci.PluginRegistry) Option {
 	}
 }
 
+// WithActionProxy configures the ConnectRPC proxy used by the plugin action
+// endpoint.
+func WithActionProxy(proxy pluginrpc.ActionProxy) Option {
+	return func(h *Handler) {
+		h.actionProxy = proxy
+	}
+}
+
+// WithOutputsReader overrides how operator-managed <service>-outputs Secrets
+// are read when building plugin ActionContext payloads.
+func WithOutputsReader(r OutputsReader) Option {
+	return func(h *Handler) {
+		h.outputs = r
+	}
+}
+
 // New creates a Handler backed by a read-only discovery client, a per-user
 // Kubernetes client provider, and an authorizer.
 func New(discovery client.Reader, users kube.UserClients, az authz.Authorizer, operatorNamespace string, opts ...Option) *Handler {
 	if operatorNamespace == "" {
 		operatorNamespace = "moonrake"
 	}
-	h := &Handler{discovery: discovery, users: users, az: az, operatorNS: operatorNamespace}
+	h := &Handler{
+		discovery:  discovery,
+		users:      users,
+		az:         az,
+		operatorNS: operatorNamespace,
+		devTunnels: newDevTunnelRegistry(),
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(h)
 		}
+	}
+	if h.outputs == nil && discovery != nil {
+		h.outputs = KubeOutputsReader{Reader: discovery}
 	}
 	return h
 }

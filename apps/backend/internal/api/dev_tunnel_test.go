@@ -1,0 +1,417 @@
+package api_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/api"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz/authztest"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/oci"
+)
+
+type tunnelWireFrame struct {
+	Type         string              `json:"type"`
+	Plugin       string              `json:"plugin,omitempty"`
+	Manifest     json.RawMessage     `json:"manifest,omitempty"`
+	UIBaseURL    string              `json:"uiBaseUrl,omitempty"`
+	ID           string              `json:"id,omitempty"`
+	Method       string              `json:"method,omitempty"`
+	Path         string              `json:"path,omitempty"`
+	Headers      map[string][]string `json:"headers,omitempty"`
+	Status       int                 `json:"status,omitempty"`
+	BodyBase64   string              `json:"bodyBase64,omitempty"`
+	Action       string              `json:"action,omitempty"`
+	ContextJSON  string              `json:"contextJson,omitempty"`
+	PayloadJSON  string              `json:"payloadJson,omitempty"`
+	Streaming    bool                `json:"streaming,omitempty"`
+	ResultJSON   string              `json:"resultJson,omitempty"`
+	Event        string              `json:"event,omitempty"`
+	DataJSON     string              `json:"dataJson,omitempty"`
+	BinaryBase64 string              `json:"binaryBase64,omitempty"`
+	Error        string              `json:"error,omitempty"`
+	ErrorCode    string              `json:"errorCode,omitempty"`
+}
+
+func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
+	audits := installAuditCapture(t)
+
+	aliceID := authz.Identity{User: "oidc:alice", Groups: []string{authz.GroupAuthenticated}, Method: "oidc"}
+	bobID := authz.Identity{User: "oidc:bob", Groups: []string{authz.GroupAuthenticated}, Method: "oidc"}
+
+	proj := &moonrakev1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo"},
+		Spec: moonrakev1alpha1.ProjectSpec{
+			Variables: []moonrakev1alpha1.EnvVar{{Name: "PROJ_VAR", Value: strPtr("from-project")}},
+		},
+	}
+	envObj := &moonrakev1alpha1.Environment{
+		ObjectMeta: metav1.ObjectMeta{Name: "staging", Namespace: "demo"},
+		Spec: moonrakev1alpha1.EnvironmentSpec{
+			Variables: []moonrakev1alpha1.EnvVar{{Name: "ENV_VAR", Value: strPtr("staging")}},
+		},
+	}
+	svc := &moonrakev1alpha1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "db",
+			Namespace: "demo",
+			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: "dev-pg"},
+		},
+		Spec: moonrakev1alpha1.ServiceSpec{
+			Plugin:      "dev-pg",
+			ServiceType: "postgres",
+			Settings:    &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageGb":20}`)},
+		},
+	}
+	si := &moonrakev1alpha1.ServiceInstance{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "db",
+			Namespace: "demo-staging",
+			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: "dev-pg"},
+		},
+		Spec: moonrakev1alpha1.ServiceInstanceSpec{
+			Service:  "db",
+			Settings: &apiextensionsv1.JSON{Raw: []byte(`{"storageGb":40}`)},
+		},
+		Status: moonrakev1alpha1.ServiceInstanceStatus{
+			Phase: moonrakev1alpha1.PhaseRunning,
+			ServiceOutputs: map[string]moonrakev1alpha1.OutputValue{
+				"host": {Value: "db.demo-staging.svc"},
+			},
+		},
+	}
+	outputsSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "db" + moonrakev1alpha1.OutputsSecretSuffix,
+			Namespace: "demo-staging",
+			Labels:    map[string]string{moonrakev1alpha1.LabelManagedBy: moonrakev1alpha1.ManagedByValue},
+		},
+		Data: map[string][]byte{"DATABASE_URL": []byte("postgres://secret@db.demo-staging.svc/app")},
+	}
+	clusterPlugin := &moonrakev1alpha1.Plugin{
+		ObjectMeta: metav1.ObjectMeta{Name: "installed-redis"},
+		Spec: moonrakev1alpha1.PluginSpec{
+			Ref:     "ghcr.io/moonrakeproject/plugin-redis:1.0.0",
+			Scope:   moonrakev1alpha1.PluginScope{Type: moonrakev1alpha1.PluginScopeCluster},
+			Enabled: boolPtr(true),
+		},
+		Status: moonrakev1alpha1.PluginStatus{
+			Phase:   moonrakev1alpha1.PluginPhaseReady,
+			Version: "1.0.0",
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).
+		WithObjects(proj, envObj, svc, si, outputsSecret, clusterPlugin).
+		Build()
+	cs := k8sfake.NewClientset()
+	policy := authztest.Policy{
+		// Alice can list/get/create plugins and execute query + tail, but NOT forbidden-action.
+		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "create", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "execute", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "plugin.dev-pg.query", Namespace: "demo-staging"},
+		{Subject: aliceID.User, Verb: "execute", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "plugin.dev-pg.tail", Namespace: "demo-staging"},
+		// Bob can list/get plugins too, so he can check /api/plugins and /dev/ui.
+		{Subject: bobID.User, Verb: "list", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: bobID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+	}
+	authztest.Install(cs, policy)
+
+	users := kube.UserClientFunc(func(_ context.Context, _ authz.Identity) (*kube.UserClient, error) {
+		return &kube.UserClient{Client: cl, Clientset: cs}, nil
+	})
+	mux := http.NewServeMux()
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := aliceID
+			if r.Header.Get("X-Test-User") == "bob" {
+				id = bobID
+			}
+			next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), id)))
+		})
+	}
+	api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, authMW)
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Dial the dev tunnel WebSocket as Alice.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/dev/plugins/tunnel"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"X-Test-User": {"alice"}},
+	})
+	if err != nil {
+		t.Fatalf("dial dev tunnel: %v", err)
+	}
+
+	manifest := &oci.Manifest{
+		Name:             "dev-pg",
+		DisplayName:      "Dev Postgres",
+		Version:          "0.0.1-dev",
+		PluginAPIVersion: "1.0",
+		ServiceTypes: []oci.ServiceTypeManifest{{
+			ID:             "postgres",
+			DisplayName:    "PostgreSQL",
+			SchemaVersion:  1,
+			SettingsSchema: json.RawMessage(`{"type":"object"}`),
+		}},
+		Panels: []oci.PanelManifest{{
+			ID:           "explorer",
+			Title:        "Explorer",
+			ServiceTypes: []string{"postgres"},
+			Entrypoint:   "panels/dev.js",
+		}},
+		Actions: []oci.ActionManifest{
+			{ID: "query", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+			{ID: "tail", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer, Streaming: true},
+			{ID: "drop", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleAdmin, Mutating: true},
+		},
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Write(ctx, conn, tunnelWireFrame{
+		Type:      "register",
+		Plugin:    "dev-pg",
+		Manifest:  manifestBytes,
+		UIBaseURL: "http://127.0.0.1:5173",
+	}); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+
+	var ack tunnelWireFrame
+	if err := wsjson.Read(ctx, conn, &ack); err != nil {
+		t.Fatalf("read register ack: %v", err)
+	}
+	if ack.Type != "registered" || ack.Plugin != "dev-pg" {
+		t.Fatalf("unexpected ack: %+v", ack)
+	}
+
+	// Start fake local plugin dev server loop handling http_request & action_request frames.
+	var (
+		mu              sync.Mutex
+		seenUIPath      string
+		seenActionCtx   map[string]any
+		seenPayload     string
+		receivedActions []string
+	)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		for {
+			var frame tunnelWireFrame
+			if err := wsjson.Read(ctx, conn, &frame); err != nil {
+				return
+			}
+			switch frame.Type {
+			case "http_request":
+				mu.Lock()
+				seenUIPath = frame.Path
+				mu.Unlock()
+				_ = wsjson.Write(ctx, conn, tunnelWireFrame{
+					Type:       "http_response",
+					ID:         frame.ID,
+					Status:     http.StatusOK,
+					Headers:    map[string][]string{"Content-Type": {"application/javascript; charset=utf-8"}},
+					BodyBase64: base64.StdEncoding.EncodeToString([]byte(`export const panel = "dev-hmr-ok";`)),
+				})
+			case "action_request":
+				mu.Lock()
+				receivedActions = append(receivedActions, frame.Action)
+				seenPayload = frame.PayloadJSON
+				_ = json.Unmarshal([]byte(frame.ContextJSON), &seenActionCtx)
+				mu.Unlock()
+
+				if frame.Streaming {
+					_ = wsjson.Write(ctx, conn, tunnelWireFrame{
+						Type:     "action_event",
+						ID:       frame.ID,
+						Event:    "started",
+						DataJSON: `{"line":"hello from dev"}`,
+					})
+					_ = wsjson.Write(ctx, conn, tunnelWireFrame{
+						Type:         "action_event",
+						ID:           frame.ID,
+						Event:        "chunk",
+						BinaryBase64: base64.StdEncoding.EncodeToString([]byte("raw-bytes")),
+					})
+					_ = wsjson.Write(ctx, conn, tunnelWireFrame{
+						Type: "action_done",
+						ID:   frame.ID,
+					})
+				} else {
+					_ = wsjson.Write(ctx, conn, tunnelWireFrame{
+						Type:       "action_response",
+						ID:         frame.ID,
+						ResultJSON: `{"from":"dev-tunnel","rows":3}`,
+					})
+				}
+			}
+		}
+	}()
+
+	doAs := func(user, method, path, body string) *http.Response {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Test-User", user)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 1. Alice sees both installed-redis and dev-pg (marked dev: true).
+	resp := doAs("alice", http.MethodGet, "/api/plugins", "")
+	var alicePlugins []api.PluginResponse
+	if err := json.NewDecoder(resp.Body).Decode(&alicePlugins); err != nil {
+		t.Fatalf("decode alice plugins: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(alicePlugins) != 2 || alicePlugins[0].Name != "dev-pg" || !alicePlugins[0].Dev || alicePlugins[1].Name != "installed-redis" || alicePlugins[1].Dev {
+		t.Fatalf("alice plugins = %+v", alicePlugins)
+	}
+
+	// 2. Bob does NOT see Alice's dev plugin!
+	resp = doAs("bob", http.MethodGet, "/api/plugins", "")
+	var bobPlugins []api.PluginResponse
+	if err := json.NewDecoder(resp.Body).Decode(&bobPlugins); err != nil {
+		t.Fatalf("decode bob plugins: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(bobPlugins) != 1 || bobPlugins[0].Name != "installed-redis" {
+		t.Fatalf("bob should not see alice's dev plugin, got %+v", bobPlugins)
+	}
+
+	// 3. Alice fetches UI asset via tunnel; Bob gets 404.
+	resp = doAs("alice", http.MethodGet, "/api/plugins/dev-pg/dev/ui/panels/dev.js?t=42", "")
+	uiBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(uiBytes) != `export const panel = "dev-hmr-ok";` {
+		t.Fatalf("alice dev ui = %d %q", resp.StatusCode, string(uiBytes))
+	}
+	mu.Lock()
+	gotUIPath := seenUIPath
+	mu.Unlock()
+	if gotUIPath != "/panels/dev.js?t=42" {
+		t.Fatalf("tunnel received ui path %q, want /panels/dev.js?t=42", gotUIPath)
+	}
+
+	bobUIResp := doAs("bob", http.MethodGet, "/api/plugins/dev-pg/dev/ui/panels/dev.js", "")
+	_ = bobUIResp.Body.Close()
+	if bobUIResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob dev ui = %d, want 404", bobUIResp.StatusCode)
+	}
+
+	// 4. Alice invokes unary action through tunnel and receives real cluster ActionContext.
+	resp = doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/dev-pg/query", `{"sql":"SELECT 1"}`)
+	actionBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(actionBody), `"dev-tunnel"`) {
+		t.Fatalf("unary dev action = %d %s", resp.StatusCode, string(actionBody))
+	}
+	mu.Lock()
+	if seenPayload != `{"sql":"SELECT 1"}` {
+		t.Fatalf("seenPayload = %q", seenPayload)
+	}
+	if seenActionCtx["project"] != "demo" || seenActionCtx["environment"] != "staging" || seenActionCtx["namespace"] != "demo-staging" {
+		t.Fatalf("seenActionCtx = %+v", seenActionCtx)
+	}
+	outputsMap, _ := seenActionCtx["outputs"].(map[string]any)
+	if outputsMap["host"] != "db.demo-staging.svc" || outputsMap["DATABASE_URL"] != "postgres://secret@db.demo-staging.svc/app" {
+		t.Fatalf("expected real cluster outputs + secret in ActionContext, got %+v", outputsMap)
+	}
+	settingsMap, _ := seenActionCtx["settings"].(map[string]any)
+	if settingsMap["version"] != "16" || settingsMap["storageGb"] != float64(40) {
+		t.Fatalf("expected merged settings in ActionContext, got %+v", settingsMap)
+	}
+	mu.Unlock()
+
+	// 5. RBAC is still enforced before forwarding to the dev tunnel (Alice lacks execute on "drop").
+	denyResp := doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/dev-pg/drop", `{}`)
+	_ = denyResp.Body.Close()
+	if denyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unauthorized dev action = %d, want 403", denyResp.StatusCode)
+	}
+
+	// 6. Alice invokes streaming action through tunnel and receives SSE events.
+	streamResp := doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/dev-pg/tail", `{}`)
+	if streamResp.StatusCode != http.StatusOK || !strings.Contains(streamResp.Header.Get("Content-Type"), "text/event-stream") {
+		b, _ := io.ReadAll(streamResp.Body)
+		_ = streamResp.Body.Close()
+		t.Fatalf("streaming dev action = %d (%s) %s", streamResp.StatusCode, streamResp.Header.Get("Content-Type"), string(b))
+	}
+	var sseLines []string
+	scanner := bufio.NewScanner(streamResp.Body)
+	for scanner.Scan() {
+		sseLines = append(sseLines, scanner.Text())
+	}
+	_ = streamResp.Body.Close()
+	sseJoined := strings.Join(sseLines, "\n")
+	if !strings.Contains(sseJoined, "event: started") || !strings.Contains(sseJoined, "hello from dev") || !strings.Contains(sseJoined, base64.StdEncoding.EncodeToString([]byte("raw-bytes"))) {
+		t.Fatalf("unexpected SSE stream output:\n%s", sseJoined)
+	}
+
+	// Verify audit entries were logged for unary (200), denied (403), and streaming (200).
+	actionAudits := audits.pluginActionAudits()
+	if len(actionAudits) < 3 {
+		t.Fatalf("expected >= 3 plugin_action audit entries, got %d: %+v", len(actionAudits), actionAudits)
+	}
+
+	// 7. Disconnect WebSocket and verify immediate cleanup.
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+	<-loopDone
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r := doAs("alice", http.MethodGet, "/api/plugins", "")
+		var list []api.PluginResponse
+		_ = json.NewDecoder(r.Body).Decode(&list)
+		_ = r.Body.Close()
+		if len(list) == 1 && list[0].Name == "installed-redis" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	afterUI := doAs("alice", http.MethodGet, "/api/plugins/dev-pg/dev/ui/panels/dev.js", "")
+	_ = afterUI.Body.Close()
+	if afterUI.StatusCode != http.StatusNotFound {
+		t.Fatalf("dev ui after disconnect = %d, want 404", afterUI.StatusCode)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
@@ -15,6 +16,7 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/oci"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/pluginrpc"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/web"
 )
 
@@ -150,6 +152,7 @@ func New(cfg Config, authService *auth.Service, clients *kube.Clients) *http.Ser
 		cfg.OperatorNamespace,
 		api.WithAdminSettings(adminCfg),
 		api.WithPluginRegistry(oci.NewPuller(cfg.PluginCacheDir)),
+		api.WithActionProxy(pluginrpc.NewProxy(&pluginrpc.KubeTokenProvider{Reader: clients.Client})),
 	)
 	authService.Capabilities = handler.GlobalCapabilities
 
@@ -166,11 +169,47 @@ func New(cfg Config, authService *auth.Service, clients *kube.Clients) *http.Ser
 		}
 	}
 
+	sessionCookie := ""
+	if authService != nil && authService.Codec != nil {
+		sessionCookie = authService.Codec.SessionCookie()
+	}
+
 	return &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           securityHeaders(cop.Handler(mux)),
+		Handler:           securityHeaders(csrfProtect(cop, sessionCookie, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+}
+
+// csrfProtect enforces CrossOriginProtection on browser cookie sessions while
+// allowing non-cookie CLI requests authenticated with an Authorization: Bearer
+// header.
+func csrfProtect(cop *http.CrossOriginProtection, sessionCookie string, next http.Handler) http.Handler {
+	protected := cop.Handler(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hasBearerAuth(r) && !hasSessionCookie(r, sessionCookie) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		protected.ServeHTTP(w, r)
+	})
+}
+
+func hasBearerAuth(r *http.Request) bool {
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) < len("Bearer ") {
+		return false
+	}
+	scheme, token, ok := strings.Cut(h, " ")
+	return ok && strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) != ""
+}
+
+func hasSessionCookie(r *http.Request, name string) bool {
+	if name == "" {
+		return false
+	}
+	_, err := r.Cookie(name)
+	return err == nil
 }
 
 func securityHeaders(next http.Handler) http.Handler {

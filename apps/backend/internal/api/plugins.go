@@ -57,11 +57,12 @@ type PluginResponse struct {
 	Name                string                                  `json:"name"`
 	Ref                 string                                  `json:"ref"`
 	PullSecretRef       *moonrakev1alpha1.LocalObjectReference  `json:"pullSecretRef,omitempty"`
-	Scope               PluginScopeResponse                     `json:"scope"`
-	Enabled             bool                                    `json:"enabled"`
-	ApprovedPermissions []moonrakev1alpha1.PluginPolicyRule     `json:"approvedPermissions"`
-	Status              PluginStatusResponse                    `json:"status"`
-	CreatedAt           time.Time                               `json:"createdAt"`
+	Scope               PluginScopeResponse                    `json:"scope"`
+	Enabled             bool                                   `json:"enabled"`
+	Dev                 bool                                   `json:"dev,omitempty"`
+	ApprovedPermissions []moonrakev1alpha1.PluginPolicyRule    `json:"approvedPermissions"`
+	Status              PluginStatusResponse                   `json:"status"`
+	CreatedAt           time.Time                              `json:"createdAt"`
 }
 
 // PluginInspectResponse is returned by POST /api/plugins/inspect.
@@ -275,11 +276,23 @@ func (h *Handler) listPlugins(w http.ResponseWriter, r *http.Request) error {
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 
 	out := make([]PluginResponse, 0, len(list.Items))
+	indexByName := make(map[string]int, len(list.Items))
 	for i := range list.Items {
 		if project != "" && !pluginAllowsProject(list.Items[i].Spec.Scope, project) {
 			continue
 		}
-		out = append(out, toPluginResponse(&list.Items[i]))
+		resp := toPluginResponse(&list.Items[i])
+		indexByName[resp.Name] = len(out)
+		out = append(out, resp)
+	}
+	for _, devSess := range h.devTunnels.listForUser(identity(r.Context()).User) {
+		devResp := devSess.toPluginResponse()
+		if idx, exists := indexByName[devResp.Name]; exists {
+			out[idx] = devResp
+		} else {
+			indexByName[devResp.Name] = len(out)
+			out = append(out, devResp)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -287,7 +300,12 @@ func (h *Handler) listPlugins(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) getPlugin(w http.ResponseWriter, r *http.Request) error {
-	p, err := h.requirePlugin(r.Context(), r.PathValue("name"))
+	name := r.PathValue("name")
+	if devSess := h.devTunnels.get(identity(r.Context()).User, name); devSess != nil {
+		httpx.WriteJSON(w, http.StatusOK, devSess.toPluginResponse())
+		return nil
+	}
+	p, err := h.requirePlugin(r.Context(), name)
 	if err != nil {
 		return err
 	}
@@ -530,13 +548,32 @@ func (h *Handler) deletePlugin(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error {
-	plugin, err := h.requirePlugin(r.Context(), r.PathValue("name"))
-	if err != nil {
-		return err
-	}
+	name := r.PathValue("name")
 	serviceType := r.PathValue("serviceType")
 	if serviceType == "" {
 		return apierr.BadRequest("serviceType is required")
+	}
+
+	if devSess := h.devTunnels.get(identity(r.Context()).User, name); devSess != nil {
+		for _, st := range devSess.manifest.ServiceTypes {
+			if st.ID != serviceType {
+				continue
+			}
+			raw := bytes.TrimSpace(st.SettingsSchema)
+			if len(raw) == 0 {
+				raw = []byte("{}")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(raw)
+			return nil
+		}
+		return apierr.NotFound(fmt.Sprintf("service type %q not found in plugin %q", serviceType, name))
+	}
+
+	plugin, err := h.requirePlugin(r.Context(), name)
+	if err != nil {
+		return err
 	}
 
 	ref := oci.RefWithDigest(plugin.Spec.Ref, plugin.Status.ResolvedDigest)

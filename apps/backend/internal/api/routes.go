@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
@@ -41,7 +42,10 @@ type rule struct {
 	group       string
 	resource    string
 	subresource string
-	scope       scope
+	// subresourceFunc computes a request-dependent virtual subresource (e.g.
+	// plugin.<plugin>.<action>) when subresource is not static.
+	subresourceFunc func(*http.Request) string
+	scope           scope
 	// nameParam is the path parameter naming the object, if any.
 	nameParam string
 	// resourceName is a fixed singleton object name (e.g. "moonrake-settings").
@@ -50,7 +54,11 @@ type rule struct {
 
 // check resolves the rule for a request.
 func (rl rule) check(r *http.Request, operatorNS string) authz.Check {
-	c := authz.Check{Verb: rl.verb, Group: rl.group, Resource: rl.resource, Subresource: rl.subresource}
+	sub := rl.subresource
+	if rl.subresourceFunc != nil {
+		sub = rl.subresourceFunc(r)
+	}
+	c := authz.Check{Verb: rl.verb, Group: rl.group, Resource: rl.resource, Subresource: sub}
 	project, env := r.PathValue("project"), r.PathValue("env")
 	if env == "" {
 		env = r.URL.Query().Get("environment")
@@ -135,6 +143,19 @@ var (
 	createPlugins = rule{verb: "create", group: groupMoonrake, resource: "plugins", scope: scopeCluster}
 	patchPlugin   = rule{verb: "patch", group: groupMoonrake, resource: "plugins", scope: scopeCluster, nameParam: "name"}
 	deletePlugin  = rule{verb: "delete", group: groupMoonrake, resource: "plugins", scope: scopeCluster, nameParam: "name"}
+
+	// executePluginAction authorizes virtual subresource
+	// serviceinstances/plugin.<plugin>.<action> (verb execute) in <project>-<env>.
+	executePluginAction = rule{
+		verb:     "execute",
+		group:    groupMoonrake,
+		resource: "serviceinstances",
+		subresourceFunc: func(r *http.Request) string {
+			return pluginActionSubresource(r.PathValue("plugin"), r.PathValue("action"))
+		},
+		scope:     scopeEnv,
+		nameParam: "service",
+	}
 )
 
 // route is one API endpoint and what it requires.
@@ -151,6 +172,9 @@ type route struct {
 	allowProjectQueryViewer bool
 	// mutating routes are audit logged.
 	mutating bool
+	// pluginAction routes emit dedicated plugin_action audit entries on both
+	// authorization denials and executions.
+	pluginAction bool
 }
 
 // Routes returns every API endpoint. Each declares the permissions it needs,
@@ -190,6 +214,7 @@ func (h *Handler) Routes() []route {
 
 		{pattern: "GET /api/projects/{project}/environments/{env}/services/{service}/logs", handler: h.tailServiceLogs, rules: []rule{readLogs}},
 		{pattern: "GET /api/projects/{project}/environments/{env}/services/{service}/events", handler: h.listServiceEvents, rules: []rule{listEvents}},
+		{pattern: "POST /api/projects/{project}/environments/{env}/services/{service}/actions/{plugin}/{action}", handler: h.invokePluginAction, rules: []rule{executePluginAction}, pluginAction: true},
 		{pattern: "GET /api/sse/projects/{project}/environments/{env}/status", handler: h.streamEnvStatus, rules: []rule{listInstances, watchInstances}},
 		{pattern: "GET /api/sse/projects/{project}/environments/{env}/services/{service}/events", handler: h.streamServiceEvents, rules: []rule{watchEvents}},
 
@@ -224,7 +249,9 @@ func (h *Handler) Routes() []route {
 		{pattern: "DELETE /api/plugins/{name}", handler: h.deletePlugin, rules: []rule{deletePlugin}, mutating: true},
 		{pattern: "GET /api/plugins/{name}/dependents", handler: h.getPluginDependents, rules: []rule{getPlugin}},
 		{pattern: "GET /api/plugins/{name}/schemas/{serviceType}", handler: h.getPluginSchema, rules: []rule{getPlugin}},
+		{pattern: "GET /api/plugins/{name}/dev/ui/{path...}", handler: h.serveDevPluginUIAsset, rules: []rule{getPlugin}},
 		{pattern: "GET /api/plugins/{name}/{digest}/ui/{path...}", handler: h.servePluginUIAsset, rules: []rule{getPlugin}},
+		{pattern: "GET /api/dev/plugins/tunnel", handler: h.handleDevPluginTunnel, rules: []rule{createPlugins}},
 	}
 }
 
@@ -238,13 +265,18 @@ func (h *Handler) Register(mux *http.ServeMux, require func(http.Handler) http.H
 
 func (h *Handler) serve(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		id, ok := authz.FromContext(r.Context())
 		if !ok {
 			httpx.WriteError(w, r, apierr.Unauthorized("log in to continue"))
 			return
 		}
 		if err := h.authorize(r, rt, id); err != nil {
-			h.audit(r, rt, id, err)
+			if rt.pluginAction {
+				h.auditPluginAction(r, id, apierr.FromKube(err).Status, time.Since(start))
+			} else {
+				h.audit(r, rt, id, err)
+			}
 			httpx.WriteError(w, r, err)
 			return
 		}

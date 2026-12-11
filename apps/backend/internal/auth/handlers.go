@@ -32,6 +32,19 @@ type Service struct {
 	limiter         loginLimiter
 	refreshFlight   tokenFlightGroup
 	recentRefreshes refreshCache
+	cliSpent        cliSpentCodeStore
+	cliDevices      cliDeviceStore
+}
+
+type sessionExpiryContextKey struct{}
+
+func withSessionExpiry(ctx context.Context, exp time.Time) context.Context {
+	return context.WithValue(ctx, sessionExpiryContextKey{}, exp)
+}
+
+func sessionExpiryFromContext(ctx context.Context) (time.Time, bool) {
+	exp, ok := ctx.Value(sessionExpiryContextKey{}).(time.Time)
+	return exp, ok
 }
 
 // Register mounts the auth endpoints. Only /api/auth/me needs a session.
@@ -40,29 +53,63 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
 	mux.Handle("GET /api/auth/me", s.Require(http.HandlerFunc(s.me)))
+	mux.HandleFunc("GET /api/auth/cli/start", s.cliStartGet)
+	mux.HandleFunc("POST /api/auth/cli/start", s.cliStartPost)
+	mux.HandleFunc("POST /api/auth/cli/approve", s.cliApprove)
+	mux.HandleFunc("POST /api/auth/cli/token", s.cliToken)
+	mux.HandleFunc("POST /api/auth/cli/refresh", s.cliRefresh)
 	if s.OIDC != nil {
 		mux.HandleFunc("GET /api/auth/oidc/login", s.OIDC.Login)
 		mux.HandleFunc("GET /api/auth/oidc/callback", s.OIDC.Callback)
 	}
 }
 
-// Require rejects requests without a valid session and puts the session's
-// identity in the request context. The context ends when the session
-// expires, which closes long-lived streams.
+// Require rejects requests without a valid session (cookie or CLI Bearer token)
+// and puts the session's identity in the request context. The context ends when
+// the session expires, which closes long-lived streams.
 func (s *Service) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session, err := s.Codec.ReadSession(r)
-		if err == nil && session.Method == "admin" && (s.Admin == nil || session.PasswordTag != s.Admin.Tag()) {
-			err = ErrInvalidSession
+		if rawBearer, ok := parseBearerHeader(r); ok {
+			tok, err := s.authenticateBearer(rawBearer)
+			if err != nil {
+				httpx.WriteError(w, r, apierr.Unauthorized("log in to continue"))
+				return
+			}
+			baseCtx := withSessionExpiry(authz.WithIdentity(r.Context(), tok.Session.Identity()), tok.Session.Expiry)
+			ctx, cancel := context.WithDeadline(baseCtx, tok.Session.Expiry)
+			defer cancel()
+			if tok.Session.Method == "oidc" {
+				rawIDToken := tok.IDToken
+				if rawIDToken != "" && !s.Codec.now().Before(tok.IDTokenExpiry) {
+					rawIDToken = ""
+					if tok.RefreshToken != "" && s.OIDC != nil {
+						if refreshed, err := s.OIDC.Refresh(ctx, tok.Session.SID, tok.RefreshToken); err == nil {
+							rawIDToken = refreshed.IDToken
+						}
+					}
+				}
+				if rawIDToken != "" {
+					ctx = authz.WithBearerToken(ctx, rawIDToken)
+				} else if s.TokenForwardingActive != nil && s.TokenForwardingActive(ctx) {
+					slog.WarnContext(ctx, "cli oidc token expired in token forwarding mode", "user", tok.Session.User)
+					httpx.WriteError(w, r, apierr.Unauthorized("session token expired; log in to continue"))
+					return
+				}
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
 		}
-		if err == nil && session.Method == "oidc" && s.OIDC == nil {
-			err = ErrInvalidSession
+
+		session, err := s.Codec.ReadSession(r)
+		if err == nil {
+			err = s.validateSession(session)
 		}
 		if err != nil {
 			httpx.WriteError(w, r, apierr.Unauthorized("log in to continue"))
 			return
 		}
-		ctx, cancel := context.WithDeadline(authz.WithIdentity(r.Context(), session.Identity()), session.Expiry)
+		baseCtx := withSessionExpiry(authz.WithIdentity(r.Context(), session.Identity()), session.Expiry)
+		ctx, cancel := context.WithDeadline(baseCtx, session.Expiry)
 		defer cancel()
 		if session.Method == "oidc" {
 			rawToken, tokenErr := s.EnsureFreshToken(ctx, w, r, session)
@@ -167,7 +214,11 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 	id, _ := authz.FromContext(r.Context())
-	session, _ := s.Codec.ReadSession(r)
+	expiresAt, ok := sessionExpiryFromContext(r.Context())
+	if !ok {
+		session, _ := s.Codec.ReadSession(r)
+		expiresAt = session.Expiry
+	}
 	caps := map[string]bool{}
 	if s.Capabilities != nil {
 		var err error
@@ -178,7 +229,7 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, meResponse{
 		User: id.User, Name: id.Name, Email: id.Email, Method: id.Method, Groups: id.Groups,
-		ExpiresAt: session.Expiry, Capabilities: caps,
+		ExpiresAt: expiresAt, Capabilities: caps,
 	})
 }
 

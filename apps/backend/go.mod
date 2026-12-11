@@ -4,14 +4,17 @@ go 1.27.5
 
 require (
 	connectrpc.com/connect v1.21.1
+	github.com/coder/websocket v1.8.16
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-containerregistry/pkg/authn/kubernetes v0.0.0-20261202162352-859c4c5e3ab3
 	github.com/google/uuid v1.6.0
 	github.com/moonrakeproject/moonrake/apps/operator v0.0.0
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/protobuf v1.36.12
 	k8s.io/api v0.37.4
+	k8s.io/apiextensions-apiserver v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
 	sigs.k8s.io/controller-runtime v0.25.3

@@ -259,6 +259,8 @@ func TestDeniedRoutesDoNotMutate(t *testing.T) {
 			"{env}", "staging",
 			"{service}", "api",
 			"{name}", "x",
+			"{plugin}", "postgres",
+			"{action}", "query",
 			"{serviceType}", "postgres",
 			"{digest}", "sha256:"+strings.Repeat("a", 64),
 			"{path...}", "panel.js",

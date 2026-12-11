@@ -1,12 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"time"
 
 	"github.com/google/uuid"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
@@ -14,25 +16,64 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/schema"
 )
 
+// ServiceOutputResponse represents one output published by a plugin-backed
+// ServiceInstance. Value is strictly omitted whenever Sensitive is true.
+type ServiceOutputResponse struct {
+	Value     string `json:"value,omitempty"`
+	Sensitive bool   `json:"sensitive"`
+}
+
 type ServiceInstanceResponse struct {
-	Name      string                             `json:"name"`
-	Namespace string                             `json:"namespace"`
-	CreatedAt time.Time                          `json:"createdAt"`
-	LastActor string                             `json:"lastActor,omitempty"`
-	Spec      moonrakev1alpha1.ServiceInstanceSpec   `json:"spec"`
-	Status    moonrakev1alpha1.ServiceInstanceStatus `json:"status"`
+	Name           string                                 `json:"name"`
+	Namespace      string                                 `json:"namespace"`
+	CreatedAt      time.Time                              `json:"createdAt"`
+	LastActor      string                                 `json:"lastActor,omitempty"`
+	SchemaVersion  int32                                  `json:"schemaVersion,omitempty"`
+	Settings       json.RawMessage                        `json:"settings,omitempty"`
+	HelmRelease    *moonrakev1alpha1.HelmReleaseStatus    `json:"helmRelease,omitempty"`
+	ServiceOutputs map[string]ServiceOutputResponse       `json:"serviceOutputs,omitempty"`
+	Spec           moonrakev1alpha1.ServiceInstanceSpec   `json:"spec"`
+	Status         moonrakev1alpha1.ServiceInstanceStatus `json:"status"`
+}
+
+func sanitizeServiceOutputs(raw map[string]moonrakev1alpha1.OutputValue) (map[string]ServiceOutputResponse, map[string]moonrakev1alpha1.OutputValue) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	resp := make(map[string]ServiceOutputResponse, len(raw))
+	safeStatus := make(map[string]moonrakev1alpha1.OutputValue, len(raw))
+	for k, v := range raw {
+		if v.Sensitive {
+			resp[k] = ServiceOutputResponse{Sensitive: true}
+			safeStatus[k] = moonrakev1alpha1.OutputValue{Sensitive: true}
+		} else {
+			resp[k] = ServiceOutputResponse{Value: v.Value, Sensitive: false}
+			safeStatus[k] = moonrakev1alpha1.OutputValue{Value: v.Value, Sensitive: false}
+		}
+	}
+	return resp, safeStatus
 }
 
 func toInstanceResponse(si *moonrakev1alpha1.ServiceInstance) ServiceInstanceResponse {
+	outputsResp, safeStatusOutputs := sanitizeServiceOutputs(si.Status.ServiceOutputs)
+	statusCopy := si.Status
+	if safeStatusOutputs != nil {
+		statusCopy.ServiceOutputs = safeStatusOutputs
+	}
 	return ServiceInstanceResponse{
-		Name:      si.Name,
-		Namespace: si.Namespace,
-		CreatedAt: si.CreationTimestamp.Time,
-		LastActor: si.Annotations[moonrakev1alpha1.AnnotationLastActor],
-		Spec:      si.Spec,
-		Status:    si.Status,
+		Name:           si.Name,
+		Namespace:      si.Namespace,
+		CreatedAt:      si.CreationTimestamp.Time,
+		LastActor:      si.Annotations[moonrakev1alpha1.AnnotationLastActor],
+		SchemaVersion:  si.Spec.SchemaVersion,
+		Settings:       cloneRawJSON(si.Spec.Settings),
+		HelmRelease:    si.Status.HelmRelease,
+		ServiceOutputs: outputsResp,
+		Spec:           si.Spec,
+		Status:         statusCopy,
 	}
 }
 
@@ -95,12 +136,14 @@ func (h *Handler) getInstance(w http.ResponseWriter, r *http.Request) error {
 
 type patchInstanceRequest struct {
 	Release        *moonrakev1alpha1.Release   `json:"release,omitempty"`
-	Replicas       *int32                  `json:"replicas,omitempty"`
-	ClearReplicas  bool                    `json:"clearReplicas,omitempty"`
+	Settings       *json.RawMessage            `json:"settings,omitempty"`
+	ClearSettings  bool                        `json:"clearSettings,omitempty"`
+	Replicas       *int32                      `json:"replicas,omitempty"`
+	ClearReplicas  bool                        `json:"clearReplicas,omitempty"`
 	Resources      *moonrakev1alpha1.Resources `json:"resources,omitempty"`
-	ClearResources bool                    `json:"clearResources,omitempty"`
+	ClearResources bool                        `json:"clearResources,omitempty"`
 	Env            *[]moonrakev1alpha1.EnvVar  `json:"env,omitempty"`
-	Domains        *[]string               `json:"domains,omitempty"`
+	Domains        *[]string                   `json:"domains,omitempty"`
 }
 
 // checks returns what the patch needs: deploy for the release, scale for
@@ -113,7 +156,7 @@ func (req patchInstanceRequest) checks(r *http.Request, operatorNS string) []aut
 	if req.Replicas != nil || req.ClearReplicas {
 		checks = append(checks, scaleInstances.check(r, operatorNS))
 	}
-	if req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil {
+	if req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
 		checks = append(checks, patchInstances.check(r, operatorNS))
 	}
 	return checks
@@ -140,6 +183,38 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 
 	if req.Release != nil {
 		si.Spec.Release = *req.Release
+	}
+	if req.ClearSettings {
+		si.Spec.Settings = nil
+	} else if req.Settings != nil {
+		project := r.PathValue("project")
+		svc, err := h.requireService(r.Context(), project, r.PathValue("service"))
+		if err != nil {
+			return err
+		}
+		if svc.Spec.Plugin == "" || svc.Spec.ServiceType == "" {
+			return apierr.BadRequest("settings can only be updated on plugin-backed services")
+		}
+		normalizedOverride, err := schema.NormalizeObject(*req.Settings)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		var baseSettings []byte
+		if svc.Spec.Settings != nil {
+			baseSettings = svc.Spec.Settings.Raw
+		}
+		mergedSettings, err := schema.DeepMergeObjects(baseSettings, normalizedOverride)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		schemaVersion, err := h.validatePluginServiceSettings(r.Context(), project, svc.Spec.Plugin, svc.Spec.ServiceType, mergedSettings)
+		if err != nil {
+			return err
+		}
+		si.Spec.Settings = &apiextensionsv1.JSON{Raw: normalizedOverride}
+		if schemaVersion > 0 {
+			si.Spec.SchemaVersion = schemaVersion
+		}
 	}
 	if req.ClearReplicas {
 		si.Spec.Replicas = nil
