@@ -1,4 +1,12 @@
-import { Cube, GearSix, Graph, Key, Package } from "@phosphor-icons/react";
+import {
+  Cube,
+  GearSix,
+  Graph,
+  Key,
+  Package,
+  PuzzlePiece,
+  ShieldCheck,
+} from "@phosphor-icons/react";
 import { useEffect } from "react";
 import type * as React from "react";
 import { useLocation, useParams } from "react-router";
@@ -49,6 +57,49 @@ export function AppSidebar({
         },
       ]
     : [];
+
+  const manageNavItems = [
+    ...(canGlobal("registries.manage")
+      ? [
+          {
+            title: "Registries",
+            url: "/registries",
+            active: pathname === "/registries",
+            icon: <Package weight="regular" />,
+          },
+        ]
+      : []),
+    ...(canGlobal("plugins.list")
+      ? [
+          {
+            title: "Plugins",
+            url: "/plugins",
+            active: pathname === "/plugins",
+            icon: <PuzzlePiece weight="regular" />,
+          },
+        ]
+      : []),
+    ...(canGlobal("admin.access.read")
+      ? [
+          {
+            title: "Access",
+            url: "/admin/access",
+            active: pathname === "/admin/access",
+            icon: <ShieldCheck weight="regular" />,
+          },
+        ]
+      : []),
+    ...(canGlobal("admin.settings.read")
+      ? [
+          {
+            title: "Settings",
+            url: "/admin/settings",
+            active: pathname === "/admin/settings",
+            icon: <GearSix weight="regular" />,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <Sidebar
@@ -101,20 +152,22 @@ export function AppSidebar({
             </SidebarMenu>
           </SidebarGroup>
         )}
-        {!project && canGlobal("registries.manage") && (
+        {!project && manageNavItems.length > 0 && (
           <SidebarGroup className="px-1.5 py-1">
             <SidebarGroupLabel>Manage</SidebarGroupLabel>
             <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  tooltip="Registries"
-                  href="/registries"
-                  isActive={pathname === "/registries"}
-                >
-                  <Package weight="regular" />
-                  <span>Registries</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              {manageNavItems.map((item) => (
+                <SidebarMenuItem key={item.title}>
+                  <SidebarMenuButton
+                    tooltip={item.title}
+                    href={item.url}
+                    isActive={item.active}
+                  >
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
             </SidebarMenu>
           </SidebarGroup>
         )}

@@ -13,11 +13,14 @@ import {
   DropdownMenuTrigger,
 } from "@moonrake/ui";
 import * as api from "@/lib/api";
+import { useGlobalCan } from "@/lib/auth";
 
 export function ProjectSwitcher() {
   const navigate = useNavigate();
   const { project: projectName } = useParams();
   const { data: projectList = [], isSuccess } = useQuery(api.projects.list());
+  const canGlobal = useGlobalCan();
+  const canCreate = canGlobal("projects.create");
   const [dialogOpen, setDialogOpen] = useState(false);
 
   const activeProject = projectList.find((p) => p.name === projectName);
@@ -62,22 +65,29 @@ export function ProjectSwitcher() {
               </DropdownMenuItem>
             ))}
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            textValue="Create project"
-            className="gap-2 p-2"
-            onAction={() => setDialogOpen(true)}
-          >
-            <div className="flex size-6 items-center justify-center rounded-md border bg-transparent">
-              <Plus className="size-4" />
-            </div>
-            <div className="font-medium text-muted-foreground">
-              Create project
-            </div>
-          </DropdownMenuItem>
+          {canCreate && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                textValue="Create project"
+                className="gap-2 p-2"
+                onAction={() => setDialogOpen(true)}
+                data-testid="project-switcher-create"
+              >
+                <div className="flex size-6 items-center justify-center rounded-md border bg-transparent">
+                  <Plus className="size-4" />
+                </div>
+                <div className="font-medium text-muted-foreground">
+                  Create project
+                </div>
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenu>
       </DropdownMenuTrigger>
-      <CreateProjectDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      {canCreate && (
+        <CreateProjectDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      )}
     </>
   );
 }

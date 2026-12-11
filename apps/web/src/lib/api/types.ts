@@ -229,7 +229,15 @@ export interface AuthProviders {
   oidc?: { name: string; loginUrl: string };
 }
 
-export type GlobalCapability = "projects.create" | "registries.manage";
+export type GlobalCapability =
+  | "projects.create"
+  | "registries.manage"
+  | "plugins.list"
+  | "plugins.manage"
+  | "admin.settings.read"
+  | "admin.settings.manage"
+  | "admin.access.read"
+  | "admin.access.manage";
 
 export type ProjectCapability =
   | "project.update"
@@ -246,7 +254,69 @@ export type ProjectCapability =
   | "instances.update"
   | "secrets.list"
   | "secrets.manage"
-  | "logs.read";
+  | "logs.read"
+  | "access.read"
+  | "access.manage";
+
+export type KubeAuthMode = "impersonation" | "tokenForwarding";
+
+export interface AdminSettings {
+  kubeAuthMode: KubeAuthMode;
+  oidcConfigured: boolean;
+  oidcUsernamePrefix: string;
+  oidcGroupsPrefix: string;
+  impersonationAvailable: boolean;
+}
+
+export interface KubeAuthTestResult {
+  ok: boolean;
+  clusterUsername?: string;
+  clusterGroups?: string[];
+  prefixMatch: boolean;
+  isAdmin: boolean;
+  error?: string;
+}
+
+export type BuiltinRole =
+  | "moonrake-viewer"
+  | "moonrake-deployer"
+  | "moonrake-editor"
+  | "moonrake-admin";
+
+export type AccessSubjectKind = "User" | "Group";
+
+export interface AccessSubject {
+  kind: AccessSubjectKind;
+  name: string;
+}
+
+export interface AccessActionGrant {
+  plugin: string;
+  action: string;
+}
+
+export type AccessScope = "cluster" | "project" | "environment";
+
+export interface AccessBinding {
+  name: string;
+  scope: AccessScope;
+  environment?: string;
+  roleKind: "ClusterRole" | "Role";
+  roleName: string;
+  action?: AccessActionGrant;
+  subjects: AccessSubject[];
+  propagated: boolean;
+  propagatedFrom?: string;
+}
+
+export interface ClusterAccessList {
+  bindings: AccessBinding[];
+}
+
+export interface ProjectAccessList {
+  projectBindings: AccessBinding[];
+  environmentBindings: Record<string, AccessBinding[]>;
+}
 
 export interface Me {
   user: string;
@@ -281,4 +351,121 @@ export interface ServiceEvent {
   involvedKind: string;
   involvedName: string;
   count: number;
+}
+
+export interface PluginPolicyRule {
+  apiGroups: string[];
+  resources: string[];
+  verbs: string[];
+  resourceNames?: string[];
+}
+
+export type PluginScopeType = "Cluster" | "Projects";
+
+export interface PluginScope {
+  type: PluginScopeType;
+  projects?: string[];
+}
+
+export interface PluginServiceTypeOutput {
+  name: string;
+  description?: string;
+  sensitive: boolean;
+}
+
+export interface PluginServiceTypeSummary {
+  id: string;
+  displayName: string;
+  icon?: string;
+  description?: string;
+  schemaVersion: number;
+  outputs?: PluginServiceTypeOutput[];
+}
+
+export interface PluginPanelSummary {
+  id: string;
+  title: string;
+  icon?: string;
+  serviceTypes: string[];
+  entrypoint: string;
+  requiredAction?: string;
+}
+
+export type PluginActionRole = "viewer" | "deployer" | "editor" | "admin";
+
+export interface PluginActionSummary {
+  id: string;
+  displayName: string;
+  description?: string;
+  serviceTypes: string[];
+  role: PluginActionRole;
+  mutating: boolean;
+  streaming?: boolean;
+}
+
+export interface PluginCondition {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface PluginPullSecretRef {
+  name: string;
+}
+
+export interface PluginStatus {
+  phase: string;
+  version?: string;
+  resolvedDigest?: string;
+  pluginApiVersion?: string;
+  backendEndpoint?: string;
+  serviceTypes?: PluginServiceTypeSummary[];
+  panels?: PluginPanelSummary[];
+  actions?: PluginActionSummary[];
+  declaredPermissions?: PluginPolicyRule[];
+  conditions?: PluginCondition[];
+}
+
+export interface Plugin {
+  name: string;
+  ref: string;
+  pullSecretRef?: PluginPullSecretRef;
+  scope: PluginScope;
+  enabled: boolean;
+  approvedPermissions: PluginPolicyRule[];
+  status: PluginStatus;
+}
+
+export interface PluginInspectResponse {
+  name: string;
+  displayName: string;
+  description?: string;
+  version: string;
+  resolvedDigest: string;
+  pluginApiVersion: string;
+  compatible: boolean;
+  incompatibleReason?: string;
+  serviceTypes?: PluginServiceTypeSummary[];
+  panels?: PluginPanelSummary[];
+  actions?: PluginActionSummary[];
+  declaredPermissions: PluginPolicyRule[];
+  addedPermissions?: PluginPolicyRule[];
+  existingApprovedPermissions?: PluginPolicyRule[];
+}
+
+export interface PluginDependentEnvironment {
+  environment: string;
+  services: string[];
+}
+
+export interface PluginDependentProject {
+  project: string;
+  environments: PluginDependentEnvironment[];
+}
+
+export interface PluginDependentsResponse {
+  plugin: string;
+  totalServices: number;
+  projects: PluginDependentProject[];
 }

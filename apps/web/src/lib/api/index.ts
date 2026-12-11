@@ -1,9 +1,12 @@
+export * as access from "./access";
+export * as adminSettings from "./admin-settings";
 export * as auth from "./auth";
 export * as capabilities from "./capabilities";
 export * as environments from "./environments";
 export { ApiError } from "./errors";
 export * as instances from "./instances";
 export * as observability from "./observability";
+export * as plugins from "./plugins";
 export * as projects from "./projects";
 export * as registries from "./registries";
 export * as secrets from "./secrets";

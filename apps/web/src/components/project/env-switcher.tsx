@@ -181,12 +181,14 @@ export function EnvironmentSwitcher() {
         </DropdownMenu>
       </DropdownMenuTrigger>
 
-      <CreateEnvironmentDialog
-        project={project}
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        onCreated={(env) => setActive(env.name)}
-      />
+      {can("environments.create") && (
+        <CreateEnvironmentDialog
+          project={project}
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          onCreated={(env) => setActive(env.name)}
+        />
+      )}
     </>
   );
 }

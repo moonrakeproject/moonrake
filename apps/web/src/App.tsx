@@ -14,7 +14,10 @@ import {
   EnvironmentRedirect,
 } from "./components/project/env-switcher";
 import { RequireAuth } from "./lib/auth";
+import AdminAccess from "./pages/admin/access";
+import AdminSettings from "./pages/admin/settings";
 import Login from "./pages/login/index";
+import Plugins from "./pages/plugins/index";
 import Projects from "./pages/projects/index";
 import Services from "./pages/projects/services/index";
 import ProjectSettings from "./pages/projects/settings/index";
@@ -39,6 +42,9 @@ function AppRoutes() {
             <Route path="/" element={<Projects />} />
             <Route path="/projects" element={<Projects />} />
             <Route path="/registries" element={<Registries />} />
+            <Route path="/plugins" element={<Plugins />} />
+            <Route path="/admin/access" element={<AdminAccess />} />
+            <Route path="/admin/settings" element={<AdminSettings />} />
           </Route>
           <Route path="/projects/:project">
             <Route index element={<Navigate to="services" replace />} />

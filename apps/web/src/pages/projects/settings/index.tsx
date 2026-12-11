@@ -3,6 +3,8 @@ import { LoaderIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { ProjectAccessPanel } from "@/components/access/project-access-panel";
+import { NoAccess } from "@/components/no-access";
 import { envLabel } from "@/components/project/env-switcher";
 import {
   Button,
@@ -109,22 +111,23 @@ function GeneralTab() {
               disabled={!can("project.update")}
             />
           </Field>
-          <Button
-            type="submit"
-            size="sm"
-            isDisabled={
-              !can("project.update") ||
-              !projectData ||
-              displayName.trim() === currentLabel ||
-              !displayName.trim() ||
-              updateProject.isPending
-            }
-          >
-            {updateProject.isPending && (
-              <LoaderIcon className="size-3.5 animate-spin" />
-            )}
-            Save
-          </Button>
+          {can("project.update") && (
+            <Button
+              type="submit"
+              size="sm"
+              isDisabled={
+                !projectData ||
+                displayName.trim() === currentLabel ||
+                !displayName.trim() ||
+                updateProject.isPending
+              }
+            >
+              {updateProject.isPending && (
+                <LoaderIcon className="size-3.5 animate-spin" />
+              )}
+              Save
+            </Button>
+          )}
         </form>
       </Section>
 
@@ -221,9 +224,40 @@ function RegistriesTab() {
   );
 }
 
+function AccessTab() {
+  const { project = "" } = useParams<{ project: string }>();
+  const can = useCan(project);
+  if (!can("access.read")) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        You don&apos;t have permission to view access bindings for this project.
+      </p>
+    );
+  }
+  return <ProjectAccessPanel project={project} />;
+}
+
 export default function Settings() {
+  const { project = "" } = useParams<{ project: string }>();
+  const projectQuery = useQuery({
+    ...api.projects.get(project),
+    enabled: !!project,
+  });
+  const can = useCan(project);
+  const canRegistries = can("registries.manage");
+  const canAccess = can("access.read");
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") ?? "general";
+  const requestedTab = searchParams.get("tab") ?? "general";
+  const activeTab =
+    requestedTab === "access" && !canAccess
+      ? "general"
+      : requestedTab === "registries" && !canRegistries
+        ? "general"
+        : requestedTab;
+
+  if (projectQuery.isError) {
+    return <NoAccess project={project} />;
+  }
 
   return (
     <Tabs
@@ -246,9 +280,20 @@ export default function Settings() {
           <TabsTrigger id="general" className={triggerClasses}>
             General
           </TabsTrigger>
-          <TabsTrigger id="registries" className={triggerClasses}>
-            Registries
-          </TabsTrigger>
+          {canRegistries && (
+            <TabsTrigger id="registries" className={triggerClasses}>
+              Registries
+            </TabsTrigger>
+          )}
+          {canAccess && (
+            <TabsTrigger
+              id="access"
+              className={triggerClasses}
+              data-testid="project-settings-tab-access"
+            >
+              Access
+            </TabsTrigger>
+          )}
         </TabsList>
       </div>
       <ScrollArea className="flex-1 min-w-0">
@@ -256,9 +301,16 @@ export default function Settings() {
           <TabsContent id="general">
             <GeneralTab />
           </TabsContent>
-          <TabsContent id="registries">
-            <RegistriesTab />
-          </TabsContent>
+          {canRegistries && (
+            <TabsContent id="registries">
+              <RegistriesTab />
+            </TabsContent>
+          )}
+          {canAccess && (
+            <TabsContent id="access">
+              <AccessTab />
+            </TabsContent>
+          )}
         </div>
       </ScrollArea>
     </Tabs>

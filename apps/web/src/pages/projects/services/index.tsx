@@ -281,30 +281,35 @@ function ServicesCanvas() {
 
   const { fitView, zoomIn, zoomOut } = useReactFlow();
 
+  const canUpdateService = can("services.update");
+
   const onAutoLayout = useCallback(async () => {
     const laid = await autoLayout(nodes, edges);
     setNodes(laid);
-    for (const node of laid) {
-      updateService.mutate({
-        project,
-        service: node.id,
-        position: { x: node.position.x, y: node.position.y },
-      });
+    if (canUpdateService) {
+      for (const node of laid) {
+        updateService.mutate({
+          project,
+          service: node.id,
+          position: { x: node.position.x, y: node.position.y },
+        });
+      }
     }
     requestAnimationFrame(() =>
       fitView({ padding: 0.3, maxZoom: 1, duration: 300 }),
     );
-  }, [nodes, edges, setNodes, updateService, fitView, project]);
+  }, [nodes, edges, setNodes, canUpdateService, updateService, fitView, project]);
 
   const onNodeDragStop = useCallback(
     (_: MouseEvent | TouchEvent, node: Node) => {
+      if (!canUpdateService) return;
       updateService.mutate({
         project,
         service: node.id,
         position: { x: node.position.x, y: node.position.y },
       });
     },
-    [updateService, project],
+    [canUpdateService, updateService, project],
   );
 
   const openCreate = () => {
@@ -339,6 +344,7 @@ function ServicesCanvas() {
         fitViewOptions={{ padding: 0.24, maxZoom: 1 }}
         zoomOnScroll
         panOnScroll
+        nodesDraggable={canUpdateService}
         nodesConnectable={false}
         proOptions={{ hideAttribution: true }}
       >

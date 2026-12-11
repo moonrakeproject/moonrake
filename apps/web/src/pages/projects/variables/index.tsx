@@ -193,22 +193,24 @@ export default function SharedVariables() {
                   <span className="font-mono text-xs text-muted-foreground truncate flex-1 text-right">
                     {v.value ?? ""}
                   </span>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`Delete project variable ${v.name}`}
-                    isDisabled={!canProject}
-                    className="text-muted-foreground hover:text-destructive"
-                    onPress={() => removeProjectVar(v.name)}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
+                  {canProject && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Delete project variable ${v.name}`}
+                      className="text-muted-foreground hover:text-destructive"
+                      onPress={() => removeProjectVar(v.name)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  )}
                 </div>
               ))
             )}
           </div>
         )}
 
+        {canProject && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -234,7 +236,7 @@ export default function SharedVariables() {
           <Button
             type="submit"
             size="sm"
-            isDisabled={!canProject || !projKey.trim() || updateProject.isPending}
+            isDisabled={!projKey.trim() || updateProject.isPending}
             data-testid="project-var-add"
           >
             {updateProject.isPending ? (
@@ -245,6 +247,7 @@ export default function SharedVariables() {
             Add
           </Button>
         </form>
+        )}
       </section>
 
       <Separator />
@@ -277,21 +280,23 @@ export default function SharedVariables() {
                   <span className="font-mono text-xs text-muted-foreground truncate flex-1 text-right">
                     {v.value ?? ""}
                   </span>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`Delete environment variable ${v.name}`}
-                    isDisabled={!canEnv}
-                    className="text-muted-foreground hover:text-destructive"
-                    onPress={() => removeEnvVar(v.name)}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
+                  {canEnv && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Delete environment variable ${v.name}`}
+                      className="text-muted-foreground hover:text-destructive"
+                      onPress={() => removeEnvVar(v.name)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  )}
                 </div>
               ))
             )}
           </div>
 
+          {canEnv && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -316,7 +321,7 @@ export default function SharedVariables() {
               type="submit"
               size="sm"
               variant="outline"
-              isDisabled={!canEnv || !envKey.trim() || updateEnv.isPending}
+              isDisabled={!envKey.trim() || updateEnv.isPending}
             >
               {updateEnv.isPending ? (
                 <LoaderIcon className="size-3.5 animate-spin" />
@@ -326,13 +331,14 @@ export default function SharedVariables() {
               Add
             </Button>
           </form>
+          )}
         </section>
       )}
 
-      <Separator />
-
       {/* Environment Secrets */}
       {activeEnv && can("secrets.list") && (
+        <>
+        <Separator />
         <section className="space-y-3">
           <div>
             <h2 className="text-base font-semibold">
@@ -365,38 +371,40 @@ export default function SharedVariables() {
                   <span className="font-mono text-xs text-muted-foreground truncate flex-1 text-right">
                     keys: {s.keys.join(", ")}
                   </span>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`Delete secret ${s.name}`}
-                    isDisabled={!can("secrets.manage")}
-                    className="text-muted-foreground hover:text-destructive"
-                    onPress={() =>
-                      deleteSecret.mutate(
-                        {
-                          project,
-                          env: envName,
-                          name: s.name,
-                        },
-                        {
-                          onSuccess: () => toast.success(`Deleted ${s.name}`),
-                          onError: (err) =>
-                            toast.error(
-                              err instanceof Error
-                                ? err.message
-                                : "Failed to delete secret",
-                            ),
-                        },
-                      )
-                    }
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
+                  {can("secrets.manage") && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Delete secret ${s.name}`}
+                      className="text-muted-foreground hover:text-destructive"
+                      onPress={() =>
+                        deleteSecret.mutate(
+                          {
+                            project,
+                            env: envName,
+                            name: s.name,
+                          },
+                          {
+                            onSuccess: () => toast.success(`Deleted ${s.name}`),
+                            onError: (err) =>
+                              toast.error(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Failed to delete secret",
+                              ),
+                          },
+                        )
+                      }
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  )}
                 </div>
               ))
             )}
           </div>
 
+          {can("secrets.manage") && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -430,7 +438,6 @@ export default function SharedVariables() {
               variant="outline"
               className="col-span-2"
               isDisabled={
-                !can("secrets.manage") ||
                 !secName.trim() ||
                 !secKey.trim() ||
                 !secVal ||
@@ -445,7 +452,9 @@ export default function SharedVariables() {
               Save
             </Button>
           </form>
+          )}
         </section>
+        </>
       )}
     </div>
   );

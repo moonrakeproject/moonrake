@@ -15,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  ErrorState,
   Field,
   FieldError,
   FieldLabel,
@@ -30,9 +31,19 @@ import {
   Skeleton,
 } from "@moonrake/ui";
 import * as api from "@/lib/api";
+import { useGlobalCan } from "@/lib/auth";
 import { type RegistryPreset, registryPresets } from "@/lib/registry-presets";
 
 export default function GlobalRegistries() {
+  const canGlobal = useGlobalCan();
+  if (!canGlobal("registries.manage")) {
+    return (
+      <ErrorState
+        title="Access denied"
+        message="You don't have permission to manage shared registries."
+      />
+    );
+  }
   return (
     <RegistryList
       title={<h1 className="text-2xl font-semibold">Registries</h1>}

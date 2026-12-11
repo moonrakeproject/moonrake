@@ -559,6 +559,7 @@ function SettingsTab({
   const updateService = useMutation(api.services.update);
   const deleteService = useMutation(api.services.remove);
   const can = useCan(project, env);
+  const canEditService = can("services.update");
 
   // Service default fields
   const [displayName, setDisplayName] = useState(service.spec.displayName ?? "");
@@ -623,16 +624,18 @@ function SettingsTab({
               Defaults shared across environments.
             </p>
           </div>
-          <Button
-            size="sm"
-            className="h-7.5 px-3 text-xs shrink-0"
-            isDisabled={updateService.isPending || !can("services.update")}
-            onPress={saveService}
-            data-testid="service-settings-save"
-          >
-            {updateService.isPending && <CircleNotch className="animate-spin" />}
-            Save changes
-          </Button>
+          {canEditService && (
+            <Button
+              size="sm"
+              className="h-7.5 px-3 text-xs shrink-0"
+              isDisabled={updateService.isPending}
+              onPress={saveService}
+              data-testid="service-settings-save"
+            >
+              {updateService.isPending && <CircleNotch className="animate-spin" />}
+              Save changes
+            </Button>
+          )}
         </div>
 
         {/* Source & Container */}
@@ -646,6 +649,7 @@ function SettingsTab({
               <Input
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 text-xs"
               />
             </Field>
@@ -654,6 +658,7 @@ function SettingsTab({
               <Input
                 value={repo}
                 onChange={(e) => setRepo(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -665,6 +670,7 @@ function SettingsTab({
               <Input
                 value={image}
                 onChange={(e) => setImage(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -673,6 +679,7 @@ function SettingsTab({
               <Input
                 value={tag}
                 onChange={(e) => setTag(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -681,6 +688,7 @@ function SettingsTab({
               value={pullSecret}
               onChange={setPullSecret}
               compact
+              disabled={!canEditService}
               className="sm:col-span-4"
             />
           </div>
@@ -698,6 +706,7 @@ function SettingsTab({
                 type="number"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -708,6 +717,7 @@ function SettingsTab({
                 min={0}
                 value={replicas}
                 onChange={(e) => setReplicas(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -716,6 +726,7 @@ function SettingsTab({
               <Input
                 value={healthPath}
                 onChange={(e) => setHealthPath(e.target.value)}
+                disabled={!canEditService}
                 placeholder="/healthz"
                 className="h-8 font-mono text-xs"
               />
@@ -725,6 +736,7 @@ function SettingsTab({
               <Input
                 value={cpu}
                 onChange={(e) => setCpu(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
                 placeholder="250m"
               />
@@ -734,6 +746,7 @@ function SettingsTab({
               <Input
                 value={memory}
                 onChange={(e) => setMemory(e.target.value)}
+                disabled={!canEditService}
                 className="h-8 font-mono text-xs"
                 placeholder="256Mi"
               />
@@ -747,6 +760,7 @@ function SettingsTab({
             vars={svcEnv}
             onChange={setSvcEnv}
             otherServices={otherServices}
+            readOnly={!canEditService}
           />
         </div>
 
@@ -870,7 +884,8 @@ function InstanceOverridesSection({
             onChange={(e) =>
               setReleaseType(e.target.value === "pin" ? "pin" : "track")
             }
-            className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+            disabled={!canDeploy}
+            className="h-9 w-full rounded-md border bg-background px-3 text-sm disabled:opacity-50"
           >
             <option value="track">Track tag</option>
             <option value="pin">Pin digest</option>
@@ -882,6 +897,7 @@ function InstanceOverridesSection({
             <Input
               value={releaseTag}
               onChange={(e) => setReleaseTag(e.target.value)}
+              disabled={!canDeploy}
               placeholder="Inherits Service tag"
               className="font-mono"
             />
@@ -892,6 +908,7 @@ function InstanceOverridesSection({
             <Input
               value={releaseDigest}
               onChange={(e) => setReleaseDigest(e.target.value)}
+              disabled={!canDeploy}
               placeholder="sha256:..."
               className="font-mono"
             />
@@ -907,6 +924,7 @@ function InstanceOverridesSection({
           min={0}
           value={overrideReplicas}
           onChange={(e) => setOverrideReplicas(e.target.value)}
+          disabled={!canScale}
           placeholder={String(service.spec.replicas ?? 1)}
         />
       </Field>
@@ -915,21 +933,24 @@ function InstanceOverridesSection({
         <textarea
           value={domainsText}
           onChange={(e) => setDomainsText(e.target.value)}
+          disabled={!canUpdate}
           rows={3}
           placeholder="api.example.com"
-          className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+          className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs disabled:opacity-50"
         />
       </Field>
-      <Button
-        size="sm"
-        variant="outline"
-        isDisabled={updateInstance.isPending || !(canDeploy || canScale || canUpdate)}
-        onPress={saveInstance}
-        data-testid="instance-settings-save"
-      >
-        {updateInstance.isPending && <CircleNotch className="animate-spin" />}
-        Save environment overrides
-      </Button>
+      {(canDeploy || canScale || canUpdate) && (
+        <Button
+          size="sm"
+          variant="outline"
+          isDisabled={updateInstance.isPending}
+          onPress={saveInstance}
+          data-testid="instance-settings-save"
+        >
+          {updateInstance.isPending && <CircleNotch className="animate-spin" />}
+          Save environment overrides
+        </Button>
+      )}
     </div>
   );
 }
@@ -940,10 +961,12 @@ function EnvVarEditor({
   vars,
   onChange,
   otherServices,
+  readOnly = false,
 }: {
   vars: api.EnvVar[];
   onChange: (next: api.EnvVar[]) => void;
   otherServices: api.Service[];
+  readOnly?: boolean;
 }) {
   const keyInputRef = useRef<HTMLInputElement>(null);
   const [newName, setNewName] = useState("");
@@ -1019,19 +1042,22 @@ function EnvVarEditor({
                   ""
                 )}
               </span>
-              <button
-                type="button"
-                aria-label={`Remove ${v.name}`}
-                className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-destructive transition-colors"
-                onClick={() => onChange(vars.filter((x) => x.name !== v.name))}
-              >
-                <Trash className="size-3.5" weight="regular" />
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  aria-label={`Remove ${v.name}`}
+                  className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-destructive transition-colors"
+                  onClick={() => onChange(vars.filter((x) => x.name !== v.name))}
+                >
+                  <Trash className="size-3.5" weight="regular" />
+                </button>
+              )}
             </div>
           ))}
         </div>
       )}
 
+      {!readOnly && (
       <div className="grid grid-cols-12 gap-2">
         <Input
           ref={keyInputRef}
@@ -1131,6 +1157,7 @@ function EnvVarEditor({
           <Plus className="size-3.5" weight="regular" />
         </Button>
       </div>
+      )}
     </div>
   );
 }

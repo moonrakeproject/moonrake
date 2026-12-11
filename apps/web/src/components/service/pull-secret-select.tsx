@@ -21,12 +21,14 @@ export function PullSecretSelect({
   value,
   onChange,
   compact,
+  disabled,
   className,
 }: {
   project: string;
   value?: api.PullSecretRef;
   onChange: (value: api.PullSecretRef | undefined) => void;
   compact?: boolean;
+  disabled?: boolean;
   className?: string;
 }) {
   const { data: registries = [] } = useQuery(api.registries.available(project));
@@ -42,8 +44,9 @@ export function PullSecretSelect({
       <select
         value={encode(value)}
         onChange={(e) => onChange(decode(e.target.value))}
+        disabled={disabled}
         className={cn(
-          "w-full rounded-md border bg-background",
+          "w-full rounded-md border bg-background disabled:opacity-50",
           compact ? "h-8 px-2.5 text-xs" : "h-9 px-3 text-sm",
         )}
         data-testid="service-pull-secret"
