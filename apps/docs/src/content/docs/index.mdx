@@ -1,15 +1,77 @@
 ---
-title: Vyft
-description: Open source platform for deploying apps on Kubernetes.
-template: splash
+title: Moonrake Documentation
+description: Open source platform for deploying apps on Kubernetes with four CRDs and plain Kubernetes underneath.
+template: doc
 hero:
-  tagline: Deploy apps from GitHub to your own Kubernetes cluster.
+  title: Moonrake Documentation
+  tagline: Deploy apps from GitHub to your own Kubernetes cluster with four custom resources and zero lock-in.
   actions:
-    - text: Get Started
-      link: /docs/getting-started/introduction/
+    - text: Install Moonrake
+      link: /docs/getting-started/installation/
       icon: right-arrow
-    - text: View on GitHub
-      link: https://github.com/zaynharrow/vyft
-      icon: external
-      variant: minimal
+    - text: Quickstart
+      link: /docs/getting-started/quickstart/
+      variant: secondary
 ---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+:::caution[Alpha]
+Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, settings, and behaviour can change in breaking ways between releases. Do not run it in production yet.
+:::
+
+## Start here
+
+<CardGrid>
+  <LinkCard
+    title="Introduction"
+    description="Understand Moonrake's four moonrake.io/v1alpha1 resources and how everything compiles to plain Kubernetes."
+    href="/docs/getting-started/introduction/"
+  />
+  <LinkCard
+    title="Installation"
+    description="Install the operator, CRDs, and web UI on Kubernetes 1.30+ with kubectl or Helm."
+    href="/docs/getting-started/installation/"
+  />
+  <LinkCard
+    title="Quickstart"
+    description="Deploy an app from GitHub Actions, expose a domain with Gateway API, and promote digests."
+    href="/docs/getting-started/quickstart/"
+  />
+  <LinkCard
+    title="Deployments & Promotion"
+    description="Track tags via GitHub webhooks, pin immutable sha256 digests, and wire serviceRef dependencies."
+    href="/docs/guides/deployments-and-promotion/"
+  />
+</CardGrid>
+
+## Guides & reference
+
+<CardGrid>
+  <LinkCard
+    title="Domains & Gateway API"
+    description="Attach HTTPRoutes to Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, or Traefik."
+    href="/docs/guides/domains-and-gateway/"
+  />
+  <LinkCard
+    title="Access & SSO"
+    description="Configure Kubernetes RBAC roles and OpenID Connect single sign-on for the web UI."
+    href="/docs/guides/access-and-sso/"
+  />
+  <LinkCard
+    title="API Reference"
+    description="Full field and validation reference for Project, Environment, Service, and ServiceInstance."
+    href="/docs/reference/api/"
+  />
+  <LinkCard
+    title="Helm Configuration"
+    description="Every chart value for gateway routing, webhooks, OIDC, RBAC bindings, and resources."
+    href="/docs/reference/helm-values/"
+  />
+</CardGrid>
+
+<LinkCard
+  title="Troubleshooting"
+  description="Diagnose instance conditions, pull secrets, Gateway routes, and GitHub webhook deliveries."
+  href="/docs/reference/troubleshooting/"
+/>

@@ -1,15 +1,36 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://vyft.dev/</loc>
+    <loc>https://moonrake.io/</loc>
   </url>
   <url>
-    <loc>https://vyft.dev/docs/</loc>
+    <loc>https://moonrake.io/docs/</loc>
   </url>
   <url>
-    <loc>https://vyft.dev/docs/getting-started/introduction/</loc>
+    <loc>https://moonrake.io/docs/getting-started/introduction/</loc>
   </url>
   <url>
-    <loc>https://vyft.dev/docs/getting-started/installation/</loc>
+    <loc>https://moonrake.io/docs/getting-started/installation/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/getting-started/quickstart/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/guides/deployments-and-promotion/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/guides/domains-and-gateway/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/guides/access-and-sso/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/reference/api/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/reference/helm-values/</loc>
+  </url>
+  <url>
+    <loc>https://moonrake.io/docs/reference/troubleshooting/</loc>
   </url>
 </urlset>

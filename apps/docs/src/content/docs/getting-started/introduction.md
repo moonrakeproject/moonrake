@@ -1,21 +1,38 @@
 ---
 title: Introduction
-description: What Vyft is.
+description: What Moonrake is and how it works as a light overlay on Kubernetes.
 ---
 
 :::caution[Alpha]
-Vyft is in alpha: releases can break things between versions. Not for production yet.
+Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, settings, and behaviour can change in breaking ways between releases. Do not run it in production yet.
 :::
 
-Vyft is an open source platform for deploying apps on Kubernetes. Describe a project with four resources in `vyft.dev/v1alpha1` and get running, reachable apps. GitHub Actions builds the image; a GitHub webhook tells Vyft to deploy it.
+Moonrake is an open source platform for deploying applications on Kubernetes. Describe a project with four custom resources in `moonrake.io/v1alpha1` and get running, reachable workloads. GitHub Actions builds and pushes container images; a GitHub webhook tells Moonrake when to deploy.
 
-| Kind | Lives in | What it is |
-|------|----------|------------|
-| `Project` | the cluster | Groups Environments and Services; variables for all of them. Gets the namespace `acme` |
-| `Environment` | `acme` | A copy of the project, such as `staging`; gets the namespace `acme-staging` |
-| `Service` | `acme` | An app, defined once per project: where its image comes from, its port and defaults |
-| `ServiceInstance` | `acme-staging` | A Service in one Environment: the image it runs, replicas, env and domains |
+## Four resources, plain Kubernetes underneath
 
-Everything Vyft creates is plain Kubernetes (namespaces, Deployments, Services, Gateway API HTTPRoutes), so you can inspect it with `kubectl` and keep it if Vyft is removed. Access works the same way: who can see, deploy or change a project is Kubernetes RBAC, granted with RoleBindings in the project's or an environment's namespace, for the web UI and `kubectl` alike.
+| Kind | Scope | What it manages |
+| --- | --- | --- |
+| `Project` | Cluster | Groups Environments and Services and holds shared project variables. Creates namespace `<project>`. |
+| `Environment` | Project namespace | A copy of the project such as `staging` or `production`. Creates namespace `<project>-<environment>`. |
+| `Service` | Project namespace | An application defined once per project: image repository, port, health check, resources, and default env. |
+| `ServiceInstance` | Environment namespace | A Service running in one Environment: release policy (`track` or `pin`), replicas, overrides, and domains. |
 
-To get started, see [Installation](/docs/getting-started/installation/).
+Every Service automatically gets one `ServiceInstance` in every active Environment of its Project. Each instance reconciles into standard Kubernetes resources:
+
+- **Namespace** for every Project and Environment
+- **Deployment** and **ClusterIP Service** for every ServiceInstance
+- **Gateway API `HTTPRoute`** when domains are configured
+- **Secret** for merged environment variables and copied pull credentials
+
+## Design principles
+
+- **Removable at any time:** Everything Moonrake creates is plain Kubernetes. Uninstall the operator and your pods, Services, and HTTPRoutes keep serving traffic untouched.
+- **Kubernetes is the only datastore:** No external Postgres or control-plane database to back up or keep in sync. Even webhook delivery deduplication is stored in annotations and status fields.
+- **Standard Gateway API:** Works with Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik, or any other conformant Gateway API implementation without vendor-specific annotations.
+- **Native Kubernetes RBAC:** Permissions for the web UI and `kubectl` use the exact same four ClusterRoles (`moonrake-viewer`, `moonrake-deployer`, `moonrake-editor`, `moonrake-admin`) bound in Project or Environment namespaces.
+
+## Next steps
+
+- [Install Moonrake](/docs/getting-started/installation/) on any Kubernetes 1.30+ cluster.
+- Follow the [Quickstart](/docs/getting-started/quickstart/) to deploy an app from GitHub and promote it from staging to production.

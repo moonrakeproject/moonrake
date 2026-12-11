@@ -1,5 +1,5 @@
 {
-  "name": "@vyft/marketing",
+  "name": "@moonrake/marketing",
   "type": "module",
   "version": "0.1.0-alpha.1",
   "private": true,
@@ -13,7 +13,7 @@
     "@fontsource-variable/inter": "^5.3.1",
     "@fontsource/geist-mono": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
-    "@vyft/ui": "workspace:*",
+    "@moonrake/ui": "workspace:*",
     "astro": "^7.4.14",
     "tailwindcss": "^4.3.5"
   },

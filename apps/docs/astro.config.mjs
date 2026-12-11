@@ -2,14 +2,14 @@
 
 import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
-import { release } from "@vyft/ui/release";
+import { release } from "@moonrake/ui/release";
 import { defineConfig } from "astro/config";
 import starlightThemeBlack from "starlight-theme-black";
 import { releasePlugin } from "./src/plugins/release.ts";
 
 // https://astro.build/config
 export default defineConfig({
-  site: "https://vyft.dev",
+  site: "https://moonrake.io",
   base: "/docs",
   markdown: {
     // Fills in <version> and drops pre-release notices once stable.
@@ -19,21 +19,39 @@ export default defineConfig({
   },
   integrations: [
     starlight({
-      title: "Vyft",
+      title: "Moonrake",
+      description:
+        "Documentation for Moonrake — open source platform for deploying apps on Kubernetes.",
+      favicon: "/favicon.svg",
       logo: {
         dark: "./src/assets/logo-dark.svg",
         light: "./src/assets/logo-light.svg",
       },
+      customCss: ["./src/styles/custom.css"],
+      head: [
+        {
+          tag: "meta",
+          attrs: { name: "theme-color", content: "#0e1011" },
+        },
+        {
+          tag: "script",
+          content:
+            "(() => { try { if (!localStorage.getItem('starlight-theme')) { localStorage.setItem('starlight-theme', 'dark'); document.documentElement.dataset.theme = 'dark'; } } catch {} })();",
+        },
+      ],
       plugins: [
         starlightThemeBlack({
-          navLinks: [{ label: "Docs", link: "/" }],
+          navLinks: [
+            { label: "Home", link: "https://moonrake.io/" },
+            { label: "Docs", link: "/" },
+          ],
         }),
       ],
       social: [
         {
           icon: "github",
           label: "GitHub",
-          href: "https://github.com/zaynharrow/vyft",
+          href: "https://github.com/moonrakeproject/moonrake",
         },
       ],
       sidebar: [
@@ -42,6 +60,29 @@ export default defineConfig({
           items: [
             { label: "Introduction", slug: "getting-started/introduction" },
             { label: "Installation", slug: "getting-started/installation" },
+            { label: "Quickstart", slug: "getting-started/quickstart" },
+          ],
+        },
+        {
+          label: "Guides",
+          items: [
+            {
+              label: "Deployments & Promotion",
+              slug: "guides/deployments-and-promotion",
+            },
+            {
+              label: "Domains & Gateway API",
+              slug: "guides/domains-and-gateway",
+            },
+            { label: "Access & SSO", slug: "guides/access-and-sso" },
+          ],
+        },
+        {
+          label: "Reference",
+          items: [
+            { label: "API Reference", slug: "reference/api" },
+            { label: "Helm Configuration", slug: "reference/helm-values" },
+            { label: "Troubleshooting", slug: "reference/troubleshooting" },
           ],
         },
       ],

@@ -1,5 +1,5 @@
 import type { SatteriProcessorOptions } from "@astrojs/markdown-satteri";
-import type { Release } from "@vyft/ui/release";
+import type { Release } from "@moonrake/ui/release";
 
 type MdastPlugin = NonNullable<SatteriProcessorOptions["mdastPlugins"]>[number];
 
@@ -46,7 +46,7 @@ function plugin(current: Release | undefined): MdastPlugin {
   return {
     // The version in the name puts it in Astro's config digest, so a new
     // release clears Astro's cache of rendered pages.
-    name: `vyft-release@${current.version}`,
+    name: `moonrake-release@${current.version}`,
     text(node, ctx) {
       if (node.value.includes(placeholder))
         ctx.replaceNode(node, { type: "text", value: fill(node.value) });

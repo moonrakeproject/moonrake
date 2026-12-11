@@ -10,41 +10,37 @@ import BrandMark from "../components/BrandMark.astro";
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
     <meta name="theme-color" content="#0e1011" />
-    <title>404 — Vyft</title>
+    <title>404 — Moonrake</title>
   </head>
   <body class="flex min-h-screen flex-col">
     <a href="#main-content" class="m-skip-link">Skip to content</a>
 
     <header class="m-container flex h-16 items-center justify-between gap-4">
-      <div class="flex items-center gap-7 sm:gap-9">
-        <a
-          href="/"
-          class="inline-flex min-h-[36px] items-center text-[#eef1f1]"
-          style="gap: 6px; text-decoration: none;"
+      <a
+        href="/"
+        class="inline-flex min-h-[36px] items-center text-[#eef1f1]"
+        style="gap: 6px; text-decoration: none;"
+      >
+        <span style="display: inline-flex; transform: translateY(0.25px);">
+          <BrandMark height={12} />
+        </span>
+        <span
+          class="font-semibold text-[#eef1f1]"
+          style="font-size: 16.5px; line-height: 1; letter-spacing: -0.03em;"
         >
-          <span style="display: inline-flex; transform: translateY(0.25px);">
-            <BrandMark height={12} />
-          </span>
-          <span
-            class="font-semibold text-[#eef1f1]"
-            style="font-size: 16.5px; line-height: 1; letter-spacing: -0.03em;"
-          >
-            Vyft
-          </span>
-        </a>
+          Moonrake
+        </span>
+      </a>
 
-        <nav aria-label="Primary" class="flex items-center gap-5 sm:gap-6">
-          <a href="/docs/" class="m-nav-link">Docs</a>
-          <a href="/#pricing" class="m-nav-link">Pricing</a>
-        </nav>
-      </div>
-
-      <div class="flex items-center gap-2.5 sm:gap-3">
+      <nav aria-label="Primary" class="flex items-center gap-4 sm:gap-6">
+        <a href="/docs/" class="m-nav-link">Docs</a>
+        <a href="/#pricing" class="m-nav-link">Pricing</a>
+        <span aria-hidden="true" class="m-nav-sep"></span>
         <a
-          href="https://github.com/zaynharrow/vyft"
+          href="https://github.com/moonrakeproject/moonrake"
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Vyft on GitHub"
+          aria-label="Moonrake on GitHub"
           class="m-gh-link"
         >
           <svg
@@ -58,11 +54,7 @@ import BrandMark from "../components/BrandMark.astro";
           </svg>
           <span class="m-nav-desktop-only">GitHub</span>
         </a>
-        <span aria-hidden="true" class="m-nav-sep"></span>
-        <a href="/docs/getting-started/installation/" class="m-btn-nav">
-          Install
-        </a>
-      </div>
+      </nav>
     </header>
 
     <main id="main-content" class="flex flex-1 items-center py-16 sm:py-24">
@@ -120,7 +112,7 @@ import BrandMark from "../components/BrandMark.astro";
               </a>
               <a href="/#pricing" class="m-nav-link">Pricing</a>
               <a
-                href="https://github.com/zaynharrow/vyft"
+                href="https://github.com/moonrakeproject/moonrake"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="m-nav-link"
@@ -128,7 +120,7 @@ import BrandMark from "../components/BrandMark.astro";
                 GitHub repository
               </a>
               <a
-                href="https://github.com/zaynharrow/vyft/issues"
+                href="https://github.com/moonrakeproject/moonrake/issues"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="m-nav-link"
@@ -155,7 +147,7 @@ import BrandMark from "../components/BrandMark.astro";
               class="font-semibold text-[#eef1f1]"
               style="font-size: 14px; line-height: 1; letter-spacing: -0.025em;"
             >
-              Vyft
+              Moonrake
             </span>
           </span>
           <span>&middot;</span>
@@ -167,7 +159,7 @@ import BrandMark from "../components/BrandMark.astro";
             Installation
           </a>
           <a
-            href="https://github.com/zaynharrow/vyft"
+            href="https://github.com/moonrakeproject/moonrake"
             target="_blank"
             rel="noopener noreferrer"
             class="m-nav-link"
@@ -175,7 +167,7 @@ import BrandMark from "../components/BrandMark.astro";
             GitHub
           </a>
           <a
-            href="https://github.com/zaynharrow/vyft/issues"
+            href="https://github.com/moonrakeproject/moonrake/issues"
             target="_blank"
             rel="noopener noreferrer"
             class="m-nav-link"

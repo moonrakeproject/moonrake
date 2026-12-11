@@ -5,7 +5,7 @@ import { defineConfig } from "astro/config";
 
 // https://astro.build/config
 export default defineConfig({
-  site: "https://vyft.dev",
+  site: "https://moonrake.io",
   vite: {
     plugins: [tailwindcss()],
   },
