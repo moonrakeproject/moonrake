@@ -14,7 +14,7 @@ Organize all current uncommitted changes into atomic, logically grouped commits 
 3. For each group, stage only the relevant files and create a commit.
 4. Use conventional commit format: `<type>(<scope>): <description>`
    - **Types**: `feat`, `fix`, `docs`, `chore`, `ci`, `refactor`, `test`, `perf`
-   - **Scopes**: package name without `@vyft/` prefix (e.g. `engine`, `store`, `core`, `std`). Omit scope for repo-wide changes.
+   - **Scopes**: package name without `@moonrake/` prefix (e.g. `operator`, `backend`, `web`, `ui`, `cli`). Omit scope for repo-wide changes.
 5. Keep commit messages concise — focus on the "why", not the "what".
 6. Run `git log --oneline -n <count>` after to show the resulting commits.
 

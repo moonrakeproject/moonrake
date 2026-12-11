@@ -5,7 +5,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, commands, and conv
 ## Skills
 
 - [commit](.agents/skills/commit/SKILL.md) — organize changes into atomic conventional commits
-- [issue](.agents/skills/issue/SKILL.md) — draft and create GitHub issues
+- [issue](.agents/skills/issue/SKILL.md) — draft and create Linear issues
 
 ## Style
 

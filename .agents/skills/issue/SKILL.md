@@ -1,39 +1,18 @@
 ---
 name: issue
-description: Draft and create a GitHub issue from the user's description. Use when the user wants to write, refine, or create a Vyft issue with the right title, label, issue type, milestone, and project assignment.
+description: Draft and create a Linear issue in the Moonrake workspace from the user's description. Use when the user wants to write, refine, or create an issue with the right title, labels, project, milestone, priority, and dependencies.
 ---
 
-# GitHub Issue
+# Linear Issue
 
-Draft a GitHub issue based on the user's description: $ARGUMENTS
+Draft a Linear issue in team **Moonrake (`MOO`)** based on the user's description: $ARGUMENTS
 
-1. Infer the issue **type** (one of: `bug`, `feature`, `task`) and the appropriate **label** from the description. Don't ask.
-2. Write a short, direct issue body — just explain what needs to happen and why. No templates, no "Acceptance Criteria" headers, no checkbox lists. Write it like you'd explain it to a teammate.
-3. **Title** must use conventional commit format: `<type>(<scope>): <description>` (e.g., `ci: automate package publishing on tag push`, `feat(engine): add recursive diff support`). Types: `feat`, `fix`, `docs`, `chore`, `ci`, `refactor`, `test`, `perf`. Scope is optional.
-4. Show the user the draft (title + body + type) and ask for feedback. Iterate until they're happy.
-5. When the user says to create it, run:
-
-```
-gh issue create --title "<title>" --body "<body>" --assignee "@me" --label "<label>"
-```
-
-6. Set the issue type using GraphQL. Issue type IDs:
-   - Bug: `IT_kwDODkus7s4BwjYb`
-   - Feature: `IT_kwDODkus7s4BwjYc`
-   - Task: `IT_kwDODkus7s4BwjYa`
-
-```
-gh api graphql -f query='mutation { updateIssue(input: { id: "<issue_node_id>", issueTypeId: "<type_id>" }) { issue { id } } }'
-```
-
-To get the issue node ID, run: `gh issue view <number> --json id -q .id`
-
-7. Set the milestone:
-
-```
-gh issue edit <number> --milestone "v0.1"
-```
-
-8. Confirm with the issue URL.
+1. Infer the **type label** (`Feature`, `Bug`, `Improvement`, `Docs`, `Testing`), **Area label** (`Auth`, `Operator`, `Backend`, `Web`, `SDK & CLI`, `Plugins`), **project**, **milestone**, **priority** (`1` Urgent, `2` High, `3` Medium, `4` Low), and any **`blockedBy`** issue IDs. Don't ask unless ambiguous.
+2. Write the body in **Simplified Technical English (STE)**: short active sentences (under 20 words), one term per concept, zero filler. Explain what needs to happen and why. Reference code files directly instead of pasting schemas or contracts. No templates, no "Acceptance Criteria" headers, no checkbox lists.
+3. Use a short, clean imperative **title** (e.g., `Add Plugin CRD and admission policies`). Do not use conventional commit prefixes in Linear titles; labels carry the type and area, and Linear generates git branch names from the title.
+4. Set `state` to `Todo` when the issue has no open blockers, or `Backlog` when blocked.
+5. Show the user the draft (title, body, labels, project, milestone, status, priority, blockers) and ask for feedback. Iterate until they approve.
+6. When the user approves, create the issue using the `linear` MCP server's `save_issue` tool with `team: "Moonrake"` and `assignee: "me"`.
+7. Confirm with the Linear issue ID and URL.
 
 Keep the writing concise and technical. No fluff.
