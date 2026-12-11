@@ -1,0 +1,14 @@
+version: v2
+plugins:
+  - remote: buf.build/protocolbuffers/go:v1.36.12
+    out: ../apps/backend
+    opt:
+      - module=github.com/moonrakeproject/moonrake/apps/backend
+  - remote: buf.build/connectrpc/go:v1.21.1
+    out: ../apps/backend
+    opt:
+      - module=github.com/moonrakeproject/moonrake/apps/backend
+  - remote: buf.build/bufbuild/es:v2.17.0
+    out: ../packages/plugin/src/gen
+    opt:
+      - target=ts
