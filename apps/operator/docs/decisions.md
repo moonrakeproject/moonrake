@@ -17,7 +17,7 @@ Where Milestone 1 differs from the plan:
 - **Namespaced model**: Environments and Services live in their Project's
   namespace with short names, instead of being cluster-scoped with
   `<project>-` prefixes and `spec.project` (4, 21).
-- **Access** is Kubernetes RBAC with four Vyft ClusterRoles (23).
+- **Access** is Kubernetes RBAC with four Moonrake ClusterRoles (23).
 
 ## 1. Where the Secrets a Service uses live
 
@@ -28,7 +28,7 @@ A Service lives in its Project's namespace, and so do the Secrets it names:
   `kubernetes.io/dockerconfigjson` Secret. With `scope: Project` (the default)
   it is in the Project's namespace; with `scope: Cluster` it is a shared
   Secret in the operator's namespace, usable only by the Projects listed in
-  its `vyft.dev/projects` annotation (unset or `*` means every Project). The
+  its `moonrake.io/projects` annotation (unset or `*` means every Project). The
   operator uses it to resolve tags and copies it into each Environment's
   namespace so pods can pull. A Secret of the wrong type reports
   `PullSecretInvalid`; a shared Secret that does not allow the Project reports
@@ -42,7 +42,7 @@ copied pull secret, so prefer read-only pull tokens.
 
 ## 2. Webhook requests are stored as an annotation, not in memory
 
-The receiver patches `vyft.dev/resolve-requested: <X-GitHub-Delivery>` onto
+The receiver patches `moonrake.io/resolve-requested: <X-GitHub-Delivery>` onto
 every tracking ServiceInstance of the matching Services. The controller
 resolves the tag again only when the annotation differs from
 `status.lastResolvedRequest`, then records it there.
@@ -66,7 +66,7 @@ Project, Environment and Service names must match
 `^[a-z]([-a-z0-9]*[a-z0-9])?$`, because they become namespace and core Service
 names, which must start with a letter.
 
-- A Project owns the namespace with its name. `default`, `kube`, `vyft` and
+- A Project owns the namespace with its name. `default`, `kube`, `moonrake` and
   `kube-*` are rejected, since they are system namespaces. Project names are
   at most 61 characters.
 - An Environment lives in its Project's namespace and owns the namespace
@@ -105,15 +105,15 @@ The layout follows Kubebuilder v4 (`api/`, `cmd/`, `config/`, `PROJECT`), but
 the kustomize overlays are left out because Phase 5 ships a Helm chart. Tests
 use the standard `testing` package with envtest instead of Ginkgo.
 
-All resources are in the `vyft` category, so `kubectl get vyft -A` lists them.
+All resources are in the `moonrake` category, so `kubectl get moonrake -A` lists them.
 Because the Go kind `Service` clashes with core Services, use
-`kubectl get services.vyft.dev`.
+`kubectl get services.moonrake.io`.
 
 ## 9. How the operator writes
 
 - **Objects it creates** (Namespace, Secret, Deployment, Service, HTTPRoute,
   RoleBinding) are written with typed server-side apply or create/update,
-  field manager `vyft-operator`, and a controller owner reference where the
+  field manager `moonrake-operator`, and a controller owner reference where the
   owner is in the same namespace or both are cluster-scoped (21).
 - **Status** is written with server-side apply on the status subresource,
   using an unstructured apply built from the typed status. Fields the operator
@@ -127,12 +127,12 @@ Because the Go kind `Service` clashes with core Services, use
 
 ## 10. Project and Environment namespaces
 
-- A Project's namespace gets the `vyft.dev/project` label and a controller
+- A Project's namespace gets the `moonrake.io/project` label and a controller
   owner reference to the Project (both are cluster-scoped).
-- An Environment's namespace gets the `vyft.dev/project` and
-  `vyft.dev/environment` labels and the `vyft.dev/owner-uid` annotation with
+- An Environment's namespace gets the `moonrake.io/project` and
+  `moonrake.io/environment` labels and the `moonrake.io/owner-uid` annotation with
   the Environment's UID (21).
-- The `vyft.dev/namespace` finalizer deletes the namespace and is removed only
+- The `moonrake.io/namespace` finalizer deletes the namespace and is removed only
   once it is fully gone, so a recreated Project or Environment never adopts a
   terminating namespace.
 - A namespace that exists without matching ownership is never modified or
@@ -144,7 +144,7 @@ Because the Go kind `Service` clashes with core Services, use
 ## 11. Secret cache
 
 The operator caches only Secrets labelled
-`app.kubernetes.io/managed-by: vyft-operator`. User Secrets, such as the pull
+`app.kubernetes.io/managed-by: moonrake-operator`. User Secrets, such as the pull
 and webhook secrets, are read directly from the API server when needed, so
 the operator does not hold every Secret in the cluster in memory.
 
@@ -157,7 +157,7 @@ tag changed, which `status.digest` alone cannot show.
 
 A tracking instance resolves its tag again when `status.image` no longer
 matches the Service's image and tag, when the instance's generation changed,
-when `vyft.dev/resolve-requested` differs from `status.lastResolvedRequest`,
+when `moonrake.io/resolve-requested` differs from `status.lastResolvedRequest`,
 or when the last attempt failed. There is no polling.
 
 ## 13. When resolving or deploying fails
@@ -180,10 +180,10 @@ or when the last attempt failed. There is no polling.
 ## 14. Deployment details
 
 - Project and Environment variables reach pods through `envFrom` on the
-  `vyft-environment-variables` Secret. Service and instance `env` are set as
+  `moonrake-environment-variables` Secret. Service and instance `env` are set as
   `env`, which Kubernetes gives precedence, so the merge order is Project,
   Environment, Service, instance.
-- The pod template carries `vyft.dev/variables-hash`, a hash of that Secret, so
+- The pod template carries `moonrake.io/variables-hash`, a hash of that Secret, so
   changing a Project or Environment variable rolls the pods.
 - Resources are applied as both requests and limits. Instance overrides merge
   over Service defaults field by field.
@@ -199,10 +199,10 @@ or when the last attempt failed. There is no polling.
 
 The Service controller creates instances only in Environments whose phase is
 `Active`, with `release: {type: track}` and no tag, so they follow the
-Service's tag. Instances carry the `vyft.dev/project`, `vyft.dev/environment`
-and `vyft.dev/service` labels; the ServiceInstance controller keeps them in
+Service's tag. Instances carry the `moonrake.io/project`, `moonrake.io/environment`
+and `moonrake.io/service` labels; the ServiceInstance controller keeps them in
 sync, including on instances created by hand. Deleting a Service deletes its
-instances through the `vyft.dev/instances` finalizer (21). Existing instances
+instances through the `moonrake.io/instances` finalizer (21). Existing instances
 are never changed. A deleted instance is recreated, because every Environment
 of the project gets one.
 
@@ -235,7 +235,7 @@ ServiceInstance has the short name `si` (`kubectl get si -A`).
 ## 17. Domains use the Gateway API, not Ingress
 
 Domains are served through a Gateway API `HTTPRoute` per ServiceInstance
-instead of an Ingress, so Vyft works with any conformant implementation
+instead of an Ingress, so Moonrake works with any conformant implementation
 (Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik and others)
 without implementation-specific annotations. This replaces the plan's
 "Ingress when domains are set" and the `--ingress-class` and
@@ -245,7 +245,7 @@ without implementation-specific annotations. This replaces the plan's
   `--gateway namespace/name`, or `namespace/name/listener` to attach to a
   single listener. Its listeners must allow routes from Environment
   namespaces, for example `allowedRoutes.namespaces.from: Selector` with
-  `app.kubernetes.io/managed-by: vyft-operator`, a label every Environment
+  `app.kubernetes.io/managed-by: moonrake-operator`, a label every Environment
   namespace has.
 - The HTTPRoute is named after the instance, owned by it, attaches to that
   Gateway, lists the instance's domains as hostnames, and sends all traffic to
@@ -305,7 +305,7 @@ without implementation-specific annotations. This replaces the plan's
 - A `v*` tag publishes the operator image as `ghcr.io/<repo>/operator`
   (`linux/amd64` and `linux/arm64`, tagged with the version, `sha-<commit>`
   and, for non-prereleases, `latest`) and the chart as
-  `oci://ghcr.io/<repo>/charts/vyft`, both versioned from the tag, alongside
+  `oci://ghcr.io/<repo>/charts/moonrake`, both versioned from the tag, alongside
   the existing backend image. The chart's `appVersion` is the image tag it
   installs.
 - The Dockerfile cross-compiles in a build stage on the build platform, so
@@ -320,8 +320,8 @@ Kubernetes does not allow an owner reference from a namespaced object to a
 cluster-scoped one, or across namespaces, so:
 
 - **Environment to its namespace and variables Secret**: labels plus the
-  `vyft.dev/owner-uid` annotation; the Secret dies with the namespace.
-- **Service to its ServiceInstances**: labels plus the `vyft.dev/instances`
+  `moonrake.io/owner-uid` annotation; the Secret dies with the namespace.
+- **Service to its ServiceInstances**: labels plus the `moonrake.io/instances`
   finalizer, which deletes the instances before the Service goes.
 - **Project to its namespace, Environments and Services**: owner references,
   which are allowed (cluster-scoped owner).
@@ -334,12 +334,12 @@ Environment and Service from its namespace's labels.
 Rules CRD validation cannot express ship as ValidatingAdmissionPolicies
 (Kubernetes 1.30+):
 
-- Environments and Services may only be created in a Vyft project namespace.
+- Environments and Services may only be created in a Moonrake project namespace.
 - `<project>-<environment>` must fit in 63 characters.
-- ServiceInstances may only be created in a Vyft environment namespace.
-- Only the operator's ServiceAccount may set or change the `vyft.dev/project`
-  and `vyft.dev/environment` labels or the owner UID annotation on namespaces,
-  so nobody can make an arbitrary namespace look like a Vyft one. This one is
+- ServiceInstances may only be created in a Moonrake environment namespace.
+- Only the operator's ServiceAccount may set or change the `moonrake.io/project`
+  and `moonrake.io/environment` labels or the owner UID annotation on namespaces,
+  so nobody can make an arbitrary namespace look like a Moonrake one. This one is
   a chart template, since it names the ServiceAccount.
 
 ## 23. Access model
@@ -347,25 +347,25 @@ Rules CRD validation cannot express ship as ValidatingAdmissionPolicies
 Kubernetes RBAC is the only authorization. The chart ships four
 ClusterRoles, each including the one before:
 
-- `vyft-viewer`: read Vyft resources, pods, logs and events.
-- `vyft-deployer`: plus deploy, promote and scale, through the virtual
+- `moonrake-viewer`: read Moonrake resources, pods, logs and events.
+- `moonrake-deployer`: plus deploy, promote and scale, through the virtual
   subresources `serviceinstances/deploy` and `serviceinstances/scale` (verb
   `update`). Kubernetes does not serve them, but RBAC can grant them, which
   separates deploying from editing.
-- `vyft-editor`: plus edit Environments, Services, instances, the Project and
+- `moonrake-editor`: plus edit Environments, Services, instances, the Project and
   Secrets.
-- `vyft-admin`: plus create and delete Projects and manage RoleBindings.
+- `moonrake-admin`: plus create and delete Projects and manage RoleBindings.
 
 A RoleBinding to one of them in a Project's namespace grants it for the whole
 Project: the operator copies such bindings into every Environment namespace
-(labelled `vyft.dev/propagated`, named `vyft-project-<source>`), recreating
+(labelled `moonrake.io/propagated`, named `moonrake-project-<source>`), recreating
 them when the role changes and deleting them with the source. It never
 overwrites a binding it does not manage; it emits a `PropagationConflict`
 event instead. A RoleBinding in an Environment's namespace grants the role
 there only. Project-level actions (rename, delete) are checked in the
 Project's namespace, which RBAC allows for cluster-scoped resources.
 
-The operator holds `bind` on exactly these roles (and `vyft-ui-namespace`), not
+The operator holds `bind` on exactly these roles (and `moonrake-ui-namespace`), not
 their permissions, so it can only hand out what they contain, and people
 still pass Kubernetes' own escalation checks when they create the source
 binding.
@@ -375,13 +375,13 @@ binding.
 The UI backend authorizes every request for the logged-in identity with a
 SubjectAccessReview, then acts with its own ServiceAccount. That account can:
 
-- read and write Vyft resources and read namespaces cluster-wide, and create
+- read and write Moonrake resources and read namespaces cluster-wide, and create
   SubjectAccessReviews;
 - manage Secrets in the release namespace (its login and session Secrets and
   shared registries);
 - in each Project and Environment namespace only, manage Secrets and read
-  pods, logs and events, through the `vyft-ui` RoleBinding to the
-  `vyft-ui-namespace` ClusterRole that the operator creates there
+  pods, logs and events, through the `moonrake-ui` RoleBinding to the
+  `moonrake-ui-namespace` ClusterRole that the operator creates there
   (`--ui-service-account`).
 
 It cannot read Secrets anywhere else or write RBAC.
@@ -396,4 +396,183 @@ keys in `<release>-ui-session`; changing the admin password ends admin
 sessions. Cross-origin requests that change state are rejected. OIDC
 usernames and groups are prefixed (`oidc:` by default; never `system:`), so
 they cannot match Kubernetes' built-in identities. The admin is user
-`vyft:admin` in group `vyft:admins`, bound to `vyft-admin` by the chart.
+`moonrake:admin` in group `moonrake:admins`, bound to `moonrake-admin` by the chart.
+
+## 26. User-attributed Kubernetes auth
+
+This supersedes the write path in Decision 24. Backend writes and sensitive
+reads (`secrets`, `pods`, `pods/log`, `events`, `rolebindings`) run as the
+signed-in user instead of the UI backend ServiceAccount.
+
+- **Impersonation (default):** Works on any cluster. The UI backend ServiceAccount
+  drops all CRD and project/environment Secret write rights. It keeps read-only
+  discovery (`projects`, `environments`, `plugins`, `namespaces`) filtered by
+  SubjectAccessReview so users with project- or environment-scoped bindings can
+  list what they can see, plus `impersonate` on `users` and `groups` only (never
+  `serviceaccounts`, `uids`, or `userextras`). Code blocks any `system:` prefix.
+  Helm exposes `ui.kubeAuth.impersonationEnabled` so clusters on token forwarding
+  can omit `impersonate` completely.
+- **Token forwarding (optional):** For clusters whose API server trusts the same
+  OIDC provider (such as EKS or DigitalOcean). The backend forwards the user's
+  OIDC ID token directly to Kubernetes and refreshes it from an encrypted
+  `HttpOnly` cookie behind a per-session `singleflight` lock.
+- **Safe mode switch:** Before switching to token forwarding, the backend verifies
+  the admin's own OIDC token with Kubernetes `SelfSubjectReview` (confirming trust
+  and matching username/group prefixes) and `SelfSubjectAccessReview` (confirming
+  admin rights). Built-in admin writes stop while token forwarding is active.
+- **Background work:** Chart deploys, namespace creation, and plugin RBAC setup
+  have no user present and continue running as the operator's ServiceAccount.
+
+## 27. Admin access UI and platform settings
+
+Kubernetes `RoleBinding` and `ClusterRoleBinding` objects stay the single source
+of truth. Changes made through the UI, `kubectl`, or GitOps appear identically.
+
+- Every read and write on role bindings and `ConfigMap/moonrake-settings` runs as
+  the signed-in admin user. Kubernetes checks the admin's own rights and records
+  their name in its audit log, while the UI backend keeps zero RBAC write rights.
+- Single-action grants use namespaced `Role` objects labelled for action grants.
+  `AccessReconciler` propagates project-scoped single-action bindings into
+  environment namespaces alongside the four built-in roles.
+
+## 28. Plugin isolation and namespaces
+
+Kubernetes namespaces cannot be nested, so plugins get one dedicated top-level
+namespace tier:
+
+- `Plugin` is a cluster-scoped CRD with `spec.scope` (`Cluster` or `Projects`).
+  One canonical install per plugin name avoids version collisions and maps to one
+  runtime namespace.
+- Each installed plugin runs in `moonrake-plugin-<name>`, owned by the `Plugin`
+  CR and protected by `ValidatingAdmissionPolicy`. `Project` CEL validation
+  reserves `moonrake-plugin-*`.
+- Each plugin namespace gets its own `ServiceAccount` (`plugin-<name>`) and a
+  default `NetworkPolicy`: ingress only from the UI backend on the ConnectRPC
+  port; egress only to DNS, the Kubernetes API, and in-scope environment
+  namespaces.
+
+## 29. Zero-`escalate` operator RBAC bounds
+
+The operator provisions plugin RBAC without holding the `escalate` verb:
+
+- **Plugin action roles:** The four built-in ClusterRoles (`viewer`, `deployer`,
+  `editor`, `admin`) become Kubernetes Aggregated ClusterRoles. Each plugin action
+  maps to virtual subresource `serviceinstances/plugin.<plugin>.<action>` with
+  verb `execute` (disjoint from `update` used by `deploy` and `scale`). The
+  operator holds `serviceinstances/*` (`execute`) and creates per-plugin
+  aggregated ClusterRoles automatically removed on uninstall.
+- **Plugin backend K8s access:** Most plugins need zero K8s RBAC because the
+  platform attaches resolved node variables to every ConnectRPC call. When a
+  plugin declares K8s access, the installer approves exact rules in
+  `Plugin.spec.approvedPermissions` (upgrades requesting more permissions halt in
+  `PendingApproval` while the prior version keeps running). The operator creates
+  namespaced `Role` and `RoleBinding` objects inside in-scope environment
+  namespaces only, bounded by an explicit allowlist of workload resources (no
+  Secrets by default, no `escalate`, extensible via an admin-installed aggregated
+  ClusterRole for third-party CRDs).
+- **Admission guards:** `ValidatingAdmissionPolicy` rules enforce that operator-
+  created plugin ClusterRoles contain only virtual `execute` action rules and
+  plugin Roles/RoleBindings target only environment namespaces with no wildcards
+  or control-plane API groups.
+
+## 30. OCI 1.1 plugin packaging and API versioning
+
+Plugins ship as pinned OCI 1.1 artifacts (manifest config, ESM UI bundle, backend
+Helm chart, one Helm chart per service type, and settings migrations).
+
+- The operator rejects `:latest`, resolves tags to immutable digests, and caches
+  unpacked layers on local disk by digest. `Plugin` CRs hold only references,
+  `approvedPermissions`, and compact status metadata so etcd objects stay small.
+- `moonrake build` reads `@moonrake/plugin`'s version and stamps `pluginApiVersion`
+  into the manifest automatically. The operator checks compatibility before
+  install and marks incompatible plugins `Incompatible`.
+
+## 31. ConnectRPC plugin protocol and fault isolation
+
+Plugin backends deploy from their own Helm chart inside `moonrake-plugin-<name>`
+and serve a single versioned ConnectRPC service (`moonrake.plugin.v1.PluginService`:
+`Health`, unary `InvokeAction`, server-streaming `StreamAction`).
+
+- Plugin authors write TypeScript with Zod schemas in `@moonrake/plugin` and need
+  zero `.proto` files; Go authors can implement the generated Go interface.
+- The platform backend checks action RBAC first, attaches `ActionContext` (merged
+  settings and resolved variables, including sensitive outputs), sends an
+  operator-generated `X-Moonrake-Plugin-Token`, and writes an `slog` audit entry
+  for every call and denial.
+- Short connect/call timeouts and a per-plugin circuit breaker return `503`
+  without impacting the core. Running workloads and core `Settings`, `Logs`, and
+  `Events` tabs keep working when a plugin backend is down.
+
+## 32. Core vs. plugin boundary, Helm runner, and variable references
+
+The core runs arbitrary workloads only. Everything else—including the built-in
+`app` node and its `Overview` and `Deployments` tabs—ships as a standalone plugin
+(`moonrake-plugin-app`, pre-installed by default). Core owns `Settings`, `Logs`,
+and `Events` tabs on every node so they work even if a plugin fails.
+
+- `Service` and `ServiceInstance` evolve in-place in `v1alpha1` to generic
+  `plugin`, `serviceType`, `schemaVersion`, and `settings` fields. A plugin can
+  define zero, one, or multiple service types.
+- The operator embeds `helm.sh/helm/v3` to deploy each service type's Helm chart
+  into `<project>-<environment>`, stamping discovery labels via a post-renderer
+  and passing core image digest resolution, pull secrets, GitHub webhook triggers,
+  and Gateway `HTTPRoute` config as standard values.
+- Non-sensitive outputs live in `ServiceInstance.status.outputs`. Sensitive
+  outputs live in `<instance>-outputs` Secret (`status.outputs` records
+  `sensitive: true` only). Canvas edges derive from both `env[].valueFrom.serviceRef`
+  and `${{ service.OUTPUT }}` settings fields, resolving sensitive refs via
+  `secretKeyRef`.
+
+## 33. Schema-driven settings and deterministic migrations
+
+Each service type declares its settings once with Zod (`defineSettings`), compiled
+to JSON Schema 2020-12 with UI and scope metadata used uniformly by the UI form,
+backend API, CLI, and operator.
+
+- `moonrake migrate` diffs current schemas against committed `.moonrake/snapshots/`,
+  prompts interactively on ambiguous changes (such as rename vs. replace), and
+  writes declarative JSON ops (or pure JS transforms).
+- `moonrake build` stays non-interactive for CI and fails if any schema changed
+  without a matching migration.
+- On plugin upgrade, the operator runs ordered migrations deterministically (native
+  Go ops plus sandboxed `goja` for JS transforms, keeping the operator distroless
+  with no Node.js), validates output against the new schema, records a snapshot
+  annotation, and patches optimistically.
+
+## 34. Shared UI kit, ESM panel host, and hide preferences
+
+Web primitives move from `apps/web/src/components/ui/` into publishable
+`@moonrake/ui`, expanded with tables, schema forms, code editors, charts, log
+viewers, file browsers, and tree views.
+
+- The web app exposes `react`, `@moonrake/ui`, and `@moonrake/plugin` via an ESM
+  Import Map and loads plugin panel bundles from the backend's immutable digest
+  cache inside an `ErrorBoundary` and `Suspense`.
+- Users can hide panels and service types they do not need. These display
+  preferences live per-user in browser `localStorage`, separate from RBAC.
+
+## 35. Unified CLI and local dev loop
+
+One TypeScript / Node 24+ CLI (`@moonrake/cli`, binary `moonrake`) serves users
+and plugin authors so `npm run dev`, `build`, and `migrate` integrate directly
+with Vite HMR and Zod schemas.
+
+- `moonrake login` uses OAuth 2.0 PKCE localhost loopback (with a `--no-browser`
+  fallback) issuing stateless AES-GCM Bearer tokens accepted alongside cookies by
+  the backend with identical RBAC and audit logs.
+- `moonrake dev` runs local Vite HMR and backend watch over a session-scoped
+  WebSocket reverse tunnel (`/api/dev/plugins/tunnel`) and auto-port-forwards
+  target cluster services so local backends reach cluster workloads without
+  affecting other users.
+
+## 36. Safe plugin removal
+
+Removing a plugin first builds a `Project -> Environment -> Service` dependency
+tree across all service types contributed by that plugin.
+
+- Both the backend API and the operator's `Plugin` removal finalizer block
+  deletion while dependents exist unless explicitly forced (`?force=true` or
+  `force-remove: "true"` annotation).
+- Force removal deletes the `Plugin` CR, `moonrake-plugin-<name>` namespace, and
+  plugin RBAC only. Existing user workloads, PVCs, and Secrets stay running so
+  data is never deleted silently.
