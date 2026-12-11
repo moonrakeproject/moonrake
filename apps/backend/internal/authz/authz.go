@@ -1,5 +1,5 @@
 // Package authz decides what an identity may do by asking Kubernetes RBAC
-// with SubjectAccessReviews. Vyft has no permission model of its own: access
+// with SubjectAccessReviews. Moonrake has no permission model of its own: access
 // is granted with ordinary RoleBindings and ClusterRoleBindings.
 package authz
 
@@ -18,15 +18,15 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// Groups every Vyft identity can be bound with.
+// Groups every Moonrake identity can be bound with.
 const (
 	// GroupAuthenticated is added to every logged-in identity.
-	GroupAuthenticated = "vyft:authenticated"
+	GroupAuthenticated = "moonrake:authenticated"
 	// GroupAdmins is the group of the built-in admin. The chart binds it to
-	// the vyft-admin ClusterRole.
-	GroupAdmins = "vyft:admins"
+	// the moonrake-admin ClusterRole.
+	GroupAdmins = "moonrake:admins"
 	// AdminUser is the username of the built-in admin.
-	AdminUser = "vyft:admin"
+	AdminUser = "moonrake:admin"
 )
 
 // Identity is who a request acts for.

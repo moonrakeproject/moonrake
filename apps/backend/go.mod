@@ -1,10 +1,10 @@
-module github.com/zaynharrow/vyft/apps/backend
+module github.com/moonrakeproject/moonrake/apps/backend
 
 go 1.27.5
 
 require (
 	github.com/google/uuid v1.6.0
-	github.com/zaynharrow/vyft/apps/operator v0.0.0
+	github.com/moonrakeproject/moonrake/apps/operator v0.0.0
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
@@ -67,4 +67,4 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/zaynharrow/vyft/apps/operator => ../operator
+replace github.com/moonrakeproject/moonrake/apps/operator => ../operator

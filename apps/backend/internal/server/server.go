@@ -11,11 +11,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/api"
-	"github.com/zaynharrow/vyft/apps/backend/internal/auth"
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/kube"
-	"github.com/zaynharrow/vyft/apps/backend/internal/web"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/api"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/auth"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/web"
 )
 
 // Run starts the backend and blocks until ctx ends. It refuses to start

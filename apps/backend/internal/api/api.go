@@ -1,5 +1,5 @@
 // Package api implements the HTTP JSON and SSE handlers backed by Kubernetes
-// vyft.dev/v1alpha1 resources, Secrets, Pod logs and Events.
+// moonrake.io/v1alpha1 resources, Secrets, Pod logs and Events.
 //
 // Every request is authorized for the logged-in identity with Kubernetes RBAC
 // (see routes.go), then carried out with the backend's own ServiceAccount.
@@ -17,15 +17,15 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 )
 
 const (
-	annotationUIPosition = "vyft.dev/ui-position"
-	labelSecretType      = "vyft.dev/secret-type"
+	annotationUIPosition = "moonrake.io/ui-position"
+	labelSecretType      = "moonrake.io/secret-type"
 	secretTypeRegistry   = "registry"
 )
 
@@ -35,7 +35,7 @@ type Position struct {
 	Y float64 `json:"y"`
 }
 
-// Handler serves the Vyft REST and SSE endpoints.
+// Handler serves the Moonrake REST and SSE endpoints.
 type Handler struct {
 	k8s        client.WithWatch
 	cs         kubernetes.Interface
@@ -46,21 +46,21 @@ type Handler struct {
 // New creates a Handler backed by the given Kubernetes clients and authorizer.
 func New(k8s client.WithWatch, cs kubernetes.Interface, az authz.Authorizer, operatorNamespace string) *Handler {
 	if operatorNamespace == "" {
-		operatorNamespace = "vyft"
+		operatorNamespace = "moonrake"
 	}
 	return &Handler{k8s: k8s, cs: cs, az: az, operatorNS: operatorNamespace}
 }
 
-func (h *Handler) requireProject(ctx context.Context, name string) (*vyftv1alpha1.Project, error) {
-	var p vyftv1alpha1.Project
+func (h *Handler) requireProject(ctx context.Context, name string) (*moonrakev1alpha1.Project, error) {
+	var p moonrakev1alpha1.Project
 	if err := h.k8s.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
 		return nil, apierr.FromKube(err)
 	}
 	return &p, nil
 }
 
-func (h *Handler) requireEnvironment(ctx context.Context, project, env string) (*vyftv1alpha1.Environment, error) {
-	var e vyftv1alpha1.Environment
+func (h *Handler) requireEnvironment(ctx context.Context, project, env string) (*moonrakev1alpha1.Environment, error) {
+	var e moonrakev1alpha1.Environment
 	if err := h.k8s.Get(ctx, client.ObjectKey{Namespace: project, Name: env}, &e); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, apierr.NotFound(fmt.Sprintf("environment %q not found in project %q", env, project))
@@ -70,8 +70,8 @@ func (h *Handler) requireEnvironment(ctx context.Context, project, env string) (
 	return &e, nil
 }
 
-func (h *Handler) requireService(ctx context.Context, project, service string) (*vyftv1alpha1.Service, error) {
-	var s vyftv1alpha1.Service
+func (h *Handler) requireService(ctx context.Context, project, service string) (*moonrakev1alpha1.Service, error) {
+	var s moonrakev1alpha1.Service
 	if err := h.k8s.Get(ctx, client.ObjectKey{Namespace: project, Name: service}, &s); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, apierr.NotFound(fmt.Sprintf("service %q not found in project %q", service, project))
@@ -97,7 +97,7 @@ func (h *Handler) namespaceExists(ctx context.Context, name string) (bool, error
 // canViewProject reports whether id may see the project: list its Services,
 // or list the instances of at least one of its Environments.
 func (h *Handler) canViewProject(ctx context.Context, id authz.Identity, project string) (bool, error) {
-	ok, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupVyft, Resource: "services", Namespace: project})
+	ok, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "services", Namespace: project})
 	if err != nil || ok {
 		return ok, wrapAuthz(err)
 	}
@@ -108,22 +108,22 @@ func (h *Handler) canViewProject(ctx context.Context, id authz.Identity, project
 // visibleEnvironments returns the project's Environments id may see: all of
 // them with project-wide read access, else those whose instances it may
 // list.
-func (h *Handler) visibleEnvironments(ctx context.Context, id authz.Identity, project string) ([]vyftv1alpha1.Environment, error) {
-	var list vyftv1alpha1.EnvironmentList
+func (h *Handler) visibleEnvironments(ctx context.Context, id authz.Identity, project string) ([]moonrakev1alpha1.Environment, error) {
+	var list moonrakev1alpha1.EnvironmentList
 	if err := h.k8s.List(ctx, &list, client.InNamespace(project)); err != nil {
 		return nil, apierr.FromKube(err)
 	}
-	all, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupVyft, Resource: "services", Namespace: project})
+	all, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "services", Namespace: project})
 	if err != nil {
 		return nil, wrapAuthz(err)
 	}
 	if all {
 		return list.Items, nil
 	}
-	out, err := parallelFilter(list.Items, func(env vyftv1alpha1.Environment) (bool, error) {
+	out, err := parallelFilter(list.Items, func(env moonrakev1alpha1.Environment) (bool, error) {
 		return h.az.Allowed(ctx, id, authz.Check{
-			Verb: "list", Group: groupVyft, Resource: "serviceinstances",
-			Namespace: vyftv1alpha1.EnvironmentNamespace(project, env.Name),
+			Verb: "list", Group: groupMoonrake, Resource: "serviceinstances",
+			Namespace: moonrakev1alpha1.EnvironmentNamespace(project, env.Name),
 		})
 	})
 	return out, wrapAuthz(err)

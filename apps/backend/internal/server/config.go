@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/auth"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/auth"
 )
 
 type Config struct {
@@ -18,7 +18,7 @@ type Config struct {
 	ShutdownTimeout   time.Duration
 	KubeconfigPath    string
 	OperatorNamespace string
-	// PublicURL is where users reach the UI, e.g. https://vyft.example.com.
+	// PublicURL is where users reach the UI, e.g. https://moonrake.example.com.
 	// HTTPS makes cookies Secure; it is also the default OIDC redirect base.
 	PublicURL string
 
@@ -37,11 +37,11 @@ func LoadConfig() (Config, error) {
 		Addr:              env("ADDR", ":8080"),
 		ShutdownTimeout:   10 * time.Second,
 		KubeconfigPath:    os.Getenv("KUBECONFIG"),
-		OperatorNamespace: env("OPERATOR_NAMESPACE", "vyft"),
+		OperatorNamespace: env("OPERATOR_NAMESPACE", "moonrake"),
 		PublicURL:         strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/"),
 		AdminUser:         env("AUTH_ADMIN_USER", "admin"),
-		AdminSecret:       env("AUTH_ADMIN_SECRET", "vyft-ui-auth"),
-		SessionSecret:     env("AUTH_SESSION_SECRET", "vyft-ui-session"),
+		AdminSecret:       env("AUTH_ADMIN_SECRET", "moonrake-ui-auth"),
+		SessionSecret:     env("AUTH_SESSION_SECRET", "moonrake-ui-session"),
 	}
 	var err error
 	if cfg.AdminEnabled, err = strconv.ParseBool(env("AUTH_ADMIN_ENABLED", "true")); err != nil {

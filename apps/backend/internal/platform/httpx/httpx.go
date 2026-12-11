@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 )
 
 func WriteJSON(w http.ResponseWriter, status int, body any) {

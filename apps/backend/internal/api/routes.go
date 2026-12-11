@@ -6,15 +6,15 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 const (
-	groupVyft = "vyft.dev"
+	groupMoonrake = "moonrake.io"
 	groupCore = ""
 )
 
@@ -56,7 +56,7 @@ func (rl rule) check(r *http.Request, operatorNS string) authz.Check {
 	case scopeProject:
 		c.Namespace = project
 	case scopeEnv:
-		c.Namespace = vyftv1alpha1.EnvironmentNamespace(project, env)
+		c.Namespace = moonrakev1alpha1.EnvironmentNamespace(project, env)
 	}
 	if rl.nameParam != "" {
 		c.Name = r.PathValue(rl.nameParam)
@@ -64,31 +64,31 @@ func (rl rule) check(r *http.Request, operatorNS string) authz.Check {
 	return c
 }
 
-// The permissions Vyft checks. The chart's vyft-viewer, vyft-deployer,
-// vyft-editor and vyft-admin ClusterRoles grant them.
+// The permissions Moonrake checks. The chart's moonrake-viewer, moonrake-deployer,
+// moonrake-editor and moonrake-admin ClusterRoles grant them.
 var (
-	createProjects = rule{verb: "create", group: groupVyft, resource: "projects", scope: scopeCluster}
-	updateProject  = rule{verb: "update", group: groupVyft, resource: "projects", scope: scopeProject, nameParam: "project"}
-	deleteProject  = rule{verb: "delete", group: groupVyft, resource: "projects", scope: scopeProject, nameParam: "project"}
+	createProjects = rule{verb: "create", group: groupMoonrake, resource: "projects", scope: scopeCluster}
+	updateProject  = rule{verb: "update", group: groupMoonrake, resource: "projects", scope: scopeProject, nameParam: "project"}
+	deleteProject  = rule{verb: "delete", group: groupMoonrake, resource: "projects", scope: scopeProject, nameParam: "project"}
 
-	createEnvironments = rule{verb: "create", group: groupVyft, resource: "environments", scope: scopeProject}
-	updateEnvironment  = rule{verb: "update", group: groupVyft, resource: "environments", scope: scopeEnv, nameParam: "env"}
-	deleteEnvironments = rule{verb: "delete", group: groupVyft, resource: "environments", scope: scopeProject, nameParam: "env"}
+	createEnvironments = rule{verb: "create", group: groupMoonrake, resource: "environments", scope: scopeProject}
+	updateEnvironment  = rule{verb: "update", group: groupMoonrake, resource: "environments", scope: scopeEnv, nameParam: "env"}
+	deleteEnvironments = rule{verb: "delete", group: groupMoonrake, resource: "environments", scope: scopeProject, nameParam: "env"}
 
-	listServices   = rule{verb: "list", group: groupVyft, resource: "services", scope: scopeProject}
-	createServices = rule{verb: "create", group: groupVyft, resource: "services", scope: scopeProject}
-	patchServices  = rule{verb: "patch", group: groupVyft, resource: "services", scope: scopeProject, nameParam: "service"}
-	deleteServices = rule{verb: "delete", group: groupVyft, resource: "services", scope: scopeProject, nameParam: "service"}
+	listServices   = rule{verb: "list", group: groupMoonrake, resource: "services", scope: scopeProject}
+	createServices = rule{verb: "create", group: groupMoonrake, resource: "services", scope: scopeProject}
+	patchServices  = rule{verb: "patch", group: groupMoonrake, resource: "services", scope: scopeProject, nameParam: "service"}
+	deleteServices = rule{verb: "delete", group: groupMoonrake, resource: "services", scope: scopeProject, nameParam: "service"}
 
-	listInstances  = rule{verb: "list", group: groupVyft, resource: "serviceinstances", scope: scopeEnv}
-	watchInstances = rule{verb: "watch", group: groupVyft, resource: "serviceinstances", scope: scopeEnv}
-	getInstance    = rule{verb: "get", group: groupVyft, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
-	patchInstances = rule{verb: "patch", group: groupVyft, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
+	listInstances  = rule{verb: "list", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv}
+	watchInstances = rule{verb: "watch", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv}
+	getInstance    = rule{verb: "get", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
+	patchInstances = rule{verb: "patch", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
 	// deployInstances and scaleInstances are virtual subresources: Kubernetes
 	// does not serve them, but RBAC rules can grant them, which lets the
 	// deployer role deploy and scale without editing anything else.
-	deployInstances = rule{verb: "update", group: groupVyft, resource: "serviceinstances", subresource: "deploy", scope: scopeEnv, nameParam: "service"}
-	scaleInstances  = rule{verb: "update", group: groupVyft, resource: "serviceinstances", subresource: "scale", scope: scopeEnv, nameParam: "service"}
+	deployInstances = rule{verb: "update", group: groupMoonrake, resource: "serviceinstances", subresource: "deploy", scope: scopeEnv, nameParam: "service"}
+	scaleInstances  = rule{verb: "update", group: groupMoonrake, resource: "serviceinstances", subresource: "scale", scope: scopeEnv, nameParam: "service"}
 
 	listEnvSecrets   = rule{verb: "list", group: groupCore, resource: "secrets", scope: scopeEnv}
 	createEnvSecrets = rule{verb: "create", group: groupCore, resource: "secrets", scope: scopeEnv}

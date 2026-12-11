@@ -98,7 +98,7 @@ func FromKube(err error) *APIError {
 	case k8serrors.IsForbidden(err) && strings.Contains(err.Error(), "is being terminated"):
 		return Conflict(err.Error())
 	case k8serrors.IsForbidden(err):
-		return Internal(fmt.Errorf("vyft-ui service account lacks permission: %w", err))
+		return Internal(fmt.Errorf("moonrake-ui service account lacks permission: %w", err))
 	case k8serrors.IsUnauthorized(err):
 		return &APIError{Status: http.StatusUnauthorized, Code: CodeUnauthorized, Message: err.Error()}
 	default:

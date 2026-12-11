@@ -1,4 +1,4 @@
-// Package kubelogs tails Kubernetes pod logs for a Vyft service.
+// Package kubelogs tails Kubernetes pod logs for a Moonrake service.
 package kubelogs
 
 import (
@@ -13,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 type LogLine struct {
@@ -40,7 +40,7 @@ func Tail(ctx context.Context, cs kubernetes.Interface, namespace, serviceName s
 	}
 
 	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: vyftv1alpha1.LabelService + "=" + serviceName,
+		LabelSelector: moonrakev1alpha1.LabelService + "=" + serviceName,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)

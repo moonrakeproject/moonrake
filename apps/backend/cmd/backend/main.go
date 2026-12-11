@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/server"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/server"
 )
 
 func main() {

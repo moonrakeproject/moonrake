@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 // The UI hides or disables actions the identity cannot do. These tables map

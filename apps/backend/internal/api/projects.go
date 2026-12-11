@@ -14,10 +14,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 // namespaceTimeout is how long creating a project waits for the operator to
@@ -27,11 +27,11 @@ var namespaceTimeout = 30 * time.Second
 type ProjectResponse struct {
 	Name      string                     `json:"name"`
 	CreatedAt time.Time                  `json:"createdAt"`
-	Spec      vyftv1alpha1.ProjectSpec   `json:"spec"`
-	Status    vyftv1alpha1.ProjectStatus `json:"status"`
+	Spec      moonrakev1alpha1.ProjectSpec   `json:"spec"`
+	Status    moonrakev1alpha1.ProjectStatus `json:"status"`
 }
 
-func toProjectResponse(p *vyftv1alpha1.Project) ProjectResponse {
+func toProjectResponse(p *moonrakev1alpha1.Project) ProjectResponse {
 	return ProjectResponse{
 		Name:      p.Name,
 		CreatedAt: p.CreationTimestamp.Time,
@@ -42,12 +42,12 @@ func toProjectResponse(p *vyftv1alpha1.Project) ProjectResponse {
 
 // listProjects returns the projects the identity may see.
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) error {
-	var list vyftv1alpha1.ProjectList
+	var list moonrakev1alpha1.ProjectList
 	if err := h.k8s.List(r.Context(), &list); err != nil {
 		return apierr.FromKube(err)
 	}
 	id := identity(r.Context())
-	visible, err := parallelFilter(list.Items, func(p vyftv1alpha1.Project) (bool, error) {
+	visible, err := parallelFilter(list.Items, func(p moonrakev1alpha1.Project) (bool, error) {
 		return h.canViewProject(r.Context(), id, p.Name)
 	})
 	if err != nil {
@@ -65,7 +65,7 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) error {
 type createProjectRequest struct {
 	Name                     string                `json:"name"`
 	DisplayName              string                `json:"displayName,omitempty"`
-	Variables                []vyftv1alpha1.EnvVar `json:"variables,omitempty"`
+	Variables                []moonrakev1alpha1.EnvVar `json:"variables,omitempty"`
 	CreateDefaultEnvironment *bool                 `json:"createDefaultEnvironment,omitempty"`
 }
 
@@ -86,9 +86,9 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 		return apierr.Conflict(fmt.Sprintf("namespace %q already exists; choose another project name", name))
 	}
 
-	proj := &vyftv1alpha1.Project{
+	proj := &moonrakev1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: vyftv1alpha1.ProjectSpec{
+		Spec: moonrakev1alpha1.ProjectSpec{
 			DisplayName: strings.TrimSpace(req.DisplayName),
 			Variables:   req.Variables,
 		},
@@ -105,9 +105,9 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 				Message: fmt.Sprintf("project %q was created, but its namespace is not ready yet; add the environment later", name),
 			}
 		}
-		env := &vyftv1alpha1.Environment{
+		env := &moonrakev1alpha1.Environment{
 			ObjectMeta: metav1.ObjectMeta{Name: "production", Namespace: name},
-			Spec:       vyftv1alpha1.EnvironmentSpec{DisplayName: "Production"},
+			Spec:       moonrakev1alpha1.EnvironmentSpec{DisplayName: "Production"},
 		}
 		if err := h.k8s.Create(r.Context(), env); err != nil && !k8serrors.IsAlreadyExists(err) {
 			return apierr.FromKube(err)
@@ -130,7 +130,7 @@ func (h *Handler) waitForProjectNamespace(ctx context.Context, project string) e
 		if err != nil {
 			return false, err
 		}
-		return ns.Labels[vyftv1alpha1.LabelProject] == project && ns.DeletionTimestamp.IsZero(), nil
+		return ns.Labels[moonrakev1alpha1.LabelProject] == project && ns.DeletionTimestamp.IsZero(), nil
 	})
 }
 
@@ -145,7 +145,7 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) error {
 
 type patchProjectRequest struct {
 	DisplayName *string                `json:"displayName,omitempty"`
-	Variables   *[]vyftv1alpha1.EnvVar `json:"variables,omitempty"`
+	Variables   *[]moonrakev1alpha1.EnvVar `json:"variables,omitempty"`
 }
 
 func (h *Handler) patchProject(w http.ResponseWriter, r *http.Request) error {

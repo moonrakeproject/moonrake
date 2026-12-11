@@ -1,4 +1,4 @@
-// Package kube constructs Kubernetes clients with the vyft.dev/v1alpha1 scheme.
+// Package kube constructs Kubernetes clients with the moonrake.io/v1alpha1 scheme.
 package kube
 
 import (
@@ -12,15 +12,15 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // NewScheme returns a runtime.Scheme containing core Kubernetes types and
-// vyft.dev/v1alpha1 CRDs.
+// moonrake.io/v1alpha1 CRDs.
 func NewScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
-	utilruntime.Must(vyftv1alpha1.AddToScheme(s))
+	utilruntime.Must(moonrakev1alpha1.AddToScheme(s))
 	return s
 }
 

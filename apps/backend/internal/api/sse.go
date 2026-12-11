@@ -11,10 +11,10 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/k8sevents"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/k8sevents"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 )
 
 const (
@@ -32,17 +32,17 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 
-	var list vyftv1alpha1.ServiceInstanceList
+	var list moonrakev1alpha1.ServiceInstanceList
 	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
 		return apierr.FromKube(err)
 	}
-	statuses := make(map[string]vyftv1alpha1.ServiceInstanceStatus, len(list.Items))
+	statuses := make(map[string]moonrakev1alpha1.ServiceInstanceStatus, len(list.Items))
 	for i := range list.Items {
 		si := &list.Items[i]
 		statuses[si.Name] = si.Status
 	}
 
-	watcher, err := h.k8s.Watch(r.Context(), &vyftv1alpha1.ServiceInstanceList{}, client.InNamespace(ns), &client.ListOptions{
+	watcher, err := h.k8s.Watch(r.Context(), &moonrakev1alpha1.ServiceInstanceList{}, client.InNamespace(ns), &client.ListOptions{
 		Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion},
 	})
 	if err != nil {
@@ -83,7 +83,7 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 			if !ok {
 				return nil
 			}
-			si, ok := ev.Object.(*vyftv1alpha1.ServiceInstance)
+			si, ok := ev.Object.(*moonrakev1alpha1.ServiceInstance)
 			if !ok {
 				continue
 			}

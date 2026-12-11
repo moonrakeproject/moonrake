@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 // Service serves the login endpoints and guards the rest of the API.

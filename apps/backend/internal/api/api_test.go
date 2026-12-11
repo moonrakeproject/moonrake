@@ -19,19 +19,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/api"
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz/authztest"
-	"github.com/zaynharrow/vyft/apps/backend/internal/kube"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/api"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz/authztest"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 )
 
 var (
 	admin = authz.Identity{User: authz.AdminUser, Groups: []string{authz.GroupAdmins, authz.GroupAuthenticated}, Method: "admin"}
 	alice = authz.Identity{User: "oidc:alice", Groups: []string{authz.GroupAuthenticated}, Method: "oidc"}
 
-	// adminPolicy is what the vyft-admin ClusterRole bound to vyft:admins
+	// adminPolicy is what the moonrake-admin ClusterRole bound to moonrake:admins
 	// allows.
 	adminPolicy = authztest.Policy{{Subject: authz.GroupAdmins, Verb: authztest.Any, Group: authztest.Any,
 		Resource: authztest.Any, Subresource: authztest.Any, Namespace: authztest.Any}}
@@ -47,7 +47,7 @@ type testServer struct {
 func newTestServer(t *testing.T, id authz.Identity, policy authztest.Policy, objs ...client.Object) *testServer {
 	t.Helper()
 	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).WithObjects(objs...).
-		WithStatusSubresource(&vyftv1alpha1.Project{}, &vyftv1alpha1.Environment{}, &vyftv1alpha1.Service{}, &vyftv1alpha1.ServiceInstance{}).
+		WithStatusSubresource(&moonrakev1alpha1.Project{}, &moonrakev1alpha1.Environment{}, &moonrakev1alpha1.Service{}, &moonrakev1alpha1.ServiceInstance{}).
 		Build()
 	cs := k8sfake.NewClientset()
 	authztest.Install(cs, policy)
@@ -57,7 +57,7 @@ func newTestServer(t *testing.T, id authz.Identity, policy authztest.Policy, obj
 			next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), id)))
 		})
 	}
-	api.New(cl, cs, authz.NewSAR(cs, 0), "vyft").Register(mux, as)
+	api.New(cl, cs, authz.NewSAR(cs, 0), "moonrake").Register(mux, as)
 	return &testServer{mux: mux, cl: cl, cs: cs}
 }
 
@@ -76,31 +76,31 @@ func (s *testServer) do(t *testing.T, method, path string, body any) *httptest.R
 	return rec
 }
 
-func project(name string) *vyftv1alpha1.Project {
-	return &vyftv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}}
+func project(name string) *moonrakev1alpha1.Project {
+	return &moonrakev1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
 
-func environment(project, name string) *vyftv1alpha1.Environment {
-	return &vyftv1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project}}
+func environment(project, name string) *moonrakev1alpha1.Environment {
+	return &moonrakev1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project}}
 }
 
 func namespace(name string, labels map[string]string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
 
-func instance(project, env, service string, status vyftv1alpha1.ServiceInstanceStatus) *vyftv1alpha1.ServiceInstance {
-	return &vyftv1alpha1.ServiceInstance{
-		ObjectMeta: metav1.ObjectMeta{Name: service, Namespace: vyftv1alpha1.EnvironmentNamespace(project, env)},
-		Spec:       vyftv1alpha1.ServiceInstanceSpec{Service: service, Release: vyftv1alpha1.Release{Type: vyftv1alpha1.ReleaseTrack}},
+func instance(project, env, service string, status moonrakev1alpha1.ServiceInstanceStatus) *moonrakev1alpha1.ServiceInstance {
+	return &moonrakev1alpha1.ServiceInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: service, Namespace: moonrakev1alpha1.EnvironmentNamespace(project, env)},
+		Spec:       moonrakev1alpha1.ServiceInstanceSpec{Service: service, Release: moonrakev1alpha1.Release{Type: moonrakev1alpha1.ReleaseTrack}},
 		Status:     status,
 	}
 }
 
-func service(project, name string) *vyftv1alpha1.Service {
-	return &vyftv1alpha1.Service{
+func service(project, name string) *moonrakev1alpha1.Service {
+	return &moonrakev1alpha1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project},
-		Spec: vyftv1alpha1.ServiceSpec{
-			Source: vyftv1alpha1.Source{Type: vyftv1alpha1.SourceGitHub, Config: vyftv1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api"}},
+		Spec: moonrakev1alpha1.ServiceSpec{
+			Source: moonrakev1alpha1.Source{Type: moonrakev1alpha1.SourceGitHub, Config: moonrakev1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api"}},
 			Port:   8080,
 		},
 	}
@@ -109,7 +109,7 @@ func service(project, name string) *vyftv1alpha1.Service {
 // Every route must declare what it needs; only the project list may rely on
 // filtering instead.
 func TestEveryRouteIsAuthorized(t *testing.T) {
-	h := api.New(nil, nil, nil, "vyft")
+	h := api.New(nil, nil, nil, "moonrake")
 	for _, rt := range api.RouteSummaries(h) {
 		if !rt.Authorized && rt.Pattern != "GET /api/projects" {
 			t.Errorf("%s has no rules and no project-viewer check", rt.Pattern)
@@ -121,14 +121,14 @@ func TestEveryRouteIsAuthorized(t *testing.T) {
 func TestDeniedRoutesDoNotMutate(t *testing.T) {
 	objs := []client.Object{
 		project("acme"), environment("acme", "staging"), environment("acme", "production"), service("acme", "api"),
-		instance("acme", "staging", "api", vyftv1alpha1.ServiceInstanceStatus{Digest: "sha256:" + strings.Repeat("a", 64)}),
-		instance("acme", "production", "api", vyftv1alpha1.ServiceInstanceStatus{}),
+		instance("acme", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: "sha256:" + strings.Repeat("a", 64)}),
+		instance("acme", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{}),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "acme-staging"}, Type: corev1.SecretTypeOpaque},
 	}
 	s := newTestServer(t, alice, nil, objs...)
 	before := snapshot(t, s.cl)
 
-	h := api.New(nil, nil, nil, "vyft")
+	h := api.New(nil, nil, nil, "moonrake")
 	for _, rt := range api.RouteSummaries(h) {
 		method, path, _ := strings.Cut(rt.Pattern, " ")
 		path = strings.NewReplacer("{project}", "acme", "{env}", "staging", "{service}", "api", "{name}", "x").Replace(path)
@@ -155,8 +155,8 @@ func snapshot(t *testing.T, cl client.Client) string {
 	ctx := context.Background()
 	var b strings.Builder
 	lists := []client.ObjectList{
-		&vyftv1alpha1.ProjectList{}, &vyftv1alpha1.EnvironmentList{}, &vyftv1alpha1.ServiceList{},
-		&vyftv1alpha1.ServiceInstanceList{}, &corev1.SecretList{},
+		&moonrakev1alpha1.ProjectList{}, &moonrakev1alpha1.EnvironmentList{}, &moonrakev1alpha1.ServiceList{},
+		&moonrakev1alpha1.ServiceInstanceList{}, &corev1.SecretList{},
 	}
 	for _, l := range lists {
 		if err := cl.List(ctx, l); err != nil {
@@ -175,9 +175,9 @@ func TestProjectsAndEnvironments(t *testing.T) {
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			var p vyftv1alpha1.Project
+			var p moonrakev1alpha1.Project
 			if s.cl.Get(context.Background(), client.ObjectKey{Name: "acme"}, &p) == nil {
-				_ = s.cl.Create(context.Background(), namespace("acme", map[string]string{vyftv1alpha1.LabelProject: "acme"}))
+				_ = s.cl.Create(context.Background(), namespace("acme", map[string]string{moonrakev1alpha1.LabelProject: "acme"}))
 				return
 			}
 			time.Sleep(20 * time.Millisecond)
@@ -188,7 +188,7 @@ func TestProjectsAndEnvironments(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create project = %d %s", rec.Code, rec.Body.String())
 	}
-	var prod vyftv1alpha1.Environment
+	var prod moonrakev1alpha1.Environment
 	if err := s.cl.Get(context.Background(), client.ObjectKey{Namespace: "acme", Name: "production"}, &prod); err != nil {
 		t.Fatalf("default environment: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestProjectsAndEnvironments(t *testing.T) {
 
 func TestCreateRefusesExistingNamespaces(t *testing.T) {
 	s := newTestServer(t, admin, adminPolicy, namespace("taken", nil), project("acme"),
-		namespace("acme", map[string]string{vyftv1alpha1.LabelProject: "acme"}), namespace("acme-qa", nil))
+		namespace("acme", map[string]string{moonrakev1alpha1.LabelProject: "acme"}), namespace("acme-qa", nil))
 
 	if rec := s.do(t, http.MethodPost, "/api/projects", map[string]any{"name": "taken"}); rec.Code != http.StatusConflict {
 		t.Errorf("project over an existing namespace = %d %s", rec.Code, rec.Body.String())
@@ -235,8 +235,8 @@ func TestProjectVisibility(t *testing.T) {
 		environment("shop", "staging"), environment("shop", "production"),
 	}
 	policy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "vyft.dev", Resource: "services", Namespace: "acme"},
-		{Subject: "oidc:alice", Verb: "list", Group: "vyft.dev", Resource: "serviceinstances", Namespace: "shop-staging"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "acme"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "serviceinstances", Namespace: "shop-staging"},
 	}
 	s := newTestServer(t, alice, policy, objs...)
 
@@ -267,8 +267,8 @@ func TestServicesAndInstances(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("b", 64)
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"), environment("demo", "production"),
-		instance("demo", "staging", "api", vyftv1alpha1.ServiceInstanceStatus{Digest: digest}),
-		instance("demo", "production", "api", vyftv1alpha1.ServiceInstanceStatus{}),
+		instance("demo", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: digest}),
+		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{}),
 	}
 	s := newTestServer(t, admin, adminPolicy, objs...)
 
@@ -280,11 +280,11 @@ func TestServicesAndInstances(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create service = %d %s", rec.Code, rec.Body.String())
 	}
-	var svc vyftv1alpha1.Service
+	var svc moonrakev1alpha1.Service
 	if err := s.cl.Get(context.Background(), client.ObjectKey{Namespace: "demo", Name: "api"}, &svc); err != nil {
 		t.Fatalf("service not created with a short name in the project namespace: %v", err)
 	}
-	if ps := svc.Spec.Source.Config.PullSecret; ps == nil || ps.Name != "ghcr" || ps.Scope != vyftv1alpha1.RegistryCluster {
+	if ps := svc.Spec.Source.Config.PullSecret; ps == nil || ps.Name != "ghcr" || ps.Scope != moonrakev1alpha1.RegistryCluster {
 		t.Fatalf("pullSecret = %+v", ps)
 	}
 
@@ -293,7 +293,7 @@ func TestServicesAndInstances(t *testing.T) {
 		t.Fatalf("redeploy = %d %s", rec.Code, rec.Body.String())
 	}
 	si := getInstance(t, s.cl, "demo-staging", "api")
-	if si.Annotations[vyftv1alpha1.AnnotationResolveRequested] == "" || si.Annotations[vyftv1alpha1.AnnotationLastActor] != authz.AdminUser {
+	if si.Annotations[moonrakev1alpha1.AnnotationResolveRequested] == "" || si.Annotations[moonrakev1alpha1.AnnotationLastActor] != authz.AdminUser {
 		t.Fatalf("redeploy annotations = %v", si.Annotations)
 	}
 
@@ -302,14 +302,14 @@ func TestServicesAndInstances(t *testing.T) {
 		t.Fatalf("promote = %d %s", rec.Code, rec.Body.String())
 	}
 	prod := getInstance(t, s.cl, "demo-production", "api")
-	if prod.Spec.Release.Type != vyftv1alpha1.ReleasePin || prod.Spec.Release.Config.Digest != digest {
+	if prod.Spec.Release.Type != moonrakev1alpha1.ReleasePin || prod.Spec.Release.Config.Digest != digest {
 		t.Fatalf("promoted release = %+v", prod.Spec.Release)
 	}
 }
 
-func getInstance(t *testing.T, cl client.Client, ns, name string) *vyftv1alpha1.ServiceInstance {
+func getInstance(t *testing.T, cl client.Client, ns, name string) *moonrakev1alpha1.ServiceInstance {
 	t.Helper()
-	var si vyftv1alpha1.ServiceInstance
+	var si moonrakev1alpha1.ServiceInstance
 	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, &si); err != nil {
 		t.Fatal(err)
 	}
@@ -321,16 +321,16 @@ func TestDeployerPermissions(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("c", 64)
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"), environment("demo", "production"), service("demo", "api"),
-		instance("demo", "staging", "api", vyftv1alpha1.ServiceInstanceStatus{Digest: digest}),
-		instance("demo", "production", "api", vyftv1alpha1.ServiceInstanceStatus{}),
+		instance("demo", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: digest}),
+		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{}),
 	}
 	deployer := authztest.Policy{}
 	for _, rule := range []authztest.Rule{
-		{Verb: "get", Group: "vyft.dev", Resource: "serviceinstances"},
-		{Verb: "list", Group: "vyft.dev", Resource: "serviceinstances"},
-		{Verb: "list", Group: "vyft.dev", Resource: "services"},
-		{Verb: "update", Group: "vyft.dev", Resource: "serviceinstances", Subresource: "deploy"},
-		{Verb: "update", Group: "vyft.dev", Resource: "serviceinstances", Subresource: "scale"},
+		{Verb: "get", Group: "moonrake.io", Resource: "serviceinstances"},
+		{Verb: "list", Group: "moonrake.io", Resource: "serviceinstances"},
+		{Verb: "list", Group: "moonrake.io", Resource: "services"},
+		{Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy"},
+		{Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "scale"},
 	} {
 		rule.Subject = "oidc:alice"
 		rule.Namespace = authztest.Any
@@ -362,15 +362,15 @@ func TestDeployerPermissions(t *testing.T) {
 			}
 		})
 	}
-	if actor := getInstance(t, s.cl, "demo-production", "api").Annotations[vyftv1alpha1.AnnotationLastActor]; actor != "oidc:alice" {
+	if actor := getInstance(t, s.cl, "demo-production", "api").Annotations[moonrakev1alpha1.AnnotationLastActor]; actor != "oidc:alice" {
 		t.Fatalf("last actor = %q", actor)
 	}
 }
 
 func TestCapabilities(t *testing.T) {
 	policy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "vyft.dev", Resource: "services", Namespace: "demo"},
-		{Subject: "oidc:alice", Verb: "update", Group: "vyft.dev", Resource: "serviceinstances", Subresource: "deploy", Namespace: "demo-staging"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "demo"},
+		{Subject: "oidc:alice", Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy", Namespace: "demo-staging"},
 	}
 	s := newTestServer(t, alice, policy, project("demo"), environment("demo", "staging"))
 	var caps map[string]bool
@@ -386,12 +386,12 @@ func TestCapabilities(t *testing.T) {
 func TestRegistries(t *testing.T) {
 	shared := func(name, projects string) *corev1.Secret {
 		s := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "vyft"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "moonrake"},
 			Type:       corev1.SecretTypeDockerConfigJson,
 			Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"ghcr.io":{"username":"u","password":"p"}}}`)},
 		}
 		if projects != "" {
-			s.Annotations = map[string]string{vyftv1alpha1.AnnotationAllowedProjects: projects}
+			s.Annotations = map[string]string{moonrakev1alpha1.AnnotationAllowedProjects: projects}
 		}
 		return s
 	}
@@ -431,9 +431,9 @@ func TestRegistries(t *testing.T) {
 func TestEnvSecretsMaskValuesAndProtectOperatorSecrets(t *testing.T) {
 	opSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      vyftv1alpha1.EnvironmentVariablesSecret,
+			Name:      moonrakev1alpha1.EnvironmentVariablesSecret,
 			Namespace: "demo-production",
-			Labels:    map[string]string{vyftv1alpha1.LabelManagedBy: vyftv1alpha1.ManagedByValue},
+			Labels:    map[string]string{moonrakev1alpha1.LabelManagedBy: moonrakev1alpha1.ManagedByValue},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{"FOO": []byte("bar")},
@@ -451,7 +451,7 @@ func TestEnvSecretsMaskValuesAndProtectOperatorSecrets(t *testing.T) {
 	if len(secrets) != 1 || secrets[0].Name != "app-secrets" || !slices.Equal(secrets[0].Keys, []string{"API_KEY"}) {
 		t.Fatalf("secrets = %+v", secrets)
 	}
-	if rec := s.do(t, http.MethodDelete, base+"/"+vyftv1alpha1.EnvironmentVariablesSecret, nil); rec.Code != http.StatusForbidden {
+	if rec := s.do(t, http.MethodDelete, base+"/"+moonrakev1alpha1.EnvironmentVariablesSecret, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("delete operator secret = %d", rec.Code)
 	}
 }
@@ -459,7 +459,7 @@ func TestEnvSecretsMaskValuesAndProtectOperatorSecrets(t *testing.T) {
 func TestStatusSSEInitialSnapshot(t *testing.T) {
 	objs := []client.Object{
 		project("demo"), environment("demo", "production"),
-		instance("demo", "production", "api", vyftv1alpha1.ServiceInstanceStatus{Phase: vyftv1alpha1.PhaseRunning, ReadyReplicas: 2}),
+		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{Phase: moonrakev1alpha1.PhaseRunning, ReadyReplicas: 2}),
 	}
 	s := newTestServer(t, admin, adminPolicy, objs...)
 	srv := httptest.NewServer(s.mux)
@@ -484,11 +484,11 @@ func TestStatusSSEInitialSnapshot(t *testing.T) {
 	if !ok {
 		t.Fatalf("first line = %q", line)
 	}
-	var statuses map[string]vyftv1alpha1.ServiceInstanceStatus
+	var statuses map[string]moonrakev1alpha1.ServiceInstanceStatus
 	if err := json.Unmarshal([]byte(payload), &statuses); err != nil {
 		t.Fatal(err)
 	}
-	if statuses["api"].Phase != vyftv1alpha1.PhaseRunning || statuses["api"].ReadyReplicas != 2 {
+	if statuses["api"].Phase != moonrakev1alpha1.PhaseRunning || statuses["api"].ReadyReplicas != 2 {
 		t.Fatalf("statuses = %+v", statuses)
 	}
 }

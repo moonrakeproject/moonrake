@@ -9,11 +9,11 @@ import (
 	"github.com/google/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 type ServiceInstanceResponse struct {
@@ -21,16 +21,16 @@ type ServiceInstanceResponse struct {
 	Namespace string                             `json:"namespace"`
 	CreatedAt time.Time                          `json:"createdAt"`
 	LastActor string                             `json:"lastActor,omitempty"`
-	Spec      vyftv1alpha1.ServiceInstanceSpec   `json:"spec"`
-	Status    vyftv1alpha1.ServiceInstanceStatus `json:"status"`
+	Spec      moonrakev1alpha1.ServiceInstanceSpec   `json:"spec"`
+	Status    moonrakev1alpha1.ServiceInstanceStatus `json:"status"`
 }
 
-func toInstanceResponse(si *vyftv1alpha1.ServiceInstance) ServiceInstanceResponse {
+func toInstanceResponse(si *moonrakev1alpha1.ServiceInstance) ServiceInstanceResponse {
 	return ServiceInstanceResponse{
 		Name:      si.Name,
 		Namespace: si.Namespace,
 		CreatedAt: si.CreationTimestamp.Time,
-		LastActor: si.Annotations[vyftv1alpha1.AnnotationLastActor],
+		LastActor: si.Annotations[moonrakev1alpha1.AnnotationLastActor],
 		Spec:      si.Spec,
 		Status:    si.Status,
 	}
@@ -43,15 +43,15 @@ func (h *Handler) envNamespace(r *http.Request, env string) (string, error) {
 	if _, err := h.requireEnvironment(r.Context(), project, env); err != nil {
 		return "", err
 	}
-	return vyftv1alpha1.EnvironmentNamespace(project, env), nil
+	return moonrakev1alpha1.EnvironmentNamespace(project, env), nil
 }
 
-func (h *Handler) instance(r *http.Request, env string) (*vyftv1alpha1.ServiceInstance, error) {
+func (h *Handler) instance(r *http.Request, env string) (*moonrakev1alpha1.ServiceInstance, error) {
 	ns, err := h.envNamespace(r, env)
 	if err != nil {
 		return nil, err
 	}
-	var si vyftv1alpha1.ServiceInstance
+	var si moonrakev1alpha1.ServiceInstance
 	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("service")}, &si); err != nil {
 		return nil, apierr.FromKube(err)
 	}
@@ -63,7 +63,7 @@ func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var list vyftv1alpha1.ServiceInstanceList
+	var list moonrakev1alpha1.ServiceInstanceList
 	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
 		return apierr.FromKube(err)
 	}
@@ -86,12 +86,12 @@ func (h *Handler) getInstance(w http.ResponseWriter, r *http.Request) error {
 }
 
 type patchInstanceRequest struct {
-	Release        *vyftv1alpha1.Release   `json:"release,omitempty"`
+	Release        *moonrakev1alpha1.Release   `json:"release,omitempty"`
 	Replicas       *int32                  `json:"replicas,omitempty"`
 	ClearReplicas  bool                    `json:"clearReplicas,omitempty"`
-	Resources      *vyftv1alpha1.Resources `json:"resources,omitempty"`
+	Resources      *moonrakev1alpha1.Resources `json:"resources,omitempty"`
 	ClearResources bool                    `json:"clearResources,omitempty"`
-	Env            *[]vyftv1alpha1.EnvVar  `json:"env,omitempty"`
+	Env            *[]moonrakev1alpha1.EnvVar  `json:"env,omitempty"`
 	Domains        *[]string               `json:"domains,omitempty"`
 }
 
@@ -154,7 +154,7 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// redeployInstance stamps vyft.dev/resolve-requested with a fresh UUID so the
+// redeployInstance stamps moonrake.io/resolve-requested with a fresh UUID so the
 // operator resolves the tracked tag again and rolls out any new digest.
 func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error {
 	si, err := h.instance(r, r.PathValue("env"))
@@ -165,7 +165,7 @@ func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error
 	if si.Annotations == nil {
 		si.Annotations = map[string]string{}
 	}
-	si.Annotations[vyftv1alpha1.AnnotationResolveRequested] = uuid.NewString()
+	si.Annotations[moonrakev1alpha1.AnnotationResolveRequested] = uuid.NewString()
 	setLastActor(si, identity(r.Context()))
 
 	if err := h.k8s.Patch(r.Context(), si, client.MergeFrom(base)); err != nil {
@@ -192,8 +192,8 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	project, service := r.PathValue("project"), r.PathValue("service")
 	id := identity(r.Context())
 	if err := h.require(r.Context(), id, authz.Check{
-		Verb: "get", Group: groupVyft, Resource: "serviceinstances",
-		Namespace: vyftv1alpha1.EnvironmentNamespace(project, req.FromEnvironment), Name: service,
+		Verb: "get", Group: groupMoonrake, Resource: "serviceinstances",
+		Namespace: moonrakev1alpha1.EnvironmentNamespace(project, req.FromEnvironment), Name: service,
 	}); err != nil {
 		return err
 	}
@@ -210,9 +210,9 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	base := dst.DeepCopy()
-	dst.Spec.Release = vyftv1alpha1.Release{
-		Type:   vyftv1alpha1.ReleasePin,
-		Config: &vyftv1alpha1.ReleaseConfig{Digest: src.Status.Digest},
+	dst.Spec.Release = moonrakev1alpha1.Release{
+		Type:   moonrakev1alpha1.ReleasePin,
+		Config: &moonrakev1alpha1.ReleaseConfig{Digest: src.Status.Digest},
 	}
 	setLastActor(dst, id)
 	if err := h.k8s.Patch(r.Context(), dst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -222,9 +222,9 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-func setLastActor(si *vyftv1alpha1.ServiceInstance, id authz.Identity) {
+func setLastActor(si *moonrakev1alpha1.ServiceInstance, id authz.Identity) {
 	if si.Annotations == nil {
 		si.Annotations = map[string]string{}
 	}
-	si.Annotations[vyftv1alpha1.AnnotationLastActor] = id.User
+	si.Annotations[moonrakev1alpha1.AnnotationLastActor] = id.User
 }

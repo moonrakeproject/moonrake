@@ -9,21 +9,21 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 type ServiceResponse struct {
 	Name      string                     `json:"name"`
 	CreatedAt time.Time                  `json:"createdAt"`
 	Position  *Position                  `json:"position,omitempty"`
-	Spec      vyftv1alpha1.ServiceSpec   `json:"spec"`
-	Status    vyftv1alpha1.ServiceStatus `json:"status"`
+	Spec      moonrakev1alpha1.ServiceSpec   `json:"spec"`
+	Status    moonrakev1alpha1.ServiceStatus `json:"status"`
 }
 
-func toServiceResponse(s *vyftv1alpha1.Service) ServiceResponse {
+func toServiceResponse(s *moonrakev1alpha1.Service) ServiceResponse {
 	return ServiceResponse{
 		Name:      s.Name,
 		CreatedAt: s.CreationTimestamp.Time,
@@ -34,7 +34,7 @@ func toServiceResponse(s *vyftv1alpha1.Service) ServiceResponse {
 }
 
 func (h *Handler) listServices(w http.ResponseWriter, r *http.Request) error {
-	var list vyftv1alpha1.ServiceList
+	var list moonrakev1alpha1.ServiceList
 	if err := h.k8s.List(r.Context(), &list, client.InNamespace(r.PathValue("project"))); err != nil {
 		return apierr.FromKube(err)
 	}
@@ -51,12 +51,12 @@ type createServiceRequest struct {
 	Name        string                    `json:"name"`
 	DisplayName string                    `json:"displayName,omitempty"`
 	Position    *Position                 `json:"position,omitempty"`
-	Source      vyftv1alpha1.Source       `json:"source"`
+	Source      moonrakev1alpha1.Source       `json:"source"`
 	Port        int32                     `json:"port"`
-	HealthCheck *vyftv1alpha1.HealthCheck `json:"healthCheck,omitempty"`
+	HealthCheck *moonrakev1alpha1.HealthCheck `json:"healthCheck,omitempty"`
 	Replicas    *int32                    `json:"replicas,omitempty"`
-	Resources   *vyftv1alpha1.Resources   `json:"resources,omitempty"`
-	Env         []vyftv1alpha1.EnvVar     `json:"env,omitempty"`
+	Resources   *moonrakev1alpha1.Resources   `json:"resources,omitempty"`
+	Env         []moonrakev1alpha1.EnvVar     `json:"env,omitempty"`
 }
 
 func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
@@ -78,16 +78,16 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 		annotations = map[string]string{annotationUIPosition: formatPosition(*req.Position)}
 	}
 	if req.Source.Type == "" {
-		req.Source.Type = vyftv1alpha1.SourceGitHub
+		req.Source.Type = moonrakev1alpha1.SourceGitHub
 	}
 
-	svc := &vyftv1alpha1.Service{
+	svc := &moonrakev1alpha1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
 			Namespace:   project,
 			Annotations: annotations,
 		},
-		Spec: vyftv1alpha1.ServiceSpec{
+		Spec: moonrakev1alpha1.ServiceSpec{
 			DisplayName: strings.TrimSpace(req.DisplayName),
 			Source:      req.Source,
 			Port:        req.Port,
@@ -116,14 +116,14 @@ func (h *Handler) getService(w http.ResponseWriter, r *http.Request) error {
 type patchServiceRequest struct {
 	DisplayName      *string                   `json:"displayName,omitempty"`
 	Position         *Position                 `json:"position,omitempty"`
-	Source           *vyftv1alpha1.Source      `json:"source,omitempty"`
+	Source           *moonrakev1alpha1.Source      `json:"source,omitempty"`
 	Port             *int32                    `json:"port,omitempty"`
-	HealthCheck      *vyftv1alpha1.HealthCheck `json:"healthCheck,omitempty"`
+	HealthCheck      *moonrakev1alpha1.HealthCheck `json:"healthCheck,omitempty"`
 	ClearHealthCheck bool                      `json:"clearHealthCheck,omitempty"`
 	Replicas         *int32                    `json:"replicas,omitempty"`
-	Resources        *vyftv1alpha1.Resources   `json:"resources,omitempty"`
+	Resources        *moonrakev1alpha1.Resources   `json:"resources,omitempty"`
 	ClearResources   bool                      `json:"clearResources,omitempty"`
-	Env              *[]vyftv1alpha1.EnvVar    `json:"env,omitempty"`
+	Env              *[]moonrakev1alpha1.EnvVar    `json:"env,omitempty"`
 }
 
 func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
@@ -149,7 +149,7 @@ func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
 	if req.Source != nil {
 		src := *req.Source
 		if src.Type == "" {
-			src.Type = vyftv1alpha1.SourceGitHub
+			src.Type = moonrakev1alpha1.SourceGitHub
 		}
 		svc.Spec.Source = src
 	}

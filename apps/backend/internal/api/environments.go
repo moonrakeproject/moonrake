@@ -10,20 +10,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 type EnvironmentResponse struct {
 	Name      string                         `json:"name"`
 	CreatedAt time.Time                      `json:"createdAt"`
-	Spec      vyftv1alpha1.EnvironmentSpec   `json:"spec"`
-	Status    vyftv1alpha1.EnvironmentStatus `json:"status"`
+	Spec      moonrakev1alpha1.EnvironmentSpec   `json:"spec"`
+	Status    moonrakev1alpha1.EnvironmentStatus `json:"status"`
 }
 
-func toEnvironmentResponse(e *vyftv1alpha1.Environment) EnvironmentResponse {
+func toEnvironmentResponse(e *moonrakev1alpha1.Environment) EnvironmentResponse {
 	return EnvironmentResponse{
 		Name:      e.Name,
 		CreatedAt: e.CreationTimestamp.Time,
@@ -50,7 +50,7 @@ func (h *Handler) listEnvironments(w http.ResponseWriter, r *http.Request) error
 type createEnvironmentRequest struct {
 	Name        string                `json:"name"`
 	DisplayName string                `json:"displayName,omitempty"`
-	Variables   []vyftv1alpha1.EnvVar `json:"variables,omitempty"`
+	Variables   []moonrakev1alpha1.EnvVar `json:"variables,omitempty"`
 }
 
 func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) error {
@@ -66,7 +66,7 @@ func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) erro
 	if name == "" {
 		return apierr.BadRequest("name is required")
 	}
-	namespace := vyftv1alpha1.EnvironmentNamespace(project, name)
+	namespace := moonrakev1alpha1.EnvironmentNamespace(project, name)
 	exists, err := h.namespaceExists(r.Context(), namespace)
 	if err != nil {
 		return err
@@ -75,9 +75,9 @@ func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) erro
 		return apierr.Conflict(fmt.Sprintf("namespace %q already exists; choose another environment name", namespace))
 	}
 
-	env := &vyftv1alpha1.Environment{
+	env := &moonrakev1alpha1.Environment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project},
-		Spec: vyftv1alpha1.EnvironmentSpec{
+		Spec: moonrakev1alpha1.EnvironmentSpec{
 			DisplayName: strings.TrimSpace(req.DisplayName),
 			Variables:   req.Variables,
 		},
@@ -100,7 +100,7 @@ func (h *Handler) getEnvironment(w http.ResponseWriter, r *http.Request) error {
 
 type patchEnvironmentRequest struct {
 	DisplayName *string                `json:"displayName,omitempty"`
-	Variables   *[]vyftv1alpha1.EnvVar `json:"variables,omitempty"`
+	Variables   *[]moonrakev1alpha1.EnvVar `json:"variables,omitempty"`
 }
 
 func (h *Handler) patchEnvironment(w http.ResponseWriter, r *http.Request) error {

@@ -1,4 +1,4 @@
-// Package k8sevents reads Kubernetes Events for a Vyft ServiceInstance.
+// Package k8sevents reads Kubernetes Events for a Moonrake ServiceInstance.
 package k8sevents
 
 import (

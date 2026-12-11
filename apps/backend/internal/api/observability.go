@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/k8sevents"
-	"github.com/zaynharrow/vyft/apps/backend/internal/kubelogs"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/k8sevents"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kubelogs"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 func (h *Handler) tailServiceLogs(w http.ResponseWriter, r *http.Request) error {

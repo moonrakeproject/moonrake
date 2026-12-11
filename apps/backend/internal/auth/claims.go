@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 )
 
 // ClaimMapping turns ID token claims into an identity.

@@ -11,10 +11,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 type EnvSecretResponse struct {
@@ -40,10 +40,10 @@ func toEnvSecretResponse(s *corev1.Secret) EnvSecretResponse {
 // through the UI: the variables Secret, anything the operator manages, and
 // non-Opaque Secrets such as copied pull secrets.
 func isOperatorManagedSecret(s *corev1.Secret) bool {
-	if s.Name == vyftv1alpha1.EnvironmentVariablesSecret {
+	if s.Name == moonrakev1alpha1.EnvironmentVariablesSecret {
 		return true
 	}
-	if s.Labels[vyftv1alpha1.LabelManagedBy] == vyftv1alpha1.ManagedByValue {
+	if s.Labels[moonrakev1alpha1.LabelManagedBy] == moonrakev1alpha1.ManagedByValue {
 		return true
 	}
 	return s.Type != corev1.SecretTypeOpaque && s.Type != ""
@@ -81,7 +81,7 @@ func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	secretName := strings.TrimSpace(strings.ToLower(r.PathValue("name")))
-	if secretName == "" || secretName == vyftv1alpha1.EnvironmentVariablesSecret {
+	if secretName == "" || secretName == moonrakev1alpha1.EnvironmentVariablesSecret {
 		return apierr.BadRequest("invalid secret name")
 	}
 

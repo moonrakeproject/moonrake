@@ -1,6 +1,6 @@
 {
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
-  "name": "@vyft/backend",
+  "name": "@moonrake/backend",
   "projectType": "application",
   "implicitDependencies": [
     "web"

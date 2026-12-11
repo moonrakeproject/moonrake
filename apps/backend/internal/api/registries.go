@@ -14,14 +14,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
 // Registries are kubernetes.io/dockerconfigjson Secrets: shared ones in the
-// operator's namespace, available to the projects their vyft.dev/projects
+// operator's namespace, available to the projects their moonrake.io/projects
 // annotation allows, and project ones in a project's namespace.
 
 type RegistryResponse struct {
@@ -36,7 +36,7 @@ type RegistryResponse struct {
 // AvailableRegistry is a registry a project's Services can pull with.
 type AvailableRegistry struct {
 	Name   string                     `json:"name"`
-	Scope  vyftv1alpha1.RegistryScope `json:"scope"`
+	Scope  moonrakev1alpha1.RegistryScope `json:"scope"`
 	Server string                     `json:"server"`
 }
 
@@ -91,7 +91,7 @@ func (h *Handler) registrySecrets(r *http.Request, namespace string) ([]corev1.S
 		return nil, apierr.FromKube(err)
 	}
 	return slices.DeleteFunc(list.Items, func(s corev1.Secret) bool {
-		return s.Type != corev1.SecretTypeDockerConfigJson || s.Labels[vyftv1alpha1.LabelManagedBy] == vyftv1alpha1.ManagedByValue
+		return s.Type != corev1.SecretTypeDockerConfigJson || s.Labels[moonrakev1alpha1.LabelManagedBy] == moonrakev1alpha1.ManagedByValue
 	}), nil
 }
 
@@ -120,7 +120,7 @@ func (h *Handler) availableRegistries(w http.ResponseWriter, r *http.Request) er
 	}
 	for i := range own {
 		server, _ := parseDockerConfig(own[i].Data[corev1.DockerConfigJsonKey])
-		out = append(out, AvailableRegistry{Name: own[i].Name, Scope: vyftv1alpha1.RegistryProject, Server: server})
+		out = append(out, AvailableRegistry{Name: own[i].Name, Scope: moonrakev1alpha1.RegistryProject, Server: server})
 	}
 	shared, err := h.registrySecrets(r, h.operatorNS)
 	if err != nil {
@@ -131,7 +131,7 @@ func (h *Handler) availableRegistries(w http.ResponseWriter, r *http.Request) er
 			continue
 		}
 		server, _ := parseDockerConfig(shared[i].Data[corev1.DockerConfigJsonKey])
-		out = append(out, AvailableRegistry{Name: shared[i].Name, Scope: vyftv1alpha1.RegistryCluster, Server: server})
+		out = append(out, AvailableRegistry{Name: shared[i].Name, Scope: moonrakev1alpha1.RegistryCluster, Server: server})
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
@@ -166,7 +166,7 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request, namespa
 	}
 	annotations := map[string]string{}
 	if len(req.Projects) > 0 {
-		annotations[vyftv1alpha1.AnnotationAllowedProjects] = strings.Join(req.Projects, ",")
+		annotations[moonrakev1alpha1.AnnotationAllowedProjects] = strings.Join(req.Projects, ",")
 	}
 
 	var existing corev1.Secret
@@ -182,7 +182,7 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request, namespa
 		if existing.Annotations == nil {
 			existing.Annotations = map[string]string{}
 		}
-		delete(existing.Annotations, vyftv1alpha1.AnnotationAllowedProjects)
+		delete(existing.Annotations, moonrakev1alpha1.AnnotationAllowedProjects)
 		for k, v := range annotations {
 			existing.Annotations[k] = v
 		}
@@ -232,7 +232,7 @@ func (h *Handler) deleteRegistry(w http.ResponseWriter, r *http.Request, namespa
 func toRegistryResponse(s *corev1.Secret) RegistryResponse {
 	server, username := parseDockerConfig(s.Data[corev1.DockerConfigJsonKey])
 	resp := RegistryResponse{Name: s.Name, Server: server, Username: username, CreatedAt: s.CreationTimestamp.Time}
-	if allowed := s.Annotations[vyftv1alpha1.AnnotationAllowedProjects]; allowed != "" && strings.TrimSpace(allowed) != "*" {
+	if allowed := s.Annotations[moonrakev1alpha1.AnnotationAllowedProjects]; allowed != "" && strings.TrimSpace(allowed) != "*" {
 		for p := range strings.SplitSeq(allowed, ",") {
 			if p = strings.TrimSpace(p); p != "" {
 				resp.Projects = append(resp.Projects, p)
@@ -245,7 +245,7 @@ func toRegistryResponse(s *corev1.Secret) RegistryResponse {
 // allowsProject mirrors the operator: a shared registry without the
 // annotation, or with "*", is available to every project.
 func allowsProject(s *corev1.Secret, project string) bool {
-	allowed, ok := s.Annotations[vyftv1alpha1.AnnotationAllowedProjects]
+	allowed, ok := s.Annotations[moonrakev1alpha1.AnnotationAllowedProjects]
 	if !ok || strings.TrimSpace(allowed) == "*" {
 		return true
 	}

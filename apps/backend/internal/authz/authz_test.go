@@ -11,8 +11,8 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz/authztest"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz/authztest"
 )
 
 var alice = authz.Identity{User: "oidc:alice", Groups: []string{"oidc:dev", authz.GroupAuthenticated}}
@@ -28,13 +28,13 @@ func TestSARSendsTheQuestion(t *testing.T) {
 		return true, out, nil
 	})
 
-	check := authz.Check{Verb: "update", Group: "vyft.dev", Resource: "serviceinstances", Subresource: "deploy", Namespace: "shop-production", Name: "web"}
+	check := authz.Check{Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy", Namespace: "shop-production", Name: "web"}
 	ok, err := authz.NewSAR(cs, 0).Allowed(context.Background(), alice, check)
 	if err != nil || !ok {
 		t.Fatalf("allowed = %v, %v", ok, err)
 	}
 	attrs := got.ResourceAttributes
-	if got.User != "oidc:alice" || len(got.Groups) != 2 || attrs.Verb != "update" || attrs.Group != "vyft.dev" ||
+	if got.User != "oidc:alice" || len(got.Groups) != 2 || attrs.Verb != "update" || attrs.Group != "moonrake.io" ||
 		attrs.Resource != "serviceinstances" || attrs.Subresource != "deploy" || attrs.Namespace != "shop-production" || attrs.Name != "web" {
 		t.Fatalf("review spec = %+v %+v", got, attrs)
 	}

@@ -11,8 +11,8 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/auth"
-	"github.com/zaynharrow/vyft/apps/backend/internal/kube"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/auth"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 )
 
 func testServer(t *testing.T) http.Handler {
@@ -25,7 +25,7 @@ func testServer(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{OperatorNamespace: "vyft", SARCacheTTL: time.Second}
+	cfg := Config{OperatorNamespace: "moonrake", SARCacheTTL: time.Second}
 	svc := &auth.Service{Codec: codec, Admin: &creds, AdminUser: "admin"}
 	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).Build()
 	return New(cfg, svc, cl, k8sfake.NewClientset()).Handler
@@ -70,7 +70,7 @@ func TestCrossOriginRequestsAreRejected(t *testing.T) {
 		{"non-browser client", nil, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "http://vyft.test/api/auth/login", strings.NewReader(body))
+			req := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/auth/login", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			for k, v := range tc.headers {
 				req.Header.Set(k, v)
@@ -87,11 +87,11 @@ func TestCrossOriginRequestsAreRejected(t *testing.T) {
 func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"nobody can log in":     {"AUTH_ADMIN_ENABLED": "false"},
-		"system prefix":         {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://vyft", "OIDC_GROUPS_PREFIX": "system:"},
+		"system prefix":         {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://moonrake", "OIDC_GROUPS_PREFIX": "system:"},
 		"oidc without redirect": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c"},
-		"bad public url":        {"PUBLIC_URL": "vyft.example.com"},
+		"bad public url":        {"PUBLIC_URL": "moonrake.example.com"},
 		"non-positive session":  {"AUTH_SESSION_TTL": "0s"},
-		"invalid groups filter": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://vyft", "OIDC_GROUPS_FILTER": "("},
+		"invalid groups filter": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://moonrake", "OIDC_GROUPS_FILTER": "("},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for k, v := range env {
@@ -103,14 +103,14 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 		})
 	}
 
-	t.Setenv("PUBLIC_URL", "https://vyft.example.com")
+	t.Setenv("PUBLIC_URL", "https://moonrake.example.com")
 	t.Setenv("OIDC_ISSUER_URL", "https://idp.example.com")
-	t.Setenv("OIDC_CLIENT_ID", "vyft")
+	t.Setenv("OIDC_CLIENT_ID", "moonrake")
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.SecureCookies() || cfg.OIDC.RedirectURL != "https://vyft.example.com/api/auth/oidc/callback" {
+	if !cfg.SecureCookies() || cfg.OIDC.RedirectURL != "https://moonrake.example.com/api/auth/oidc/callback" {
 		t.Fatalf("config = %+v", cfg)
 	}
 }

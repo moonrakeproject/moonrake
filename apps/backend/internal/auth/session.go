@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 )
 
 // maxCookieValue keeps the session cookie under the 4 KB browser limit.
@@ -78,9 +78,9 @@ func NewCodec(current, previous []byte, ttl time.Duration, secure bool) (*Codec,
 // SessionCookie is the name of the session cookie.
 func (c *Codec) SessionCookie() string {
 	if c.secure {
-		return "__Host-vyft_session"
+		return "__Host-moonrake_session"
 	}
-	return "vyft_session"
+	return "moonrake_session"
 }
 
 // TTL is how long sessions last.

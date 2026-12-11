@@ -21,7 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 )
 
 const strong = "correct-horse-battery"
@@ -88,7 +88,7 @@ func TestSessionRoundTripAndCookieFlags(t *testing.T) {
 
 func TestSessionRejectsTamperingExpiryAndOtherKeys(t *testing.T) {
 	c := newCodec(t, false)
-	s := c.NewSession(authz.Identity{User: "vyft:admin", Method: "admin"}, "tag")
+	s := c.NewSession(authz.Identity{User: "moonrake:admin", Method: "admin"}, "tag")
 	value, err := c.seal(c.SessionCookie(), s)
 	if err != nil {
 		t.Fatal(err)
@@ -194,33 +194,33 @@ func TestLoadOrCreateSecrets(t *testing.T) {
 	ctx := context.Background()
 	cs := fake.NewClientset()
 
-	first, err := LoadOrCreatePassword(ctx, cs, "vyft", "vyft-ui-auth")
+	first, err := LoadOrCreatePassword(ctx, cs, "moonrake", "moonrake-ui-auth")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewCredentials("admin", first); err != nil {
 		t.Fatalf("generated password rejected: %v", err)
 	}
-	second, _ := LoadOrCreatePassword(ctx, cs, "vyft", "vyft-ui-auth")
+	second, _ := LoadOrCreatePassword(ctx, cs, "moonrake", "moonrake-ui-auth")
 	if first != second {
 		t.Error("password changed between calls")
 	}
 
-	cur, prev, err := LoadOrCreateSessionKeys(ctx, cs, "vyft", "vyft-ui-session")
+	cur, prev, err := LoadOrCreateSessionKeys(ctx, cs, "moonrake", "moonrake-ui-session")
 	if err != nil || len(cur) != 32 || prev != nil {
 		t.Fatalf("session keys = %d bytes, %v, %v", len(cur), prev, err)
 	}
 
 	bad := fake.NewClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "vyft-ui-session", Namespace: "vyft"},
+		ObjectMeta: metav1.ObjectMeta{Name: "moonrake-ui-session", Namespace: "moonrake"},
 		Data:       map[string][]byte{CurrentKey: []byte("short")},
 	}, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "vyft-ui-auth", Namespace: "vyft"},
+		ObjectMeta: metav1.ObjectMeta{Name: "moonrake-ui-auth", Namespace: "moonrake"},
 	})
-	if _, _, err := LoadOrCreateSessionKeys(ctx, bad, "vyft", "vyft-ui-session"); err == nil {
+	if _, _, err := LoadOrCreateSessionKeys(ctx, bad, "moonrake", "moonrake-ui-session"); err == nil {
 		t.Error("short session key accepted")
 	}
-	if _, err := LoadOrCreatePassword(ctx, bad, "vyft", "vyft-ui-auth"); err == nil {
+	if _, err := LoadOrCreatePassword(ctx, bad, "moonrake", "moonrake-ui-auth"); err == nil {
 		t.Error("secret without a password accepted")
 	}
 }
@@ -279,7 +279,7 @@ func TestLoginAndRequire(t *testing.T) {
 	res := get()
 	buf := new(bytes.Buffer)
 	_, _ = buf.ReadFrom(res.Body)
-	if res.StatusCode != http.StatusOK || buf.String() != "vyft:admin vyft:admins,vyft:authenticated" {
+	if res.StatusCode != http.StatusOK || buf.String() != "moonrake:admin moonrake:admins,moonrake:authenticated" {
 		t.Fatalf("after login: %d %q", res.StatusCode, buf.String())
 	}
 
@@ -360,7 +360,7 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 			return
 		}
 		claims := map[string]any{
-			"iss": idp.URL, "aud": "vyft", "sub": "123",
+			"iss": idp.URL, "aud": "moonrake", "sub": "123",
 			"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 			"nonce": idp.nonce,
 		}
@@ -391,7 +391,7 @@ func TestOIDCLoginFlow(t *testing.T) {
 	app := httptest.NewServer(mux)
 	defer app.Close()
 	oidcLogin, err := NewOIDC(OIDCConfig{
-		IssuerURL: idp.URL, ClientID: "vyft", ClientSecret: "secret",
+		IssuerURL: idp.URL, ClientID: "moonrake", ClientSecret: "secret",
 		RedirectURL: app.URL + "/api/auth/oidc/callback",
 		Claims:      ClaimMapping{UsernameClaim: "email", GroupsClaim: "groups", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:"},
 	}, s.Codec)
@@ -430,7 +430,7 @@ func TestOIDCLoginFlow(t *testing.T) {
 	}
 	buf := new(bytes.Buffer)
 	_, _ = buf.ReadFrom(who.Body)
-	if buf.String() != "oidc:alice@example.com oidc:dev,vyft:authenticated" {
+	if buf.String() != "oidc:alice@example.com oidc:dev,moonrake:authenticated" {
 		t.Fatalf("identity after login = %q", buf.String())
 	}
 
@@ -451,7 +451,7 @@ func TestOIDCLoginFlow(t *testing.T) {
 func TestOIDCCallbackRejectsWrongState(t *testing.T) {
 	s := newService(t)
 	o, err := NewOIDC(OIDCConfig{
-		IssuerURL: "https://idp.invalid", ClientID: "vyft", RedirectURL: "https://vyft.invalid/cb",
+		IssuerURL: "https://idp.invalid", ClientID: "moonrake", RedirectURL: "https://moonrake.invalid/cb",
 		Claims: ClaimMapping{UsernameClaim: "sub", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:"},
 	}, s.Codec)
 	if err != nil {

@@ -65,7 +65,7 @@ func loadOrCreate(ctx context.Context, cs kubernetes.Interface, namespace, name 
 		s, err = secrets.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:   name,
-				Labels: map[string]string{"app.kubernetes.io/managed-by": "vyft-ui"},
+				Labels: map[string]string{"app.kubernetes.io/managed-by": "moonrake-ui"},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: generate(),
