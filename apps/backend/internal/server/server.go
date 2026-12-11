@@ -14,6 +14,7 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/auth"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/oci"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/web"
 )
 
@@ -148,6 +149,7 @@ func New(cfg Config, authService *auth.Service, clients *kube.Clients) *http.Ser
 		authz.NewSAR(clients.Clientset, cfg.SARCacheTTL),
 		cfg.OperatorNamespace,
 		api.WithAdminSettings(adminCfg),
+		api.WithPluginRegistry(oci.NewPuller(cfg.PluginCacheDir)),
 	)
 	authService.Capabilities = handler.GlobalCapabilities
 

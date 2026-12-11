@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ type Config struct {
 	ShutdownTimeout   time.Duration
 	KubeconfigPath    string
 	OperatorNamespace string
+	PluginCacheDir    string
 	// PublicURL is where users reach the UI, e.g. https://moonrake.example.com.
 	// HTTPS makes cookies Secure; it is also the default OIDC redirect base.
 	PublicURL string
@@ -38,6 +40,7 @@ func LoadConfig() (Config, error) {
 		ShutdownTimeout:   10 * time.Second,
 		KubeconfigPath:    os.Getenv("KUBECONFIG"),
 		OperatorNamespace: env("OPERATOR_NAMESPACE", "moonrake"),
+		PluginCacheDir:    env("PLUGIN_CACHE_DIR", filepath.Join(os.TempDir(), "moonrake-plugin-cache")),
 		PublicURL:         strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/"),
 		AdminUser:         env("AUTH_ADMIN_USER", "admin"),
 		AdminSecret:       env("AUTH_ADMIN_SECRET", "moonrake-ui-auth"),

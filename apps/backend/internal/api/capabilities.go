@@ -16,8 +16,12 @@ var (
 	globalCapabilities = map[string]rule{
 		"projects.create":       createProjects,
 		"registries.manage":     createSharedSecrets,
+		"plugins.list":          listPlugins,
+		"plugins.manage":        createPlugins,
 		"admin.settings.read":   readAdminSettings,
 		"admin.settings.manage": manageAdminSettings,
+		"admin.access.read":     listClusterRoleBindings,
+		"admin.access.manage":   createClusterRoleBindings,
 	}
 	projectCapabilities = map[string]rule{
 		"project.update":      updateProject,
@@ -28,6 +32,8 @@ var (
 		"services.update":     patchServices,
 		"services.delete":     deleteServices,
 		"registries.manage":   createProjectSecrets,
+		"access.read":         listProjectRoleBindings,
+		"access.manage":       createProjectRoleBindings,
 	}
 	environmentCapabilities = map[string]rule{
 		"environment.update": updateEnvironment,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -136,9 +137,19 @@ type testServer struct {
 
 // newTestServer serves the API as id, with RBAC answered from policy.
 func newTestServer(t *testing.T, id authz.Identity, policy authztest.Policy, objs ...client.Object) *testServer {
+	return newTestServerWithOpts(t, id, policy, nil, objs...)
+}
+
+func newTestServerWithOpts(t *testing.T, id authz.Identity, policy authztest.Policy, opts []api.Option, objs ...client.Object) *testServer {
 	t.Helper()
 	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).WithObjects(objs...).
-		WithStatusSubresource(&moonrakev1alpha1.Project{}, &moonrakev1alpha1.Environment{}, &moonrakev1alpha1.Service{}, &moonrakev1alpha1.ServiceInstance{}).
+		WithStatusSubresource(
+			&moonrakev1alpha1.Project{},
+			&moonrakev1alpha1.Environment{},
+			&moonrakev1alpha1.Service{},
+			&moonrakev1alpha1.ServiceInstance{},
+			&moonrakev1alpha1.Plugin{},
+		).
 		Build()
 	cs := k8sfake.NewClientset()
 	authztest.Install(cs, policy)
@@ -169,7 +180,7 @@ func newTestServer(t *testing.T, id authz.Identity, policy authztest.Policy, obj
 			next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), id)))
 		})
 	}
-	api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, as)
+	api.New(cl, users, authz.NewSAR(cs, 0), "moonrake", opts...).Register(mux, as)
 	return &testServer{mux: mux, cl: cl, cs: cs, rec: rec}
 }
 
@@ -243,7 +254,15 @@ func TestDeniedRoutesDoNotMutate(t *testing.T) {
 	h := api.New(nil, nil, nil, "moonrake")
 	for _, rt := range api.RouteSummaries(h) {
 		method, path, _ := strings.Cut(rt.Pattern, " ")
-		path = strings.NewReplacer("{project}", "acme", "{env}", "staging", "{service}", "api", "{name}", "x").Replace(path)
+		path = strings.NewReplacer(
+			"{project}", "acme",
+			"{env}", "staging",
+			"{service}", "api",
+			"{name}", "x",
+			"{serviceType}", "postgres",
+			"{digest}", "sha256:"+strings.Repeat("a", 64),
+			"{path...}", "panel.js",
+		).Replace(path)
 		body := map[string]any{"name": "new", "fromEnvironment": "staging", "data": map[string]string{"k": "v"},
 			"server": "s", "username": "u", "password": "p", "release": map[string]string{"type": "track"}}
 		rec := s.do(t, method, path, body)
@@ -268,7 +287,8 @@ func snapshot(t *testing.T, cl client.Client) string {
 	var b strings.Builder
 	lists := []client.ObjectList{
 		&moonrakev1alpha1.ProjectList{}, &moonrakev1alpha1.EnvironmentList{}, &moonrakev1alpha1.ServiceList{},
-		&moonrakev1alpha1.ServiceInstanceList{}, &corev1.SecretList{},
+		&moonrakev1alpha1.ServiceInstanceList{}, &moonrakev1alpha1.PluginList{}, &corev1.SecretList{},
+		&rbacv1.ClusterRoleBindingList{}, &rbacv1.RoleBindingList{}, &rbacv1.RoleList{},
 	}
 	for _, l := range lists {
 		if err := cl.List(ctx, l); err != nil {

@@ -51,6 +51,7 @@ func TestPublicAndProtectedRoutes(t *testing.T) {
 		{"/api/auth/providers", http.StatusOK},
 		{"/api/auth/me", http.StatusUnauthorized},
 		{"/api/projects", http.StatusUnauthorized},
+		{"/api/plugins", http.StatusUnauthorized},
 		{"/api/registries", http.StatusUnauthorized},
 		{"/api/sse/projects/a/environments/b/status", http.StatusUnauthorized},
 	} {
@@ -122,5 +123,16 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	}
 	if !cfg.SecureCookies() || cfg.OIDC.RedirectURL != "https://moonrake.example.com/api/auth/oidc/callback" {
 		t.Fatalf("config = %+v", cfg)
+	}
+	if !strings.HasSuffix(cfg.PluginCacheDir, "moonrake-plugin-cache") {
+		t.Fatalf("default PluginCacheDir = %q", cfg.PluginCacheDir)
+	}
+	t.Setenv("PLUGIN_CACHE_DIR", "/var/cache/moonrake-plugins")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PluginCacheDir != "/var/cache/moonrake-plugins" {
+		t.Fatalf("override PluginCacheDir = %q", cfg.PluginCacheDir)
 	}
 }

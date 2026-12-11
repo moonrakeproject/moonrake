@@ -24,6 +24,7 @@ import (
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/oci"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 )
 
@@ -46,6 +47,7 @@ type Handler struct {
 	az            authz.Authorizer
 	operatorNS    string
 	adminSettings AdminSettingsConfig
+	plugins       oci.PluginRegistry
 }
 
 // Option customizes a Handler constructed with New.
@@ -55,6 +57,14 @@ type Option func(*Handler)
 func WithAdminSettings(cfg AdminSettingsConfig) Option {
 	return func(h *Handler) {
 		h.adminSettings = cfg
+	}
+}
+
+// WithPluginRegistry configures the OCI plugin reader and digest cache used by
+// the plugin inspect, schema, and UI asset endpoints.
+func WithPluginRegistry(reg oci.PluginRegistry) Option {
+	return func(h *Handler) {
+		h.plugins = reg
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
@@ -16,7 +17,8 @@ import (
 
 const (
 	groupMoonrake = "moonrake.io"
-	groupCore = ""
+	groupCore     = ""
+	groupRBAC     = "rbac.authorization.k8s.io"
 )
 
 // scope says which namespace a rule is checked in.
@@ -116,6 +118,23 @@ var (
 
 	readAdminSettings   = rule{verb: "get", group: groupCore, resource: "configmaps", scope: scopeOperator, resourceName: kube.SettingsConfigMapName}
 	manageAdminSettings = rule{verb: "update", group: groupCore, resource: "configmaps", scope: scopeOperator, resourceName: kube.SettingsConfigMapName}
+
+	listClusterRoleBindings   = rule{verb: "list", group: groupRBAC, resource: "clusterrolebindings", scope: scopeCluster}
+	createClusterRoleBindings = rule{verb: "create", group: groupRBAC, resource: "clusterrolebindings", scope: scopeCluster}
+	deleteClusterRoleBindings = rule{verb: "delete", group: groupRBAC, resource: "clusterrolebindings", scope: scopeCluster, nameParam: "name"}
+
+	listProjectRoleBindings   = rule{verb: "list", group: groupRBAC, resource: "rolebindings", scope: scopeProject}
+	createProjectRoleBindings = rule{verb: "create", group: groupRBAC, resource: "rolebindings", scope: scopeProject}
+	deleteProjectRoleBindings = rule{verb: "delete", group: groupRBAC, resource: "rolebindings", scope: scopeProject, nameParam: "name"}
+
+	createEnvRoleBindings = rule{verb: "create", group: groupRBAC, resource: "rolebindings", scope: scopeEnv}
+	deleteEnvRoleBindings = rule{verb: "delete", group: groupRBAC, resource: "rolebindings", scope: scopeEnv, nameParam: "name"}
+
+	listPlugins   = rule{verb: "list", group: groupMoonrake, resource: "plugins", scope: scopeCluster}
+	getPlugin     = rule{verb: "get", group: groupMoonrake, resource: "plugins", scope: scopeCluster, nameParam: "name"}
+	createPlugins = rule{verb: "create", group: groupMoonrake, resource: "plugins", scope: scopeCluster}
+	patchPlugin   = rule{verb: "patch", group: groupMoonrake, resource: "plugins", scope: scopeCluster, nameParam: "name"}
+	deletePlugin  = rule{verb: "delete", group: groupMoonrake, resource: "plugins", scope: scopeCluster, nameParam: "name"}
 )
 
 // route is one API endpoint and what it requires.
@@ -127,6 +146,9 @@ type route struct {
 	// viewer requires read access to the project: list services in its
 	// namespace or list instances in one of its environments.
 	viewer bool
+	// allowProjectQueryViewer lets viewers of ?project=<name> access the route
+	// when the query parameter is present instead of requiring cluster rules.
+	allowProjectQueryViewer bool
 	// mutating routes are audit logged.
 	mutating bool
 }
@@ -182,6 +204,27 @@ func (h *Handler) Routes() []route {
 		{pattern: "GET /api/admin/settings", handler: h.getAdminSettings, rules: []rule{readAdminSettings}},
 		{pattern: "POST /api/admin/settings/kube-auth/test", handler: h.testKubeAuth, rules: []rule{manageAdminSettings}},
 		{pattern: "PUT /api/admin/settings/kube-auth", handler: h.updateKubeAuth, rules: []rule{manageAdminSettings}, mutating: true},
+
+		{pattern: "GET /api/admin/access/cluster", handler: h.listClusterAccess, rules: []rule{listClusterRoleBindings}},
+		{pattern: "POST /api/admin/access/cluster", handler: h.createClusterAccess, rules: []rule{createClusterRoleBindings}, mutating: true},
+		{pattern: "DELETE /api/admin/access/cluster/{name}", handler: h.deleteClusterAccess, rules: []rule{deleteClusterRoleBindings}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/access", handler: h.listProjectAccess, rules: []rule{listProjectRoleBindings}},
+		{pattern: "POST /api/projects/{project}/access", handler: h.createProjectAccess, rules: []rule{createProjectRoleBindings}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/access/{name}", handler: h.deleteProjectAccess, rules: []rule{deleteProjectRoleBindings}, mutating: true},
+
+		{pattern: "POST /api/projects/{project}/environments/{env}/access", handler: h.createEnvAccess, rules: []rule{createEnvRoleBindings}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}/access/{name}", handler: h.deleteEnvAccess, rules: []rule{deleteEnvRoleBindings}, mutating: true},
+
+		{pattern: "GET /api/plugins", handler: h.listPlugins, rules: []rule{listPlugins}, allowProjectQueryViewer: true},
+		{pattern: "POST /api/plugins/inspect", handler: h.inspectPlugin, rules: []rule{createPlugins}},
+		{pattern: "POST /api/plugins", handler: h.createPlugin, rules: []rule{createPlugins}, mutating: true},
+		{pattern: "GET /api/plugins/{name}", handler: h.getPlugin, rules: []rule{getPlugin}},
+		{pattern: "PATCH /api/plugins/{name}", handler: h.patchPlugin, rules: []rule{patchPlugin}, mutating: true},
+		{pattern: "DELETE /api/plugins/{name}", handler: h.deletePlugin, rules: []rule{deletePlugin}, mutating: true},
+		{pattern: "GET /api/plugins/{name}/dependents", handler: h.getPluginDependents, rules: []rule{getPlugin}},
+		{pattern: "GET /api/plugins/{name}/schemas/{serviceType}", handler: h.getPluginSchema, rules: []rule{getPlugin}},
+		{pattern: "GET /api/plugins/{name}/{digest}/ui/{path...}", handler: h.servePluginUIAsset, rules: []rule{getPlugin}},
 	}
 }
 
@@ -216,6 +259,23 @@ func (h *Handler) serve(rt route) http.Handler {
 }
 
 func (h *Handler) authorize(r *http.Request, rt route, id authz.Identity) error {
+	if rt.allowProjectQueryViewer {
+		if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" {
+			ok, err := h.canViewProject(r.Context(), id, project)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return nil
+			}
+			for _, rl := range rt.rules {
+				if err := h.require(r.Context(), id, rl.check(r, h.operatorNS)); err != nil {
+					return apierr.NotFound(fmt.Sprintf("project %q not found", project))
+				}
+			}
+			return nil
+		}
+	}
 	for _, rl := range rt.rules {
 		if err := h.require(r.Context(), id, rl.check(r, h.operatorNS)); err != nil {
 			return err
