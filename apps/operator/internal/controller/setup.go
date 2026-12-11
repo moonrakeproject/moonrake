@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // CacheOptions limits the Secret cache to Secrets the operator owns. User
@@ -33,7 +33,7 @@ type Options struct {
 	// with pullSecret scope Cluster.
 	OperatorNamespace string
 	// UIServiceAccount is the UI backend's ServiceAccount. When set, the
-	// operator binds it to the vyft-ui-namespace ClusterRole in every Vyft
+	// operator binds it to the moonrake-ui-namespace ClusterRole in every Moonrake
 	// namespace.
 	UIServiceAccount types.NamespacedName
 	// Gateway is the Gateway API Gateway that instance domains attach to.
@@ -82,7 +82,7 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 	}
 	access := &AccessReconciler{
 		Client:           mgr.GetClient(),
-		Recorder:         mgr.GetEventRecorder("vyft-operator"),
+		Recorder:         mgr.GetEventRecorder("moonrake-operator"),
 		UIServiceAccount: opts.UIServiceAccount,
 	}
 	if err := access.SetupWithManager(mgr); err != nil {

@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 func TestProjectNamespace(t *testing.T) {

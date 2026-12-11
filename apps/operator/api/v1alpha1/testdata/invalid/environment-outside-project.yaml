@@ -1,5 +1,5 @@
-# error: must be created in a Vyft project namespace
-apiVersion: vyft.dev/v1alpha1
+# error: must be created in a Moonrake project namespace
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: staging

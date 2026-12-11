@@ -1,4 +1,4 @@
-// Command operator runs the Vyft operator.
+// Command operator runs the Moonrake operator.
 package main
 
 import (
@@ -17,10 +17,10 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
-	"github.com/zaynharrow/vyft/apps/operator/internal/controller"
-	"github.com/zaynharrow/vyft/apps/operator/internal/registry"
-	"github.com/zaynharrow/vyft/apps/operator/internal/webhook"
+	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/registry"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/webhook"
 )
 
 func main() {
@@ -29,11 +29,11 @@ func main() {
 	var webhookAddr string
 	flag.StringVar(&webhookAddr, "webhook-bind-address", ":9000", "Address the GitHub webhook receiver binds to; 0 disables it.")
 	opts := controller.Options{}
-	flag.StringVar(&opts.OperatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "vyft"),
+	flag.StringVar(&opts.OperatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "moonrake"),
 		"Namespace holding shared registry Secrets, used by Services with pullSecret scope Cluster.")
 	var uiServiceAccount string
 	flag.StringVar(&uiServiceAccount, "ui-service-account", "",
-		"UI backend ServiceAccount as namespace/name, bound to the vyft-ui-namespace ClusterRole in every Vyft namespace; empty disables it.")
+		"UI backend ServiceAccount as namespace/name, bound to the moonrake-ui-namespace ClusterRole in every Moonrake namespace; empty disables it.")
 	var gateway string
 	flag.StringVar(&gateway, "gateway", "",
 		"Gateway API Gateway that instance domains attach to, as namespace/name or namespace/name/listener.")
@@ -59,7 +59,7 @@ func main() {
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(vyftv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(moonrakev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
@@ -67,7 +67,7 @@ func main() {
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         leaderElect,
-		LeaderElectionID:       "operator.vyft.dev",
+		LeaderElectionID:       "operator.moonrake.io",
 		// The process exits right after the manager stops, so releasing the
 		// lease on shutdown is safe and lets a new pod take over at once.
 		LeaderElectionReleaseOnCancel: true,
@@ -88,7 +88,7 @@ func main() {
 		receiver := &webhook.Receiver{
 			Client:    mgr.GetClient(),
 			APIReader: mgr.GetAPIReader(),
-			Recorder:  mgr.GetEventRecorder("vyft-webhook"),
+			Recorder:  mgr.GetEventRecorder("moonrake-webhook"),
 		}
 		if err := mgr.Add(&webhook.Server{Addr: webhookAddr, Receiver: receiver}); err != nil {
 			log.Error(err, "add webhook server")

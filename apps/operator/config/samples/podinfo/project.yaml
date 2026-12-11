@@ -1,5 +1,5 @@
 # Apply first: the operator creates the namespace "demo" for the Project.
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Project
 metadata:
   name: demo
@@ -7,4 +7,4 @@ spec:
   displayName: Demo
   variables:
     - name: PODINFO_UI_MESSAGE
-      value: hello from vyft
+      value: hello from moonrake

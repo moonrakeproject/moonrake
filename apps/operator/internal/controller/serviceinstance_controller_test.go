@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 func TestServiceCreatesInstances(t *testing.T) {

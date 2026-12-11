@@ -15,23 +15,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // ServiceReconciler gives a Service one ServiceInstance in every Environment
 // of its Project.
 //
 // Instances live in Environment namespaces, so they are linked to their
-// Service by labels and deleted through the vyft.dev/instances finalizer
+// Service by labels and deleted through the moonrake.io/instances finalizer
 // rather than owner references, which cannot cross namespaces.
 type ServiceReconciler struct {
 	client.Client
 }
 
-// +kubebuilder:rbac:groups=vyft.dev,resources=services,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=services/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=services/finalizers,verbs=update
-// +kubebuilder:rbac:groups=vyft.dev,resources=serviceinstances,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=moonrake.io,resources=services,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=services/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=services/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances,verbs=get;list;watch;create;delete
 
 // Reconcile creates missing ServiceInstances and reports where the Service
 // runs. It never changes an existing instance.

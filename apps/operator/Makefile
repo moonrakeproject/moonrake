@@ -9,7 +9,7 @@ all: manifests generate fmt vet lint test
 
 .PHONY: manifests
 manifests: ## Generate CRDs and RBAC from markers, and copy them into the chart.
-	go tool controller-gen crd rbac:roleName=vyft-operator paths="$(MODULE)/..." \
+	go tool controller-gen crd rbac:roleName=moonrake-operator paths="$(MODULE)/..." \
 		output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac
 	rm -f chart/crds/*.yaml
 	cp config/crd/bases/*.yaml chart/crds/
@@ -66,15 +66,15 @@ uninstall:
 docker-build: ## Build the operator image.
 	docker build -t $(IMG) .
 
-IMG ?= vyft-operator:dev
+IMG ?= moonrake-operator:dev
 
 .PHONY: chart-lint
 chart-lint: manifests ## Lint and render the Helm chart.
 	helm lint chart --set gateway.ref=gateway-system/public --set webhook.route.enabled=true
-	helm template vyft chart > /dev/null
+	helm template moonrake chart > /dev/null
 
 .PHONY: e2e
-e2e: manifests ## Install Vyft on a kind cluster and deploy the samples.
+e2e: manifests ## Install Moonrake on a kind cluster and deploy the samples.
 	hack/e2e-kind.sh
 
 $(LOCALBIN)/golangci-lint:

@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/zaynharrow/vyft/operator
+  repository: ghcr.io/moonrakeproject/moonrake/operator
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
@@ -18,7 +18,7 @@ gateway:
   # Gateway API Gateway that ServiceInstance domains attach to, as
   # namespace/name or namespace/name/listener. Its listeners must allow routes
   # from Environment namespaces, which are labelled
-  # app.kubernetes.io/managed-by=vyft-operator. Leave empty to run without
+  # app.kubernetes.io/managed-by=moonrake-operator. Leave empty to run without
   # domains.
   ref: ""
 
@@ -40,19 +40,19 @@ ui:
   # kubectl -n <namespace> port-forward svc/<release>-ui 8080:8080.
   enabled: true
   image:
-    repository: ghcr.io/zaynharrow/vyft/backend
+    repository: ghcr.io/moonrakeproject/moonrake/backend
     # Defaults to the chart's appVersion.
     tag: ""
     pullPolicy: IfNotPresent
   replicaCount: 1
-  # The URL users reach the UI at, e.g. https://vyft.example.com. Required
+  # The URL users reach the UI at, e.g. https://moonrake.example.com. Required
   # with route.enabled. With https, session cookies are Secure.
   publicURL: ""
   auth:
     admin:
       # The built-in admin. Its password is generated on first start and
       # stored in the Secret <release>-ui-auth (key: password). It logs in as
-      # user vyft:admin in group vyft:admins.
+      # user moonrake:admin in group moonrake:admins.
       enabled: true
       username: admin
     # How long a login lasts.
@@ -85,7 +85,7 @@ ui:
   route:
     # Expose the UI through an HTTPRoute.
     enabled: false
-    # Hostnames for the UI, e.g. [vyft.example.com].
+    # Hostnames for the UI, e.g. [moonrake.example.com].
     hostnames: []
     # Gateway API parentRefs. Defaults to gateway.ref.
     parentRefs: []
@@ -97,13 +97,13 @@ ui:
       memory: 128Mi
 
 access:
-  # Bind group vyft:admins, the UI's built-in admin, to the vyft-admin
+  # Bind group moonrake:admins, the UI's built-in admin, to the moonrake-admin
   # ClusterRole across the cluster.
   bindAdminGroup: true
   # More cluster-wide grants, e.g.
-  #   - role: vyft-viewer
+  #   - role: moonrake-viewer
   #     groups: ["oidc:everyone"]
-  # role is vyft-admin, vyft-editor, vyft-deployer or vyft-viewer. For one
+  # role is moonrake-admin, moonrake-editor, moonrake-deployer or moonrake-viewer. For one
   # project or environment, create a RoleBinding in its namespace instead.
   clusterBindings: []
 

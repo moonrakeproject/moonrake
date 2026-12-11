@@ -21,8 +21,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
-	"github.com/zaynharrow/vyft/apps/operator/internal/controller"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
 )
 
 // Path is where GitHub sends webhooks.
@@ -44,7 +44,7 @@ type Receiver struct {
 
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// payload is the part of a webhook body Vyft reads.
+// payload is the part of a webhook body Moonrake reads.
 type payload struct {
 	Action     string `json:"action"`
 	Repository struct {

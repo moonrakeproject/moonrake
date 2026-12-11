@@ -3,14 +3,14 @@
 {{ $.Files.Get $path }}
 ---
 {{- end }}
-# Only the operator may mark a namespace as a Vyft project or environment
+# Only the operator may mark a namespace as a Moonrake project or environment
 # namespace, so nobody can turn an arbitrary namespace into one.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: vyft-namespace-labels
+  name: moonrake-namespace-labels
   labels:
-    {{- include "vyft.labels" . | nindent 4 }}
+    {{- include "moonrake.labels" . | nindent 4 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -20,34 +20,34 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [namespaces]
   matchConditions:
-    - name: vyft-namespace
+    - name: moonrake-namespace
       expression: >-
-        (has(object.metadata.labels) && ('vyft.dev/project' in object.metadata.labels || 'vyft.dev/environment' in object.metadata.labels)) ||
-        (oldObject != null && has(oldObject.metadata.labels) && ('vyft.dev/project' in oldObject.metadata.labels || 'vyft.dev/environment' in oldObject.metadata.labels))
+        (has(object.metadata.labels) && ('moonrake.io/project' in object.metadata.labels || 'moonrake.io/environment' in object.metadata.labels)) ||
+        (oldObject != null && has(oldObject.metadata.labels) && ('moonrake.io/project' in oldObject.metadata.labels || 'moonrake.io/environment' in oldObject.metadata.labels))
   variables:
     - name: newLabels
       expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
     - name: oldLabels
       expression: "oldObject != null && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
     - name: newOwner
-      expression: "has(object.metadata.annotations) && 'vyft.dev/owner-uid' in object.metadata.annotations ? object.metadata.annotations['vyft.dev/owner-uid'] : ''"
+      expression: "has(object.metadata.annotations) && 'moonrake.io/owner-uid' in object.metadata.annotations ? object.metadata.annotations['moonrake.io/owner-uid'] : ''"
     - name: oldOwner
-      expression: "oldObject != null && has(oldObject.metadata.annotations) && 'vyft.dev/owner-uid' in oldObject.metadata.annotations ? oldObject.metadata.annotations['vyft.dev/owner-uid'] : ''"
+      expression: "oldObject != null && has(oldObject.metadata.annotations) && 'moonrake.io/owner-uid' in oldObject.metadata.annotations ? oldObject.metadata.annotations['moonrake.io/owner-uid'] : ''"
   validations:
     - expression: >-
-        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "vyft.serviceAccountName" . }}' ||
-        (['vyft.dev/project', 'vyft.dev/environment'].all(k,
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "moonrake.serviceAccountName" . }}' ||
+        (['moonrake.io/project', 'moonrake.io/environment'].all(k,
           (k in variables.newLabels) == (k in variables.oldLabels) &&
           (!(k in variables.newLabels) || variables.newLabels[k] == variables.oldLabels[k])) &&
          variables.newOwner == variables.oldOwner)
-      message: only the Vyft operator may set the vyft.dev/project and vyft.dev/environment labels on namespaces
+      message: only the Moonrake operator may set the moonrake.io/project and moonrake.io/environment labels on namespaces
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: vyft-namespace-labels
+  name: moonrake-namespace-labels
   labels:
-    {{- include "vyft.labels" . | nindent 4 }}
+    {{- include "moonrake.labels" . | nindent 4 }}
 spec:
-  policyName: vyft-namespace-labels
+  policyName: moonrake-namespace-labels
   validationActions: [Deny]

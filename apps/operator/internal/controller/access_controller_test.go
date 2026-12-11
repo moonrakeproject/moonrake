@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 func TestAccessBindsUIServiceAccount(t *testing.T) {
@@ -56,7 +56,7 @@ func TestAccessPropagation(t *testing.T) {
 		create(t, userBinding("acc", "marker", v1alpha1.RoleViewer, "frank"))
 		eventually(t, propagated("acc-staging", "marker", v1alpha1.RoleViewer, "frank"))
 		for _, name := range []string{"builtin", "local"} {
-			if _, err := roleBinding("acc-staging", "vyft-project-"+name); !apierrors.IsNotFound(err) {
+			if _, err := roleBinding("acc-staging", "moonrake-project-"+name); !apierrors.IsNotFound(err) {
 				t.Errorf("%s was copied: %v", name, err)
 			}
 		}
@@ -73,10 +73,10 @@ func TestAccessPropagation(t *testing.T) {
 	})
 
 	t.Run("unmanaged binding with the same name is not overwritten", func(t *testing.T) {
-		create(t, userBinding("acc-staging", "vyft-project-carol", v1alpha1.RoleViewer, "mallory"))
+		create(t, userBinding("acc-staging", "moonrake-project-carol", v1alpha1.RoleViewer, "mallory"))
 		create(t, userBinding("acc", "carol", v1alpha1.RoleAdmin, "oidc:carol@example.com"))
 		eventually(t, propagated("acc-dev", "carol", v1alpha1.RoleAdmin, "oidc:carol@example.com"))
-		rb, err := roleBinding("acc-staging", "vyft-project-carol")
+		rb, err := roleBinding("acc-staging", "moonrake-project-carol")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestAccessPropagation(t *testing.T) {
 		}
 		for _, ns := range []string{"acc-staging", "acc-dev"} {
 			eventually(t, func() error {
-				if _, err := roleBinding(ns, "vyft-project-alice"); !apierrors.IsNotFound(err) {
+				if _, err := roleBinding(ns, "moonrake-project-alice"); !apierrors.IsNotFound(err) {
 					return fmt.Errorf("copy in %s still exists: %w", ns, err)
 				}
 				return nil
@@ -126,7 +126,7 @@ func roleBinding(namespace, name string) (*rbacv1.RoleBinding, error) {
 
 func propagated(namespace, source, clusterRole, user string) func() error {
 	return func() error {
-		rb, err := roleBinding(namespace, "vyft-project-"+source)
+		rb, err := roleBinding(namespace, "moonrake-project-"+source)
 		if err != nil {
 			return err
 		}

@@ -1,5 +1,5 @@
-# error: name is reserved: default, kube, vyft and kube-* are system namespaces
-apiVersion: vyft.dev/v1alpha1
+# error: name is reserved: default, kube, moonrake and kube-* are system namespaces
+apiVersion: moonrake.io/v1alpha1
 kind: Project
 metadata:
   name: default

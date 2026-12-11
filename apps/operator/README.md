@@ -1,8 +1,8 @@
-# Vyft operator
+# Moonrake operator
 
-Kubernetes operator for Vyft. Describe a project with four resources in
-`vyft.dev/v1alpha1` and get running, reachable apps. GitHub Actions builds the
-image; a GitHub webhook tells Vyft to deploy it.
+Kubernetes operator for Moonrake. Describe a project with four resources in
+`moonrake.io/v1alpha1` and get running, reachable apps. GitHub Actions builds the
+image; a GitHub webhook tells Moonrake to deploy it.
 
 | Kind | Lives in | What it is |
 |------|----------|------------|
@@ -16,9 +16,9 @@ instance either **tracks** a tag, and redeploys when GitHub says a new image is
 ready, or is **pinned** to one exact digest. Promoting staging to production
 means pinning production to the digest staging runs.
 
-Everything Vyft creates is plain Kubernetes (namespaces, Deployments, Services,
+Everything Moonrake creates is plain Kubernetes (namespaces, Deployments, Services,
 Gateway API HTTPRoutes), so you can inspect it with `kubectl` and keep it if
-Vyft is removed.
+Moonrake is removed.
 
 - [Quickstart: deploy an app from GitHub](#quickstart-deploy-an-app-from-github)
 - [Try it locally on kind](#try-it-locally-on-kind)
@@ -35,7 +35,7 @@ About 15 minutes. You need:
 - A Kubernetes 1.30+ cluster that GitHub can reach, with `kubectl` and `helm`.
 - A [Gateway API](https://gateway-api.sigs.k8s.io/implementations/)
   implementation (Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik,
-  ...) and a Gateway with a public address. Vyft works with any of them.
+  ...) and a Gateway with a public address. Moonrake works with any of them.
 - DNS names pointing at the Gateway: one for your app (`api.example.com`
   below) and one for webhooks (`hooks.example.com`).
 - A GitHub repo whose app has a `Dockerfile`, listens on a port and answers
@@ -43,10 +43,10 @@ About 15 minutes. You need:
 
 ### 1. Prepare the Gateway
 
-Vyft attaches routes to one Gateway you own. Its listeners must accept routes
-from Vyft's namespaces. Every namespace Vyft creates is labelled
-`app.kubernetes.io/managed-by: vyft-operator`; the webhook route lives in
-`vyft`.
+Moonrake attaches routes to one Gateway you own. Its listeners must accept routes
+from Moonrake's namespaces. Every namespace Moonrake creates is labelled
+`app.kubernetes.io/managed-by: moonrake-operator`; the webhook route lives in
+`moonrake`.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -62,20 +62,20 @@ spec:
       port: 80
       allowedRoutes:
         namespaces:
-          from: All   # or a Selector on the label above plus vyft
+          from: All   # or a Selector on the label above plus moonrake
 ```
 
 TLS is configured on the Gateway, for example an HTTPS listener with
-cert-manager. Vyft reports `https://` URLs for domains an HTTPS listener serves.
+cert-manager. Moonrake reports `https://` URLs for domains an HTTPS listener serves.
 
-### 2. Install Vyft
+### 2. Install Moonrake
 
 Each release publishes the chart and the operator image to GHCR. Pick a
 version from the repo's releases:
 
 ```bash
-helm install vyft oci://ghcr.io/zaynharrow/charts/vyft --version <version> \
-  --namespace vyft --create-namespace \
+helm install moonrake oci://ghcr.io/moonrakeproject/charts/moonrake --version <version> \
+  --namespace moonrake --create-namespace \
   --set gateway.ref=gateway-system/public \
   --set webhook.route.enabled=true \
   --set webhook.route.hostnames='{hooks.example.com}'
@@ -84,11 +84,11 @@ helm install vyft oci://ghcr.io/zaynharrow/charts/vyft --version <version> \
 To install from source instead, build and push your own image:
 
 ```bash
-git clone https://github.com/zaynharrow/vyft && cd vyft/apps/operator
-make docker-build IMG=ghcr.io/<you>/vyft-operator:dev
-docker push ghcr.io/<you>/vyft-operator:dev
-helm install vyft ./chart --namespace vyft --create-namespace \
-  --set image.repository=ghcr.io/<you>/vyft-operator --set image.tag=dev \
+git clone https://github.com/moonrakeproject/moonrake && cd moonrake/apps/operator
+make docker-build IMG=ghcr.io/<you>/moonrake-operator:dev
+docker push ghcr.io/<you>/moonrake-operator:dev
+helm install moonrake ./chart --namespace moonrake --create-namespace \
+  --set image.repository=ghcr.io/<you>/moonrake-operator --set image.tag=dev \
   --set gateway.ref=gateway-system/public \
   --set webhook.route.enabled=true \
   --set webhook.route.hostnames='{hooks.example.com}'
@@ -106,7 +106,7 @@ to `.github/workflows/build.yml` in your app's repo and push. It pushes
 
 ```bash
 kubectl apply -f - <<'EOF'
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Project
 metadata:
   name: acme
@@ -114,7 +114,7 @@ EOF
 kubectl wait --for=jsonpath='{.status.phase}'=Active project/acme
 ```
 
-Vyft creates the namespace `acme`, where the project's Environments, Services
+Moonrake creates the namespace `acme`, where the project's Environments, Services
 and Secrets live.
 
 If the package is private (the default for private repos), give the project a
@@ -142,19 +142,19 @@ Save as `acme.yaml`, replacing the repo, image, port and health path, and
 apply it with `kubectl apply -f acme.yaml`:
 
 ```yaml
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: staging             # gets the namespace acme-staging
   namespace: acme
 ---
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: production
   namespace: acme
 ---
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Service
 metadata:
   name: api
@@ -177,7 +177,7 @@ spec:
     path: /healthz
 ```
 
-Vyft creates the namespaces `acme-staging` and `acme-production` and an `api`
+Moonrake creates the namespaces `acme-staging` and `acme-production` and an `api`
 ServiceInstance in each, both tracking `main`. Watch them come up:
 
 ```bash
@@ -199,11 +199,11 @@ In the app's repo, open **Settings → Webhooks → Add webhook**:
 GitHub sends a ping first; it should get a green check. `registry_package`
 fires when the workflow publishes the image. If you push to another registry,
 pick **Workflow runs** instead and set `events: [workflow_run]` on the Service;
-Vyft then redeploys after every successful workflow run.
+Moonrake then redeploys after every successful workflow run.
 
 ### 7. Ship a change
 
-Push a commit to `main`. When the Actions build finishes, GitHub calls Vyft,
+Push a commit to `main`. When the Actions build finishes, GitHub calls Moonrake,
 which resolves `main` to its new digest and rolls it out to every tracking
 instance:
 
@@ -242,32 +242,32 @@ kubectl -n acme-production patch si api --type=merge \
 ## Access
 
 Who can do what is plain Kubernetes RBAC, for `kubectl` and the web UI alike.
-Vyft ships four ClusterRoles, each including the one before:
+Moonrake ships four ClusterRoles, each including the one before:
 
 | Role | Can |
 |---|---|
-| `vyft-viewer` | See Projects, Environments, Services and instances, logs and events |
-| `vyft-deployer` | Also deploy, promote and scale |
-| `vyft-editor` | Also change Environments, Services, instances, variables and Secrets |
-| `vyft-admin` | Also create and delete Projects and grant access |
+| `moonrake-viewer` | See Projects, Environments, Services and instances, logs and events |
+| `moonrake-deployer` | Also deploy, promote and scale |
+| `moonrake-editor` | Also change Environments, Services, instances, variables and Secrets |
+| `moonrake-admin` | Also create and delete Projects and grant access |
 
 Bind one in a project's namespace for the whole project; the operator copies
 the binding into every environment namespace:
 
 ```bash
-kubectl -n acme create rolebinding alice --clusterrole=vyft-editor --user=oidc:alice@example.com
+kubectl -n acme create rolebinding alice --clusterrole=moonrake-editor --user=oidc:alice@example.com
 ```
 
 Or in one environment's namespace for that environment only, for example edit
 staging but only view production:
 
 ```bash
-kubectl -n acme-staging create rolebinding devs --clusterrole=vyft-editor --group=oidc:developers
-kubectl -n acme-production create rolebinding devs --clusterrole=vyft-viewer --group=oidc:developers
+kubectl -n acme-staging create rolebinding devs --clusterrole=moonrake-editor --group=oidc:developers
+kubectl -n acme-production create rolebinding devs --clusterrole=moonrake-viewer --group=oidc:developers
 ```
 
-Web UI users log in with the built-in admin (user `vyft:admin`, group
-`vyft:admins`, bound to `vyft-admin` by the chart) or with single sign-on,
+Web UI users log in with the built-in admin (user `moonrake:admin`, group
+`moonrake:admins`, bound to `moonrake-admin` by the chart) or with single sign-on,
 where usernames and groups get the `oidc:` prefix. The roles also aggregate
 into Kubernetes' built-in `view`, `edit` and `admin`.
 
@@ -290,7 +290,7 @@ Start with the instance's conditions and events:
 
 ```bash
 kubectl -n <environment> describe si <service>
-kubectl -n vyft logs deploy/vyft
+kubectl -n moonrake logs deploy/moonrake
 ```
 
 The `Ready` condition's reason says what is wrong:
@@ -298,21 +298,21 @@ The `Ready` condition's reason says what is wrong:
 | Reason | Meaning | Fix |
 |---|---|---|
 | `ResolveFailed` | The tag could not be resolved; the message has the registry error | Check `image` and `tag`, that the image was pushed, and the pull secret. A running instance keeps its last image. Retried every 30s |
-| `PullSecretNotFound` | The pull secret does not exist: in the project's namespace, or in `vyft` for `scope: Cluster` | Create it there (step 4) |
+| `PullSecretNotFound` | The pull secret does not exist: in the project's namespace, or in `moonrake` for `scope: Cluster` | Create it there (step 4) |
 | `PullSecretInvalid` | The pull secret is not a `kubernetes.io/dockerconfigjson` Secret | Recreate it with `kubectl create secret docker-registry` |
-| `PullSecretNotAllowed` | A shared pull secret's `vyft.dev/projects` annotation does not list the project | Add the project to the annotation, or use a project secret |
+| `PullSecretNotAllowed` | A shared pull secret's `moonrake.io/projects` annotation does not list the project | Add the project to the annotation, or use a project secret |
 | `DependencyNotReady` | A `serviceRef` points at a Service with no instance or output yet in this Environment | Create that Service; `url` outputs also need domains |
 | `RolloutFailed` | The Deployment missed its progress deadline | `kubectl -n <environment> describe deploy <service>`; often a failing health check or crash |
 | `GatewayNotConfigured` | The instance has domains but the Gateway API CRDs or `gateway.ref` are missing | Install a Gateway API implementation, set `gateway.ref`, restart the operator |
 | `GatewayNotFound` | `gateway.ref` names a Gateway that does not exist | Create it or fix `gateway.ref` |
 | `RouteNotAccepted` | The Gateway rejected the HTTPRoute; the message says why | Usually the listener's `allowedRoutes` excludes the namespace |
 | `ServiceNotFound`, `EnvironmentNotFound` | The instance points at a missing Service, or sits in a namespace that is not an Environment's | Fix the instance or create what is missing |
-| `NamespaceConflict` | On Projects and Environments: the namespace Vyft would create (`<project>` or `<project>-<environment>`) already exists and is not theirs | Rename the Project or Environment; Vyft never takes over a namespace |
+| `NamespaceConflict` | On Projects and Environments: the namespace Moonrake would create (`<project>` or `<project>-<environment>`) already exists and is not theirs | Rename the Project or Environment; Moonrake never takes over a namespace |
 | `ProjectNotFound` | On Environments and Services: the Project is missing | Create the Project |
 
 Webhook problems show up on the GitHub side (**Settings → Webhooks → Recent
 deliveries**) and as `InvalidSignature` events on the Service when the secret
-does not match. Failed deliveries can be redelivered from there; Vyft does not
+does not match. Failed deliveries can be redelivered from there; Moonrake does not
 poll registries.
 
 ## Configuration
@@ -326,15 +326,15 @@ Chart values ([chart/values.yaml](chart/values.yaml) has all of them):
 | `webhook.route.enabled` | `false` | Expose the receiver through an HTTPRoute |
 | `webhook.route.hostnames` | `[]` | Hostnames for that route |
 | `webhook.route.parentRefs` | `[]` | Gateway for that route; defaults to `gateway.ref` |
-| `image.repository`, `image.tag` | `ghcr.io/zaynharrow/vyft/operator`, chart version | Operator image |
-| `ui.enabled` | `true` | Deploy the web UI (`svc/vyft-ui`, port 8080) |
-| `ui.image.repository`, `ui.image.tag` | `ghcr.io/zaynharrow/vyft/backend`, chart version | UI image |
+| `image.repository`, `image.tag` | `ghcr.io/moonrakeproject/moonrake/operator`, chart version | Operator image |
+| `ui.enabled` | `true` | Deploy the web UI (`svc/moonrake-ui`, port 8080) |
+| `ui.image.repository`, `ui.image.tag` | `ghcr.io/moonrakeproject/moonrake/backend`, chart version | UI image |
 | `ui.publicURL` | `""` | Where users reach the UI; required with `ui.route.enabled`; `https` makes cookies Secure |
-| `ui.auth.admin.enabled`, `ui.auth.admin.username` | `true`, `admin` | The built-in admin; its password is generated into the Secret `vyft-ui-auth` |
+| `ui.auth.admin.enabled`, `ui.auth.admin.username` | `true`, `admin` | The built-in admin; its password is generated into the Secret `moonrake-ui-auth` |
 | `ui.auth.sessionTTL` | `12h` | How long a login lasts |
 | `ui.oidc.*` | disabled | Single sign-on: `issuerURL`, `clientID`, `clientSecretRef`, claims and prefixes |
 | `ui.route.enabled`, `ui.route.hostnames`, `ui.route.parentRefs` | `false`, `[]`, `[]` (gateway.ref) | Expose the UI through an HTTPRoute |
-| `access.bindAdminGroup` | `true` | Bind group `vyft:admins` (the built-in admin) to `vyft-admin` |
+| `access.bindAdminGroup` | `true` | Bind group `moonrake:admins` (the built-in admin) to `moonrake-admin` |
 | `access.clusterBindings` | `[]` | More cluster-wide role bindings for users or groups |
 | `replicaCount`, `leaderElection` | `1`, `true` | Replicas; only the leader reconciles, all serve webhooks |
 | `logLevel` | `info` | `debug`, `info` or `error` |
@@ -343,7 +343,7 @@ Pull and webhook Secrets referenced by Services live in the project's namespace;
 shared registry Secrets (`pullSecret.scope: Cluster`) live in the release
 namespace. Admission policies keep Environments and Services in project
 namespaces and stop anyone but the operator from labelling a namespace as a
-Vyft one, so the chart needs Kubernetes 1.30 or newer.
+Moonrake one, so the chart needs Kubernetes 1.30 or newer.
 
 Helm installs the CRDs from `chart/crds` on first install only and never
 deletes them, so uninstalling keeps your projects. Before `helm upgrade`, run

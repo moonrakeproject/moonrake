@@ -1,5 +1,5 @@
-# error: must be created in a Vyft environment namespace
-apiVersion: vyft.dev/v1alpha1
+# error: must be created in a Moonrake environment namespace
+apiVersion: moonrake.io/v1alpha1
 kind: ServiceInstance
 metadata:
   name: api

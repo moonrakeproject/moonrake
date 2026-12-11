@@ -1,5 +1,5 @@
 # error: Unsupported value: "push"
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Service
 metadata:
   name: push

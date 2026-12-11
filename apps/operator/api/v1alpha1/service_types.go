@@ -66,7 +66,7 @@ const (
 	// RegistryProject is a Secret in the Project's namespace.
 	RegistryProject RegistryScope = "Project"
 	// RegistryCluster is a shared Secret in the operator's namespace. Its
-	// vyft.dev/projects annotation limits which Projects may use it.
+	// moonrake.io/projects annotation limits which Projects may use it.
 	RegistryCluster RegistryScope = "Cluster"
 )
 
@@ -85,7 +85,7 @@ type PullSecretRef struct {
 	Scope RegistryScope `json:"scope,omitempty"`
 }
 
-// TriggerType is what tells Vyft a new image is ready.
+// TriggerType is what tells Moonrake a new image is ready.
 // +kubebuilder:validation:Enum=githubWebhook
 type TriggerType string
 
@@ -206,7 +206,7 @@ type ServiceStatus struct {
 // project.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Namespaced,categories=vyft
+// +kubebuilder:resource:scope=Namespaced,categories=moonrake
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.source.config.image`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

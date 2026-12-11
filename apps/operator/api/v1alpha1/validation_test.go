@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 const (
@@ -127,7 +127,7 @@ func installPolicies(ctx context.Context) error {
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		err := k8s.Create(ctx, probe())
-		if err != nil && strings.Contains(err.Error(), "must be created in a Vyft project namespace") {
+		if err != nil && strings.Contains(err.Error(), "must be created in a Moonrake project namespace") {
 			return nil
 		}
 		if err == nil {

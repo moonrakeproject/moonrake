@@ -65,14 +65,14 @@ type ProjectStatus struct {
 // name, where its Environments and Services live.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,categories=vyft
+// +kubebuilder:resource:scope=Cluster,categories=moonrake
 // +kubebuilder:printcolumn:name="Display Name",type=string,JSONPath=`.spec.displayName`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 61",message="name must be at most 61 characters so environment names fit in 63"
-// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['default', 'kube', 'vyft']) && !self.metadata.name.startsWith('kube-')",message="name is reserved: default, kube, vyft and kube-* are system namespaces"
+// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['default', 'kube', 'moonrake']) && !self.metadata.name.startsWith('kube-')",message="name is reserved: default, kube, moonrake and kube-* are system namespaces"
 type Project struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -16,22 +16,22 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 ---
-# Cluster-wide, the UI backend reads and writes Vyft resources and asks
+# Cluster-wide, the UI backend reads and writes Moonrake resources and asks
 # Kubernetes whether the logged-in user may do something. It cannot read
-# Secrets, pods or events outside Vyft namespaces.
+# Secrets, pods or events outside Moonrake namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 rules:
-  - apiGroups: [vyft.dev]
+  - apiGroups: [moonrake.io]
     resources: [projects, environments, services, serviceinstances]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
@@ -44,16 +44,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "vyft.ui.fullname" . }}
+    name: {{ include "moonrake.ui.fullname" . }}
     namespace: {{ .Release.Namespace }}
 ---
 # What the UI backend may do in each project and environment namespace. The
@@ -61,9 +61,9 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: vyft-ui-namespace
+  name: moonrake-ui-namespace
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [secrets]
@@ -83,10 +83,10 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [secrets]
@@ -95,37 +95,37 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "vyft.ui.fullname" . }}
+    name: {{ include "moonrake.ui.fullname" . }}
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.ui.replicaCount }}
   selector:
     matchLabels:
-      {{- include "vyft.ui.selectorLabels" . | nindent 6 }}
+      {{- include "moonrake.ui.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "vyft.ui.selectorLabels" . | nindent 8 }}
+        {{- include "moonrake.ui.selectorLabels" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "vyft.ui.fullname" . }}
+      serviceAccountName: {{ include "moonrake.ui.fullname" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -146,9 +146,9 @@ spec:
             - name: AUTH_ADMIN_USER
               value: {{ .Values.ui.auth.admin.username | quote }}
             - name: AUTH_ADMIN_SECRET
-              value: {{ include "vyft.ui.fullname" . }}-auth
+              value: {{ include "moonrake.ui.fullname" . }}-auth
             - name: AUTH_SESSION_SECRET
-              value: {{ include "vyft.ui.fullname" . }}-session
+              value: {{ include "moonrake.ui.fullname" . }}-session
             - name: AUTH_SESSION_TTL
               value: {{ .Values.ui.auth.sessionTTL | quote }}
             {{- with .Values.ui.publicURL }}
@@ -219,13 +219,13 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 spec:
   selector:
-    {{- include "vyft.ui.selectorLabels" . | nindent 4 }}
+    {{- include "moonrake.ui.selectorLabels" . | nindent 4 }}
   ports:
     - name: http
       port: 8080
@@ -235,20 +235,20 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}
+  name: {{ include "moonrake.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.ui.labels" . | nindent 4 }}
+    {{- include "moonrake.ui.labels" . | nindent 4 }}
 spec:
   parentRefs:
-    {{- include "vyft.uiParentRefs" . | nindent 4 }}
+    {{- include "moonrake.uiParentRefs" . | nindent 4 }}
   {{- with .Values.ui.route.hostnames }}
   hostnames:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   rules:
     - backendRefs:
-        - name: {{ include "vyft.ui.fullname" . }}
+        - name: {{ include "moonrake.ui.fullname" . }}
           port: 8080
 {{- end }}
 {{- end }}

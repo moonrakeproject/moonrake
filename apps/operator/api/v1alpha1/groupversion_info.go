@@ -1,7 +1,7 @@
-// Package v1alpha1 contains the vyft.dev/v1alpha1 API: Project, Environment,
+// Package v1alpha1 contains the moonrake.io/v1alpha1 API: Project, Environment,
 // Service and ServiceInstance.
 // +kubebuilder:object:generate=true
-// +groupName=vyft.dev
+// +groupName=moonrake.io
 package v1alpha1
 
 import (
@@ -12,7 +12,7 @@ import (
 
 var (
 	// GroupVersion is the group and version used to register these objects.
-	GroupVersion = schema.GroupVersion{Group: "vyft.dev", Version: "v1alpha1"}
+	GroupVersion = schema.GroupVersion{Group: "moonrake.io", Version: "v1alpha1"}
 
 	schemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
 

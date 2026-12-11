@@ -1,19 +1,19 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "vyft.fullname" . }}
+  name: {{ include "moonrake.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "vyft.labels" . | nindent 4 }}
+    {{- include "moonrake.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      {{- include "vyft.selectorLabels" . | nindent 6 }}
+      {{- include "moonrake.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "vyft.selectorLabels" . | nindent 8 }}
+        {{- include "moonrake.selectorLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -22,7 +22,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "vyft.serviceAccountName" . }}
+      serviceAccountName: {{ include "moonrake.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -37,7 +37,7 @@ spec:
             - --leader-elect={{ .Values.leaderElection }}
             - --operator-namespace={{ .Release.Namespace }}
             {{- if .Values.ui.enabled }}
-            - --ui-service-account={{ .Release.Namespace }}/{{ include "vyft.ui.fullname" . }}
+            - --ui-service-account={{ .Release.Namespace }}/{{ include "moonrake.ui.fullname" . }}
             {{- end }}
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081

@@ -145,7 +145,7 @@ type ServiceInstanceStatus struct {
 	// +optional
 	LastDeployedAt *metav1.Time `json:"lastDeployedAt,omitempty"`
 
-	// LastResolvedRequest is the last vyft.dev/resolve-requested annotation
+	// LastResolvedRequest is the last moonrake.io/resolve-requested annotation
 	// value the controller acted on.
 	// +optional
 	LastResolvedRequest string `json:"lastResolvedRequest,omitempty"`
@@ -170,7 +170,7 @@ type ServiceInstanceStatus struct {
 // Environment's namespace and holds what differs there.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:categories=vyft,shortName=si
+// +kubebuilder:resource:categories=moonrake,shortName=si
 // +kubebuilder:printcolumn:name="Release",type=string,JSONPath=`.spec.release.type`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.status.url`

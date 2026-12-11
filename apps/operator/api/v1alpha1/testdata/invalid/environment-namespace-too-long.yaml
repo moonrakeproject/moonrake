@@ -1,5 +1,5 @@
 # error: project and environment names together must fit in a 63-character namespace name (<project>-<environment>)
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee

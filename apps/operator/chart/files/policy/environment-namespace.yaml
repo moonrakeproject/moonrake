@@ -2,12 +2,12 @@
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: vyft-environment-namespace
+  name: moonrake-environment-namespace
 spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [vyft.dev]
+      - apiGroups: [moonrake.io]
         apiVersions: ["*"]
         operations: [CREATE]
         resources: [serviceinstances]
@@ -17,14 +17,14 @@ spec:
   validations:
     - expression: >-
         'app.kubernetes.io/managed-by' in variables.labels &&
-        variables.labels['app.kubernetes.io/managed-by'] == 'vyft-operator' &&
-        'vyft.dev/environment' in variables.labels
-      message: must be created in a Vyft environment namespace
+        variables.labels['app.kubernetes.io/managed-by'] == 'moonrake-operator' &&
+        'moonrake.io/environment' in variables.labels
+      message: must be created in a Moonrake environment namespace
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: vyft-environment-namespace
+  name: moonrake-environment-namespace
 spec:
-  policyName: vyft-environment-namespace
+  policyName: moonrake-environment-namespace
   validationActions: [Deny]

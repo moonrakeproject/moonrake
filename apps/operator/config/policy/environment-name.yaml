@@ -3,12 +3,12 @@
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: vyft-environment-name
+  name: moonrake-environment-name
 spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [vyft.dev]
+      - apiGroups: [moonrake.io]
         apiVersions: ["*"]
         operations: [CREATE]
         resources: [environments]
@@ -19,7 +19,7 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: vyft-environment-name
+  name: moonrake-environment-name
 spec:
-  policyName: vyft-environment-name
+  policyName: moonrake-environment-name
   validationActions: [Deny]

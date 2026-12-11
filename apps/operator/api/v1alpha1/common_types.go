@@ -6,71 +6,71 @@ import (
 
 // Labels, annotations and finalizers set by the operator.
 const (
-	LabelProject     = "vyft.dev/project"
-	LabelEnvironment = "vyft.dev/environment"
-	LabelService     = "vyft.dev/service"
+	LabelProject     = "moonrake.io/project"
+	LabelEnvironment = "moonrake.io/environment"
+	LabelService     = "moonrake.io/service"
 
 	// LabelManagedBy marks every object the operator creates.
 	LabelManagedBy = "app.kubernetes.io/managed-by"
-	ManagedByValue = "vyft-operator"
+	ManagedByValue = "moonrake-operator"
 
 	// EnvironmentVariablesSecret holds the merged Project and Environment
 	// variables in each Environment's namespace.
-	EnvironmentVariablesSecret = "vyft-environment-variables"
+	EnvironmentVariablesSecret = "moonrake-environment-variables"
 
 	// AnnotationResolveRequested is set on a ServiceInstance by the webhook
 	// receiver to the GitHub delivery ID that asked for the tracked tag to be
 	// resolved again. The controller resolves when it differs from
 	// status.lastResolvedRequest.
-	AnnotationResolveRequested = "vyft.dev/resolve-requested"
+	AnnotationResolveRequested = "moonrake.io/resolve-requested"
 
 	// FinalizerNamespace deletes the namespace a Project or Environment owns
 	// when it is deleted.
-	FinalizerNamespace = "vyft.dev/namespace"
+	FinalizerNamespace = "moonrake.io/namespace"
 
 	// FinalizerInstances deletes a Service's ServiceInstances, which live in
 	// other namespaces and so cannot be garbage collected through owner
 	// references.
-	FinalizerInstances = "vyft.dev/instances"
+	FinalizerInstances = "moonrake.io/instances"
 
 	// AnnotationOwnerUID records the UID of the Environment that owns a
 	// namespace. A namespace is only adopted when it matches.
-	AnnotationOwnerUID = "vyft.dev/owner-uid"
+	AnnotationOwnerUID = "moonrake.io/owner-uid"
 
 	// AnnotationLastActor is set by the UI backend to the identity that last
 	// deployed, promoted or edited a ServiceInstance.
-	AnnotationLastActor = "vyft.dev/last-actor"
+	AnnotationLastActor = "moonrake.io/last-actor"
 
 	// AnnotationAllowedProjects on a shared registry Secret in the operator's
 	// namespace lists the Projects allowed to use it, comma separated. Unset
 	// or "*" allows every Project.
-	AnnotationAllowedProjects = "vyft.dev/projects"
+	AnnotationAllowedProjects = "moonrake.io/projects"
 
 	// LabelPropagated marks RoleBindings the operator copied from a Project's
 	// namespace into its Environment namespaces.
-	LabelPropagated = "vyft.dev/propagated"
+	LabelPropagated = "moonrake.io/propagated"
 
 	// AnnotationPropagatedFrom names the source RoleBinding of a copy.
-	AnnotationPropagatedFrom = "vyft.dev/propagated-from"
+	AnnotationPropagatedFrom = "moonrake.io/propagated-from"
 
 	// FieldManager is the server-side apply field manager.
-	FieldManager = "vyft-operator"
+	FieldManager = "moonrake-operator"
 )
 
-// ClusterRoles that grant access to Vyft. A RoleBinding to one of them in a
+// ClusterRoles that grant access to Moonrake. A RoleBinding to one of them in a
 // Project's namespace covers the whole Project; one in an Environment's
 // namespace covers that Environment only.
 const (
-	RoleAdmin    = "vyft-admin"
-	RoleEditor   = "vyft-editor"
-	RoleDeployer = "vyft-deployer"
-	RoleViewer   = "vyft-viewer"
+	RoleAdmin    = "moonrake-admin"
+	RoleEditor   = "moonrake-editor"
+	RoleDeployer = "moonrake-deployer"
+	RoleViewer   = "moonrake-viewer"
 
 	// UINamespaceRole is bound to the UI backend's ServiceAccount in every
-	// Vyft namespace.
-	UINamespaceRole = "vyft-ui-namespace"
+	// Moonrake namespace.
+	UINamespaceRole = "moonrake-ui-namespace"
 	// UIRoleBinding is the name of that RoleBinding.
-	UIRoleBinding = "vyft-ui"
+	UIRoleBinding = "moonrake-ui"
 )
 
 // AccessRoles are the ClusterRoles the operator propagates from a Project's

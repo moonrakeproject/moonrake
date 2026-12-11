@@ -32,9 +32,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
-	"github.com/zaynharrow/vyft/apps/operator/internal/controller"
-	"github.com/zaynharrow/vyft/apps/operator/internal/registry"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/registry"
 )
 
 // envtest runs only the API server and etcd: there is no garbage collector
@@ -49,8 +49,8 @@ var (
 
 // testOptions are the reconciler options the tests run with.
 var testOptions = controller.Options{
-	OperatorNamespace: "vyft",
-	UIServiceAccount:  types.NamespacedName{Namespace: "vyft", Name: "vyft-ui"},
+	OperatorNamespace: "moonrake",
+	UIServiceAccount:  types.NamespacedName{Namespace: "moonrake", Name: "moonrake-ui"},
 	Gateway:           controller.Gateway{Namespace: "gateway-system", Name: "public"},
 }
 
@@ -168,7 +168,7 @@ func installPolicies(ctx context.Context) error {
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		err := k8s.Create(ctx, probe())
-		if err != nil && strings.Contains(err.Error(), "must be created in a Vyft project namespace") {
+		if err != nil && strings.Contains(err.Error(), "must be created in a Moonrake project namespace") {
 			return nil
 		}
 		if err == nil {

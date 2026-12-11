@@ -1,5 +1,5 @@
 # error: tag is not allowed when release type is pin
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: ServiceInstance
 metadata:
   name: a3

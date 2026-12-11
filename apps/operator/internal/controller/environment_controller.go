@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // EnvironmentReconciler gives each Environment the namespace
@@ -25,14 +25,14 @@ import (
 //
 // The Environment lives in the Project's namespace and its namespace is
 // cluster-scoped, so ownership is recorded with labels and the
-// vyft.dev/owner-uid annotation instead of an owner reference.
+// moonrake.io/owner-uid annotation instead of an owner reference.
 type EnvironmentReconciler struct {
 	client.Client
 }
 
-// +kubebuilder:rbac:groups=vyft.dev,resources=environments,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=environments/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=environments/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=environments,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=environments/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=environments/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 

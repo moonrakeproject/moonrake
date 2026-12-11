@@ -22,7 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // retryAfter is how long to wait before retrying a registry or pull secret
@@ -46,9 +46,9 @@ type ServiceInstanceReconciler struct {
 	gatewayAPI bool
 }
 
-// +kubebuilder:rbac:groups=vyft.dev,resources=serviceinstances,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=serviceinstances/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=serviceinstances/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
@@ -78,7 +78,7 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 	}
 	key, ok := environmentForNamespace(&ns)
 	if !ok {
-		st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("namespace %q is not a Vyft environment namespace", si.Namespace))
+		st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("namespace %q is not a Moonrake environment namespace", si.Namespace))
 		return ctrl.Result{}, nil
 	}
 	project := key.Namespace
@@ -247,7 +247,7 @@ func (r *ServiceInstanceReconciler) pullSecret(ctx context.Context, svc *v1alpha
 }
 
 // allowsProject reports whether a shared registry Secret may be used by the
-// project, per its vyft.dev/projects annotation.
+// project, per its moonrake.io/projects annotation.
 func allowsProject(s *corev1.Secret, project string) bool {
 	allowed, ok := s.Annotations[v1alpha1.AnnotationAllowedProjects]
 	if !ok || strings.TrimSpace(allowed) == "*" {

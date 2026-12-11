@@ -1,4 +1,4 @@
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Service
 metadata:
   name: web
@@ -11,7 +11,7 @@ spec:
       image: ghcr.io/acme/web
   port: 3000
 ---
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: ServiceInstance
 metadata:
   name: web

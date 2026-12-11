@@ -1,18 +1,18 @@
 # Two podinfo Services in staging and production. The operator creates one
 # ServiceInstance per Service per Environment, tracking the "6.7.1" tag.
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: staging
   namespace: demo
 ---
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: production
   namespace: demo
 ---
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Service
 metadata:
   name: api
@@ -28,7 +28,7 @@ spec:
   healthCheck:
     path: /healthz
 ---
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Service
 metadata:
   name: web

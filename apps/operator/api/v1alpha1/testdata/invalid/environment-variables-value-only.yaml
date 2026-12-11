@@ -1,5 +1,5 @@
 # error: environment variables support only value; use valueFrom in Service or ServiceInstance env
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
   name: vars

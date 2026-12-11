@@ -4,12 +4,12 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: services.vyft.dev
+  name: services.moonrake.io
 spec:
-  group: vyft.dev
+  group: moonrake.io
   names:
     categories:
-    - vyft
+    - moonrake
     kind: Service
     listKind: ServiceList
     plural: services

@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: vyft-operator
+  name: moonrake-operator
 rules:
 - apiGroups:
   - ""
@@ -67,31 +67,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - rbac.authorization.k8s.io
-  resourceNames:
-  - vyft-admin
-  - vyft-deployer
-  - vyft-editor
-  - vyft-ui-namespace
-  - vyft-viewer
-  resources:
-  - clusterroles
-  verbs:
-  - bind
-- apiGroups:
-  - rbac.authorization.k8s.io
-  resources:
-  - rolebindings
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - vyft.dev
+  - moonrake.io
   resources:
   - environments
   - projects
@@ -103,7 +79,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - vyft.dev
+  - moonrake.io
   resources:
   - environments/finalizers
   - projects/finalizers
@@ -112,7 +88,7 @@ rules:
   verbs:
   - update
 - apiGroups:
-  - vyft.dev
+  - moonrake.io
   resources:
   - environments/status
   - projects/status
@@ -123,9 +99,33 @@ rules:
   - patch
   - update
 - apiGroups:
-  - vyft.dev
+  - moonrake.io
   resources:
   - serviceinstances
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - moonrake-admin
+  - moonrake-deployer
+  - moonrake-editor
+  - moonrake-ui-namespace
+  - moonrake-viewer
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - rolebindings
   verbs:
   - create
   - delete

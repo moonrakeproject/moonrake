@@ -1,4 +1,4 @@
-module github.com/zaynharrow/vyft/apps/operator
+module github.com/moonrakeproject/moonrake/apps/operator
 
 go 1.27.5
 

@@ -12,12 +12,12 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // annotationVariablesHash on the pod template rolls pods when the
 // Environment's variables Secret changes.
-const annotationVariablesHash = "vyft.dev/variables-hash"
+const annotationVariablesHash = "moonrake.io/variables-hash"
 
 // workload is everything needed to build the objects a ServiceInstance runs.
 type workload struct {

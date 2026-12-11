@@ -20,21 +20,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // propagatedPrefix starts the name of every RoleBinding the operator copies
 // from a Project's namespace into its Environment namespaces.
-const propagatedPrefix = "vyft-project-"
+const propagatedPrefix = "moonrake-project-"
 
 // AccessReconciler manages RoleBindings in a Project's namespaces:
 //
-//   - It binds the UI backend's ServiceAccount to the vyft-ui-namespace
+//   - It binds the UI backend's ServiceAccount to the moonrake-ui-namespace
 //     ClusterRole in the Project namespace and every Environment namespace,
 //     so the backend can manage Secrets, logs and events there and nowhere
 //     else.
 //   - It copies RoleBindings in the Project's namespace that grant one of the
-//     Vyft access roles into every Environment namespace, so a binding in the
+//     Moonrake access roles into every Environment namespace, so a binding in the
 //     Project namespace covers the whole Project.
 //
 // The operator holds bind on exactly those ClusterRoles, not their
@@ -46,7 +46,7 @@ type AccessReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=vyft-admin;vyft-editor;vyft-deployer;vyft-viewer;vyft-ui-namespace
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=moonrake-admin;moonrake-editor;moonrake-deployer;moonrake-viewer;moonrake-ui-namespace
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile brings the RoleBindings of one Project's namespaces up to date.
@@ -133,7 +133,7 @@ func (r *AccessReconciler) reconcileUIBinding(ctx context.Context, project, name
 	return err
 }
 
-// sources lists the RoleBindings in the Project namespace that grant a Vyft
+// sources lists the RoleBindings in the Project namespace that grant a Moonrake
 // access role and were made by people, not by the operator.
 func (r *AccessReconciler) sources(ctx context.Context, namespace string) ([]rbacv1.RoleBinding, error) {
 	var list rbacv1.RoleBindingList
@@ -172,7 +172,7 @@ func (r *AccessReconciler) propagate(ctx context.Context, project, namespace str
 		}
 		if conflict {
 			r.Recorder.Eventf(src, nil, corev1.EventTypeWarning, "PropagationConflict", "Propagate",
-				"rolebinding %s/%s exists and is not managed by Vyft; not copying this binding there", namespace, want.Name)
+				"rolebinding %s/%s exists and is not managed by Moonrake; not copying this binding there", namespace, want.Name)
 		}
 	}
 

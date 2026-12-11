@@ -1,5 +1,5 @@
 # error: spec.release.config.digest: Invalid value
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: ServiceInstance
 metadata:
   name: a4

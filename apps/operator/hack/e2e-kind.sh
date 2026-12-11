@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Vyft on a kind cluster with Helm and deploys the podinfo sample.
+# Installs Moonrake on a kind cluster with Helm and deploys the podinfo sample.
 #
 #   hack/e2e-kind.sh            create or reuse the cluster, install, check
 #   CLEANUP=1 hack/e2e-kind.sh  also delete the cluster at the end
@@ -9,8 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export CLUSTER=${CLUSTER:-vyft-e2e}
-export OPERATOR_IMAGE="${IMAGE_REPO:-vyft-operator}:${IMAGE_TAG:-e2e}"
+export CLUSTER=${CLUSTER:-moonrake-e2e}
+export OPERATOR_IMAGE="${IMAGE_REPO:-moonrake-operator}:${IMAGE_TAG:-e2e}"
 export KUBECONFIG_PATH="$PWD/bin/kind-$CLUSTER.kubeconfig"
 export KUBECONFIG="$KUBECONFIG_PATH"
 
@@ -18,11 +18,11 @@ step() {
 	printf '\n==> %s\n' "$*"
 }
 
-step "Cluster $CLUSTER and Vyft"
+step "Cluster $CLUSTER and Moonrake"
 bash ../../hack/cluster.sh deploy -- \
 	--set gateway.ref=gateway-system/public \
 	--set webhook.route.enabled=true \
-	--set webhook.route.hostnames='{hooks.vyft.test}'
+	--set webhook.route.hostnames='{hooks.moonrake.test}'
 
 step "Gateway"
 kubectl create namespace gateway-system --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -56,7 +56,7 @@ done
 for ns in demo-staging demo-production; do
 	kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Running si --all --timeout=300s
 done
-kubectl get vyft,si -A
+kubectl get moonrake,si -A
 
 step "Check"
 kubectl -n demo-staging port-forward svc/web 19898:9898 >/dev/null 2>&1 &
@@ -66,10 +66,10 @@ for i in $(seq 1 20); do
 	body=$(curl -fsS localhost:19898/ 2>/dev/null) && break
 	sleep 1
 done
-echo "$body" | grep -q '"message": "hello from vyft"' || { echo "unexpected response: $body"; exit 1; }
+echo "$body" | grep -q '"message": "hello from moonrake"' || { echo "unexpected response: $body"; exit 1; }
 curl -fsS localhost:19898/env | grep -q 'PODINFO_BACKEND_URL=http://api.demo-staging.svc:9898' ||
 	{ echo "serviceRef not resolved"; exit 1; }
-kubectl -n vyft get httproute vyft-webhook >/dev/null
+kubectl -n moonrake get httproute moonrake-webhook >/dev/null
 echo "web responds with the project variable and the api serviceRef"
 
 if [ "${CLEANUP:-0}" = 1 ]; then

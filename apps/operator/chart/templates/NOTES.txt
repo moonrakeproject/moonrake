@@ -1,10 +1,10 @@
-Vyft is installed in {{ .Release.Namespace }}.
+Moonrake is installed in {{ .Release.Namespace }}.
 
 Each Project gets a namespace of the same name, holding its Environments and
 Services; each Environment gets the namespace <project>-<environment>. List
-everything Vyft manages with:
+everything Moonrake manages with:
 
-  kubectl get vyft,si -A
+  kubectl get moonrake,si -A
 
 Registry credentials for a project go in its namespace; shared ones go in
 {{ .Release.Namespace }} (use them with pullSecret scope Cluster). Webhook
@@ -17,28 +17,28 @@ Gateway API Gateway (namespace/name) to enable them.
 {{- if and .Values.webhook.enabled (not .Values.webhook.route.enabled) }}
 
 The GitHub webhook receiver is only reachable inside the cluster, at
-http://{{ include "vyft.fullname" . }}-webhook.{{ .Release.Namespace }}.svc/hooks/github.
+http://{{ include "moonrake.fullname" . }}-webhook.{{ .Release.Namespace }}.svc/hooks/github.
 Set webhook.route.enabled and webhook.route.hostnames to expose it.
 {{- end }}
 {{- if .Values.ui.enabled }}
 
 Open the UI with:
 
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vyft.ui.fullname" . }} 8080:8080
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "moonrake.ui.fullname" . }} 8080:8080
 
 then visit http://localhost:8080.
 {{- if .Values.ui.auth.admin.enabled }}
 Log in as {{ .Values.ui.auth.admin.username }} with the password generated on first start:
 
-  kubectl -n {{ .Release.Namespace }} get secret {{ include "vyft.ui.fullname" . }}-auth -o jsonpath='{.data.password}' | base64 -d
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "moonrake.ui.fullname" . }}-auth -o jsonpath='{.data.password}' | base64 -d
 {{- end }}
 
-Grant access with RoleBindings to the vyft-admin, vyft-editor, vyft-deployer
-or vyft-viewer ClusterRoles, in a project's namespace for the whole project:
+Grant access with RoleBindings to the moonrake-admin, moonrake-editor, moonrake-deployer
+or moonrake-viewer ClusterRoles, in a project's namespace for the whole project:
 
-  kubectl -n <project> create rolebinding alice --clusterrole=vyft-editor --user=oidc:alice@example.com
+  kubectl -n <project> create rolebinding alice --clusterrole=moonrake-editor --user=oidc:alice@example.com
 
 or in an environment's namespace for that environment only:
 
-  kubectl -n <project>-production create rolebinding devs --clusterrole=vyft-viewer --group=oidc:developers
+  kubectl -n <project>-production create rolebinding devs --clusterrole=moonrake-viewer --group=oidc:developers
 {{- end }}

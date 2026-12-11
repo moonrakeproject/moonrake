@@ -1,5 +1,5 @@
 # error: name must be at most 61 characters so environment names fit in 63
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Project
 metadata:
   name: abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

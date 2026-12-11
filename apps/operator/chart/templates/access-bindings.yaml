@@ -1,31 +1,31 @@
 {{- if .Values.access.bindAdminGroup }}
-# The UI's built-in admin logs in as user vyft:admin in group vyft:admins.
+# The UI's built-in admin logs in as user moonrake:admin in group moonrake:admins.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: vyft-admins
+  name: moonrake-admins
   labels:
-    {{- include "vyft.labels" . | nindent 4 }}
+    {{- include "moonrake.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: vyft-admin
+  name: moonrake-admin
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: vyft:admins
+    name: moonrake:admins
 {{- end }}
 {{- range $i, $b := .Values.access.clusterBindings }}
-{{- if not (has $b.role (list "vyft-admin" "vyft-editor" "vyft-deployer" "vyft-viewer")) }}
-{{- fail (printf "access.clusterBindings[%d].role must be vyft-admin, vyft-editor, vyft-deployer or vyft-viewer" $i) }}
+{{- if not (has $b.role (list "moonrake-admin" "moonrake-editor" "moonrake-deployer" "moonrake-viewer")) }}
+{{- fail (printf "access.clusterBindings[%d].role must be moonrake-admin, moonrake-editor, moonrake-deployer or moonrake-viewer" $i) }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ printf "vyft-%s-%d" ($b.role | trimPrefix "vyft-") $i }}
+  name: {{ printf "moonrake-%s-%d" ($b.role | trimPrefix "moonrake-") $i }}
   labels:
-    {{- include "vyft.labels" $ | nindent 4 }}
+    {{- include "moonrake.labels" $ | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole

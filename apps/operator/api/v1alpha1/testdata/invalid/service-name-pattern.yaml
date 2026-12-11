@@ -1,5 +1,5 @@
 # error: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
-apiVersion: vyft.dev/v1alpha1
+apiVersion: moonrake.io/v1alpha1
 kind: Service
 metadata:
   name: api-

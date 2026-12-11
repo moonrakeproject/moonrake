@@ -4,12 +4,12 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: environments.vyft.dev
+  name: environments.moonrake.io
 spec:
-  group: vyft.dev
+  group: moonrake.io
   names:
     categories:
-    - vyft
+    - moonrake
     kind: Environment
     listKind: EnvironmentList
     plural: environments

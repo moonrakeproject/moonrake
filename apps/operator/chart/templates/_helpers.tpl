@@ -1,4 +1,4 @@
-{{- define "vyft.fullname" -}}
+{{- define "moonrake.fullname" -}}
 {{- if contains .Chart.Name .Release.Name -}}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
@@ -6,21 +6,21 @@
 {{- end -}}
 {{- end -}}
 
-{{- define "vyft.selectorLabels" -}}
+{{- define "moonrake.selectorLabels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{- define "vyft.labels" -}}
-{{ include "vyft.selectorLabels" . }}
+{{- define "moonrake.labels" -}}
+{{ include "moonrake.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
-{{- define "vyft.serviceAccountName" -}}
+{{- define "moonrake.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
-{{- default (include "vyft.fullname" .) .Values.serviceAccount.name -}}
+{{- default (include "moonrake.fullname" .) .Values.serviceAccount.name -}}
 {{- else -}}
 {{- default "default" .Values.serviceAccount.name -}}
 {{- end -}}
@@ -28,7 +28,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 
 {{/* parentRefs for an HTTPRoute: explicit values, else gateway.ref.
      Call with (list <parentRefs> <values key for errors> $). */}}
-{{- define "vyft.parentRefs" -}}
+{{- define "moonrake.parentRefs" -}}
 {{- $refs := index . 0 -}}
 {{- $key := index . 1 -}}
 {{- $root := index . 2 -}}
@@ -46,25 +46,25 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 {{- end -}}
 
-{{- define "vyft.webhookParentRefs" -}}
-{{- include "vyft.parentRefs" (list .Values.webhook.route.parentRefs "webhook.route" .) -}}
+{{- define "moonrake.webhookParentRefs" -}}
+{{- include "moonrake.parentRefs" (list .Values.webhook.route.parentRefs "webhook.route" .) -}}
 {{- end -}}
 
-{{- define "vyft.uiParentRefs" -}}
-{{- include "vyft.parentRefs" (list .Values.ui.route.parentRefs "ui.route" .) -}}
+{{- define "moonrake.uiParentRefs" -}}
+{{- include "moonrake.parentRefs" (list .Values.ui.route.parentRefs "ui.route" .) -}}
 {{- end -}}
 
-{{- define "vyft.ui.fullname" -}}
-{{- printf "%s-ui" (include "vyft.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- define "moonrake.ui.fullname" -}}
+{{- printf "%s-ui" (include "moonrake.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "vyft.ui.selectorLabels" -}}
+{{- define "moonrake.ui.selectorLabels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}-ui
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{- define "vyft.ui.labels" -}}
-{{ include "vyft.ui.selectorLabels" . }}
+{{- define "moonrake.ui.labels" -}}
+{{ include "moonrake.ui.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}

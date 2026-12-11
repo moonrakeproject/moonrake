@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
 // ProjectReconciler gives each Project a namespace of the same name, where its
@@ -28,9 +28,9 @@ type ProjectReconciler struct {
 	client.Client
 }
 
-// +kubebuilder:rbac:groups=vyft.dev,resources=projects,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=projects/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=vyft.dev,resources=projects/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=projects,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=projects/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=projects/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile ensures the Project's namespace and lists its Environments into
