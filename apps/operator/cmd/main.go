@@ -31,6 +31,8 @@ func main() {
 	opts := controller.Options{}
 	flag.StringVar(&opts.OperatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "moonrake"),
 		"Namespace holding shared registry Secrets, used by Services with pullSecret scope Cluster.")
+	flag.StringVar(&opts.PluginCacheDir, "plugin-cache-dir", controller.DefaultPluginCacheDir,
+		"Local directory where unpacked OCI plugin artifacts are cached by digest.")
 	var uiServiceAccount string
 	flag.StringVar(&uiServiceAccount, "ui-service-account", "",
 		"UI backend ServiceAccount as namespace/name, bound to the moonrake-ui-namespace ClusterRole in every Moonrake namespace; empty disables it.")

@@ -15,7 +15,13 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 )
+
+// DefaultPluginCacheDir is the default local directory for unpacked OCI plugin
+// artifacts keyed by digest.
+const DefaultPluginCacheDir = "/tmp/moonrake-plugins"
 
 // CacheOptions limits the Secret cache to Secrets the operator owns. User
 // Secrets are read directly when needed.
@@ -38,6 +44,17 @@ type Options struct {
 	UIServiceAccount types.NamespacedName
 	// Gateway is the Gateway API Gateway that instance domains attach to.
 	Gateway Gateway
+	// PluginCacheDir is the local directory where unpacked OCI plugin artifacts
+	// are cached by digest. Defaults to DefaultPluginCacheDir.
+	PluginCacheDir string
+	// AllowSecretPermissions permits approving core/secrets rules in Plugin RBAC.
+	AllowSecretPermissions bool
+	// PluginPuller optionally overrides the default OCI puller (used in tests).
+	PluginPuller PluginPuller
+	// HelmRunner optionally overrides the default Helm SDK runner (used in tests).
+	HelmRunner helm.Runner
+	// DependentsChecker optionally overrides the default plugin dependents checker.
+	DependentsChecker DependentsChecker
 }
 
 // Gateway identifies a Gateway, and optionally one of its listeners.
@@ -103,6 +120,31 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 	}
 	if err := instances.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("service instance controller: %w", err)
+	}
+
+	puller := opts.PluginPuller
+	if puller == nil {
+		cacheDir := opts.PluginCacheDir
+		if cacheDir == "" {
+			cacheDir = DefaultPluginCacheDir
+		}
+		puller = oci.NewPuller(cacheDir)
+	}
+	helmRunner := opts.HelmRunner
+	if helmRunner == nil {
+		helmRunner = helm.NewSDKRunner(mgr.GetConfig())
+	}
+	plugins := &PluginReconciler{
+		Client:                 mgr.GetClient(),
+		APIReader:              mgr.GetAPIReader(),
+		Puller:                 puller,
+		Helm:                   helmRunner,
+		Dependents:             opts.DependentsChecker,
+		OperatorNamespace:      opts.OperatorNamespace,
+		AllowSecretPermissions: opts.AllowSecretPermissions,
+	}
+	if err := plugins.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("plugin controller: %w", err)
 	}
 	return nil
 }

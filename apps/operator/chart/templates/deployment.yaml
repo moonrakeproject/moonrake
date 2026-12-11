@@ -36,6 +36,7 @@ spec:
           args:
             - --leader-elect={{ .Values.leaderElection }}
             - --operator-namespace={{ .Release.Namespace }}
+            - --plugin-cache-dir=/tmp/moonrake-plugins
             {{- if .Values.ui.enabled }}
             - --ui-service-account={{ .Release.Namespace }}/{{ include "moonrake.ui.fullname" . }}
             {{- end }}
@@ -46,6 +47,9 @@ spec:
             - --gateway={{ . }}
             {{- end }}
             - --zap-log-level={{ .Values.logLevel }}
+          volumeMounts:
+            - name: plugin-cache
+              mountPath: /tmp/moonrake-plugins
           ports:
             - name: metrics
               containerPort: 8080
@@ -67,6 +71,9 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+      volumes:
+        - name: plugin-cache
+          emptyDir: {}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

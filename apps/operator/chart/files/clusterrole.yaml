@@ -7,7 +7,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
   - namespaces
+  - persistentvolumeclaims
+  - secrets
+  - serviceaccounts
+  - services
   verbs:
   - create
   - delete
@@ -19,21 +24,56 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - secrets
-  - services
+  - events
+  - pods/log
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - daemonsets
+  - deployments
+  - replicasets
+  - statefulsets
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
   - update
   - watch
 - apiGroups:
-  - apps
+  - autoscaling
   resources:
-  - deployments
+  - horizontalpodautoscalers
   verbs:
   - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - cronjobs
+  - jobs
+  verbs:
+  - create
+  - delete
   - get
   - list
   - patch
@@ -70,6 +110,7 @@ rules:
   - moonrake.io
   resources:
   - environments
+  - plugins
   - projects
   - services
   verbs:
@@ -82,6 +123,7 @@ rules:
   - moonrake.io
   resources:
   - environments/finalizers
+  - plugins/finalizers
   - projects/finalizers
   - serviceinstances/finalizers
   - services/finalizers
@@ -91,6 +133,7 @@ rules:
   - moonrake.io
   resources:
   - environments/status
+  - plugins/status
   - projects/status
   - serviceinstances/status
   - services/status
@@ -117,6 +160,30 @@ rules:
   verbs:
   - execute
 - apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
   - moonrake-admin
@@ -130,6 +197,7 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:
+  - clusterroles
   - rolebindings
   - roles
   verbs:
