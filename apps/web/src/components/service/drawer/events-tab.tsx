@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollArea } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useServiceEventsStream } from "@/lib/api/events-stream";
 import { cn } from "@/lib/utils";

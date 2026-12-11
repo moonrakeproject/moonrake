@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { Toaster } from "./components/ui/sonner";
+import { Toaster } from "@moonrake/ui";
 import { queryClient } from "./lib/reactquery";
 import "./index.css";
 import App from "./App";

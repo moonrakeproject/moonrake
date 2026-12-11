@@ -41,9 +41,7 @@ import {
   type ServiceNodeData,
 } from "@/components/service/node";
 import { useHeaderActions } from "@/components/layout";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button, Spinner, Tooltip, TooltipTrigger } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useEnvStatusStream } from "@/lib/api/status-stream";

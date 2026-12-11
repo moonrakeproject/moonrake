@@ -9,7 +9,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
   useSidebar,
-} from "@/components/ui/sidebar";
+} from "@moonrake/ui";
 
 const HeaderActionsContext = React.createContext<HTMLElement | null>(null);
 
@@ -44,9 +44,9 @@ function LayoutHeader({
       >
         <div className="flex items-center justify-center shrink-0 md:w-[var(--sidebar-width-icon)] w-auto">
           <div
-            className="h-3.5 bg-foreground shrink-0"
+            className="h-5 bg-foreground shrink-0"
             style={{
-              aspectRatio: "560/676",
+              aspectRatio: "1/1",
               maskImage: "url(/logo.svg)",
               maskSize: "contain",
               maskRepeat: "no-repeat",

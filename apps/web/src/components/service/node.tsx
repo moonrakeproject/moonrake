@@ -6,7 +6,7 @@ import {
   Lightning,
   Terminal,
 } from "@phosphor-icons/react";
-import { Spinner } from "@/components/ui/spinner";
+import { Spinner } from "@moonrake/ui";
 import type { ServiceInstancePhase } from "@/lib/api";
 import { cn } from "@/lib/utils";
 

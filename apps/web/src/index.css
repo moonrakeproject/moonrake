@@ -6,6 +6,7 @@
 @import "@fontsource/geist-mono/500.css";
 @import "@moonrake/ui/tokens.css";
 @import "@moonrake/ui/tailwind.css";
+@source "../node_modules/@moonrake/ui/dist";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
 

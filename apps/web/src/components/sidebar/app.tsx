@@ -13,7 +13,7 @@ import {
   SidebarMenuItem,
   SidebarRail,
   useSidebar,
-} from "@/components/ui/sidebar";
+} from "@moonrake/ui";
 import { useGlobalCan } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 

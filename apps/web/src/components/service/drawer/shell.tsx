@@ -1,8 +1,13 @@
 import { ArrowsInSimple, ArrowsOutSimple, X } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useIsMobile } from "@/hooks/use-mobile";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  useIsMobile,
+} from "@moonrake/ui";
 
 export interface DrawerTab {
   id: string;

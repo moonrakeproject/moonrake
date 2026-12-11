@@ -3,24 +3,22 @@ import { ArrowLeftIcon, LoaderIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import {
+  Button,
   Command,
   CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
-} from "@/components/ui/command";
-import {
   Dialog,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import {
+  Field,
+  FieldError,
+  FieldLabel,
+  Input,
   List,
   ListAction,
   ListContent,
@@ -29,8 +27,8 @@ import {
   ListIcon,
   ListItem,
   ListTitle,
-} from "@/components/ui/list";
-import { Skeleton } from "@/components/ui/skeleton";
+  Skeleton,
+} from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { type RegistryPreset, registryPresets } from "@/lib/registry-presets";
 

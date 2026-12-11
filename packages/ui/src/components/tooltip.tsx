@@ -1,20 +1,24 @@
-"use client"
-
-import * as React from "react"
-import { cn } from "@/lib/utils"
+import * as React from "react";
 import {
   Focusable,
   OverlayArrow,
   Tooltip as TooltipPrimitive,
   TooltipTrigger as TooltipTriggerPrimitive,
-} from "react-aria-components"
+} from "react-aria-components";
+import { cn } from "../lib/utils";
+
+function isFocusableChild(
+  node: React.ReactNode,
+): node is React.ComponentProps<typeof Focusable>["children"] {
+  return React.isValidElement(node);
+}
 
 function TooltipTrigger({
   delay = 0,
   children,
   ...props
 }: React.ComponentProps<typeof TooltipTriggerPrimitive>) {
-  const [trigger, tooltip] = React.Children.toArray(children)
+  const [trigger, tooltip] = React.Children.toArray(children);
 
   return (
     <TooltipTriggerPrimitive
@@ -22,12 +26,10 @@ function TooltipTrigger({
       delay={delay}
       {...props}
     >
-      <Focusable>
-        {trigger as React.ComponentProps<typeof Focusable>["children"]}
-      </Focusable>
+      {isFocusableChild(trigger) ? <Focusable>{trigger}</Focusable> : trigger}
       {tooltip}
     </TooltipTriggerPrimitive>
-  )
+  );
 }
 
 function Tooltip({
@@ -41,8 +43,8 @@ function Tooltip({
   React.ComponentProps<typeof TooltipPrimitive>,
   "children" | "className"
 > & {
-  className?: string
-  children?: React.ReactNode
+  className?: string;
+  children?: React.ReactNode;
 }) {
   return (
     <TooltipPrimitive
@@ -52,7 +54,7 @@ function Tooltip({
       crossOffset={crossOffset}
       className={cn(
         "z-50 inline-flex w-fit max-w-xs origin-(--trigger-anchor-point) items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-xs text-background has-data-[slot=kbd]:pr-1.5 data-entering:animate-in data-entering:fade-in-0 data-entering:zoom-in-95 data-exiting:animate-out data-exiting:fade-out-0 data-exiting:zoom-out-95 data-[placement=bottom]:slide-in-from-top-2 data-[placement=left]:slide-in-from-right-2 data-[placement=right]:slide-in-from-left-2 data-[placement=top]:slide-in-from-bottom-2 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm",
-        className
+        className,
       )}
       {...props}
     >
@@ -74,7 +76,7 @@ function Tooltip({
         })}
       />
     </TooltipPrimitive>
-  )
+  );
 }
 
-export { Tooltip, TooltipTrigger }
+export { Tooltip, TooltipTrigger };

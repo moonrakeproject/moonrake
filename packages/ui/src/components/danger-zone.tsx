@@ -6,10 +6,10 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Spinner } from "@/components/ui/spinner";
+} from "./alert-dialog";
+import { Button } from "./button";
+import { Input } from "./input";
+import { Spinner } from "./spinner";
 
 export interface DangerZoneProps {
   title: string;

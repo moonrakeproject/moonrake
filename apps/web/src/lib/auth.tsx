@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
-import { Spinner } from "@/components/ui/spinner";
+import { Spinner } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { setUnauthorizedHandler } from "@/lib/api/client";
 import { queryClient } from "@/lib/reactquery";

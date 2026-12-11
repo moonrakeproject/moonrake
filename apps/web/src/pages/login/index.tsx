@@ -1,10 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
-import { Button } from "@/components/ui/button";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Spinner } from "@/components/ui/spinner";
+import { Button, Field, FieldLabel, Input, Spinner } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { safeRedirect } from "@/lib/auth";
 
@@ -49,9 +46,9 @@ export default function Login() {
       <div className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-sm">
         <div className="mb-6 flex items-center gap-2">
           <div
-            className="h-4 bg-foreground"
+            className="h-5 bg-foreground"
             style={{
-              aspectRatio: "560/676",
+              aspectRatio: "1/1",
               maskImage: "url(/logo.svg)",
               maskSize: "contain",
               maskRepeat: "no-repeat",

@@ -1,5 +1,5 @@
 import { Outlet } from "react-router";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollArea } from "@moonrake/ui";
 import { cn } from "@/lib/utils";
 
 export default function PageContainer({ wide }: { wide?: boolean }) {

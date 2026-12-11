@@ -12,12 +12,15 @@ import { toast } from "sonner";
 import { envLabel } from "@/components/project/env-switcher";
 import { PullSecretSelect } from "@/components/service/pull-secret-select";
 import { useCan } from "@/lib/auth";
-import { Button } from "@/components/ui/button";
-import { DangerZone } from "@/components/ui/danger-zone";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
+import {
+  Button,
+  DangerZone,
+  Field,
+  FieldLabel,
+  Input,
+  ScrollArea,
+  Separator,
+} from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { LogsPanel } from "../logs/panel";

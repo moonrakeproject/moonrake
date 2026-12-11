@@ -1,14 +1,14 @@
 import { SignOut, UserCircle } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
-import { Button } from "@/components/ui/button";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useMe } from "@/lib/auth";
 

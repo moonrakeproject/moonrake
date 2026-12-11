@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 
 function List({ className, ...props }: React.ComponentProps<"div">) {
   return (
@@ -28,7 +28,10 @@ function ListIcon({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="list-icon"
-      className={cn("shrink-0 text-muted-foreground [&_svg]:size-4", className)}
+      className={cn(
+        "shrink-0 text-muted-foreground [&_svg]:size-4",
+        className,
+      )}
       {...props}
     />
   );

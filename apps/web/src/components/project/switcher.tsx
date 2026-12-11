@@ -3,15 +3,15 @@ import { CaretDown, FolderSimple, Plus } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { CreateProjectDialog } from "@/components/project/create";
-import { Button } from "@/components/ui/button";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@moonrake/ui";
 import * as api from "@/lib/api";
 
 export function ProjectSwitcher() {

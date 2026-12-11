@@ -3,8 +3,7 @@ import { FolderIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { ProjectCard } from "@/components/project/card";
 import { CreateProjectDialog } from "@/components/project/create";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Button, Skeleton } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useGlobalCan } from "@/lib/auth";
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 

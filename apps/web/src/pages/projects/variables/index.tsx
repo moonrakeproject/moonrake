@@ -7,10 +7,7 @@ import {
   envLabel,
   useActiveEnvironment,
 } from "@/components/project/env-switcher";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Button, Input, Separator, Skeleton } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 

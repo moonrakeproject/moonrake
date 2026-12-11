@@ -4,12 +4,18 @@ import { useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { envLabel } from "@/components/project/env-switcher";
-import { Button } from "@/components/ui/button";
-import { DangerZone } from "@/components/ui/danger-zone";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Button,
+  DangerZone,
+  Field,
+  FieldLabel,
+  Input,
+  ScrollArea,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { RegistryList } from "@/pages/registries/index";
