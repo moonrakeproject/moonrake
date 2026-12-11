@@ -24,7 +24,7 @@ export async function namespace(
       async () => {
         try {
           const ns = await api.readNamespace({ name: project.namespace });
-          return ns.metadata?.labels?.["vyft.dev/project"] ?? null;
+          return ns.metadata?.labels?.["moonrake.io/project"] ?? null;
         } catch {
           return null;
         }
@@ -47,7 +47,7 @@ export async function pod(
       async () => {
         const pods = await api.listNamespacedPod({
           namespace: project.namespace,
-          labelSelector: `vyft.dev/service=${input.service}`,
+          labelSelector: `moonrake.io/service=${input.service}`,
         });
         const p = pods.items[0];
         if (!p) return null;
@@ -69,7 +69,7 @@ export async function registrySecret(
   timeoutMs = 30_000,
 ): Promise<void> {
   const api = core();
-  const ns = input.namespace ?? "vyft";
+  const ns = input.namespace ?? "moonrake";
 
   await expect
     .poll(

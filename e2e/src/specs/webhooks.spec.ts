@@ -17,8 +17,8 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
     namespace: slug,
     body: { metadata: { name: secretName }, stringData: { secret } },
   });
-  await k8s.vyft.createObject(slug, "services", {
-    apiVersion: "vyft.dev/v1alpha1",
+  await k8s.moonrake.createObject(slug, "services", {
+    apiVersion: "moonrake.io/v1alpha1",
     kind: "Service",
     metadata: { name: serviceName, namespace: slug },
     spec: {
@@ -38,14 +38,14 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
     },
   });
 
-  const fwd = await k8s.forward({ namespace: "vyft", service: "vyft-webhook", port: 80 });
+  const fwd = await k8s.forward({ namespace: "moonrake", service: "moonrake-webhook", port: 80 });
   try {
     await expect
-      .poll(async () => (await k8s.vyft.instancesOf(slug, serviceName)).length, {
+      .poll(async () => (await k8s.moonrake.instancesOf(slug, serviceName)).length, {
         timeout: 60_000,
       })
       .toBeGreaterThan(0);
-    const instances = (await k8s.vyft.instancesOf(slug, serviceName)).length;
+    const instances = (await k8s.moonrake.instancesOf(slug, serviceName)).length;
 
     const send = async (event: string, delivery: string, body: object, key = secret) => {
       const raw = JSON.stringify(body);
@@ -89,11 +89,11 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
       }),
     ).toEqual({ status: 202, text: "requested 0 instances" });
 
-    for (const si of await k8s.vyft.instancesOf(slug, serviceName)) {
-      expect(si.metadata.annotations?.["vyft.dev/resolve-requested"]).toBe(delivery);
+    for (const si of await k8s.moonrake.instancesOf(slug, serviceName)) {
+      expect(si.metadata.annotations?.["moonrake.io/resolve-requested"]).toBe(delivery);
     }
   } finally {
     fwd.close();
-    await k8s.vyft.deleteObject(slug, "services", serviceName).catch(() => {});
+    await k8s.moonrake.deleteObject(slug, "services", serviceName).catch(() => {});
   }
 });

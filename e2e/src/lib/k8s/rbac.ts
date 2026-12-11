@@ -3,7 +3,7 @@ import { AuthorizationV1Api, RbacAuthorizationV1Api } from "@kubernetes/client-n
 
 import { kubeconfig } from "./client.ts";
 
-export type Role = "vyft-admin" | "vyft-editor" | "vyft-deployer" | "vyft-viewer";
+export type Role = "moonrake-admin" | "moonrake-editor" | "moonrake-deployer" | "moonrake-viewer";
 
 export interface Subject {
   user?: string;

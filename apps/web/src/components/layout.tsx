@@ -30,7 +30,7 @@ function LayoutHeader({
       <SidebarTrigger className="ml-2 shrink-0 md:hidden" />
       <Link
         to="/"
-        aria-label="Vyft"
+        aria-label="Moonrake"
         className="flex items-center shrink-0 overflow-hidden pl-2 pr-2 md:pl-0 md:pr-0 md:transition-[width] md:duration-200 md:ease-linear"
         style={
           isMobile
@@ -62,7 +62,7 @@ function LayoutHeader({
           className="ml-2 md:-ml-2 text-[13.5px] font-semibold tracking-tight whitespace-nowrap md:transition-opacity md:duration-200"
           style={isMobile ? undefined : { opacity: open ? 1 : 0 }}
         >
-          Vyft
+          Moonrake
         </span>
       </Link>
       <div className="flex flex-1 min-w-0 items-center gap-1.5 pl-0.5">
@@ -78,7 +78,7 @@ function LayoutHeader({
 }
 
 function readProjectSidebarOpen() {
-  const saved = localStorage.getItem("vyft-sidebar-open");
+  const saved = localStorage.getItem("moonrake-sidebar-open");
   return saved !== null ? saved === "true" : false;
 }
 
@@ -103,7 +103,7 @@ function LayoutSidebarProvider({
   const handleOpenChange = React.useCallback(
     (value: boolean) => {
       setOpen(value);
-      if (inProject) localStorage.setItem("vyft-sidebar-open", String(value));
+      if (inProject) localStorage.setItem("moonrake-sidebar-open", String(value));
     },
     [inProject],
   );

@@ -2,21 +2,21 @@ import { api, expect, k8s, test } from "../lib/index.ts";
 
 test("environments and services only live in project namespaces", async () => {
   await expect(
-    k8s.vyft.createObject("default", "environments", {
-      apiVersion: "vyft.dev/v1alpha1",
+    k8s.moonrake.createObject("default", "environments", {
+      apiVersion: "moonrake.io/v1alpha1",
       kind: "Environment",
       metadata: { name: "sneaky", namespace: "default" },
     }),
-  ).rejects.toThrow(/must be created in a Vyft project namespace/);
+  ).rejects.toThrow(/must be created in a Moonrake project namespace/);
 });
 
-test("only the operator can mark a namespace as a Vyft namespace", async () => {
+test("only the operator can mark a namespace as a Moonrake namespace", async () => {
   const name = `e2e-fake-${Math.random().toString(36).slice(2, 7)}`;
   await expect(
     k8s.core().createNamespace({
-      body: { metadata: { name, labels: { "vyft.dev/project": name, "app.kubernetes.io/managed-by": "vyft-operator" } } },
+      body: { metadata: { name, labels: { "moonrake.io/project": name, "app.kubernetes.io/managed-by": "moonrake-operator" } } },
     }),
-  ).rejects.toThrow(/only the Vyft operator may set/);
+  ).rejects.toThrow(/only the Moonrake operator may set/);
 });
 
 test("a project never takes over an existing namespace", async ({ request }) => {
@@ -27,25 +27,25 @@ test("a project never takes over an existing namespace", async ({ request }) => 
     expect((await request.post("/api/projects", { data: { name } })).status()).toBe(409);
 
     // Created directly, the Project reports the conflict and leaves the namespace alone.
-    await k8s.vyft.createClusterObject("projects", {
-      apiVersion: "vyft.dev/v1alpha1",
+    await k8s.moonrake.createClusterObject("projects", {
+      apiVersion: "moonrake.io/v1alpha1",
       kind: "Project",
       metadata: { name },
     });
     await expect
       .poll(
         async () => {
-          const p = await k8s.vyft.getClusterObject<{ status?: { conditions?: k8s.vyft.Condition[] } }>("projects", name);
+          const p = await k8s.moonrake.getClusterObject<{ status?: { conditions?: k8s.moonrake.Condition[] } }>("projects", name);
           return p.status?.conditions?.find((c) => c.type === "Ready")?.reason;
         },
         { timeout: 30_000 },
       )
       .toBe("NamespaceConflict");
     const ns = await k8s.core().readNamespace({ name });
-    expect(ns.metadata?.labels?.["vyft.dev/project"]).toBeUndefined();
+    expect(ns.metadata?.labels?.["moonrake.io/project"]).toBeUndefined();
     expect(ns.metadata?.ownerReferences ?? []).toHaveLength(0);
   } finally {
-    await k8s.vyft.deleteClusterObject("projects", name).catch(() => {});
+    await k8s.moonrake.deleteClusterObject("projects", name).catch(() => {});
     await k8s.core().deleteNamespace({ name }).catch(() => {});
   }
 });

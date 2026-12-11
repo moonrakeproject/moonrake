@@ -60,7 +60,7 @@ export default function Login() {
               WebkitMaskRepeat: "no-repeat",
             }}
           />
-          <h1 className="text-lg font-semibold tracking-tight">Sign in to Vyft</h1>
+          <h1 className="text-lg font-semibold tracking-tight">Sign in to Moonrake</h1>
         </div>
 
         {ssoError && (
@@ -130,7 +130,7 @@ export default function Login() {
                 <p className="text-xs text-muted-foreground">
                   The admin password is generated on install. Read it with{" "}
                   <code className="rounded bg-muted px-1">
-                    kubectl -n vyft get secret vyft-ui-auth -o jsonpath='&#123;.data.password&#125;' | base64 -d
+                    kubectl -n moonrake get secret moonrake-ui-auth -o jsonpath='&#123;.data.password&#125;' | base64 -d
                   </code>
                 </p>
               </form>

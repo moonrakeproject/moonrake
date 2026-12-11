@@ -1,14 +1,14 @@
 import { expect, type Page } from "@playwright/test";
 
-import { DEX_PASSWORD, USERS, VYFT_NAMESPACE } from "../../config.ts";
+import { DEX_PASSWORD, MOONRAKE_NAMESPACE, USERS } from "../../config.ts";
 import { core } from "./k8s/client.ts";
 
-/** The built-in admin password, from VYFT_ADMIN_PASSWORD or its Secret. */
+/** The built-in admin password, from MOONRAKE_ADMIN_PASSWORD or its Secret. */
 export async function adminPassword(): Promise<string> {
-  if (process.env.VYFT_ADMIN_PASSWORD) return process.env.VYFT_ADMIN_PASSWORD;
-  const secret = await core().readNamespacedSecret({ name: "vyft-ui-auth", namespace: VYFT_NAMESPACE });
+  if (process.env.MOONRAKE_ADMIN_PASSWORD) return process.env.MOONRAKE_ADMIN_PASSWORD;
+  const secret = await core().readNamespacedSecret({ name: "moonrake-ui-auth", namespace: MOONRAKE_NAMESPACE });
   const encoded = secret.data?.password;
-  if (!encoded) throw new Error(`secret ${VYFT_NAMESPACE}/vyft-ui-auth has no password`);
+  if (!encoded) throw new Error(`secret ${MOONRAKE_NAMESPACE}/moonrake-ui-auth has no password`);
   return Buffer.from(encoded, "base64").toString("utf8");
 }
 

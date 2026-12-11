@@ -6,14 +6,14 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const KUBECONFIG =
   process.env.KUBECONFIG ?? resolve(repoRoot, ".kube", "config");
 
-// Set VYFT_URL to test an install that is already reachable; otherwise the
-// suite port-forwards to svc/vyft-ui in the cluster KUBECONFIG points at.
-export const VYFT_URL = process.env.VYFT_URL;
-export const FORWARD_PORT = Number(process.env.VYFT_FORWARD_PORT ?? 18080);
-export const BASE_URL = VYFT_URL ?? `http://localhost:${FORWARD_PORT}`;
+// Set MOONRAKE_URL to test an install that is already reachable; otherwise the
+// suite port-forwards to svc/moonrake-ui in the cluster KUBECONFIG points at.
+export const MOONRAKE_URL = process.env.MOONRAKE_URL;
+export const FORWARD_PORT = Number(process.env.MOONRAKE_FORWARD_PORT ?? 18080);
+export const BASE_URL = MOONRAKE_URL ?? `http://localhost:${FORWARD_PORT}`;
 
-// The namespace Vyft is installed in.
-export const VYFT_NAMESPACE = process.env.VYFT_NAMESPACE ?? "vyft";
+// The namespace Moonrake is installed in.
+export const MOONRAKE_NAMESPACE = process.env.MOONRAKE_NAMESPACE ?? "moonrake";
 
 // The test OIDC provider from hack/dex, reached through a port-forward and a
 // browser host mapping (see playwright.config.ts).
@@ -39,4 +39,4 @@ export function storageState(user: User): string {
   return resolve(AUTH_DIR, `${user}.json`);
 }
 
-export const SITE_URL = process.env.SITE_URL ?? "https://vyft.dev";
+export const SITE_URL = process.env.SITE_URL ?? "https://moonrake.io";

@@ -28,7 +28,7 @@ test("the session cookie is HttpOnly and SameSite=Lax, and logout ends it", asyn
   await page.getByTestId("login-submit").click();
   await expect(page).toHaveURL(/\/(projects)?$/);
 
-  const cookie = (await context.cookies()).find((c) => c.name.includes("vyft_session"));
+  const cookie = (await context.cookies()).find((c) => c.name.includes("moonrake_session"));
   expect(cookie, "session cookie").toBeDefined();
   expect(cookie?.httpOnly).toBe(true);
   expect(cookie?.sameSite).toBe("Lax");
@@ -36,7 +36,7 @@ test("the session cookie is HttpOnly and SameSite=Lax, and logout ends it", asyn
   expect(cookie?.secure).toBe(false);
 
   await page.getByTestId("user-menu").click();
-  await expect(page.getByTestId("user-menu-identity")).toHaveText("vyft:admin");
+  await expect(page.getByTestId("user-menu-identity")).toHaveText("moonrake:admin");
   await page.getByTestId("user-menu-logout").click();
   await expect(page).toHaveURL(/\/login/);
   expect((await page.request.get("/api/auth/me")).status()).toBe(401);
@@ -56,5 +56,5 @@ test("SSO logs in and returns to the page asked for", async ({ page }) => {
   const me = await (await page.request.get("/api/auth/me")).json();
   expect(me.user).toBe("oidc:carol@example.com");
   expect(me.method).toBe("oidc");
-  expect(me.groups).toContain("vyft:authenticated");
+  expect(me.groups).toContain("moonrake:authenticated");
 });

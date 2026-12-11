@@ -50,16 +50,16 @@ test("the docs Docs nav link points at the docs root", async ({ page }) => {
   );
 });
 
-test("install.yaml installs the vyft namespace, operator and UI", async ({
+test("install.yaml installs the moonrake namespace, operator and UI", async ({
   request,
 }) => {
   const res = await request.get("/install.yaml");
   expect(res.status()).toBe(200);
   const manifest = await res.text();
-  expect(manifest).toMatch(/kind: Namespace\nmetadata:\n {2}name: vyft\n/);
+  expect(manifest).toMatch(/kind: Namespace\nmetadata:\n {2}name: moonrake\n/);
   expect(manifest).toContain("kind: CustomResourceDefinition");
-  expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/vyft\/operator:/);
-  expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/vyft\/backend:/);
+  expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/operator:/);
+  expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/backend:/);
 });
 
 test("the homepage has no horizontal scroll on a phone", async ({ browser }) => {
@@ -74,7 +74,7 @@ test("the homepage has no horizontal scroll on a phone", async ({ browser }) => 
 
 // The site is built from the newest GitHub release, so it can't drift from it.
 test("the homepage and docs match the newest release", async ({ page, request }) => {
-  const res = await request.get("https://api.github.com/repos/zaynharrow/vyft/releases?per_page=1");
+  const res = await request.get("https://api.github.com/repos/moonrakeproject/moonrake/releases?per_page=1");
   expect(res.ok()).toBe(true);
   const [newest] = await res.json();
   test.skip(!newest, "no release yet");

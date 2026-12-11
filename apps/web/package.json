@@ -16,7 +16,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.108.7",
     "@types/dagre": "^0.7.54",
-    "@vyft/ui": "workspace:*",
+    "@moonrake/ui": "workspace:*",
     "@xyflow/react": "^13.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

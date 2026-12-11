@@ -25,8 +25,8 @@ test("system namespace names are reserved for projects", async ({ request }) => 
     expect(res.status(), name).toBeGreaterThanOrEqual(400);
   }
   await expect(
-    k8s.vyft.createClusterObject("projects", {
-      apiVersion: "vyft.dev/v1alpha1",
+    k8s.moonrake.createClusterObject("projects", {
+      apiVersion: "moonrake.io/v1alpha1",
       kind: "Project",
       metadata: { name: "kube-x" },
       spec: {},

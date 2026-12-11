@@ -13,7 +13,7 @@ export interface Release {
   url: string;
 }
 
-const repository = "https://github.com/zaynharrow/vyft";
+const repository = "https://github.com/moonrakeproject/moonrake";
 const pattern = /^v?(\d+\.\d+\.\d+)(?:-(alpha|beta|rc)\.\d+)?$/;
 
 const labels: Record<Stage, string> = {
@@ -64,12 +64,12 @@ function newestTag(): string | undefined {
 }
 
 /**
- * The release the site describes: VYFT_VERSION, which the Pages workflow
+ * The release the site describes: MOONRAKE_VERSION, which the Pages workflow
  * sets to the newest GitHub release, or else the newest v* tag in git.
  * Undefined when there is neither, such as in a fresh clone without tags.
  */
 function current(): Release | undefined {
-  const value = process.env.VYFT_VERSION || newestTag();
+  const value = process.env.MOONRAKE_VERSION || newestTag();
   return value ? parse(value) : undefined;
 }
 

@@ -1,13 +1,13 @@
-import { VYFT_NAMESPACE } from "../../config.ts";
+import { MOONRAKE_NAMESPACE } from "../../config.ts";
 import { api, expect, k8s, test } from "../lib/index.ts";
 
-const ui = `system:serviceaccount:${VYFT_NAMESPACE}:vyft-ui`;
+const ui = `system:serviceaccount:${MOONRAKE_NAMESPACE}:moonrake-ui`;
 const can = (verb: string, resource: string, namespace?: string, group?: string) =>
   k8s.rbac.allowed({ user: ui, verb, resource, namespace, group });
 
 // The UI backend acts with its own ServiceAccount after authorizing the user,
-// so that account must not be able to do more than Vyft needs.
-test("the UI backend's service account is limited to Vyft namespaces", async ({ request, slug }) => {
+// so that account must not be able to do more than Moonrake needs.
+test("the UI backend's service account is limited to Moonrake namespaces", async ({ request, slug }) => {
   await api.createProject(request, slug);
   await k8s.rbac.waitForNamespace(`${slug}-production`);
 

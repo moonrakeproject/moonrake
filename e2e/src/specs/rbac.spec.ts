@@ -18,7 +18,7 @@ async function seed(request: Parameters<typeof api.createProject>[0], slug: stri
     await waitForNamespace(ns);
   }
   await expect
-    .poll(async () => (await k8s.vyft.instancesOf(slug, "web")).length, { timeout: 60_000 })
+    .poll(async () => (await k8s.moonrake.instancesOf(slug, "web")).length, { timeout: 60_000 })
     .toBe(2);
 }
 
@@ -43,7 +43,7 @@ test("users without a role see nothing and cannot create projects", async ({ req
 
 test("a viewer can look but not change anything", async ({ request, slug, as }) => {
   await seed(request, slug);
-  await bind(slug, "alice", "vyft-viewer", { user: alice });
+  await bind(slug, "alice", "moonrake-viewer", { user: alice });
   const { page, request: viewer } = await as("alice");
   const base = `/api/projects/${slug}`;
 
@@ -65,13 +65,13 @@ test("a viewer can look but not change anything", async ({ request, slug, as }) 
 
 test("a deployer can deploy, promote and scale, and nothing else", async ({ request, slug, as }) => {
   await seed(request, slug);
-  await bind(slug, "alice", "vyft-deployer", { user: alice });
+  await bind(slug, "alice", "moonrake-deployer", { user: alice });
   const { request: deployer } = await as("alice");
   const instance = `/api/projects/${slug}/environments/production/instances/web`;
 
   await eventuallyStatus(async () => (await deployer.post(`${instance}/redeploy`)).status(), 200);
-  const [si] = (await k8s.vyft.instancesOf(slug, "web")).filter((i) => i.metadata.namespace === `${slug}-production`);
-  expect(si.metadata.annotations?.["vyft.dev/last-actor"]).toBe(alice);
+  const [si] = (await k8s.moonrake.instancesOf(slug, "web")).filter((i) => i.metadata.namespace === `${slug}-production`);
+  expect(si.metadata.annotations?.["moonrake.io/last-actor"]).toBe(alice);
 
   expect((await deployer.patch(instance, { data: { replicas: 2 } })).status()).toBe(200);
   expect((await deployer.patch(instance, { data: { env: [{ name: "A", value: "b" }] } })).status()).toBe(403);
@@ -83,7 +83,7 @@ test("a deployer can deploy, promote and scale, and nothing else", async ({ requ
 
 test("an editor can change the project but not delete it", async ({ request, slug, as }) => {
   await seed(request, slug);
-  await bind(slug, "alice", "vyft-editor", { user: alice });
+  await bind(slug, "alice", "moonrake-editor", { user: alice });
   const { request: editor } = await as("alice");
   const base = `/api/projects/${slug}`;
 
@@ -99,8 +99,8 @@ test("an editor can change the project but not delete it", async ({ request, slu
 
 test("environment bindings: edit staging, only view production", async ({ request, slug, as }) => {
   await seed(request, slug);
-  await bind(`${slug}-staging`, "bob-staging", "vyft-editor", { user: bob });
-  await bind(`${slug}-production`, "bob-production", "vyft-viewer", { user: bob });
+  await bind(`${slug}-staging`, "bob-staging", "moonrake-editor", { user: bob });
+  await bind(`${slug}-production`, "bob-production", "moonrake-viewer", { user: bob });
   const { request: b, page } = await as("bob");
   const base = `/api/projects/${slug}`;
 
@@ -128,7 +128,7 @@ test("access to one project says nothing about another", async ({ request, slug,
   await seed(request, slug);
   await api.createProject(request, other);
   await waitForNamespace(`${other}-production`);
-  await bind(slug, "bob", "vyft-editor", { user: bob });
+  await bind(slug, "bob", "moonrake-editor", { user: bob });
   const { request: b } = await as("bob");
 
   try {
@@ -147,28 +147,28 @@ test("access to one project says nothing about another", async ({ request, slug,
 
 test("groups from SSO can be granted access", async ({ request, slug, as }) => {
   await seed(request, slug);
-  await bind(slug, "authors", "vyft-viewer", { group: "oidc:authors" });
+  await bind(slug, "authors", "moonrake-viewer", { group: "oidc:authors" });
   const { request: kilgore } = await as("kilgore");
   await eventuallyStatus(async () => (await kilgore.get(`/api/projects/${slug}`)).status(), 200);
 });
 
 test("project bindings are copied into every environment namespace", async ({ request, slug }) => {
   await seed(request, slug);
-  await bind(slug, "team", "vyft-editor", { group: "oidc:team" });
+  await bind(slug, "team", "moonrake-editor", { group: "oidc:team" });
   for (const ns of [`${slug}-production`, `${slug}-staging`]) {
-    await expect.poll(() => roleBindingExists(ns, "vyft-project-team"), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => roleBindingExists(ns, "moonrake-project-team"), { timeout: 30_000 }).toBe(true);
   }
 
   await api.createEnvironment(request, { project: slug, name: "qa" });
   await waitForNamespace(`${slug}-qa`);
-  await expect.poll(() => roleBindingExists(`${slug}-qa`, "vyft-project-team"), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => roleBindingExists(`${slug}-qa`, "moonrake-project-team"), { timeout: 30_000 }).toBe(true);
 
   // A binding made directly in an environment namespace stays put.
-  await bind(`${slug}-staging`, "local", "vyft-viewer", { user: "oidc:someone" });
+  await bind(`${slug}-staging`, "local", "moonrake-viewer", { user: "oidc:someone" });
 
   await unbind(slug, "team");
   for (const ns of [`${slug}-production`, `${slug}-staging`, `${slug}-qa`]) {
-    await expect.poll(() => roleBindingExists(ns, "vyft-project-team"), { timeout: 30_000 }).toBe(false);
+    await expect.poll(() => roleBindingExists(ns, "moonrake-project-team"), { timeout: 30_000 }).toBe(false);
   }
   expect(await roleBindingExists(`${slug}-staging`, "local")).toBe(true);
 });

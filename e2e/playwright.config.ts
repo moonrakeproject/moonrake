@@ -6,8 +6,8 @@ import {
   DEX_PORT,
   FORWARD_PORT,
   KUBECONFIG,
-  VYFT_NAMESPACE,
-  VYFT_URL,
+  MOONRAKE_NAMESPACE,
+  MOONRAKE_URL,
   storageState,
 } from "./config.ts";
 
@@ -22,11 +22,11 @@ export default defineConfig({
   retries: 0,
   reporter: "list",
   webServer: [
-    ...(VYFT_URL
+    ...(MOONRAKE_URL
       ? []
       : [
           {
-            command: `${kubectl} -n ${VYFT_NAMESPACE} port-forward svc/vyft-ui ${FORWARD_PORT}:8080`,
+            command: `${kubectl} -n ${MOONRAKE_NAMESPACE} port-forward svc/moonrake-ui ${FORWARD_PORT}:8080`,
             url: `${BASE_URL}/healthz`,
             reuseExistingServer: true,
             timeout: 60_000,
