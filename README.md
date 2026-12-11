@@ -1,12 +1,12 @@
-# Vyft
+# Moonrake
 
-Open source platform for deploying apps. Connect a GitHub repo and Vyft deploys it to your own Kubernetes cluster.
+Open source platform for deploying apps. Connect a GitHub repo and Moonrake deploys it to your own Kubernetes cluster.
 
 > **Alpha.** Releases can break things between versions. Not for production yet.
 
-[![CI](https://github.com/zaynharrow/vyft/actions/workflows/ci.yml/badge.svg)](https://github.com/zaynharrow/vyft/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/zaynharrow/vyft?include_prereleases&sort=semver)](https://github.com/zaynharrow/vyft/releases)
-[![License](https://img.shields.io/github/license/zaynharrow/vyft)](LICENSE)
+[![CI](https://github.com/moonrakeproject/moonrake/actions/workflows/ci.yml/badge.svg)](https://github.com/moonrakeproject/moonrake/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/moonrakeproject/moonrake?include_prereleases&sort=semver)](https://github.com/moonrakeproject/moonrake/releases)
+[![License](https://img.shields.io/github/license/moonrakeproject/moonrake)](LICENSE)
 
 ## What it does
 
@@ -16,30 +16,30 @@ Open source platform for deploying apps. Connect a GitHub repo and Vyft deploys 
 - Serve apps on custom domains through any Gateway API implementation
 - Manage environment variables per project, environment and service, and wire services together
 - Log in with single sign-on from any OpenID Connect provider; who can view, deploy or change each project and environment is Kubernetes RBAC
-- Everything is plain Kubernetes, so it keeps running if Vyft is removed
+- Everything is plain Kubernetes, so it keeps running if Moonrake is removed
 
 ## Getting started
 
 Install on any Kubernetes 1.30+ cluster:
 
 ```bash
-kubectl apply -f https://vyft.dev/install.yaml
+kubectl apply -f https://moonrake.io/install.yaml
 ```
 
 Or with Helm, to configure it:
 
 ```bash
-helm install vyft oci://ghcr.io/zaynharrow/charts/vyft --version <version> -n vyft --create-namespace   # e.g. 0.1.0-alpha.1
+helm install moonrake oci://ghcr.io/moonrakeproject/charts/moonrake --version <version> -n moonrake --create-namespace   # e.g. 0.1.0-alpha.1
 ```
 
 Log in to the UI as `admin` with the generated password:
 
 ```bash
-kubectl -n vyft port-forward svc/vyft-ui 8080:8080
-kubectl -n vyft get secret vyft-ui-auth -o jsonpath='{.data.password}' | base64 -d
+kubectl -n moonrake port-forward svc/moonrake-ui 8080:8080
+kubectl -n moonrake get secret moonrake-ui-auth -o jsonpath='{.data.password}' | base64 -d
 ```
 
-See [vyft.dev/docs](https://vyft.dev/docs/getting-started/installation/) for options, single sign-on and granting access.
+See [moonrake.io/docs](https://moonrake.io/docs/getting-started/installation/) for options, single sign-on and granting access.
 
 The core is a Kubernetes operator in [apps/operator](apps/operator): describe
 projects, environments and services as Kubernetes resources, build with GitHub
@@ -49,7 +49,7 @@ quickstart.
 
 ## Docs
 
-Guides and reference at [vyft.dev/docs](https://vyft.dev/docs).
+Guides and reference at [moonrake.io/docs](https://moonrake.io/docs).
 
 ## Contributing
 

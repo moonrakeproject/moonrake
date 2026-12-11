@@ -43,7 +43,13 @@ importers:
       '@astrojs/starlight':
         specifier: ^0.43.2
         version: 0.43.2(astro@7.4.14(@types/node@26.6.11)(esbuild@0.28.1)(ioredis@5.10.0)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(typescript@7.0.2)
-      '@vyft/ui':
+      '@fontsource-variable/inter':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/geist-mono':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@moonrake/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       astro:
@@ -64,12 +70,12 @@ importers:
       '@fontsource/geist-mono':
         specifier: ^5.3.1
         version: 5.3.1
+      '@moonrake/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      '@vyft/ui':
-        specifier: workspace:*
-        version: link:../../packages/ui
       astro:
         specifier: ^7.4.14
         version: 7.4.14(@types/node@26.6.11)(esbuild@0.28.1)(ioredis@5.10.0)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
@@ -89,6 +95,9 @@ importers:
       '@fontsource/geist-mono':
         specifier: ^5.3.1
         version: 5.3.1
+      '@moonrake/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -101,9 +110,6 @@ importers:
       '@types/dagre':
         specifier: ^0.7.54
         version: 0.7.54
-      '@vyft/ui':
-        specifier: workspace:*
-        version: link:../../packages/ui
       '@xyflow/react':
         specifier: ^13.0.3
         version: 13.0.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(immer@11.1.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))

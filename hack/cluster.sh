@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Local kind cluster for Vyft development, e2e tests and CI.
+# Local kind cluster for Moonrake development, e2e tests and CI.
 #
 #   hack/cluster.sh up                  cluster + Gateway API CRDs, no install
 #   hack/cluster.sh deploy [--ui] [--dex] [-- <helm args>]
 #                                       build images, install the chart; --ui
 #                                       adds the web UI, --dex an OIDC provider
-#   hack/cluster.sh ensure              up, then deploy only if Vyft is missing
+#   hack/cluster.sh ensure              up, then deploy only if Moonrake is missing
 #   hack/cluster.sh password            print the UI admin password
 #   hack/cluster.sh down                delete the cluster and its kubeconfig
 #   hack/cluster.sh reset               down, then deploy
@@ -15,12 +15,12 @@ HACK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HACK}/.." && pwd)"
 source "${HACK}/kind.env"
 
-CLUSTER="${CLUSTER:-vyft}"
+CLUSTER="${CLUSTER:-moonrake}"
 KUBECONFIG_PATH="${KUBECONFIG_PATH:-${ROOT}/.kube/config}"
-OPERATOR_IMAGE="${OPERATOR_IMAGE:-vyft-operator:dev}"
-UI_IMAGE="${UI_IMAGE:-vyft-ui:dev}"
+OPERATOR_IMAGE="${OPERATOR_IMAGE:-moonrake-operator:dev}"
+UI_IMAGE="${UI_IMAGE:-moonrake-ui:dev}"
 # Only for the test OIDC provider in hack/dex, never a real one.
-DEX_CLIENT_SECRET="vyft-local-dex-secret"
+DEX_CLIENT_SECRET="moonrake-local-dex-secret"
 export KUBECONFIG="${KUBECONFIG_PATH}"
 
 kind() {
@@ -60,9 +60,9 @@ up() {
 # recreated.
 check_crd_scope() {
   local scope
-  scope="$(kubectl get crd environments.vyft.dev -o jsonpath='{.spec.scope}' 2>/dev/null || true)"
+  scope="$(kubectl get crd environments.moonrake.io -o jsonpath='{.spec.scope}' 2>/dev/null || true)"
   if [ "${scope}" = Cluster ]; then
-    echo "This cluster has the old cluster-scoped Vyft CRDs. Recreate it with: pnpm cluster:reset" >&2
+    echo "This cluster has the old cluster-scoped Moonrake CRDs. Recreate it with: pnpm cluster:reset" >&2
     exit 1
   fi
 }
@@ -71,7 +71,7 @@ dex() {
   kubectl apply -f "${HACK}/dex/dex.yaml" >/dev/null
   kubectl -n dex create secret generic dex-client --from-literal=client-secret="${DEX_CLIENT_SECRET}" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl -n vyft create secret generic vyft-oidc --from-literal=client-secret="${DEX_CLIENT_SECRET}" \
+  kubectl -n moonrake create secret generic moonrake-oidc --from-literal=client-secret="${DEX_CLIENT_SECRET}" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl -n dex rollout status deployment/dex --timeout=120s
 }
@@ -103,14 +103,14 @@ deploy() {
 
   local oidc_args=()
   if [ "${use_dex}" = true ]; then
-    kubectl create namespace vyft --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    kubectl create namespace moonrake --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     dex
     oidc_args=(
       --set ui.oidc.enabled=true
       --set ui.oidc.issuerURL=http://dex.dex.svc.cluster.local:5556/dex
-      --set ui.oidc.clientID=vyft
-      --set ui.oidc.clientSecretRef.name=vyft-oidc
-      --set "ui.oidc.redirectURL=http://localhost:${VYFT_FORWARD_PORT:-18080}/api/auth/oidc/callback"
+      --set ui.oidc.clientID=moonrake
+      --set ui.oidc.clientSecretRef.name=moonrake-oidc
+      --set "ui.oidc.redirectURL=http://localhost:${MOONRAKE_FORWARD_PORT:-18080}/api/auth/oidc/callback"
       --set "ui.oidc.scopes={openid,email,profile,groups}"
       --set ui.oidc.displayName=Dex
     )
@@ -118,33 +118,33 @@ deploy() {
 
   # Helm installs CRDs only on first install; apply them so reruns upgrade them.
   kubectl apply --server-side -f "${ROOT}/apps/operator/chart/crds" >/dev/null
-  helm upgrade --install vyft "${ROOT}/apps/operator/chart" \
-    --namespace vyft --create-namespace \
+  helm upgrade --install moonrake "${ROOT}/apps/operator/chart" \
+    --namespace moonrake --create-namespace \
     --set image.repository="${OPERATOR_IMAGE%:*}" \
     --set image.tag="${OPERATOR_IMAGE##*:}" \
     --set image.pullPolicy=Never \
     "${ui_args[@]}" "${oidc_args[@]}" "$@" \
     --wait --timeout 3m
-  kubectl -n vyft rollout restart deployment -l app.kubernetes.io/instance=vyft >/dev/null
-  kubectl -n vyft rollout status deployment/vyft --timeout=120s
+  kubectl -n moonrake rollout restart deployment -l app.kubernetes.io/instance=moonrake >/dev/null
+  kubectl -n moonrake rollout status deployment/moonrake --timeout=120s
   if [ "${ui}" = true ]; then
-    kubectl -n vyft rollout status deployment/vyft-ui --timeout=120s
-    echo "UI: kubectl -n vyft port-forward svc/vyft-ui 8080:8080, then http://localhost:8080"
+    kubectl -n moonrake rollout status deployment/moonrake-ui --timeout=120s
+    echo "UI: kubectl -n moonrake port-forward svc/moonrake-ui 8080:8080, then http://localhost:8080"
     echo "Log in as admin with the password from: pnpm cluster:password"
   fi
 }
 
 ensure() {
   up
-  if helm status vyft --namespace vyft >/dev/null 2>&1; then
-    echo "Vyft is already installed; run 'pnpm cluster:deploy' to rebuild it."
+  if helm status moonrake --namespace moonrake >/dev/null 2>&1; then
+    echo "Moonrake is already installed; run 'pnpm cluster:deploy' to rebuild it."
   else
     deploy
   fi
 }
 
 password() {
-  kubectl -n vyft get secret vyft-ui-auth -o jsonpath='{.data.password}' | base64 -d
+  kubectl -n moonrake get secret moonrake-ui-auth -o jsonpath='{.data.password}' | base64 -d
   echo
 }
 

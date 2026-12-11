@@ -7,7 +7,7 @@ on:
         description: >-
           alpha, beta or rc: the next pre-release with that label (0.1.0-alpha.1
           to 0.1.0-alpha.2). auto: from conventional commits since the last
-          release. Vyft is in alpha, so use alpha.
+          release. Moonrake is in alpha, so use alpha.
         type: choice
         default: alpha
         options: [alpha, beta, rc, auto, patch, minor, major]
@@ -150,7 +150,7 @@ jobs:
           )
 
           # Every release is cut from main, so latest is the newest one,
-          # pre-releases included, while Vyft is in alpha.
+          # pre-releases included, while Moonrake is in alpha.
           tags+=("-t" "${image}:latest")
 
           docker buildx create --use --name backend
@@ -194,7 +194,7 @@ jobs:
             "-t" "${image}:sha-$(git rev-parse --short=12 HEAD)"
           )
           # Every release is cut from main, so latest is the newest one,
-          # pre-releases included, while Vyft is in alpha.
+          # pre-releases included, while Moonrake is in alpha.
           tags+=("-t" "${image}:latest")
 
           docker buildx create --use --name operator
@@ -206,14 +206,14 @@ jobs:
       - name: Package and push chart
         run: |
           helm package apps/operator/chart --version "${VERSION}" --app-version "${VERSION}" --destination dist
-          helm push "dist/vyft-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          helm push "dist/moonrake-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
       - name: Render install.yaml
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"
           {
-            printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: vyft\n---\n'
-            helm template vyft "dist/vyft-${VERSION}.tgz" --namespace vyft --include-crds \
+            printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: moonrake\n---\n'
+            helm template moonrake "dist/moonrake-${VERSION}.tgz" --namespace moonrake --include-crds \
               --set image.repository="${repo}/operator" \
               --set ui.image.repository="${repo}/backend"
           } > dist/install.yaml
@@ -224,7 +224,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Releases made with GITHUB_TOKEN do not trigger workflows.
-      - name: Publish install.yaml to vyft.dev
+      - name: Publish install.yaml to moonrake.io
         run: gh workflow run pages.yml --ref main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

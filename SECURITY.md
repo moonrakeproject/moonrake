@@ -6,7 +6,7 @@ If you discover a security vulnerability, please report it responsibly.
 
 **Do not open a public issue.**
 
-Instead, please use [GitHub's private vulnerability reporting](https://github.com/zaynharrow/vyft/security/advisories/new) with:
+Instead, please use [GitHub's private vulnerability reporting](https://github.com/moonrakeproject/moonrake/security/advisories/new) with:
 
 - A description of the vulnerability
 - Steps to reproduce

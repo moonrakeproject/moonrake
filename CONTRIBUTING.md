@@ -1,4 +1,4 @@
-# Contributing to Vyft
+# Contributing to Moonrake
 
 Thank you for your interest in contributing. This document provides guidelines for contributing to the project.
 
@@ -24,11 +24,11 @@ pnpm dev
 |---------|-------------|
 | `pnpm build` | Build all packages |
 | `pnpm test` | Run Nx `test` targets across packages (Playwright uses the separate `e2e` target) |
-| `pnpm test:e2e` | Run Playwright (`nx run @vyft/e2e:e2e`) |
+| `pnpm test:e2e` | Run Playwright (`nx run @moonrake/e2e:e2e`) |
 | `pnpm lint` | Run ESLint (web) and golangci-lint (operator) |
 | `pnpm dev:all` | Also run the docs and marketing sites |
-| `pnpm cluster:up` | Start the kind cluster without installing Vyft |
-| `pnpm cluster:ensure` | Start the cluster and install Vyft only if it is missing (runs before `pnpm dev`) |
+| `pnpm cluster:up` | Start the kind cluster without installing Moonrake |
+| `pnpm cluster:ensure` | Start the cluster and install Moonrake only if it is missing (runs before `pnpm dev`) |
 | `pnpm cluster:deploy` | Rebuild the operator and install it on the cluster |
 | `pnpm cluster:deploy:ui` | Same, plus the web UI in the cluster |
 | `pnpm cluster:deploy:e2e` | Same, plus Dex as a test SSO provider, as the e2e suite needs |
@@ -36,7 +36,7 @@ pnpm dev
 | `pnpm cluster:down` | Delete the cluster |
 | `pnpm cluster:reset` | Delete and redeploy the cluster |
 
-The e2e suite tests what is deployed in the cluster, not local dev servers. Deploy your changes with `pnpm cluster:deploy:e2e`, then run `pnpm test:e2e`: Playwright port-forwards to the UI and to Dex, logs in as the admin (password read from the cluster) and as Dex users, and checks logins, permissions, admission rules and the app flows. Set `KUBECONFIG` to run it against another cluster, for example one installed from a release with `kubectl apply -f https://vyft.dev/install.yaml` and `hack/dex`. `pnpm test:e2e:site` checks the public site at vyft.dev.
+The e2e suite tests what is deployed in the cluster, not local dev servers. Deploy your changes with `pnpm cluster:deploy:e2e`, then run `pnpm test:e2e`: Playwright port-forwards to the UI and to Dex, logs in as the admin (password read from the cluster) and as Dex users, and checks logins, permissions, admission rules and the app flows. Set `KUBECONFIG` to run it against another cluster, for example one installed from a release with `kubectl apply -f https://moonrake.io/install.yaml` and `hack/dex`. `pnpm test:e2e:site` checks the public site at moonrake.io.
 
 `pnpm dev` runs the backend and web app locally against the dev cluster; log in as `admin` with the password from `pnpm cluster:password`. After changing the CRDs' scope, recreate the cluster with `pnpm cluster:reset`.
 
@@ -50,7 +50,7 @@ We use [Conventional Commits](https://www.conventionalcommits.org/) for versioni
 
 ## Releasing
 
-Run the **Release** workflow from the Actions tab. [Nx Release](https://nx.dev/features/manage-releases) reads the commits since the last `v*` tag, bumps the version, updates `CHANGELOG.md`, tags the release commit and creates the GitHub release. The workflow then publishes the images, the Helm chart and `install.yaml`, and refreshes vyft.dev.
+Run the **Release** workflow from the Actions tab. [Nx Release](https://nx.dev/features/manage-releases) reads the commits since the last `v*` tag, bumps the version, updates `CHANGELOG.md`, tags the release commit and creates the GitHub release. The workflow then publishes the images, the Helm chart and `install.yaml`, and refreshes moonrake.io.
 
 `feat` and `fix` commits bump the patch version and breaking changes (`feat!:` or a `BREAKING CHANGE:` footer) bump the minor while the version is below 1.0; after that, standard semver applies. Pick a bump in the workflow to override it. Preview a release locally with `pnpm nx release --skip-publish --dry-run`.
 

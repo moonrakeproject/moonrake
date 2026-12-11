@@ -34,7 +34,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # The newest release, pre-releases included: Vyft is in alpha, so every
+      # The newest release, pre-releases included: Moonrake is in alpha, so every
       # release is a pre-release, which "gh release download" alone skips.
       # The sites show its version and stage, and serve its install.yaml.
       - name: Find the newest release
@@ -45,9 +45,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - run: pnpm --filter @vyft/marketing --filter @vyft/docs build
+      - run: pnpm --filter @moonrake/marketing --filter @moonrake/docs build
         env:
-          VYFT_VERSION: ${{ steps.release.outputs.tag }}
+          MOONRAKE_VERSION: ${{ steps.release.outputs.tag }}
 
       - name: Combine build outputs
         run: |
@@ -58,7 +58,7 @@ jobs:
       - name: Add install.yaml from the newest release
         run: |
           if [[ -z "${TAG}" ]] || ! gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern install.yaml --dir _site; then
-            echo "::warning::No release with install.yaml yet; vyft.dev/install.yaml will 404"
+            echo "::warning::No release with install.yaml yet; moonrake.io/install.yaml will 404"
           fi
         env:
           GH_TOKEN: ${{ github.token }}

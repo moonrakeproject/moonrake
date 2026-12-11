@@ -1,5 +1,5 @@
 {
-  "name": "@vyft/monorepo",
+  "name": "@moonrake/monorepo",
   "private": true,
   "packageManager": "pnpm@10.33.2",
   "engines": {
@@ -7,12 +7,12 @@
   },
   "scripts": {
     "predev": "pnpm cluster:ensure",
-    "dev": "nx run-many -t dev -p @vyft/backend web --outputStyle stream",
+    "dev": "nx run-many -t dev -p @moonrake/backend web --outputStyle stream",
     "predev:all": "pnpm cluster:ensure",
     "dev:all": "nx run-many -t dev --outputStyle stream",
     "build": "nx run-many -t build --outputStyle stream",
     "test": "nx run-many -t test --outputStyle stream",
-    "test:e2e": "nx run @vyft/e2e:e2e --outputStyle stream",
+    "test:e2e": "nx run @moonrake/e2e:e2e --outputStyle stream",
     "test:e2e:site": "pnpm --dir e2e e2e:site",
     "lint": "nx run-many -t lint --outputStyle stream",
     "cluster:up": "bash hack/cluster.sh up",

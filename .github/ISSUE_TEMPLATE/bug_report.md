@@ -26,7 +26,7 @@ What actually happened.
 
 ## Environment
 
-- Vyft / Helm chart version:
+- Moonrake / Helm chart version:
 - Kubernetes version / cluster (e.g., kind, EKS, GKE):
 - Component (operator / backend / web / docs):
 - OS / Node / pnpm (if local dev):

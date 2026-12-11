@@ -29,9 +29,9 @@ data:
     oauth2:
       skipApprovalScreen: true
     staticClients:
-      - id: vyft
-        name: Vyft
-        secretEnv: VYFT_CLIENT_SECRET
+      - id: moonrake
+        name: Moonrake
+        secretEnv: MOONRAKE_CLIENT_SECRET
         redirectURIs:
           - http://localhost:18080/api/auth/oidc/callback
           - http://localhost:8080/api/auth/oidc/callback
@@ -74,7 +74,7 @@ spec:
           image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
           args: [dex, serve, /etc/dex/config.yaml]
           env:
-            - name: VYFT_CLIENT_SECRET
+            - name: MOONRAKE_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: dex-client
