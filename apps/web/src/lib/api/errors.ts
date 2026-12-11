@@ -11,3 +11,16 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
+
+export class PluginUnavailableError extends Error {
+  readonly code = "PLUGIN_UNAVAILABLE" as const;
+  readonly plugin: string;
+  readonly status: number;
+
+  constructor(plugin: string, message: string, status = 503) {
+    super(message);
+    this.plugin = plugin;
+    this.status = status;
+    this.name = "PluginUnavailableError";
+  }
+}

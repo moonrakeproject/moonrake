@@ -58,14 +58,25 @@ export function useGlobalCan(): (capability: api.GlobalCapability) => boolean {
   return (capability) => me?.capabilities[capability] === true;
 }
 
+export interface CanChecker {
+  (capability: api.ProjectCapability): boolean;
+  canAction: (plugin: string, action: string) => boolean;
+  actions: Readonly<Record<string, boolean>>;
+}
+
 /**
  * Whether the current user may do an action in a project, and in env when
  * given. False while loading, so actions appear once allowed.
  */
-export function useCan(project: string, env?: string): (capability: api.ProjectCapability) => boolean {
+export function useCan(project: string, env?: string): CanChecker {
   const { data } = useQuery({
     ...api.capabilities.project(project, env),
     enabled: !!project,
   });
-  return (capability) => data?.[capability] === true;
+  const check = (capability: api.ProjectCapability) =>
+    data?.[capability] === true;
+  const actions: Readonly<Record<string, boolean>> = data?.actions ?? {};
+  const canAction = (plugin: string, action: string) =>
+    actions[`${plugin}.${action}`] === true;
+  return Object.assign(check, { canAction, actions });
 }

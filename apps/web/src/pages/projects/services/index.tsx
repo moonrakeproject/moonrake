@@ -45,6 +45,7 @@ import { Button, Spinner, Tooltip, TooltipTrigger } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useEnvStatusStream } from "@/lib/api/status-stream";
+import { canvasEdges } from "@/lib/canvas/edges";
 
 const ServiceDrawer = lazy(() =>
   import("@/components/service/drawer").then((m) => ({
@@ -138,34 +139,25 @@ function ServicesCanvas() {
   }, [instancesQuery.data]);
 
   const { edges, connectedSources, connectedTargets } = useMemo(() => {
-    const seen = new Set<string>();
-    const out: Edge[] = [];
-    const sources = new Set<string>();
-    const targets = new Set<string>();
-    for (const svc of services) {
-      const si = instancesByName.get(svc.name);
-      const envList = [...(svc.spec.env ?? []), ...(si?.spec.env ?? [])];
-      for (const item of envList) {
-        const target = item.valueFrom?.serviceRef?.name;
-        if (!target || target === svc.name) continue;
-        const key = `${svc.name}->${target}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        sources.add(svc.name);
-        targets.add(target);
-        out.push({
-          id: key,
-          source: svc.name,
-          target,
-          type: "default",
-          style: {
-            stroke: "color-mix(in oklch, var(--foreground), transparent 78%)",
-            strokeWidth: 1.4,
-          },
-        });
-      }
-    }
-    return { edges: out, connectedSources: sources, connectedTargets: targets };
+    const derived = canvasEdges.deriveServiceEdges({
+      services,
+      instancesByName,
+    });
+    const out: Edge[] = derived.links.map((link) => ({
+      id: link.id,
+      source: link.source,
+      target: link.target,
+      type: "default",
+      style: {
+        stroke: "color-mix(in oklch, var(--foreground), transparent 78%)",
+        strokeWidth: 1.4,
+      },
+    }));
+    return {
+      edges: out,
+      connectedSources: derived.connectedSources,
+      connectedTargets: derived.connectedTargets,
+    };
   }, [services, instancesByName]);
 
   const updateService = useMutation(api.services.update);
@@ -240,12 +232,19 @@ function ServicesCanvas() {
         const readyCond = si?.status.conditions?.find((c) => c.type === "Ready");
         const message =
           readyCond && readyCond.status !== "True" ? readyCond.message : undefined;
+        const sourceConfig = svc.spec.source?.config;
         const data: ServiceNodeData = {
           label: svc.spec.displayName || svc.name,
           image:
             si?.status.image ||
-            `${svc.spec.source.config.image}:${svc.spec.source.config.tag || "latest"}`,
-          repo: svc.spec.source.config.repo,
+            (sourceConfig
+              ? `${sourceConfig.image}:${sourceConfig.tag || "latest"}`
+              : svc.spec.serviceType),
+          repo:
+            sourceConfig?.repo ??
+            (svc.spec.plugin && svc.spec.serviceType
+              ? `${svc.spec.plugin}/${svc.spec.serviceType}`
+              : undefined),
           status: {
             state: phaseToState(si?.status.phase),
             message,

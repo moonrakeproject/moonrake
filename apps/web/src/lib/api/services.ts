@@ -10,7 +10,7 @@ import type {
   Source,
 } from "./types";
 
-export interface CreateServiceArgs {
+export interface CreateLegacyServiceArgs {
   project: string;
   name: string;
   displayName?: string;
@@ -22,6 +22,21 @@ export interface CreateServiceArgs {
   resources?: Resources;
   env?: EnvVar[];
 }
+
+export interface CreatePluginServiceArgs {
+  project: string;
+  name: string;
+  displayName?: string;
+  position?: Position;
+  plugin: string;
+  serviceType: string;
+  schemaVersion?: number;
+  settings?: Record<string, unknown>;
+}
+
+export type CreateServiceArgs =
+  | CreateLegacyServiceArgs
+  | CreatePluginServiceArgs;
 
 export interface UpdateServiceArgs {
   project: string;
@@ -36,6 +51,8 @@ export interface UpdateServiceArgs {
   resources?: Resources;
   clearResources?: boolean;
   env?: EnvVar[];
+  schemaVersion?: number;
+  settings?: Record<string, unknown>;
 }
 
 export interface DeleteServiceArgs {

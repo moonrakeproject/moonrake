@@ -13,6 +13,7 @@ function toErrorCode(value: unknown): ErrorCode {
     case "NOT_FOUND":
     case "CONFLICT":
     case "INTERNAL":
+    case "PLUGIN_UNAVAILABLE":
       return value;
     default:
       return "INTERNAL";
@@ -29,6 +30,10 @@ let onUnauthorized: UnauthorizedHandler | undefined;
  */
 export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
   onUnauthorized = handler;
+}
+
+export function notifyUnauthorized() {
+  onUnauthorized?.();
 }
 
 async function sendRequest(path: string, init?: RequestInit): Promise<Response> {

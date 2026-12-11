@@ -28,6 +28,7 @@ export interface ServiceDrawerShellProps {
   headerMeta?: React.ReactNode;
   headerActions?: React.ReactNode;
   tabs: DrawerTab[];
+  tabBarRight?: React.ReactNode;
   defaultTab?: string;
   // Controlled active tab. When provided, the caller owns tab state (used to
   // switch tabs programmatically, e.g. opening a deployment from Overview).
@@ -111,6 +112,7 @@ export function ServiceDrawerShell({
   headerMeta,
   headerActions,
   tabs,
+  tabBarRight,
   defaultTab,
   activeTab,
   onTabChange,
@@ -307,6 +309,7 @@ export function ServiceDrawerShell({
                 activeTab={activeTab}
                 onTabChange={onTabChange}
                 tabs={tabs}
+                tabBarRight={tabBarRight}
                 banner={banner}
               />
             )}
@@ -324,12 +327,14 @@ function ServiceDrawerTabs({
   activeTab: controlledTab,
   onTabChange,
   tabs,
+  tabBarRight,
   banner,
 }: {
   initialTab?: string;
   activeTab?: string;
   onTabChange?: (id: string) => void;
   tabs: DrawerTab[];
+  tabBarRight?: React.ReactNode;
   banner?: React.ReactNode;
 }) {
   const [internalTab, setInternalTab] = useState(initialTab);
@@ -347,7 +352,7 @@ function ServiceDrawerTabs({
         <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-black/[0.07] px-5 dark:border-white/[0.07]">
           <TabsList
             variant="line"
-            className="h-9 gap-5 !w-auto !justify-start border-b-0 [&>*]:!flex-none [&>*]:mb-[-1px]"
+            className="h-9 gap-5 !w-auto !justify-start border-b-0 overflow-x-auto [&>*]:!flex-none [&>*]:mb-[-1px]"
           >
             {tabs.map((tab) => (
               <TabsTrigger
@@ -362,7 +367,12 @@ function ServiceDrawerTabs({
               </TabsTrigger>
             ))}
           </TabsList>
-          {headerRight && <div className="shrink-0">{headerRight}</div>}
+          {(headerRight || tabBarRight) && (
+            <div className="flex items-center gap-2 shrink-0">
+              {headerRight}
+              {tabBarRight}
+            </div>
+          )}
         </div>
       )}
       {banner}

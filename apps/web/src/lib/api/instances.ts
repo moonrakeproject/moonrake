@@ -8,6 +8,8 @@ export interface UpdateInstanceArgs {
   env: string;
   service: string;
   release?: Release;
+  schemaVersion?: number;
+  settings?: Record<string, unknown>;
   replicas?: number;
   clearReplicas?: boolean;
   resources?: Resources;

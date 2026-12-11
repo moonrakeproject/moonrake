@@ -4,7 +4,8 @@ export type ErrorCode =
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "CONFLICT"
-  | "INTERNAL";
+  | "INTERNAL"
+  | "PLUGIN_UNAVAILABLE";
 
 export interface Condition {
   type: string;
@@ -129,8 +130,12 @@ export interface HealthCheck {
 
 export interface ServiceSpec {
   displayName?: string;
-  source: Source;
-  port: number;
+  plugin?: string;
+  serviceType?: string;
+  schemaVersion?: number;
+  settings?: Record<string, unknown>;
+  source?: Source;
+  port?: number;
   healthCheck?: HealthCheck;
   replicas?: number;
   resources?: Resources;
@@ -176,9 +181,23 @@ export interface Outputs {
   url?: string;
 }
 
+export interface ServiceOutputValue {
+  value?: string;
+  sensitive?: boolean;
+}
+
+export interface HelmReleaseStatus {
+  releaseName?: string;
+  revision?: number;
+  chartVersion?: string;
+  inputHash?: string;
+}
+
 export interface ServiceInstanceSpec {
   service: string;
-  release: Release;
+  release?: Release;
+  schemaVersion?: number;
+  settings?: Record<string, unknown>;
   replicas?: number;
   resources?: Resources;
   env?: EnvVar[];
@@ -194,6 +213,8 @@ export interface ServiceInstanceStatus {
   lastDeployedAt?: string;
   lastResolvedRequest?: string;
   outputs?: Outputs;
+  serviceOutputs?: Record<string, ServiceOutputValue>;
+  helmRelease?: HelmReleaseStatus;
   conditions?: Condition[];
   observedGeneration?: number;
 }

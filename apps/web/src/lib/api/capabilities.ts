@@ -2,7 +2,9 @@ import { queryOptions } from "@tanstack/react-query";
 import { requestJSON } from "./client";
 import type { ProjectCapability } from "./types";
 
-export type Capabilities = Partial<Record<ProjectCapability, boolean>>;
+export type Capabilities = Partial<Record<ProjectCapability, boolean>> & {
+  actions?: Record<string, boolean>;
+};
 
 /**
  * What the current user may do in a project and, when env is given, in one

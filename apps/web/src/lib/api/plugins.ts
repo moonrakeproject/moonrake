@@ -1,3 +1,4 @@
+import type { JsonSchemaObject } from "@moonrake/ui";
 import { mutationOptions, queryOptions } from "@tanstack/react-query";
 import { queryClient } from "../reactquery";
 import { requestJSON, requestVoid } from "./client";
@@ -87,6 +88,15 @@ export const dependents = (name: string) =>
     queryFn: () =>
       requestJSON<PluginDependentsResponse>(
         `/plugins/${encodeURIComponent(name)}/dependents`,
+      ),
+  });
+
+export const schema = (plugin: string, serviceType: string) =>
+  queryOptions({
+    queryKey: ["plugins", plugin, "schemas", serviceType] as const,
+    queryFn: () =>
+      requestJSON<JsonSchemaObject>(
+        `/plugins/${encodeURIComponent(plugin)}/schemas/${encodeURIComponent(serviceType)}`,
       ),
   });
 
