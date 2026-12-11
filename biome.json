@@ -10,6 +10,7 @@
       "**",
       "!!.agents/settings.local.json",
       "!!**/dist",
+      "!!**/src/gen",
       "!!.nx",
       "!!apps/marketing/**/*.astro"
     ]

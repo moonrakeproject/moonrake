@@ -1,0 +1,18 @@
+export {
+  type ActionActor,
+  ActionActorSchema,
+  type ActionContext,
+  ActionContextSchema,
+  file_moonrake_plugin_v1_plugin,
+  type HealthRequest,
+  HealthRequestSchema,
+  type HealthResponse,
+  HealthResponseSchema,
+  type InvokeActionRequest,
+  InvokeActionRequestSchema,
+  type InvokeActionResponse,
+  InvokeActionResponseSchema,
+  PluginService,
+  type StreamActionResponse,
+  StreamActionResponseSchema,
+} from "./gen/moonrake/plugin/v1/plugin_pb.js";
