@@ -41,6 +41,9 @@ const (
 	// PluginServiceStreamActionProcedure is the fully-qualified name of the PluginService's
 	// StreamAction RPC.
 	PluginServiceStreamActionProcedure = "/moonrake.plugin.v1.PluginService/StreamAction"
+	// PluginServiceMigrateSettingsProcedure is the fully-qualified name of the PluginService's
+	// MigrateSettings RPC.
+	PluginServiceMigrateSettingsProcedure = "/moonrake.plugin.v1.PluginService/MigrateSettings"
 )
 
 // PluginServiceClient is a client for the moonrake.plugin.v1.PluginService service.
@@ -51,6 +54,9 @@ type PluginServiceClient interface {
 	InvokeAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error)
 	// StreamAction executes a server-streaming plugin action.
 	StreamAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest]) (*connect.ServerStreamForClient[pluginv1.StreamActionResponse], error)
+	// MigrateSettings transforms a service's settings from an older schema
+	// version to a newer schema version inside the plugin's isolated backend.
+	MigrateSettings(context.Context, *connect.Request[pluginv1.MigrateSettingsRequest]) (*connect.Response[pluginv1.MigrateSettingsResponse], error)
 }
 
 // NewPluginServiceClient constructs a client for the moonrake.plugin.v1.PluginService service. By
@@ -82,14 +88,21 @@ func NewPluginServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(pluginServiceMethods.ByName("StreamAction")),
 			connect.WithClientOptions(opts...),
 		),
+		migrateSettings: connect.NewClient[pluginv1.MigrateSettingsRequest, pluginv1.MigrateSettingsResponse](
+			httpClient,
+			baseURL+PluginServiceMigrateSettingsProcedure,
+			connect.WithSchema(pluginServiceMethods.ByName("MigrateSettings")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // pluginServiceClient implements PluginServiceClient.
 type pluginServiceClient struct {
-	health       *connect.Client[pluginv1.HealthRequest, pluginv1.HealthResponse]
-	invokeAction *connect.Client[pluginv1.InvokeActionRequest, pluginv1.InvokeActionResponse]
-	streamAction *connect.Client[pluginv1.InvokeActionRequest, pluginv1.StreamActionResponse]
+	health          *connect.Client[pluginv1.HealthRequest, pluginv1.HealthResponse]
+	invokeAction    *connect.Client[pluginv1.InvokeActionRequest, pluginv1.InvokeActionResponse]
+	streamAction    *connect.Client[pluginv1.InvokeActionRequest, pluginv1.StreamActionResponse]
+	migrateSettings *connect.Client[pluginv1.MigrateSettingsRequest, pluginv1.MigrateSettingsResponse]
 }
 
 // Health calls moonrake.plugin.v1.PluginService.Health.
@@ -107,6 +120,11 @@ func (c *pluginServiceClient) StreamAction(ctx context.Context, req *connect.Req
 	return c.streamAction.CallServerStream(ctx, req)
 }
 
+// MigrateSettings calls moonrake.plugin.v1.PluginService.MigrateSettings.
+func (c *pluginServiceClient) MigrateSettings(ctx context.Context, req *connect.Request[pluginv1.MigrateSettingsRequest]) (*connect.Response[pluginv1.MigrateSettingsResponse], error) {
+	return c.migrateSettings.CallUnary(ctx, req)
+}
+
 // PluginServiceHandler is an implementation of the moonrake.plugin.v1.PluginService service.
 type PluginServiceHandler interface {
 	// Health reports the plugin's runtime status and supported API version.
@@ -115,6 +133,9 @@ type PluginServiceHandler interface {
 	InvokeAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error)
 	// StreamAction executes a server-streaming plugin action.
 	StreamAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest], *connect.ServerStream[pluginv1.StreamActionResponse]) error
+	// MigrateSettings transforms a service's settings from an older schema
+	// version to a newer schema version inside the plugin's isolated backend.
+	MigrateSettings(context.Context, *connect.Request[pluginv1.MigrateSettingsRequest]) (*connect.Response[pluginv1.MigrateSettingsResponse], error)
 }
 
 // NewPluginServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -142,6 +163,12 @@ func NewPluginServiceHandler(svc PluginServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(pluginServiceMethods.ByName("StreamAction")),
 		connect.WithHandlerOptions(opts...),
 	)
+	pluginServiceMigrateSettingsHandler := connect.NewUnaryHandler(
+		PluginServiceMigrateSettingsProcedure,
+		svc.MigrateSettings,
+		connect.WithSchema(pluginServiceMethods.ByName("MigrateSettings")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/moonrake.plugin.v1.PluginService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case PluginServiceHealthProcedure:
@@ -150,6 +177,8 @@ func NewPluginServiceHandler(svc PluginServiceHandler, opts ...connect.HandlerOp
 			pluginServiceInvokeActionHandler.ServeHTTP(w, r)
 		case PluginServiceStreamActionProcedure:
 			pluginServiceStreamActionHandler.ServeHTTP(w, r)
+		case PluginServiceMigrateSettingsProcedure:
+			pluginServiceMigrateSettingsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -169,4 +198,8 @@ func (UnimplementedPluginServiceHandler) InvokeAction(context.Context, *connect.
 
 func (UnimplementedPluginServiceHandler) StreamAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest], *connect.ServerStream[pluginv1.StreamActionResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("moonrake.plugin.v1.PluginService.StreamAction is not implemented"))
+}
+
+func (UnimplementedPluginServiceHandler) MigrateSettings(context.Context, *connect.Request[pluginv1.MigrateSettingsRequest]) (*connect.Response[pluginv1.MigrateSettingsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("moonrake.plugin.v1.PluginService.MigrateSettings is not implemented"))
 }

@@ -15,7 +15,9 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/pkg/pluginv1/pluginv1connect"
 )
 
-type stubPluginService struct{}
+type stubPluginService struct {
+	pluginv1connect.UnimplementedPluginServiceHandler
+}
 
 func (stubPluginService) Health(
 	_ context.Context,

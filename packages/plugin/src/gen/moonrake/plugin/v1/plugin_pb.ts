@@ -11,7 +11,7 @@ import type { JsonObject, Message } from "@bufbuild/protobuf";
  * Describes the file moonrake/plugin/v1/plugin.proto.
  */
 export const file_moonrake_plugin_v1_plugin: GenFile = /*@__PURE__*/
-  fileDesc("Ch9tb29ucmFrZS9wbHVnaW4vdjEvcGx1Z2luLnByb3RvEhJtb29ucmFrZS5wbHVnaW4udjEiDwoNSGVhbHRoUmVxdWVzdCJUCg5IZWFsdGhSZXNwb25zZRIOCgZzdGF0dXMYASABKAkSFgoOcGx1Z2luX3ZlcnNpb24YAiABKAkSGgoScGx1Z2luX2FwaV92ZXJzaW9uGAMgASgJIisKC0FjdGlvbkFjdG9yEgwKBHVzZXIYASABKAkSDgoGZ3JvdXBzGAIgAygJIrIDCg1BY3Rpb25Db250ZXh0Eg8KB3Byb2plY3QYASABKAkSEwoLZW52aXJvbm1lbnQYAiABKAkSEQoJbmFtZXNwYWNlGAMgASgJEg8KB3NlcnZpY2UYBCABKAkSFAoMc2VydmljZV90eXBlGAUgASgJEi4KBWFjdG9yGAYgASgLMh8ubW9vbnJha2UucGx1Z2luLnYxLkFjdGlvbkFjdG9yEikKCHNldHRpbmdzGAcgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBJDCgl2YXJpYWJsZXMYCCADKAsyMC5tb29ucmFrZS5wbHVnaW4udjEuQWN0aW9uQ29udGV4dC5WYXJpYWJsZXNFbnRyeRI/CgdvdXRwdXRzGAkgAygLMi4ubW9vbnJha2UucGx1Z2luLnYxLkFjdGlvbkNvbnRleHQuT3V0cHV0c0VudHJ5GjAKDlZhcmlhYmxlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEaLgoMT3V0cHV0c0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEibwoTSW52b2tlQWN0aW9uUmVxdWVzdBIOCgZhY3Rpb24YASABKAkSMgoHY29udGV4dBgCIAEoCzIhLm1vb25yYWtlLnBsdWdpbi52MS5BY3Rpb25Db250ZXh0EhQKDHBheWxvYWRfanNvbhgDIAEoCSIrChRJbnZva2VBY3Rpb25SZXNwb25zZRITCgtyZXN1bHRfanNvbhgBIAEoCSJOChRTdHJlYW1BY3Rpb25SZXNwb25zZRINCgVldmVudBgBIAEoCRIRCglkYXRhX2pzb24YAiABKAkSFAoMYmluYXJ5X2NodW5rGAMgASgMMqgCCg1QbHVnaW5TZXJ2aWNlEk8KBkhlYWx0aBIhLm1vb25yYWtlLnBsdWdpbi52MS5IZWFsdGhSZXF1ZXN0GiIubW9vbnJha2UucGx1Z2luLnYxLkhlYWx0aFJlc3BvbnNlEmEKDEludm9rZUFjdGlvbhInLm1vb25yYWtlLnBsdWdpbi52MS5JbnZva2VBY3Rpb25SZXF1ZXN0GigubW9vbnJha2UucGx1Z2luLnYxLkludm9rZUFjdGlvblJlc3BvbnNlEmMKDFN0cmVhbUFjdGlvbhInLm1vb25yYWtlLnBsdWdpbi52MS5JbnZva2VBY3Rpb25SZXF1ZXN0GigubW9vbnJha2UucGx1Z2luLnYxLlN0cmVhbUFjdGlvblJlc3BvbnNlMAFCSFpGZ2l0aHViLmNvbS9tb29ucmFrZXByb2plY3QvbW9vbnJha2UvYXBwcy9iYWNrZW5kL3BrZy9wbHVnaW52MTtwbHVnaW52MWIGcHJvdG8z", [file_google_protobuf_struct]);
+  fileDesc("Ch9tb29ucmFrZS9wbHVnaW4vdjEvcGx1Z2luLnByb3RvEhJtb29ucmFrZS5wbHVnaW4udjEiDwoNSGVhbHRoUmVxdWVzdCJUCg5IZWFsdGhSZXNwb25zZRIOCgZzdGF0dXMYASABKAkSFgoOcGx1Z2luX3ZlcnNpb24YAiABKAkSGgoScGx1Z2luX2FwaV92ZXJzaW9uGAMgASgJIisKC0FjdGlvbkFjdG9yEgwKBHVzZXIYASABKAkSDgoGZ3JvdXBzGAIgAygJIrIDCg1BY3Rpb25Db250ZXh0Eg8KB3Byb2plY3QYASABKAkSEwoLZW52aXJvbm1lbnQYAiABKAkSEQoJbmFtZXNwYWNlGAMgASgJEg8KB3NlcnZpY2UYBCABKAkSFAoMc2VydmljZV90eXBlGAUgASgJEi4KBWFjdG9yGAYgASgLMh8ubW9vbnJha2UucGx1Z2luLnYxLkFjdGlvbkFjdG9yEikKCHNldHRpbmdzGAcgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBJDCgl2YXJpYWJsZXMYCCADKAsyMC5tb29ucmFrZS5wbHVnaW4udjEuQWN0aW9uQ29udGV4dC5WYXJpYWJsZXNFbnRyeRI/CgdvdXRwdXRzGAkgAygLMi4ubW9vbnJha2UucGx1Z2luLnYxLkFjdGlvbkNvbnRleHQuT3V0cHV0c0VudHJ5GjAKDlZhcmlhYmxlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEaLgoMT3V0cHV0c0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEibwoTSW52b2tlQWN0aW9uUmVxdWVzdBIOCgZhY3Rpb24YASABKAkSMgoHY29udGV4dBgCIAEoCzIhLm1vb25yYWtlLnBsdWdpbi52MS5BY3Rpb25Db250ZXh0EhQKDHBheWxvYWRfanNvbhgDIAEoCSIrChRJbnZva2VBY3Rpb25SZXNwb25zZRITCgtyZXN1bHRfanNvbhgBIAEoCSJOChRTdHJlYW1BY3Rpb25SZXNwb25zZRINCgVldmVudBgBIAEoCRIRCglkYXRhX2pzb24YAiABKAkSFAoMYmluYXJ5X2NodW5rGAMgASgMIm8KFk1pZ3JhdGVTZXR0aW5nc1JlcXVlc3QSFAoMc2VydmljZV90eXBlGAEgASgJEhQKDGZyb21fdmVyc2lvbhgCIAEoBRISCgp0b192ZXJzaW9uGAMgASgFEhUKDXNldHRpbmdzX2pzb24YBCABKAkiMAoXTWlncmF0ZVNldHRpbmdzUmVzcG9uc2USFQoNc2V0dGluZ3NfanNvbhgBIAEoCTKUAwoNUGx1Z2luU2VydmljZRJPCgZIZWFsdGgSIS5tb29ucmFrZS5wbHVnaW4udjEuSGVhbHRoUmVxdWVzdBoiLm1vb25yYWtlLnBsdWdpbi52MS5IZWFsdGhSZXNwb25zZRJhCgxJbnZva2VBY3Rpb24SJy5tb29ucmFrZS5wbHVnaW4udjEuSW52b2tlQWN0aW9uUmVxdWVzdBooLm1vb25yYWtlLnBsdWdpbi52MS5JbnZva2VBY3Rpb25SZXNwb25zZRJjCgxTdHJlYW1BY3Rpb24SJy5tb29ucmFrZS5wbHVnaW4udjEuSW52b2tlQWN0aW9uUmVxdWVzdBooLm1vb25yYWtlLnBsdWdpbi52MS5TdHJlYW1BY3Rpb25SZXNwb25zZTABEmoKD01pZ3JhdGVTZXR0aW5ncxIqLm1vb25yYWtlLnBsdWdpbi52MS5NaWdyYXRlU2V0dGluZ3NSZXF1ZXN0GisubW9vbnJha2UucGx1Z2luLnYxLk1pZ3JhdGVTZXR0aW5nc1Jlc3BvbnNlQkhaRmdpdGh1Yi5jb20vbW9vbnJha2Vwcm9qZWN0L21vb25yYWtlL2FwcHMvYmFja2VuZC9wa2cvcGx1Z2ludjE7cGx1Z2ludjFiBnByb3RvMw", [file_google_protobuf_struct]);
 
 /**
  * HealthRequest is an empty health check request.
@@ -220,6 +220,59 @@ export const StreamActionResponseSchema: GenMessage<StreamActionResponse> = /*@_
   messageDesc(file_moonrake_plugin_v1_plugin, 6);
 
 /**
+ * MigrateSettingsRequest requests a settings migration between schema versions.
+ *
+ * @generated from message moonrake.plugin.v1.MigrateSettingsRequest
+ */
+export type MigrateSettingsRequest = Message<"moonrake.plugin.v1.MigrateSettingsRequest"> & {
+  /**
+   * @generated from field: string service_type = 1;
+   */
+  serviceType: string;
+
+  /**
+   * @generated from field: int32 from_version = 2;
+   */
+  fromVersion: number;
+
+  /**
+   * @generated from field: int32 to_version = 3;
+   */
+  toVersion: number;
+
+  /**
+   * @generated from field: string settings_json = 4;
+   */
+  settingsJson: string;
+};
+
+/**
+ * Describes the message moonrake.plugin.v1.MigrateSettingsRequest.
+ * Use `create(MigrateSettingsRequestSchema)` to create a new message.
+ */
+export const MigrateSettingsRequestSchema: GenMessage<MigrateSettingsRequest> = /*@__PURE__*/
+  messageDesc(file_moonrake_plugin_v1_plugin, 7);
+
+/**
+ * MigrateSettingsResponse carries the migrated settings JSON.
+ *
+ * @generated from message moonrake.plugin.v1.MigrateSettingsResponse
+ */
+export type MigrateSettingsResponse = Message<"moonrake.plugin.v1.MigrateSettingsResponse"> & {
+  /**
+   * @generated from field: string settings_json = 1;
+   */
+  settingsJson: string;
+};
+
+/**
+ * Describes the message moonrake.plugin.v1.MigrateSettingsResponse.
+ * Use `create(MigrateSettingsResponseSchema)` to create a new message.
+ */
+export const MigrateSettingsResponseSchema: GenMessage<MigrateSettingsResponse> = /*@__PURE__*/
+  messageDesc(file_moonrake_plugin_v1_plugin, 8);
+
+/**
  * PluginService defines the ConnectRPC contract implemented by Moonrake plugins.
  *
  * @generated from service moonrake.plugin.v1.PluginService
@@ -254,6 +307,17 @@ export const PluginService: GenService<{
     methodKind: "server_streaming";
     input: typeof InvokeActionRequestSchema;
     output: typeof StreamActionResponseSchema;
+  },
+  /**
+   * MigrateSettings transforms a service's settings from an older schema
+   * version to a newer schema version inside the plugin's isolated backend.
+   *
+   * @generated from rpc moonrake.plugin.v1.PluginService.MigrateSettings
+   */
+  migrateSettings: {
+    methodKind: "unary";
+    input: typeof MigrateSettingsRequestSchema;
+    output: typeof MigrateSettingsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_moonrake_plugin_v1_plugin, 0);

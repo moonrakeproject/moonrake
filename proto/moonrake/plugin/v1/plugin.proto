@@ -16,6 +16,10 @@ service PluginService {
 
   // StreamAction executes a server-streaming plugin action.
   rpc StreamAction(InvokeActionRequest) returns (stream StreamActionResponse);
+
+  // MigrateSettings transforms a service's settings from an older schema
+  // version to a newer schema version inside the plugin's isolated backend.
+  rpc MigrateSettings(MigrateSettingsRequest) returns (MigrateSettingsResponse);
 }
 
 // HealthRequest is an empty health check request.
@@ -66,4 +70,17 @@ message StreamActionResponse {
   string event = 1;
   string data_json = 2;
   bytes binary_chunk = 3;
+}
+
+// MigrateSettingsRequest requests a settings migration between schema versions.
+message MigrateSettingsRequest {
+  string service_type = 1;
+  int32 from_version = 2;
+  int32 to_version = 3;
+  string settings_json = 4;
+}
+
+// MigrateSettingsResponse carries the migrated settings JSON.
+message MigrateSettingsResponse {
+  string settings_json = 1;
 }

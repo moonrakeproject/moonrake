@@ -13,6 +13,8 @@ import {
   ActionValidationError,
   type AnyActionDefinition,
   type PluginDefinition,
+  type SettingsMigration,
+  type SettingsMigrationsByServiceType,
 } from "./define.js";
 import { PLUGIN_API_VERSION } from "./manifest.js";
 import {
@@ -20,6 +22,8 @@ import {
   HealthResponseSchema,
   type InvokeActionRequest,
   InvokeActionResponseSchema,
+  type MigrateSettingsRequest,
+  MigrateSettingsResponseSchema,
   PluginService,
   type StreamActionResponse,
   StreamActionResponseSchema,
@@ -29,6 +33,7 @@ export const PLUGIN_TOKEN_HEADER = "x-moonrake-plugin-token";
 
 export interface CreatePluginServerArgs {
   readonly plugin: PluginDefinition;
+  readonly migrations?: SettingsMigrationsByServiceType;
   readonly token?: string;
   readonly pluginApiVersion?: string;
 }
@@ -121,6 +126,90 @@ function mapActionError(err: unknown): ConnectError {
   return new ConnectError("Action execution failed", Code.Internal);
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseSettingsObject(settingsJson: string): Record<string, unknown> {
+  if (settingsJson.trim().length === 0) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(settingsJson);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "malformed settings JSON";
+    throw new ConnectError(
+      `Invalid settings_json: ${message}`,
+      Code.InvalidArgument,
+    );
+  }
+  if (!isPlainRecord(parsed)) {
+    throw new ConnectError(
+      "Invalid settings_json: expected a JSON object",
+      Code.InvalidArgument,
+    );
+  }
+  return parsed;
+}
+
+function planMigrationChain(
+  steps: readonly SettingsMigration[],
+  fromVersion: number,
+  toVersion: number,
+  serviceType: string,
+): readonly SettingsMigration[] {
+  const byFrom = new Map<number, SettingsMigration[]>();
+  for (const step of steps) {
+    if (step.to <= step.from) {
+      continue;
+    }
+    const list = byFrom.get(step.from);
+    if (list === undefined) {
+      byFrom.set(step.from, [step]);
+    } else {
+      list.push(step);
+    }
+  }
+  for (const list of byFrom.values()) {
+    list.sort((a, b) => a.to - b.to);
+  }
+
+  interface QueueItem {
+    readonly version: number;
+    readonly chain: readonly SettingsMigration[];
+  }
+  const visited = new Set<number>([fromVersion]);
+  const queue: QueueItem[] = [{ version: fromVersion, chain: [] }];
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) {
+      break;
+    }
+    const candidates = byFrom.get(current.version) ?? [];
+    for (const step of candidates) {
+      if (step.to > toVersion) {
+        continue;
+      }
+      const nextChain = [...current.chain, step];
+      if (step.to === toVersion) {
+        return nextChain;
+      }
+      if (!visited.has(step.to)) {
+        visited.add(step.to);
+        queue.push({ version: step.to, chain: nextChain });
+      }
+    }
+  }
+
+  throw new ConnectError(
+    `No migration path for service type "${serviceType}" from v${fromVersion} to v${toVersion}`,
+    Code.FailedPrecondition,
+  );
+}
+
 export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
   const { plugin } = args;
   const pluginApiVersion = args.pluginApiVersion ?? PLUGIN_API_VERSION;
@@ -133,6 +222,22 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
     }
     actionsById.set(action.id, action);
   }
+
+  const migrationsByServiceType = new Map<string, SettingsMigration[]>();
+  const registerMigrations = (
+    source: SettingsMigrationsByServiceType | undefined,
+  ): void => {
+    if (source === undefined) {
+      return;
+    }
+    for (const [serviceType, steps] of Object.entries(source)) {
+      const existing = migrationsByServiceType.get(serviceType) ?? [];
+      existing.push(...steps);
+      migrationsByServiceType.set(serviceType, existing);
+    }
+  };
+  registerMigrations(plugin.migrations);
+  registerMigrations(args.migrations);
 
   const assertAuthorized = (context: HandlerContext): void => {
     if (configuredToken === undefined || configuredToken.length === 0) {
@@ -234,6 +339,68 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
         } catch (err) {
           throw mapActionError(err);
         }
+      },
+
+      async migrateSettings(
+        request: MigrateSettingsRequest,
+        context: HandlerContext,
+      ) {
+        assertAuthorized(context);
+
+        const serviceType = request.serviceType.trim();
+        if (serviceType.length === 0) {
+          throw new ConnectError(
+            "service_type is required",
+            Code.InvalidArgument,
+          );
+        }
+        if (request.toVersion < request.fromVersion) {
+          throw new ConnectError(
+            `Settings downgrade from v${request.fromVersion} to v${request.toVersion} is not supported`,
+            Code.InvalidArgument,
+          );
+        }
+
+        let current = parseSettingsObject(request.settingsJson);
+        if (request.fromVersion === request.toVersion) {
+          return create(MigrateSettingsResponseSchema, {
+            settingsJson: JSON.stringify(current),
+          });
+        }
+
+        const steps = migrationsByServiceType.get(serviceType) ?? [];
+        const chain = planMigrationChain(
+          steps,
+          request.fromVersion,
+          request.toVersion,
+          serviceType,
+        );
+
+        for (const step of chain) {
+          try {
+            const next = await step.up(structuredClone(current));
+            if (!isPlainRecord(next)) {
+              throw new ConnectError(
+                `Migration v${step.from}->v${step.to} for "${serviceType}" did not return an object`,
+                Code.Internal,
+              );
+            }
+            current = next;
+          } catch (err) {
+            if (err instanceof ConnectError) {
+              throw err;
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            throw new ConnectError(
+              `Migration v${step.from}->v${step.to} for "${serviceType}" failed: ${message}`,
+              Code.Internal,
+            );
+          }
+        }
+
+        return create(MigrateSettingsResponseSchema, {
+          settingsJson: JSON.stringify(current),
+        });
       },
     });
   };

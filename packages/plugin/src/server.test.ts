@@ -6,6 +6,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import { z } from "zod";
 import {
   defineAction,
+  defineMigration,
   definePlugin,
   defineServiceType,
 } from "../dist/index.js";
@@ -398,6 +399,148 @@ describe("createPluginServer ConnectRPC round-trip", () => {
       await new Promise<void>((resolve, reject) => {
         rawServer.close((err) => (err ? reject(err) : resolve()));
       });
+    }
+  });
+
+  it("runs ordered MigrateSettings chains with token auth and error handling", async () => {
+    const token = "migrate-token-xyz";
+    const pluginServer = createPluginServer({
+      plugin: buildTestPlugin(),
+      token,
+      migrations: {
+        database: [
+          defineMigration({
+            from: 1,
+            to: 2,
+            up: (settings) => {
+              const next = { ...settings };
+              if ("storage" in next) {
+                next.storageSize = next.storage;
+                delete next.storage;
+              }
+              return next;
+            },
+          }),
+          defineMigration({
+            from: 2,
+            to: 3,
+            up: async (settings) => ({
+              ...settings,
+              poolSize: Number(settings.poolSize ?? 20),
+              region: settings.region ?? "default",
+            }),
+          }),
+        ],
+      },
+    });
+
+    const addr = await pluginServer.listen(0);
+    try {
+      const transport = createConnectTransport({
+        baseUrl: addr.url,
+        httpVersion: "1.1",
+      });
+      const client = createClient(PluginService, transport);
+      const headers = { [PLUGIN_TOKEN_HEADER]: token };
+
+      // Missing token rejected.
+      await assert.rejects(
+        () =>
+          client.migrateSettings({
+            serviceType: "database",
+            fromVersion: 1,
+            toVersion: 3,
+            settingsJson: JSON.stringify({ storage: "10Gi" }),
+          }),
+        (err: unknown) =>
+          err instanceof ConnectError && err.code === Code.Unauthenticated,
+      );
+
+      // Multi-step chain v1 -> v2 -> v3.
+      const migrated = await client.migrateSettings(
+        {
+          serviceType: "database",
+          fromVersion: 1,
+          toVersion: 3,
+          settingsJson: JSON.stringify({ storage: "20Gi", poolSize: "50" }),
+        },
+        { headers },
+      );
+      assert.deepEqual(JSON.parse(migrated.settingsJson), {
+        storageSize: "20Gi",
+        poolSize: 50,
+        region: "default",
+      });
+
+      // Raw Connect JSON wire request (same format sent by the Go operator).
+      const rawRes = await fetch(
+        `${addr.url}/moonrake.plugin.v1.PluginService/MigrateSettings`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "connect-protocol-version": "1",
+            [PLUGIN_TOKEN_HEADER]: token,
+          },
+          body: JSON.stringify({
+            serviceType: "database",
+            fromVersion: 1,
+            toVersion: 2,
+            settingsJson: JSON.stringify({ storage: "5Gi" }),
+          }),
+        },
+      );
+      assert.equal(rawRes.status, 200);
+      const rawBody = await rawRes.json();
+      assert.deepEqual(JSON.parse(rawBody.settingsJson), {
+        storageSize: "5Gi",
+      });
+
+      // Same version is a no-op.
+      const noop = await client.migrateSettings(
+        {
+          serviceType: "database",
+          fromVersion: 3,
+          toVersion: 3,
+          settingsJson: JSON.stringify({ storageSize: "5Gi" }),
+        },
+        { headers },
+      );
+      assert.deepEqual(JSON.parse(noop.settingsJson), { storageSize: "5Gi" });
+
+      // Downgrade rejected.
+      await assert.rejects(
+        () =>
+          client.migrateSettings(
+            {
+              serviceType: "database",
+              fromVersion: 3,
+              toVersion: 2,
+              settingsJson: "{}",
+            },
+            { headers },
+          ),
+        (err: unknown) =>
+          err instanceof ConnectError && err.code === Code.InvalidArgument,
+      );
+
+      // Missing migration path rejected.
+      await assert.rejects(
+        () =>
+          client.migrateSettings(
+            {
+              serviceType: "database",
+              fromVersion: 1,
+              toVersion: 4,
+              settingsJson: "{}",
+            },
+            { headers },
+          ),
+        (err: unknown) =>
+          err instanceof ConnectError && err.code === Code.FailedPrecondition,
+      );
+    } finally {
+      await pluginServer.close();
     }
   });
 });

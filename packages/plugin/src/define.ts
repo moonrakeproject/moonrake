@@ -387,6 +387,26 @@ export interface PluginBackendConfig {
   readonly port: number;
 }
 
+export interface SettingsMigration {
+  readonly from: number;
+  readonly to: number;
+  readonly up: (
+    settings: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+}
+
+export type SettingsMigrationsByServiceType = Readonly<
+  Record<string, readonly SettingsMigration[]>
+>;
+
+export function defineMigration(args: SettingsMigration): SettingsMigration {
+  return {
+    from: args.from,
+    to: args.to,
+    up: args.up,
+  };
+}
+
 export interface DefinePluginArgs {
   readonly name: string;
   readonly displayName: string;
@@ -398,6 +418,7 @@ export interface DefinePluginArgs {
   readonly serviceTypes?: readonly AnyServiceTypeDefinition[];
   readonly panels?: readonly PanelDefinition[];
   readonly actions?: readonly AnyActionDefinition[];
+  readonly migrations?: SettingsMigrationsByServiceType;
   readonly permissions?: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
@@ -413,11 +434,18 @@ export interface PluginDefinition {
   readonly serviceTypes: readonly AnyServiceTypeDefinition[];
   readonly panels: readonly PanelDefinition[];
   readonly actions: readonly AnyActionDefinition[];
+  readonly migrations: SettingsMigrationsByServiceType;
   readonly permissions: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
 
 export function definePlugin(args: DefinePluginArgs): PluginDefinition {
+  const migrations: Record<string, readonly SettingsMigration[]> = {};
+  if (args.migrations !== undefined) {
+    for (const [serviceType, steps] of Object.entries(args.migrations)) {
+      migrations[serviceType] = [...steps];
+    }
+  }
   return {
     name: args.name,
     displayName: args.displayName,
@@ -429,6 +457,7 @@ export function definePlugin(args: DefinePluginArgs): PluginDefinition {
     serviceTypes: [...(args.serviceTypes ?? [])],
     panels: [...(args.panels ?? [])],
     actions: [...(args.actions ?? [])],
+    migrations,
     permissions: [...(args.permissions ?? [])],
     backend: args.backend,
   };
