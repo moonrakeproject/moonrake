@@ -53,12 +53,13 @@ type ReleaseArgs struct {
 
 // ReleaseInfo summarises a deployed Helm release.
 type ReleaseInfo struct {
-	Name       string
-	Namespace  string
-	Version    int
-	Status     string
-	ChartName  string
-	AppVersion string
+	Name         string
+	Namespace    string
+	Version      int
+	Status       string
+	ChartName    string
+	ChartVersion string
+	AppVersion   string
 }
 
 // Runner installs, upgrades, and uninstalls Helm releases.
@@ -224,6 +225,7 @@ func toReleaseInfo(rel *release.Release) *ReleaseInfo {
 	}
 	if rel.Chart != nil && rel.Chart.Metadata != nil {
 		info.ChartName = rel.Chart.Metadata.Name
+		info.ChartVersion = rel.Chart.Metadata.Version
 		info.AppVersion = rel.Chart.Metadata.AppVersion
 	}
 	return info

@@ -1,0 +1,8 @@
+# error: either plugin and serviceType or source and port must be set
+apiVersion: moonrake.io/v1alpha1
+kind: Service
+metadata:
+  name: empty-svc
+  namespace: acme
+spec:
+  displayName: Empty

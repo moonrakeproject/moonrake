@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +18,7 @@ import (
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
+	settingsschema "github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
 )
 
 // DefaultPluginCacheDir is the default local directory for unpacked OCI plugin
@@ -55,6 +57,9 @@ type Options struct {
 	HelmRunner helm.Runner
 	// DependentsChecker optionally overrides the default plugin dependents checker.
 	DependentsChecker DependentsChecker
+	// MigrateHTTPClient optionally overrides the HTTP client used for plugin
+	// backend MigrateSettings ConnectRPC calls (used in tests).
+	MigrateHTTPClient *http.Client
 }
 
 // Gateway identifies a Gateway, and optionally one of its listeners.
@@ -88,13 +93,34 @@ func (g Gateway) String() string {
 
 // Setup registers every reconciler with mgr.
 func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
+	puller := opts.PluginPuller
+	if puller == nil {
+		cacheDir := opts.PluginCacheDir
+		if cacheDir == "" {
+			cacheDir = DefaultPluginCacheDir
+		}
+		puller = oci.NewPuller(cacheDir)
+	}
+	helmRunner := opts.HelmRunner
+	if helmRunner == nil {
+		helmRunner = helm.NewSDKRunner(mgr.GetConfig())
+	}
+	validator := settingsschema.NewValidator()
+
 	if err := (&ProjectReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("project controller: %w", err)
 	}
 	if err := (&EnvironmentReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("environment controller: %w", err)
 	}
-	if err := (&ServiceReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&ServiceReconciler{
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		Puller:            puller,
+		Validator:         validator,
+		OperatorNamespace: opts.OperatorNamespace,
+		MigrateHTTPClient: opts.MigrateHTTPClient,
+	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("service controller: %w", err)
 	}
 	access := &AccessReconciler{
@@ -115,6 +141,9 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		Client:     mgr.GetClient(),
 		APIReader:  mgr.GetAPIReader(),
 		Resolver:   resolver,
+		Puller:     puller,
+		Helm:       helmRunner,
+		Validator:  validator,
 		Options:    opts,
 		gatewayAPI: err == nil,
 	}
@@ -122,18 +151,6 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		return fmt.Errorf("service instance controller: %w", err)
 	}
 
-	puller := opts.PluginPuller
-	if puller == nil {
-		cacheDir := opts.PluginCacheDir
-		if cacheDir == "" {
-			cacheDir = DefaultPluginCacheDir
-		}
-		puller = oci.NewPuller(cacheDir)
-	}
-	helmRunner := opts.HelmRunner
-	if helmRunner == nil {
-		helmRunner = helm.NewSDKRunner(mgr.GetConfig())
-	}
 	plugins := &PluginReconciler{
 		Client:                 mgr.GetClient(),
 		APIReader:              mgr.GetAPIReader(),

@@ -1,0 +1,15 @@
+# error: plugin and serviceType must be set together and cannot be combined with source or port
+apiVersion: moonrake.io/v1alpha1
+kind: Service
+metadata:
+  name: mixed-svc
+  namespace: acme
+spec:
+  plugin: postgres
+  serviceType: postgres
+  source:
+    type: github
+    config:
+      repo: acme/mixed
+      image: ghcr.io/acme/mixed
+  port: 8080

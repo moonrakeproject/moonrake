@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
 )
 
 // ServiceReconciler gives a Service one ServiceInstance in every Environment
@@ -26,12 +29,18 @@ import (
 // rather than owner references, which cannot cross namespaces.
 type ServiceReconciler struct {
 	client.Client
+	APIReader         client.Reader
+	Puller            PluginPuller
+	Validator         *schema.Validator
+	OperatorNamespace string
+	MigrateHTTPClient *http.Client
 }
 
 // +kubebuilder:rbac:groups=moonrake.io,resources=services,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=services/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=services/finalizers,verbs=update
 // +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=moonrake.io,resources=plugins,verbs=get;list;watch
 
 // Reconcile creates missing ServiceInstances and reports where the Service
 // runs. It never changes an existing instance.
@@ -46,41 +55,58 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	status := svc.Status.DeepCopy()
 	status.ObservedGeneration = svc.Generation
-	err := r.reconcile(ctx, &svc, status)
-	return ctrl.Result{}, errors.Join(err, applyStatus(ctx, r, &svc, status))
+	result, err := r.reconcile(ctx, &svc, status)
+	return result, errors.Join(err, applyStatus(ctx, r, &svc, status))
 }
 
-func (r *ServiceReconciler) reconcile(ctx context.Context, svc *v1alpha1.Service, status *v1alpha1.ServiceStatus) error {
+func (r *ServiceReconciler) reconcile(ctx context.Context, svc *v1alpha1.Service, status *v1alpha1.ServiceStatus) (ctrl.Result, error) {
 	projectName := svc.Namespace
 	var project v1alpha1.Project
 	if err := r.Get(ctx, client.ObjectKey{Name: projectName}, &project); err != nil {
 		if apierrors.IsNotFound(err) {
 			setReady(&status.Conditions, svc.Generation, metav1.ConditionFalse, v1alpha1.ReasonProjectNotFound,
 				fmt.Sprintf("project %q does not exist", projectName))
-			return nil
+			return ctrl.Result{}, nil
 		}
-		return err
+		return ctrl.Result{}, err
 	}
 	if !project.DeletionTimestamp.IsZero() {
 		setReady(&status.Conditions, svc.Generation, metav1.ConditionFalse, v1alpha1.ReasonTerminating,
 			fmt.Sprintf("project %q is being deleted", projectName))
-		return nil
+		return ctrl.Result{}, nil
 	}
 
 	base := svc.DeepCopy()
 	controllerutil.AddFinalizer(svc, v1alpha1.FinalizerInstances)
+	if svc.Spec.Plugin != "" {
+		if svc.Labels == nil {
+			svc.Labels = map[string]string{}
+		}
+		svc.Labels[v1alpha1.LabelPlugin] = svc.Spec.Plugin
+	}
 	if err := controllerutil.SetOwnerReference(&project, svc, r.Scheme()); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	if !equality.Semantic.DeepEqual(base.ObjectMeta, svc.ObjectMeta) {
 		if err := r.Patch(ctx, svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
+	}
+
+	var pluginReason, pluginMessage string
+	var requeueAfter time.Duration
+	if svc.Spec.Plugin != "" {
+		var err error
+		pluginReason, pluginMessage, requeueAfter, err = r.reconcilePluginService(ctx, svc)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		status.ObservedGeneration = svc.Generation
 	}
 
 	envs, err := environmentsOf(ctx, r, projectName)
 	if err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	for _, env := range envs {
 		// The namespace exists once the Environment is Active.
@@ -88,13 +114,13 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *v1alpha1.Service
 			continue
 		}
 		if err := r.ensureInstance(ctx, svc, &env); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
 	}
 
 	instances, err := InstancesOf(ctx, r, projectName, svc.Name)
 	if err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	names := make([]string, 0, len(instances))
 	for _, si := range instances {
@@ -102,23 +128,34 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *v1alpha1.Service
 	}
 	slices.Sort(names)
 	status.Instances = names
+	if pluginReason != "" {
+		setReady(&status.Conditions, svc.Generation, metav1.ConditionFalse, pluginReason, pluginMessage)
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
 	setReady(&status.Conditions, svc.Generation, metav1.ConditionTrue, v1alpha1.ReasonReconciled, "")
-	return nil
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // ensureInstance creates the Service's instance in the Environment's
-// namespace if it is missing. New instances track the Service's tag.
+// namespace if it is missing. New legacy app instances track the Service's tag;
+// plugin-backed instances omit release and carry moonrake.io/plugin.
 func (r *ServiceReconciler) ensureInstance(ctx context.Context, svc *v1alpha1.Service, env *v1alpha1.Environment) error {
+	labels := instanceLabels(svc.Namespace, env.Name, svc.Name)
+	spec := v1alpha1.ServiceInstanceSpec{
+		Service: svc.Name,
+	}
+	if svc.Spec.Plugin != "" {
+		labels[v1alpha1.LabelPlugin] = svc.Spec.Plugin
+	} else {
+		spec.Release = v1alpha1.Release{Type: v1alpha1.ReleaseTrack}
+	}
 	si := &v1alpha1.ServiceInstance{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      svc.Name,
 			Namespace: env.Status.Namespace,
-			Labels:    instanceLabels(svc.Namespace, env.Name, svc.Name),
+			Labels:    labels,
 		},
-		Spec: v1alpha1.ServiceInstanceSpec{
-			Service: svc.Name,
-			Release: v1alpha1.Release{Type: v1alpha1.ReleaseTrack},
-		},
+		Spec: spec,
 	}
 	if err := r.Create(ctx, si); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create instance in %s: %w", env.Status.Namespace, err)
@@ -190,6 +227,10 @@ func (r *ServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 					Namespace: si.Labels[v1alpha1.LabelProject],
 					Name:      si.Spec.Service,
 				}}}
+			})).
+		Watches(&v1alpha1.Plugin{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				return enqueueServicesForPlugin(ctx, r, obj.GetName())
 			})).
 		Complete(r)
 }

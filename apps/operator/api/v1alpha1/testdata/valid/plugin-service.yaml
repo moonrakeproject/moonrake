@@ -1,0 +1,43 @@
+apiVersion: moonrake.io/v1alpha1
+kind: Service
+metadata:
+  name: pg-main
+  namespace: acme
+spec:
+  displayName: Main Postgres
+  plugin: postgres
+  serviceType: postgres
+  schemaVersion: 1
+  settings:
+    version: "16"
+    storageSize: 20Gi
+---
+apiVersion: moonrake.io/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: pg-main
+  namespace: acme-staging
+spec:
+  service: pg-main
+  schemaVersion: 1
+  settings:
+    storageSize: 10Gi
+---
+apiVersion: moonrake.io/v1alpha1
+kind: Service
+metadata:
+  name: worker
+  namespace: acme
+spec:
+  source:
+    type: github
+    config:
+      repo: acme/worker
+      image: ghcr.io/acme/worker
+  port: 8080
+  env:
+    - name: DATABASE_URL
+      valueFrom:
+        serviceRef:
+          name: pg-main
+          output: DATABASE_URL

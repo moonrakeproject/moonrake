@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -144,21 +145,51 @@ type HealthCheck struct {
 }
 
 // ServiceSpec is the desired state of a Service.
+// +kubebuilder:validation:XValidation:rule="(has(self.plugin) && has(self.serviceType)) || (has(self.source) && has(self.port) && self.port >= 1)",message="either plugin and serviceType or source and port must be set"
+// +kubebuilder:validation:XValidation:rule="(!has(self.plugin) && !has(self.serviceType)) || (has(self.plugin) && has(self.serviceType) && !has(self.source) && !has(self.port))",message="plugin and serviceType must be set together and cannot be combined with source or port"
 type ServiceSpec struct {
 	// DisplayName is the label shown in the UI. Defaults to metadata.name.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	DisplayName string `json:"displayName,omitempty"`
 
-	// Source is where the Service's image comes from.
-	// +required
-	Source Source `json:"source"`
+	// Plugin names the installed Plugin that provides this Service's type.
+	// Required when serviceType is set; mutually exclusive with source and port.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=47
+	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
+	Plugin string `json:"plugin,omitempty"`
 
-	// Port the container listens on.
-	// +required
+	// ServiceType identifies the service type contributed by Plugin.
+	// Required when plugin is set; mutually exclusive with source and port.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9_-]*$`
+	ServiceType string `json:"serviceType,omitempty"`
+
+	// SchemaVersion is the settings schema version that spec.settings conforms to.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	SchemaVersion int32 `json:"schemaVersion,omitempty"`
+
+	// Settings holds the plugin service type configuration validated against
+	// the plugin's JSON Schema 2020-12 definition.
+	// +optional
+	Settings *apiextensionsv1.JSON `json:"settings,omitempty"`
+
+	// Source is where the Service's image comes from for legacy app Services.
+	// Mutually exclusive with plugin and serviceType.
+	// +optional
+	Source Source `json:"source,omitempty,omitzero"`
+
+	// Port the container listens on for legacy app Services.
+	// Mutually exclusive with plugin and serviceType.
+	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
-	Port int32 `json:"port"`
+	Port int32 `json:"port,omitempty"`
 
 	// HealthCheck configures HTTP probes. Without it, no probes are set.
 	// +optional

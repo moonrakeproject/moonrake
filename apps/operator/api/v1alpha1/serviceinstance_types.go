@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -54,9 +55,20 @@ type ServiceInstanceSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="service is immutable"
 	Service string `json:"service"`
 
-	// Release says which image version to run.
-	// +required
-	Release Release `json:"release"`
+	// Release says which image version to run for legacy app Services.
+	// Optional for plugin-backed Services.
+	// +optional
+	Release Release `json:"release,omitempty,omitzero"`
+
+	// SchemaVersion is the settings schema version that spec.settings conforms to.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	SchemaVersion int32 `json:"schemaVersion,omitempty"`
+
+	// Settings holds per-environment JSON overrides deep-merged over the
+	// parent Service's settings.
+	// +optional
+	Settings *apiextensionsv1.JSON `json:"settings,omitempty"`
 
 	// Replicas overrides the Service's replicas.
 	// +optional
@@ -116,6 +128,41 @@ type Outputs struct {
 	URL string `json:"url,omitempty"`
 }
 
+// OutputValue holds one output published by a plugin-backed ServiceInstance.
+// Sensitive outputs have Sensitive=true and an empty Value; their actual value
+// is stored in the <instance>-outputs Secret in the Environment namespace.
+type OutputValue struct {
+	// Value is the plaintext output value. Always empty when Sensitive is true.
+	// +optional
+	Value string `json:"value,omitempty"`
+
+	// Sensitive indicates the value is stored in the <instance>-outputs Secret
+	// rather than in status.
+	// +optional
+	Sensitive bool `json:"sensitive,omitempty"`
+}
+
+// HelmReleaseStatus records the deployed Helm release for a plugin-backed
+// ServiceInstance.
+type HelmReleaseStatus struct {
+	// ReleaseName is the Helm release name in the Environment namespace.
+	// +optional
+	ReleaseName string `json:"releaseName,omitempty"`
+
+	// Revision is the deployed Helm release revision number.
+	// +optional
+	Revision int `json:"revision,omitempty"`
+
+	// ChartVersion is the version of the Helm chart deployed.
+	// +optional
+	ChartVersion string `json:"chartVersion,omitempty"`
+
+	// InputHash fingerprints the rendered chart inputs so identical reconciles
+	// do not bump the Helm release revision.
+	// +optional
+	InputHash string `json:"inputHash,omitempty"`
+}
+
 // ServiceInstanceStatus is the observed state of a ServiceInstance.
 type ServiceInstanceStatus struct {
 	// Digest is the exact image running.
@@ -141,7 +188,7 @@ type ServiceInstanceStatus struct {
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
 
-	// LastDeployedAt is when the running image was last changed.
+	// LastDeployedAt is when the running image or Helm release was last changed.
 	// +optional
 	LastDeployedAt *metav1.Time `json:"lastDeployedAt,omitempty"`
 
@@ -150,8 +197,19 @@ type ServiceInstanceStatus struct {
 	// +optional
 	LastResolvedRequest string `json:"lastResolvedRequest,omitempty"`
 
+	// Outputs holds legacy app outputs (host, port, internalUrl, url).
 	// +optional
 	Outputs *Outputs `json:"outputs,omitempty"`
+
+	// ServiceOutputs holds declared outputs for plugin-backed ServiceInstances.
+	// Sensitive outputs are marked Sensitive=true with an empty Value and
+	// stored in the <instance>-outputs Secret.
+	// +optional
+	ServiceOutputs map[string]OutputValue `json:"serviceOutputs,omitempty"`
+
+	// HelmRelease records the deployed Helm release for plugin-backed instances.
+	// +optional
+	HelmRelease *HelmReleaseStatus `json:"helmRelease,omitempty"`
 
 	// Conditions: SourceReady (the image resolved), Available (the Deployment
 	// runs every replica of the current image) and Ready (both, plus

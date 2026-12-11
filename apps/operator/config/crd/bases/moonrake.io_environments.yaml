@@ -115,11 +115,9 @@ spec:
                               type: string
                             output:
                               description: Output to read.
-                              enum:
-                              - host
-                              - port
-                              - internalUrl
-                              - url
+                              maxLength: 128
+                              minLength: 1
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                               type: string
                           required:
                           - name

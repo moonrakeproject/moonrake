@@ -109,11 +109,9 @@ spec:
                               type: string
                             output:
                               description: Output to read.
-                              enum:
-                              - host
-                              - port
-                              - internalUrl
-                              - url
+                              maxLength: 128
+                              minLength: 1
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                               type: string
                           required:
                           - name
@@ -152,8 +150,18 @@ spec:
                 required:
                 - path
                 type: object
+              plugin:
+                description: |-
+                  Plugin names the installed Plugin that provides this Service's type.
+                  Required when serviceType is set; mutually exclusive with source and port.
+                maxLength: 47
+                minLength: 1
+                pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+                type: string
               port:
-                description: Port the container listens on.
+                description: |-
+                  Port the container listens on for legacy app Services.
+                  Mutually exclusive with plugin and serviceType.
                 format: int32
                 maximum: 65535
                 minimum: 1
@@ -182,8 +190,29 @@ spec:
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
+              schemaVersion:
+                description: SchemaVersion is the settings schema version that spec.settings
+                  conforms to.
+                format: int32
+                minimum: 1
+                type: integer
+              serviceType:
+                description: |-
+                  ServiceType identifies the service type contributed by Plugin.
+                  Required when plugin is set; mutually exclusive with source and port.
+                maxLength: 128
+                minLength: 1
+                pattern: ^[A-Za-z0-9][A-Za-z0-9_-]*$
+                type: string
+              settings:
+                description: |-
+                  Settings holds the plugin service type configuration validated against
+                  the plugin's JSON Schema 2020-12 definition.
+                x-kubernetes-preserve-unknown-fields: true
               source:
-                description: Source is where the Service's image comes from.
+                description: |-
+                  Source is where the Service's image comes from for legacy app Services.
+                  Mutually exclusive with plugin and serviceType.
                 properties:
                   config:
                     description: Config for the source type.
@@ -297,10 +326,15 @@ spec:
                 - config
                 - type
                 type: object
-            required:
-            - port
-            - source
             type: object
+            x-kubernetes-validations:
+            - message: either plugin and serviceType or source and port must be set
+              rule: (has(self.plugin) && has(self.serviceType)) || (has(self.source)
+                && has(self.port) && self.port >= 1)
+            - message: plugin and serviceType must be set together and cannot be combined
+                with source or port
+              rule: (!has(self.plugin) && !has(self.serviceType)) || (has(self.plugin)
+                && has(self.serviceType) && !has(self.source) && !has(self.port))
           status:
             description: ServiceStatus is the observed state of a Service.
             properties:

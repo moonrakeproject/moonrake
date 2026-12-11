@@ -43,10 +43,11 @@ const (
 	// explicitly configured in the plugin manifest.
 	DefaultPluginBackendPort int32 = 8080
 
-	pluginTokenRandomBytes = 32
-	uiComponentLabelKey    = "app.kubernetes.io/component"
-	uiComponentLabelValue  = "ui"
-	namespaceMetadataLabel = "kubernetes.io/metadata.name"
+	pluginTokenRandomBytes      = 32
+	uiComponentLabelKey         = "app.kubernetes.io/component"
+	uiComponentLabelValue       = "ui"
+	operatorComponentLabelValue = "operator"
+	namespaceMetadataLabel      = "kubernetes.io/metadata.name"
 )
 
 // PluginPuller resolves, inspects, and caches Moonrake OCI 1.1 plugin artifacts.
@@ -383,33 +384,11 @@ func applyArtifactMetadata(status *v1alpha1.PluginStatus, artifact *oci.CachedAr
 func (r *PluginReconciler) readPullSecret(ctx context.Context, plugin *v1alpha1.Plugin) (
 	data []byte, reason, message string, err error,
 ) {
-	if plugin.Spec.PullSecretRef == nil {
-		return nil, "", "", nil
-	}
 	reader := r.APIReader
 	if reader == nil {
 		reader = r.Client
 	}
-	ns := r.OperatorNamespace
-	name := plugin.Spec.PullSecretRef.Name
-	var secret corev1.Secret
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &secret); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, v1alpha1.ReasonPullSecretNotFound,
-				fmt.Sprintf("pull secret %q not found in namespace %q", name, ns), nil
-		}
-		return nil, "", "", err
-	}
-	if secret.Type != corev1.SecretTypeDockerConfigJson {
-		return nil, v1alpha1.ReasonPullSecretInvalid,
-			fmt.Sprintf("pull secret %s/%s has type %q, want %q", ns, name, secret.Type, corev1.SecretTypeDockerConfigJson), nil
-	}
-	raw := secret.Data[corev1.DockerConfigJsonKey]
-	if len(raw) == 0 {
-		return nil, v1alpha1.ReasonPullSecretInvalid,
-			fmt.Sprintf("pull secret %s/%s is missing key %q", ns, name, corev1.DockerConfigJsonKey), nil
-	}
-	return raw, "", "", nil
+	return readPluginPullSecret(ctx, reader, r.OperatorNamespace, plugin)
 }
 
 func (r *PluginReconciler) reconcileRuntimeNamespace(ctx context.Context, plugin *v1alpha1.Plugin, pluginNS string) (reason, message string, err error) {
@@ -565,6 +544,18 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 							PodSelector: &metav1.LabelSelector{
 								MatchLabels: map[string]string{
 									uiComponentLabelKey: uiComponentLabelValue,
+								},
+							},
+						},
+						{
+							NamespaceSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									namespaceMetadataLabel: opNS,
+								},
+							},
+							PodSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									uiComponentLabelKey: operatorComponentLabelValue,
 								},
 							},
 						},

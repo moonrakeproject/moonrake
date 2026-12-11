@@ -1,0 +1,129 @@
+package schema_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
+)
+
+const postgresSchema = `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["version", "storageSize"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "enum": ["15", "16", "17"]
+    },
+    "storageSize": {
+      "type": "string",
+      "pattern": "^[0-9]+(Gi|Mi)$"
+    },
+    "replicas": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "pool": {
+      "type": "object",
+      "properties": {
+        "maxConnections": {
+          "type": "integer",
+          "minimum": 10
+        }
+      }
+    }
+  }
+}`
+
+func TestValidatorValidAndInvalidSettings(t *testing.T) {
+	v := schema.NewValidator()
+
+	t.Run("accepts valid settings and caches compiled schema", func(t *testing.T) {
+		settings := map[string]any{
+			"version":     "16",
+			"storageSize": "10Gi",
+			"replicas":    2,
+			"pool":        map[string]any{"maxConnections": 100},
+		}
+		for range 2 {
+			err := v.Validate(schema.ValidateArgs{
+				Digest:      "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				ServiceType: "postgres",
+				Schema:      []byte(postgresSchema),
+				Settings:    settings,
+			})
+			if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+		}
+	})
+
+	t.Run("accepts empty schema as no-op", func(t *testing.T) {
+		if err := v.Validate(schema.ValidateArgs{
+			ServiceType: "custom",
+			Settings:    map[string]any{"anything": true},
+		}); err != nil {
+			t.Fatalf("expected nil error for empty schema, got %v", err)
+		}
+	})
+
+	t.Run("reports missing required fields clearly", func(t *testing.T) {
+		err := v.Validate(schema.ValidateArgs{
+			Digest:      "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			ServiceType: "postgres",
+			Schema:      []byte(postgresSchema),
+			Settings:    nil,
+		})
+		if err == nil {
+			t.Fatal("expected error for missing required properties")
+		}
+		if !strings.Contains(err.Error(), "version") || !strings.Contains(err.Error(), "storageSize") {
+			t.Fatalf("error missing required field names: %v", err)
+		}
+	})
+
+	t.Run("reports nested field-level violations", func(t *testing.T) {
+		err := v.Validate(schema.ValidateArgs{
+			Digest:      "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			ServiceType: "postgres",
+			Schema:      []byte(postgresSchema),
+			Settings: json.RawMessage(`{
+				"version": "14",
+				"storageSize": "10GB",
+				"replicas": 0,
+				"pool": {"maxConnections": 5}
+			}`),
+		})
+		if err == nil {
+			t.Fatal("expected validation error")
+		}
+		msg := err.Error()
+		for _, want := range []string{"/version", "/storageSize", "/replicas", "/pool/maxConnections"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("error %q missing field path %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("rejects unknown property when additionalProperties is false", func(t *testing.T) {
+		err := v.Validate(schema.ValidateArgs{
+			ServiceType: "postgres",
+			Schema:      []byte(postgresSchema),
+			Settings: map[string]any{
+				"version":     "16",
+				"storageSize": "10Gi",
+				"unknownKey":  "nope",
+			},
+		})
+		if err == nil {
+			t.Fatal("expected error for unknown property")
+		}
+		if !strings.Contains(err.Error(), "unknownKey") {
+			t.Fatalf("error %q did not mention unknownKey", err.Error())
+		}
+	})
+}

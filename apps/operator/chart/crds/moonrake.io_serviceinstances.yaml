@@ -123,11 +123,9 @@ spec:
                               type: string
                             output:
                               description: Output to read.
-                              enum:
-                              - host
-                              - port
-                              - internalUrl
-                              - url
+                              maxLength: 128
+                              minLength: 1
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                               type: string
                           required:
                           - name
@@ -149,7 +147,9 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               release:
-                description: Release says which image version to run.
+                description: |-
+                  Release says which image version to run for legacy app Services.
+                  Optional for plugin-backed Services.
                 properties:
                   config:
                     description: Config holds the tag to track or the digest to pin.
@@ -205,6 +205,12 @@ spec:
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
+              schemaVersion:
+                description: SchemaVersion is the settings schema version that spec.settings
+                  conforms to.
+                format: int32
+                minimum: 1
+                type: integer
               service:
                 description: |-
                   Service is the name of the Service this is an instance of. It must equal
@@ -215,8 +221,12 @@ spec:
                 x-kubernetes-validations:
                 - message: service is immutable
                   rule: self == oldSelf
+              settings:
+                description: |-
+                  Settings holds per-environment JSON overrides deep-merged over the
+                  parent Service's settings.
+                x-kubernetes-preserve-unknown-fields: true
             required:
-            - release
             - service
             type: object
           status:
@@ -288,13 +298,34 @@ spec:
               digest:
                 description: Digest is the exact image running.
                 type: string
+              helmRelease:
+                description: HelmRelease records the deployed Helm release for plugin-backed
+                  instances.
+                properties:
+                  chartVersion:
+                    description: ChartVersion is the version of the Helm chart deployed.
+                    type: string
+                  inputHash:
+                    description: |-
+                      InputHash fingerprints the rendered chart inputs so identical reconciles
+                      do not bump the Helm release revision.
+                    type: string
+                  releaseName:
+                    description: ReleaseName is the Helm release name in the Environment
+                      namespace.
+                    type: string
+                  revision:
+                    description: Revision is the deployed Helm release revision number.
+                    type: integer
+                type: object
               image:
                 description: |-
                   Image is the full reference running: image:tag@digest for track
                   releases and image@digest for pin releases.
                 type: string
               lastDeployedAt:
-                description: LastDeployedAt is when the running image was last changed.
+                description: LastDeployedAt is when the running image or Helm release
+                  was last changed.
                 format: date-time
                 type: string
               lastResolvedRequest:
@@ -308,7 +339,8 @@ spec:
                 format: int64
                 type: integer
               outputs:
-                description: Outputs are values other Services can read through serviceRef.
+                description: Outputs holds legacy app outputs (host, port, internalUrl,
+                  url).
                 properties:
                   host:
                     description: Host is the in-cluster DNS name.
@@ -341,6 +373,28 @@ spec:
                 description: ReadyReplicas is the number of ready pods.
                 format: int32
                 type: integer
+              serviceOutputs:
+                additionalProperties:
+                  description: |-
+                    OutputValue holds one output published by a plugin-backed ServiceInstance.
+                    Sensitive outputs have Sensitive=true and an empty Value; their actual value
+                    is stored in the <instance>-outputs Secret in the Environment namespace.
+                  properties:
+                    sensitive:
+                      description: |-
+                        Sensitive indicates the value is stored in the <instance>-outputs Secret
+                        rather than in status.
+                      type: boolean
+                    value:
+                      description: Value is the plaintext output value. Always empty
+                        when Sensitive is true.
+                      type: string
+                  type: object
+                description: |-
+                  ServiceOutputs holds declared outputs for plugin-backed ServiceInstances.
+                  Sensitive outputs are marked Sensitive=true with an empty Value and
+                  stored in the <instance>-outputs Secret.
+                type: object
               url:
                 description: URL is the public URL, if any.
                 type: string

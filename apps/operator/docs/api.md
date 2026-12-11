@@ -38,7 +38,7 @@ Rules:
 | `spec.variables[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.variables[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
 | `spec.variables[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.variables[].valueFrom.serviceRef.output` | string | Output to read. | required; one of `host`, `port`, `internalUrl`, `url` |
+| `spec.variables[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 
 ### status
 
@@ -75,7 +75,7 @@ Rules:
 | `spec.variables[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.variables[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
 | `spec.variables[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.variables[].valueFrom.serviceRef.output` | string | Output to read. | required; one of `host`, `port`, `internalUrl`, `url` |
+| `spec.variables[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 
 ### status
 
@@ -111,16 +111,20 @@ Rules:
 | `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.env[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
 | `spec.env[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.env[].valueFrom.serviceRef.output` | string | Output to read. | required; one of `host`, `port`, `internalUrl`, `url` |
+| `spec.env[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.healthCheck` | object | HealthCheck configures HTTP probes. Without it, no probes are set. |  |
 | `spec.healthCheck.path` | string | Path to probe. | required; max length 1024; pattern `^/` |
 | `spec.healthCheck.port` | integer | Port to probe. Defaults to the Service's port. | min 1; max 65535 |
-| `spec.port` | integer | Port the container listens on. | required; min 1; max 65535 |
+| `spec.plugin` | string | Plugin names the installed Plugin that provides this Service's type. Required when serviceType is set; mutually exclusive with source and port. | min length 1; max length 47; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
+| `spec.port` | integer | Port the container listens on for legacy app Services. Mutually exclusive with plugin and serviceType. | min 1; max 65535 |
 | `spec.replicas` | integer | Replicas is the default replica count of every instance. | default `1`; min 0 |
 | `spec.resources` | object | Resources are the default resources of every instance. |  |
 | `spec.resources.cpu` | quantity | CPU per replica, e.g. 250m. |  |
 | `spec.resources.memory` | quantity | Memory per replica, e.g. 256Mi. |  |
-| `spec.source` | object | Source is where the Service's image comes from. | required |
+| `spec.schemaVersion` | integer | SchemaVersion is the settings schema version that spec.settings conforms to. | min 1 |
+| `spec.serviceType` | string | ServiceType identifies the service type contributed by Plugin. Required when plugin is set; mutually exclusive with source and port. | min length 1; max length 128; pattern `^[A-Za-z0-9][A-Za-z0-9_-]*$` |
+| `spec.settings` |  | Settings holds the plugin service type configuration validated against the plugin's JSON Schema 2020-12 definition. |  |
+| `spec.source` | object | Source is where the Service's image comes from for legacy app Services. Mutually exclusive with plugin and serviceType. |  |
 | `spec.source.config` | object | Config for the source type. | required |
 | `spec.source.config.image` | string | Image is the image repository without tag or digest, including the registry host, e.g. ghcr.io/acme/api. | required; max length 255; pattern `^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$` |
 | `spec.source.config.pullSecret` | object | PullSecret is the registry credential used to resolve tags and pull the image. The operator copies it into each Environment's namespace. |  |
@@ -169,8 +173,8 @@ Rules:
 | `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.env[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
 | `spec.env[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.env[].valueFrom.serviceRef.output` | string | Output to read. | required; one of `host`, `port`, `internalUrl`, `url` |
-| `spec.release` | object | Release says which image version to run. | required; `self.type != 'track' \|\| !has(self.config) \|\| !has(self.config.digest)`: digest is not allowed when release type is track; `self.type != 'pin' \|\| (has(self.config) && has(self.config.digest))`: digest is required when release type is pin; `self.type != 'pin' \|\| !has(self.config) \|\| !has(self.config.tag)`: tag is not allowed when release type is pin |
+| `spec.env[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
+| `spec.release` | object | Release says which image version to run for legacy app Services. Optional for plugin-backed Services. | `self.type != 'track' \|\| !has(self.config) \|\| !has(self.config.digest)`: digest is not allowed when release type is track; `self.type != 'pin' \|\| (has(self.config) && has(self.config.digest))`: digest is required when release type is pin; `self.type != 'pin' \|\| !has(self.config) \|\| !has(self.config.tag)`: tag is not allowed when release type is pin |
 | `spec.release.config` | object | Config holds the tag to track or the digest to pin. |  |
 | `spec.release.config.digest` | string | Digest to run, e.g. sha256:4f1c.... | pattern `^sha256:[a-f0-9]{64}$` |
 | `spec.release.config.tag` | string | Tag to track. Defaults to the Service's tag. | max length 128; pattern `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` |
@@ -179,7 +183,9 @@ Rules:
 | `spec.resources` | object | Resources overrides the Service's resources. |  |
 | `spec.resources.cpu` | quantity | CPU per replica, e.g. 250m. |  |
 | `spec.resources.memory` | quantity | Memory per replica, e.g. 256Mi. |  |
+| `spec.schemaVersion` | integer | SchemaVersion is the settings schema version that spec.settings conforms to. | min 1 |
 | `spec.service` | string | Service is the name of the Service this is an instance of. It must equal metadata.name. | required; min length 1; max length 63; immutable |
+| `spec.settings` |  | Settings holds per-environment JSON overrides deep-merged over the parent Service's settings. |  |
 
 ### status
 
@@ -187,17 +193,23 @@ Rules:
 |---|---|---|---|
 | `status.conditions` | []object | Conditions: SourceReady (the image resolved), Available (the Deployment runs every replica of the current image) and Ready (both, plus dependencies and domains). See the README for reasons. |  |
 | `status.digest` | string | Digest is the exact image running. |  |
+| `status.helmRelease` | object | HelmRelease records the deployed Helm release for plugin-backed instances. |  |
+| `status.helmRelease.chartVersion` | string | ChartVersion is the version of the Helm chart deployed. |  |
+| `status.helmRelease.inputHash` | string | InputHash fingerprints the rendered chart inputs so identical reconciles do not bump the Helm release revision. |  |
+| `status.helmRelease.releaseName` | string | ReleaseName is the Helm release name in the Environment namespace. |  |
+| `status.helmRelease.revision` | integer | Revision is the deployed Helm release revision number. |  |
 | `status.image` | string | Image is the full reference running: image:tag@digest for track releases and image@digest for pin releases. |  |
-| `status.lastDeployedAt` | date-time | LastDeployedAt is when the running image was last changed. |  |
+| `status.lastDeployedAt` | date-time | LastDeployedAt is when the running image or Helm release was last changed. |  |
 | `status.lastResolvedRequest` | string | LastResolvedRequest is the last moonrake.io/resolve-requested annotation value the controller acted on. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
-| `status.outputs` | object | Outputs are values other Services can read through serviceRef. |  |
+| `status.outputs` | object | Outputs holds legacy app outputs (host, port, internalUrl, url). |  |
 | `status.outputs.host` | string | Host is the in-cluster DNS name. |  |
 | `status.outputs.internalUrl` | string | InternalURL is http://host:port. |  |
 | `status.outputs.port` | integer | Port is the Service's port. |  |
 | `status.outputs.url` | string | URL is the public URL of the first domain, if any. It uses https when the Gateway listener serving that domain is HTTPS. |  |
 | `status.phase` | string | Phase summarises the conditions: Pending while waiting on something, Deploying while rolling out, Running once available, Failed when it cannot proceed without a change. | one of `Pending`, `Deploying`, `Running`, `Failed` |
 | `status.readyReplicas` | integer | ReadyReplicas is the number of ready pods. |  |
+| `status.serviceOutputs` | object | ServiceOutputs holds declared outputs for plugin-backed ServiceInstances. Sensitive outputs are marked Sensitive=true with an empty Value and stored in the <instance>-outputs Secret. |  |
 | `status.url` | string | URL is the public URL, if any. |  |
 
 ## Plugin

@@ -136,13 +136,16 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginIsolationNetworkPolicyName}, &np); err != nil {
 		t.Fatalf("get networkpolicy: %v", err)
 	}
-	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 1 {
+	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 2 {
 		t.Fatalf("unexpected ingress rules: %+v", np.Spec.Ingress)
 	}
-	ingressPeer := np.Spec.Ingress[0].From[0]
-	if ingressPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != testOptions.OperatorNamespace ||
-		ingressPeer.PodSelector.MatchLabels["app.kubernetes.io/component"] != "ui" {
-		t.Fatalf("unexpected ingress peer: %+v", ingressPeer)
+	wantComponents := []string{"ui", "operator"}
+	for i, wantComp := range wantComponents {
+		ingressPeer := np.Spec.Ingress[0].From[i]
+		if ingressPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != testOptions.OperatorNamespace ||
+			ingressPeer.PodSelector.MatchLabels["app.kubernetes.io/component"] != wantComp {
+			t.Fatalf("unexpected ingress peer[%d]: %+v", i, ingressPeer)
+		}
 	}
 	if np.Spec.Ingress[0].Ports[0].Port.IntVal != 9090 {
 		t.Fatalf("unexpected ingress port: %+v", np.Spec.Ingress[0].Ports)

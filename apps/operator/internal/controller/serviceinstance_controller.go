@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +22,8 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
 )
 
 // retryAfter is how long to wait before retrying a registry or pull secret
@@ -35,12 +36,16 @@ type DigestResolver interface {
 }
 
 // ServiceInstanceReconciler resolves an instance's image and runs it as a
-// Deployment, an internal Service and, with domains, an HTTPRoute.
+// Deployment, an internal Service and, with domains, an HTTPRoute — or deploys
+// a Helm release for plugin-backed Services.
 type ServiceInstanceReconciler struct {
 	client.Client
 	// APIReader reads user Secrets, which are not cached.
 	APIReader client.Reader
 	Resolver  DigestResolver
+	Puller    PluginPuller
+	Helm      helm.Runner
+	Validator *schema.Validator
 	Options
 	// gatewayAPI is true when the cluster has the Gateway API CRDs.
 	gatewayAPI bool
@@ -49,6 +54,7 @@ type ServiceInstanceReconciler struct {
 // +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=plugins,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
@@ -61,7 +67,7 @@ func (r *ServiceInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !si.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.finalize(ctx, &si)
 	}
 
 	st := &instanceStatus{ServiceInstanceStatus: si.Status.DeepCopy(), generation: si.Generation}
@@ -101,6 +107,15 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+
+	if svc.Spec.Plugin != "" {
+		wantLabels := instanceLabels(project, key.Name, si.Spec.Service)
+		wantLabels[v1alpha1.LabelPlugin] = svc.Spec.Plugin
+		if err := r.ensureLabels(ctx, si, wantLabels); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.reconcilePlugin(ctx, si, &svc, &env, st)
 	}
 
 	// 1. Resolve the release.
@@ -300,8 +315,10 @@ func (r *ServiceInstanceReconciler) resolve(ctx context.Context, si *v1alpha1.Se
 	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("%s:%s resolved to %s", image, tag, digest))
 }
 
-// containerEnv resolves the merged env. waiting is set when a serviceRef
-// points at an output that does not exist yet.
+// containerEnv resolves the merged env. waiting is set when a serviceRef or
+// ${{ <service>.<OUTPUT> }} reference points at an output that does not exist
+// yet. Sensitive outputs are emitted as secretKeyRef pointing at
+// <targetService>-outputs so secret values are never inlined in Pod specs.
 func (r *ServiceInstanceReconciler) containerEnv(ctx context.Context, si *v1alpha1.ServiceInstance, svc *v1alpha1.Service) (
 	vars []*corev1ac.EnvVarApplyConfiguration, waiting string, err error,
 ) {
@@ -309,53 +326,54 @@ func (r *ServiceInstanceReconciler) containerEnv(ctx context.Context, si *v1alph
 		ev := corev1ac.EnvVar().WithName(v.Name)
 		switch {
 		case v.Value != nil:
-			ev.WithValue(*v.Value)
+			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
+				out, err := r.lookupServiceOutput(ctx, si.Namespace, m[1], m[2])
+				if err != nil {
+					return nil, "", err
+				}
+				if !out.found {
+					return nil, fmt.Sprintf("waiting for output %s of service %q for %s", m[2], m[1], v.Name), nil
+				}
+				if out.sensitive {
+					ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
+						corev1ac.SecretKeySelector().WithName(out.secretName).WithKey(out.secretKey)))
+				} else {
+					ev.WithValue(out.value)
+				}
+			} else {
+				resolved, waitMsg, err := r.resolveStringRefs(ctx, si.Namespace, *v.Value)
+				if err != nil {
+					return nil, "", err
+				}
+				if waitMsg != "" {
+					return nil, fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
+				}
+				ev.WithValue(resolved)
+			}
 		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
 			ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
 				corev1ac.SecretKeySelector().WithName(v.ValueFrom.SecretRef.Name).WithKey(v.ValueFrom.SecretRef.Key)))
 		case v.ValueFrom != nil && v.ValueFrom.ServiceRef != nil:
-			value, err := r.output(ctx, si.Namespace, *v.ValueFrom.ServiceRef)
+			ref := v.ValueFrom.ServiceRef
+			out, err := r.lookupServiceOutput(ctx, si.Namespace, ref.Name, string(ref.Output))
 			if err != nil {
 				return nil, "", err
 			}
-			if value == "" {
-				ref := v.ValueFrom.ServiceRef
+			if !out.found {
 				return nil, fmt.Sprintf("waiting for output %s of service %q for %s", ref.Output, ref.Name, v.Name), nil
 			}
-			ev.WithValue(value)
+			if out.sensitive {
+				ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
+					corev1ac.SecretKeySelector().WithName(out.secretName).WithKey(out.secretKey)))
+			} else {
+				ev.WithValue(out.value)
+			}
 		default:
 			continue
 		}
 		vars = append(vars, ev)
 	}
 	return vars, "", nil
-}
-
-// output reads one output of another instance in the same namespace. It
-// returns "" while the output does not exist.
-func (r *ServiceInstanceReconciler) output(ctx context.Context, namespace string, ref v1alpha1.ServiceRef) (string, error) {
-	var other v1alpha1.ServiceInstance
-	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &other); err != nil {
-		return "", client.IgnoreNotFound(err)
-	}
-	out := other.Status.Outputs
-	if out == nil {
-		return "", nil
-	}
-	switch ref.Output {
-	case v1alpha1.OutputHost:
-		return out.Host, nil
-	case v1alpha1.OutputPort:
-		if out.Port == 0 {
-			return "", nil
-		}
-		return strconv.Itoa(int(out.Port)), nil
-	case v1alpha1.OutputInternalURL:
-		return out.InternalURL, nil
-	case v1alpha1.OutputURL:
-		return out.URL, nil
-	}
-	return "", nil
 }
 
 // variablesHash hashes the Environment's variables Secret, so pods roll
@@ -503,10 +521,15 @@ func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			})).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetName() != v1alpha1.EnvironmentVariablesSecret {
+				if obj.GetName() != v1alpha1.EnvironmentVariablesSecret &&
+					!strings.HasSuffix(obj.GetName(), v1alpha1.OutputsSecretSuffix) {
 					return nil
 				}
 				return r.namespaceInstances(ctx, obj.GetNamespace())
+			})).
+		Watches(&v1alpha1.Plugin{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				return enqueueInstancesForPlugin(ctx, r, obj.GetName())
 			})).
 		Complete(r)
 }

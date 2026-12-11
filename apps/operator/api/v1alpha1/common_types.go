@@ -23,11 +23,19 @@ const (
 	// variables in each Environment's namespace.
 	EnvironmentVariablesSecret = "moonrake-environment-variables"
 
+	// OutputsSecretSuffix is appended to a ServiceInstance name to form the
+	// Secret name that holds its sensitive outputs in the Environment namespace.
+	OutputsSecretSuffix = "-outputs"
+
 	// AnnotationResolveRequested is set on a ServiceInstance by the webhook
 	// receiver to the GitHub delivery ID that asked for the tracked tag to be
 	// resolved again. The controller resolves when it differs from
 	// status.lastResolvedRequest.
 	AnnotationResolveRequested = "moonrake.io/resolve-requested"
+
+	// AnnotationPreMigrationBackup records the previous raw settings JSON
+	// before an automatic schema migration updates spec.settings.
+	AnnotationPreMigrationBackup = "moonrake.io/pre-migration-backup"
 
 	// FinalizerNamespace deletes the namespace a Project or Environment owns
 	// when it is deleted.
@@ -37,6 +45,10 @@ const (
 	// other namespaces and so cannot be garbage collected through owner
 	// references.
 	FinalizerInstances = "moonrake.io/instances"
+
+	// FinalizerHelmRelease uninstalls the Helm release deployed by a
+	// plugin-backed ServiceInstance before the instance is deleted.
+	FinalizerHelmRelease = "moonrake.io/helm-release"
 
 	// FinalizerPlugin blocks deleting a Plugin while dependents exist (unless
 	// forced) and cleans up its runtime namespace and RBAC before removal.
@@ -145,6 +157,11 @@ const (
 	ReasonBackendDeployFailed    = "BackendDeployFailed"
 	ReasonDependentsExist        = "DependentsExist"
 	ReasonDependentsClear        = "DependentsClear"
+	ReasonInvalidSettings        = "InvalidSettings"
+	ReasonMigrationFailed        = "MigrationFailed"
+	ReasonPluginNotFound         = "PluginNotFound"
+	ReasonPluginNotInScope       = "PluginNotInScope"
+	ReasonPluginNotReady         = "PluginNotReady"
 )
 
 // EnvVar is an environment variable: a name plus exactly one of value or
@@ -180,8 +197,11 @@ type EnvVarSource struct {
 	SecretRef *SecretKeyRef `json:"secretRef,omitempty"`
 }
 
-// ServiceOutput names a value a ServiceInstance publishes in status.outputs.
-// +kubebuilder:validation:Enum=host;port;internalUrl;url
+// ServiceOutput names a value a ServiceInstance publishes in status.outputs
+// or status.serviceOutputs.
+// +kubebuilder:validation:MinLength=1
+// +kubebuilder:validation:MaxLength=128
+// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
 type ServiceOutput string
 
 // Service outputs.

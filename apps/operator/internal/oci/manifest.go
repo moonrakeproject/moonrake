@@ -63,6 +63,62 @@ type OutputManifest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Sensitive   bool   `json:"sensitive,omitempty"`
+	Source      string `json:"source,omitempty"`
+}
+
+// UnmarshalJSON accepts OutputManifest.source either as a shorthand string
+// (e.g. "secret:my-pg:password", "service:my-pg:host", "template:...",
+// "literal:...") or as a structured SDK object ({kind, name, key, path}).
+func (o *OutputManifest) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description,omitempty"`
+		Sensitive   bool            `json:"sensitive,omitempty"`
+		Source      json.RawMessage `json:"source,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	o.Name = raw.Name
+	o.Description = raw.Description
+	o.Sensitive = raw.Sensitive
+	if len(raw.Source) == 0 || string(raw.Source) == "null" {
+		o.Source = ""
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(raw.Source, &str); err == nil {
+		o.Source = str
+		return nil
+	}
+	var obj struct {
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+		Key  string `json:"key"`
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(raw.Source, &obj); err != nil {
+		return fmt.Errorf("parse output %q source: %w", raw.Name, err)
+	}
+	switch obj.Kind {
+	case "secret":
+		o.Source = fmt.Sprintf("secret:%s:%s", obj.Name, obj.Key)
+	case "service":
+		key := obj.Key
+		if key == "" {
+			key = obj.Path
+		}
+		o.Source = fmt.Sprintf("service:%s:%s", obj.Name, key)
+	case "value":
+		val := obj.Path
+		if val == "" {
+			val = obj.Key
+		}
+		o.Source = "literal:" + val
+	default:
+		return fmt.Errorf("output %q has unsupported structured source kind %q", raw.Name, obj.Kind)
+	}
+	return nil
 }
 
 // PanelManifest describes a UI panel contributed by a plugin.
