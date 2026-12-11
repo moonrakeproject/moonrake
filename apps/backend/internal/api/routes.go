@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 
@@ -41,6 +42,8 @@ type rule struct {
 	scope       scope
 	// nameParam is the path parameter naming the object, if any.
 	nameParam string
+	// resourceName is a fixed singleton object name (e.g. "moonrake-settings").
+	resourceName string
 }
 
 // check resolves the rule for a request.
@@ -58,7 +61,9 @@ func (rl rule) check(r *http.Request, operatorNS string) authz.Check {
 	case scopeEnv:
 		c.Namespace = moonrakev1alpha1.EnvironmentNamespace(project, env)
 	}
-	if rl.nameParam != "" {
+	if rl.resourceName != "" {
+		c.Name = rl.resourceName
+	} else if rl.nameParam != "" {
 		c.Name = r.PathValue(rl.nameParam)
 	}
 	return c
@@ -108,6 +113,9 @@ var (
 	readLogs    = rule{verb: "get", group: groupCore, resource: "pods", subresource: "log", scope: scopeEnv}
 	listEvents  = rule{verb: "list", group: groupCore, resource: "events", scope: scopeEnv}
 	watchEvents = rule{verb: "watch", group: groupCore, resource: "events", scope: scopeEnv}
+
+	readAdminSettings   = rule{verb: "get", group: groupCore, resource: "configmaps", scope: scopeOperator, resourceName: kube.SettingsConfigMapName}
+	manageAdminSettings = rule{verb: "update", group: groupCore, resource: "configmaps", scope: scopeOperator, resourceName: kube.SettingsConfigMapName}
 )
 
 // route is one API endpoint and what it requires.
@@ -170,6 +178,10 @@ func (h *Handler) Routes() []route {
 		{pattern: "POST /api/projects/{project}/registries", handler: h.upsertProjectRegistry, rules: []rule{createProjectSecrets, updateProjectSecrets}, mutating: true},
 		{pattern: "DELETE /api/projects/{project}/registries/{name}", handler: h.deleteProjectRegistry, rules: []rule{deleteProjectSecrets}, mutating: true},
 		{pattern: "GET /api/projects/{project}/registries/available", handler: h.availableRegistries, viewer: true},
+
+		{pattern: "GET /api/admin/settings", handler: h.getAdminSettings, rules: []rule{readAdminSettings}},
+		{pattern: "POST /api/admin/settings/kube-auth/test", handler: h.testKubeAuth, rules: []rule{manageAdminSettings}},
+		{pattern: "PUT /api/admin/settings/kube-auth", handler: h.updateKubeAuth, rules: []rule{manageAdminSettings}, mutating: true},
 	}
 }
 

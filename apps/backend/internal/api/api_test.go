@@ -10,12 +10,18 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -37,10 +43,95 @@ var (
 		Resource: authztest.Any, Subresource: authztest.Any, Namespace: authztest.Any}}
 )
 
+type recordedOp struct {
+	User   string
+	Groups []string
+	Op     string
+	Kind   string
+}
+
+type opRecorder struct {
+	mu  sync.Mutex
+	ops []recordedOp
+}
+
+func (r *opRecorder) add(id authz.Identity, op, kind string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ops = append(r.ops, recordedOp{User: id.User, Groups: slices.Clone(id.Groups), Op: op, Kind: kind})
+}
+
+func (r *opRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ops = nil
+}
+
+func (r *opRecorder) snapshot() []recordedOp {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ops)
+}
+
+func (r *opRecorder) has(user, op, kind string) bool {
+	for _, o := range r.snapshot() {
+		if o.User == user && o.Op == op && o.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+type recordingClient struct {
+	client.WithWatch
+	id  authz.Identity
+	rec *opRecorder
+}
+
+func typeName(obj any) string {
+	return strings.TrimPrefix(fmt.Sprintf("%T", obj), "*")
+}
+
+func (c *recordingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	c.rec.add(c.id, "get", typeName(obj))
+	return c.WithWatch.Get(ctx, key, obj, opts...)
+}
+
+func (c *recordingClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.rec.add(c.id, "list", typeName(list))
+	return c.WithWatch.List(ctx, list, opts...)
+}
+
+func (c *recordingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	c.rec.add(c.id, "create", typeName(obj))
+	return c.WithWatch.Create(ctx, obj, opts...)
+}
+
+func (c *recordingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	c.rec.add(c.id, "update", typeName(obj))
+	return c.WithWatch.Update(ctx, obj, opts...)
+}
+
+func (c *recordingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	c.rec.add(c.id, "patch", typeName(obj))
+	return c.WithWatch.Patch(ctx, obj, patch, opts...)
+}
+
+func (c *recordingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	c.rec.add(c.id, "delete", typeName(obj))
+	return c.WithWatch.Delete(ctx, obj, opts...)
+}
+
+func (c *recordingClient) Watch(ctx context.Context, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
+	c.rec.add(c.id, "watch", typeName(list))
+	return c.WithWatch.Watch(ctx, list, opts...)
+}
+
 type testServer struct {
 	mux *http.ServeMux
 	cl  client.WithWatch
 	cs  *k8sfake.Clientset
+	rec *opRecorder
 }
 
 // newTestServer serves the API as id, with RBAC answered from policy.
@@ -51,14 +142,35 @@ func newTestServer(t *testing.T, id authz.Identity, policy authztest.Policy, obj
 		Build()
 	cs := k8sfake.NewClientset()
 	authztest.Install(cs, policy)
+	rec := &opRecorder{}
+
+	users := kube.UserClientFunc(func(_ context.Context, uid authz.Identity) (*kube.UserClient, error) {
+		if err := kube.ValidateIdentity(uid); err != nil {
+			return nil, err
+		}
+		perUserCS := k8sfake.NewClientset()
+		perUserCS.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			rec.add(uid, action.GetVerb(), action.GetResource().Resource)
+			return false, nil, nil
+		})
+		perUserCS.PrependWatchReactor("*", func(action k8stesting.Action) (bool, watch.Interface, error) {
+			rec.add(uid, "watch", action.GetResource().Resource)
+			return false, nil, nil
+		})
+		return &kube.UserClient{
+			Client:    &recordingClient{WithWatch: cl, id: uid, rec: rec},
+			Clientset: perUserCS,
+		}, nil
+	})
+
 	mux := http.NewServeMux()
 	as := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), id)))
 		})
 	}
-	api.New(cl, cs, authz.NewSAR(cs, 0), "moonrake").Register(mux, as)
-	return &testServer{mux: mux, cl: cl, cs: cs}
+	api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, as)
+	return &testServer{mux: mux, cl: cl, cs: cs, rec: rec}
 }
 
 func (s *testServer) do(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
@@ -490,5 +602,356 @@ func TestStatusSSEInitialSnapshot(t *testing.T) {
 	}
 	if statuses["api"].Phase != moonrakev1alpha1.PhaseRunning || statuses["api"].ReadyReplicas != 2 {
 		t.Fatalf("statuses = %+v", statuses)
+	}
+}
+
+// Every mutating endpoint and sensitive read must execute through the per-user
+// Kubernetes client for the signed-in identity, never the backend SA.
+func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
+	aliceAdmin := authz.Identity{
+		User:   "oidc:alice",
+		Groups: []string{authz.GroupAdmins, authz.GroupAuthenticated},
+		Method: "oidc",
+	}
+	digest := "sha256:" + strings.Repeat("d", 64)
+	objs := []client.Object{
+		project("demo"),
+		namespace("demo", map[string]string{moonrakev1alpha1.LabelProject: "demo"}),
+		environment("demo", "staging"),
+		environment("demo", "production"),
+		service("demo", "api"),
+		instance("demo", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: digest}),
+		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{Phase: moonrakev1alpha1.PhaseRunning}),
+	}
+	s := newTestServer(t, aliceAdmin, adminPolicy, objs...)
+
+	assertOp := func(t *testing.T, op, kind string) {
+		t.Helper()
+		if !s.rec.has(aliceAdmin.User, op, kind) {
+			t.Fatalf("expected user %q to execute %s %s, recorded = %+v", aliceAdmin.User, op, kind, s.rec.snapshot())
+		}
+	}
+
+	t.Run("create project and default environment", func(t *testing.T) {
+		s.rec.reset()
+		go func() {
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				var p moonrakev1alpha1.Project
+				if s.cl.Get(context.Background(), client.ObjectKey{Name: "acme"}, &p) == nil {
+					_ = s.cl.Create(context.Background(), namespace("acme", map[string]string{moonrakev1alpha1.LabelProject: "acme"}))
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		}()
+		rec := s.do(t, http.MethodPost, "/api/projects", map[string]any{"name": "acme"})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create project = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "create", "v1alpha1.Project")
+		assertOp(t, "create", "v1alpha1.Environment")
+	})
+
+	t.Run("patch and delete project", func(t *testing.T) {
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPatch, "/api/projects/acme", map[string]any{"displayName": "Acme"}); rec.Code != http.StatusOK {
+			t.Fatalf("patch project = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "patch", "v1alpha1.Project")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodDelete, "/api/projects/acme", nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("delete project = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "delete", "v1alpha1.Project")
+	})
+
+	t.Run("create patch and delete environment", func(t *testing.T) {
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments", map[string]any{"name": "qa"}); rec.Code != http.StatusCreated {
+			t.Fatalf("create env = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "create", "v1alpha1.Environment")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPatch, "/api/projects/demo/environments/qa", map[string]any{"displayName": "QA"}); rec.Code != http.StatusOK {
+			t.Fatalf("patch env = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "patch", "v1alpha1.Environment")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodDelete, "/api/projects/demo/environments/qa", nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("delete env = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "delete", "v1alpha1.Environment")
+	})
+
+	t.Run("create patch and delete service", func(t *testing.T) {
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{"name": "web", "port": 3000}); rec.Code != http.StatusCreated {
+			t.Fatalf("create service = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "create", "v1alpha1.Service")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPatch, "/api/projects/demo/services/web", map[string]any{"port": 8080}); rec.Code != http.StatusOK {
+			t.Fatalf("patch service = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "patch", "v1alpha1.Service")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodDelete, "/api/projects/demo/services/web", nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("delete service = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "delete", "v1alpha1.Service")
+	})
+
+	t.Run("list get patch redeploy and promote instance", func(t *testing.T) {
+		envBase := "/api/projects/demo/environments/production/instances"
+		base := envBase + "/api"
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodGet, envBase, nil); rec.Code != http.StatusOK {
+			t.Fatalf("list instances = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "list", "v1alpha1.ServiceInstanceList")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodGet, base, nil); rec.Code != http.StatusOK {
+			t.Fatalf("get instance = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "get", "v1alpha1.ServiceInstance")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPatch, base, map[string]any{"replicas": 2}); rec.Code != http.StatusOK {
+			t.Fatalf("patch instance = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "patch", "v1alpha1.ServiceInstance")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPost, base+"/redeploy", nil); rec.Code != http.StatusOK {
+			t.Fatalf("redeploy instance = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "patch", "v1alpha1.ServiceInstance")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPost, base+"/promote", map[string]string{"fromEnvironment": "staging"}); rec.Code != http.StatusOK {
+			t.Fatalf("promote instance = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "patch", "v1alpha1.ServiceInstance")
+	})
+
+	t.Run("env secrets create list update delete", func(t *testing.T) {
+		base := "/api/projects/demo/environments/production/secrets"
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPut, base+"/app", map[string]any{"data": map[string]string{"K": "v1"}}); rec.Code != http.StatusCreated {
+			t.Fatalf("create secret = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "create", "v1.Secret")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodPut, base+"/app", map[string]any{"data": map[string]string{"K": "v2"}}); rec.Code != http.StatusOK {
+			t.Fatalf("update secret = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "update", "v1.Secret")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodGet, base, nil); rec.Code != http.StatusOK {
+			t.Fatalf("list secrets = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "list", "v1.SecretList")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodDelete, base+"/app", nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("delete secret = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "delete", "v1.Secret")
+	})
+
+	t.Run("project and shared registries CRUD and list", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			base string
+		}{
+			{"project", "/api/projects/demo/registries"},
+			{"shared", "/api/registries"},
+		} {
+			s.rec.reset()
+			if rec := s.do(t, http.MethodPost, tc.base, map[string]any{
+				"name": "reg", "server": "ghcr.io", "username": "u", "password": "p",
+			}); rec.Code != http.StatusCreated {
+				t.Fatalf("%s create registry = %d %s", tc.name, rec.Code, rec.Body.String())
+			}
+			assertOp(t, "create", "v1.Secret")
+
+			s.rec.reset()
+			if rec := s.do(t, http.MethodGet, tc.base, nil); rec.Code != http.StatusOK {
+				t.Fatalf("%s list registries = %d %s", tc.name, rec.Code, rec.Body.String())
+			}
+			assertOp(t, "list", "v1.SecretList")
+
+			s.rec.reset()
+			if rec := s.do(t, http.MethodDelete, tc.base+"/reg", nil); rec.Code != http.StatusNoContent {
+				t.Fatalf("%s delete registry = %d %s", tc.name, rec.Code, rec.Body.String())
+			}
+			assertOp(t, "delete", "v1.Secret")
+		}
+	})
+
+	t.Run("logs and events read via user clientset", func(t *testing.T) {
+		s.rec.reset()
+		if rec := s.do(t, http.MethodGet, "/api/projects/demo/environments/production/services/api/logs", nil); rec.Code != http.StatusOK {
+			t.Fatalf("logs = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "list", "pods")
+
+		s.rec.reset()
+		if rec := s.do(t, http.MethodGet, "/api/projects/demo/environments/production/services/api/events", nil); rec.Code != http.StatusOK {
+			t.Fatalf("events = %d %s", rec.Code, rec.Body.String())
+		}
+		assertOp(t, "list", "events")
+
+		// Backend SA clientset must only have received SubjectAccessReviews, never pods/events.
+		for _, act := range s.cs.Actions() {
+			if act.GetResource().Resource != "subjectaccessreviews" {
+				t.Fatalf("backend SA clientset received unexpected action %s %s", act.GetVerb(), act.GetResource().Resource)
+			}
+		}
+	})
+
+	t.Run("sse status and events watch via user client", func(t *testing.T) {
+		srv := httptest.NewServer(s.mux)
+		defer srv.Close()
+
+		s.rec.reset()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/sse/projects/demo/environments/production/status", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			cancel()
+			t.Fatalf("status sse: %v", err)
+		}
+		_, _ = bufio.NewReader(resp.Body).ReadString('\n')
+		_ = resp.Body.Close()
+		cancel()
+		assertOp(t, "list", "v1alpha1.ServiceInstanceList")
+		assertOp(t, "watch", "v1alpha1.ServiceInstanceList")
+
+		s.rec.reset()
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+		req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, srv.URL+"/api/sse/projects/demo/environments/production/services/api/events", nil)
+		resp2, err := http.DefaultClient.Do(req2)
+		if err != nil {
+			cancel2()
+			t.Fatalf("events sse: %v", err)
+		}
+		_, _ = bufio.NewReader(resp2.Body).ReadString('\n')
+		_ = resp2.Body.Close()
+		cancel2()
+		assertOp(t, "watch", "events")
+	})
+}
+
+func TestAvailableRegistriesForViewerWithoutSecretRBAC(t *testing.T) {
+	projectReg := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "proj-reg", Namespace: "demo"},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"registry.internal":{"username":"u","password":"secret"}}}`)},
+	}
+	sharedReg := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ghcr", Namespace: "moonrake"},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"ghcr.io":{"username":"u","password":"secret"}}}`)},
+	}
+	viewerPolicy := authztest.Policy{
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "demo"},
+	}
+	s := newTestServer(t, alice, viewerPolicy, project("demo"), projectReg, sharedReg)
+
+	rec := s.do(t, http.MethodGet, "/api/projects/demo/registries/available", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("available registries for viewer = %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("response leaked credentials: %s", rec.Body.String())
+	}
+	var got []api.AvailableRegistry
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "ghcr" || got[0].Scope != moonrakev1alpha1.RegistryCluster {
+		t.Fatalf("viewer available registries = %+v, want only shared ghcr", got)
+	}
+	if len(s.rec.snapshot()) != 0 {
+		t.Fatalf("viewer without secrets RBAC should not have called user client: %+v", s.rec.snapshot())
+	}
+}
+
+func TestSystemIdentityRejectedBeforeKubernetes(t *testing.T) {
+	systemUser := authz.Identity{User: "system:admin", Groups: []string{authz.GroupAdmins}, Method: "oidc"}
+	s := newTestServer(t, systemUser, adminPolicy, project("demo"))
+
+	rec := s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{"name": "api", "port": 8080})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("system user write = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if len(s.rec.snapshot()) != 0 {
+		t.Fatalf("system user executed k8s ops: %+v", s.rec.snapshot())
+	}
+}
+
+type failingCreateClient struct {
+	client.WithWatch
+	err error
+}
+
+func (c *failingCreateClient) Create(context.Context, client.Object, ...client.CreateOption) error {
+	return c.err
+}
+
+func TestUserClientForbiddenErrorMapping(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{
+			name: "user rbac denied returns 403",
+			err:  k8serrors.NewForbidden(schema.GroupResource{Group: "moonrake.io", Resource: "services"}, "api", fmt.Errorf("services.moonrake.io is forbidden: User \"oidc:alice\" cannot create resource")),
+			want: http.StatusForbidden,
+		},
+		{
+			name: "impersonation permission denied returns 500",
+			err:  k8serrors.NewForbidden(schema.GroupResource{Resource: "users"}, "oidc:alice", fmt.Errorf("users \"oidc:alice\" is forbidden: User \"system:serviceaccount:moonrake:moonrake-ui\" cannot impersonate resource \"users\"")),
+			want: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).WithObjects(project("demo")).Build()
+			cs := k8sfake.NewClientset()
+			authztest.Install(cs, adminPolicy)
+			users := kube.UserClientFunc(func(context.Context, authz.Identity) (*kube.UserClient, error) {
+				return &kube.UserClient{Client: &failingCreateClient{WithWatch: cl, err: tc.err}, Clientset: cs}, nil
+			})
+			mux := http.NewServeMux()
+			as := func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), admin)))
+				})
+			}
+			api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, as)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/projects/demo/services", strings.NewReader(`{"name":"api","port":8080}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
 	}
 }

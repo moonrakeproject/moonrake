@@ -40,6 +40,7 @@ type Identity struct {
 }
 
 type identityKey struct{}
+type bearerTokenKey struct{}
 
 // WithIdentity returns ctx carrying id.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
@@ -50,6 +51,22 @@ func WithIdentity(ctx context.Context, id Identity) context.Context {
 func FromContext(ctx context.Context) (Identity, bool) {
 	id, ok := ctx.Value(identityKey{}).(Identity)
 	return id, ok
+}
+
+// WithBearerToken returns ctx carrying a raw OIDC ID token for Kubernetes
+// token forwarding. Tokens are kept off Identity so Identity remains safe to
+// log and hash in authorization caches.
+func WithBearerToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, bearerTokenKey{}, token)
+}
+
+// BearerTokenFromContext returns the request's raw OIDC bearer token, if any.
+func BearerTokenFromContext(ctx context.Context) (string, bool) {
+	tok, ok := ctx.Value(bearerTokenKey{}).(string)
+	if !ok || tok == "" {
+		return "", false
+	}
+	return tok, true
 }
 
 // Check is one Kubernetes RBAC question: may the identity do Verb on

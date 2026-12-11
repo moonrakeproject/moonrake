@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -85,9 +86,12 @@ func (h *Handler) deleteProjectRegistry(w http.ResponseWriter, r *http.Request) 
 	return h.deleteRegistry(w, r, r.PathValue("project"))
 }
 
-func (h *Handler) registrySecrets(r *http.Request, namespace string) ([]corev1.Secret, error) {
+func (h *Handler) registrySecrets(ctx context.Context, cl client.Reader, namespace string, userClient bool) ([]corev1.Secret, error) {
 	var list corev1.SecretList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(namespace)); err != nil {
+	if err := cl.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		if userClient {
+			return nil, apierr.FromUserKube(err)
+		}
 		return nil, apierr.FromKube(err)
 	}
 	return slices.DeleteFunc(list.Items, func(s corev1.Secret) bool {
@@ -96,7 +100,11 @@ func (h *Handler) registrySecrets(r *http.Request, namespace string) ([]corev1.S
 }
 
 func (h *Handler) listRegistries(w http.ResponseWriter, r *http.Request, namespace string) error {
-	secrets, err := h.registrySecrets(r, namespace)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	secrets, err := h.registrySecrets(r.Context(), uc.Client, namespace, true)
 	if err != nil {
 		return err
 	}
@@ -110,19 +118,36 @@ func (h *Handler) listRegistries(w http.ResponseWriter, r *http.Request, namespa
 }
 
 // availableRegistries lists the registries a project's Services may use,
-// without credentials: the project's own and the shared ones it is allowed.
+// without credentials: the project's own (when the user may list project
+// Secrets) and the shared ones it is allowed.
 func (h *Handler) availableRegistries(w http.ResponseWriter, r *http.Request) error {
 	project := r.PathValue("project")
+	id := identity(r.Context())
 	out := []AvailableRegistry{}
-	own, err := h.registrySecrets(r, project)
+
+	canListOwn, err := h.az.Allowed(r.Context(), id, listProjectSecrets.check(r, h.operatorNS))
 	if err != nil {
-		return err
+		return wrapAuthz(err)
 	}
-	for i := range own {
-		server, _ := parseDockerConfig(own[i].Data[corev1.DockerConfigJsonKey])
-		out = append(out, AvailableRegistry{Name: own[i].Name, Scope: moonrakev1alpha1.RegistryProject, Server: server})
+	if canListOwn {
+		uc, err := h.userClient(r)
+		if err != nil {
+			return err
+		}
+		own, err := h.registrySecrets(r.Context(), uc.Client, project, true)
+		if err != nil {
+			return err
+		}
+		for i := range own {
+			server, _ := parseDockerConfig(own[i].Data[corev1.DockerConfigJsonKey])
+			out = append(out, AvailableRegistry{Name: own[i].Name, Scope: moonrakev1alpha1.RegistryProject, Server: server})
+		}
 	}
-	shared, err := h.registrySecrets(r, h.operatorNS)
+
+	// Shared registry names/servers are read from the release namespace via
+	// the backend's release-namespace Role so project viewers and editors can
+	// see allowed shared registries without needing release-namespace Secret RBAC.
+	shared, err := h.registrySecrets(r.Context(), h.discovery, h.operatorNS, false)
 	if err != nil {
 		return err
 	}
@@ -169,8 +194,13 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request, namespa
 		annotations[moonrakev1alpha1.AnnotationAllowedProjects] = strings.Join(req.Projects, ",")
 	}
 
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+
 	var existing corev1.Secret
-	err = h.k8s.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &existing)
+	err = uc.Client.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &existing)
 	if err == nil {
 		if existing.Type != corev1.SecretTypeDockerConfigJson {
 			return apierr.Conflict("secret with that name already exists with a different type")
@@ -187,14 +217,14 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request, namespa
 			existing.Annotations[k] = v
 		}
 		existing.Data = map[string][]byte{corev1.DockerConfigJsonKey: rawCfg}
-		if err := h.k8s.Update(r.Context(), &existing); err != nil {
-			return apierr.FromKube(err)
+		if err := uc.Client.Update(r.Context(), &existing); err != nil {
+			return apierr.FromUserKube(err)
 		}
 		httpx.WriteJSON(w, http.StatusOK, toRegistryResponse(&existing))
 		return nil
 	}
 	if !k8serrors.IsNotFound(err) {
-		return apierr.FromKube(err)
+		return apierr.FromUserKube(err)
 	}
 
 	secret := &corev1.Secret{
@@ -207,23 +237,27 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request, namespa
 		Type: corev1.SecretTypeDockerConfigJson,
 		Data: map[string][]byte{corev1.DockerConfigJsonKey: rawCfg},
 	}
-	if err := h.k8s.Create(r.Context(), secret); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Create(r.Context(), secret); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusCreated, toRegistryResponse(secret))
 	return nil
 }
 
 func (h *Handler) deleteRegistry(w http.ResponseWriter, r *http.Request, namespace string) error {
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
 	var existing corev1.Secret
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: r.PathValue("name")}, &existing); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: r.PathValue("name")}, &existing); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	if existing.Type != corev1.SecretTypeDockerConfigJson {
 		return apierr.NotFound("registry secret not found")
 	}
-	if err := h.k8s.Delete(r.Context(), &existing); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Delete(r.Context(), &existing); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.NoContent(w)
 	return nil

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/auth"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 )
 
@@ -28,7 +30,15 @@ func testServer(t *testing.T) http.Handler {
 	cfg := Config{OperatorNamespace: "moonrake", SARCacheTTL: time.Second}
 	svc := &auth.Service{Codec: codec, Admin: &creds, AdminUser: "admin"}
 	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).Build()
-	return New(cfg, svc, cl, k8sfake.NewClientset()).Handler
+	cs := k8sfake.NewClientset()
+	clients := &kube.Clients{
+		Client:    cl,
+		Clientset: cs,
+		Users: kube.UserClientFunc(func(context.Context, authz.Identity) (*kube.UserClient, error) {
+			return &kube.UserClient{Client: cl, Clientset: cs}, nil
+		}),
+	}
+	return New(cfg, svc, clients).Handler
 }
 
 func TestPublicAndProtectedRoutes(t *testing.T) {

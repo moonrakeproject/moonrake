@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,9 +33,14 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+
 	var list moonrakev1alpha1.ServiceInstanceList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	statuses := make(map[string]moonrakev1alpha1.ServiceInstanceStatus, len(list.Items))
 	for i := range list.Items {
@@ -42,10 +48,13 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 		statuses[si.Name] = si.Status
 	}
 
-	watcher, err := h.k8s.Watch(r.Context(), &moonrakev1alpha1.ServiceInstanceList{}, client.InNamespace(ns), &client.ListOptions{
+	watcher, err := uc.Client.Watch(r.Context(), &moonrakev1alpha1.ServiceInstanceList{}, client.InNamespace(ns), &client.ListOptions{
 		Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion},
 	})
 	if err != nil {
+		if k8serrors.IsForbidden(err) {
+			return apierr.FromUserKube(err)
+		}
 		return apierr.ServiceUnavailable(err.Error())
 	}
 	defer watcher.Stop()
@@ -122,10 +131,17 @@ func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
 	serviceName := r.PathValue("service")
 
-	watcher, err := h.cs.CoreV1().Events(ns).Watch(r.Context(), metav1.ListOptions{})
+	watcher, err := uc.Clientset.CoreV1().Events(ns).Watch(r.Context(), metav1.ListOptions{})
 	if err != nil {
+		if k8serrors.IsForbidden(err) {
+			return apierr.FromUserKube(err)
+		}
 		return apierr.ServiceUnavailable(err.Error())
 	}
 	defer watcher.Stop()

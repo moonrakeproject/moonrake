@@ -2,24 +2,28 @@
 // moonrake.io/v1alpha1 resources, Secrets, Pod logs and Events.
 //
 // Every request is authorized for the logged-in identity with Kubernetes RBAC
-// (see routes.go), then carried out with the backend's own ServiceAccount.
+// (see routes.go). Discovery reads use the backend's read-only ServiceAccount
+// filtered by SubjectAccessReview; all mutations and sensitive reads run
+// through a per-user Kubernetes client scoped to the signed-in identity.
 package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/authz"
+	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 )
 
@@ -37,23 +41,58 @@ type Position struct {
 
 // Handler serves the Moonrake REST and SSE endpoints.
 type Handler struct {
-	k8s        client.WithWatch
-	cs         kubernetes.Interface
-	az         authz.Authorizer
-	operatorNS string
+	discovery     client.Reader
+	users         kube.UserClients
+	az            authz.Authorizer
+	operatorNS    string
+	adminSettings AdminSettingsConfig
 }
 
-// New creates a Handler backed by the given Kubernetes clients and authorizer.
-func New(k8s client.WithWatch, cs kubernetes.Interface, az authz.Authorizer, operatorNamespace string) *Handler {
+// Option customizes a Handler constructed with New.
+type Option func(*Handler)
+
+// WithAdminSettings configures the admin settings endpoints on Handler.
+func WithAdminSettings(cfg AdminSettingsConfig) Option {
+	return func(h *Handler) {
+		h.adminSettings = cfg
+	}
+}
+
+// New creates a Handler backed by a read-only discovery client, a per-user
+// Kubernetes client provider, and an authorizer.
+func New(discovery client.Reader, users kube.UserClients, az authz.Authorizer, operatorNamespace string, opts ...Option) *Handler {
 	if operatorNamespace == "" {
 		operatorNamespace = "moonrake"
 	}
-	return &Handler{k8s: k8s, cs: cs, az: az, operatorNS: operatorNamespace}
+	h := &Handler{discovery: discovery, users: users, az: az, operatorNS: operatorNamespace}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
+}
+
+func (h *Handler) userClient(r *http.Request) (*kube.UserClient, error) {
+	if h.users == nil {
+		return nil, apierr.Internal(errors.New("user kubernetes client provider is not configured"))
+	}
+	uc, err := h.users.ForIdentity(r.Context(), identity(r.Context()))
+	if err != nil {
+		if errors.Is(err, kube.ErrTokenForwardingRequiresSSO) {
+			return nil, apierr.Forbidden(err.Error())
+		}
+		if errors.Is(err, kube.ErrInvalidIdentity) {
+			return nil, apierr.Forbidden(err.Error())
+		}
+		return nil, apierr.Internal(err)
+	}
+	return uc, nil
 }
 
 func (h *Handler) requireProject(ctx context.Context, name string) (*moonrakev1alpha1.Project, error) {
 	var p moonrakev1alpha1.Project
-	if err := h.k8s.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
+	if err := h.discovery.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
 		return nil, apierr.FromKube(err)
 	}
 	return &p, nil
@@ -61,7 +100,7 @@ func (h *Handler) requireProject(ctx context.Context, name string) (*moonrakev1a
 
 func (h *Handler) requireEnvironment(ctx context.Context, project, env string) (*moonrakev1alpha1.Environment, error) {
 	var e moonrakev1alpha1.Environment
-	if err := h.k8s.Get(ctx, client.ObjectKey{Namespace: project, Name: env}, &e); err != nil {
+	if err := h.discovery.Get(ctx, client.ObjectKey{Namespace: project, Name: env}, &e); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, apierr.NotFound(fmt.Sprintf("environment %q not found in project %q", env, project))
 		}
@@ -72,7 +111,7 @@ func (h *Handler) requireEnvironment(ctx context.Context, project, env string) (
 
 func (h *Handler) requireService(ctx context.Context, project, service string) (*moonrakev1alpha1.Service, error) {
 	var s moonrakev1alpha1.Service
-	if err := h.k8s.Get(ctx, client.ObjectKey{Namespace: project, Name: service}, &s); err != nil {
+	if err := h.discovery.Get(ctx, client.ObjectKey{Namespace: project, Name: service}, &s); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, apierr.NotFound(fmt.Sprintf("service %q not found in project %q", service, project))
 		}
@@ -84,7 +123,7 @@ func (h *Handler) requireService(ctx context.Context, project, service string) (
 // namespaceExists reports whether a namespace with the name exists.
 func (h *Handler) namespaceExists(ctx context.Context, name string) (bool, error) {
 	var ns corev1.Namespace
-	err := h.k8s.Get(ctx, client.ObjectKey{Name: name}, &ns)
+	err := h.discovery.Get(ctx, client.ObjectKey{Name: name}, &ns)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -110,7 +149,7 @@ func (h *Handler) canViewProject(ctx context.Context, id authz.Identity, project
 // list.
 func (h *Handler) visibleEnvironments(ctx context.Context, id authz.Identity, project string) ([]moonrakev1alpha1.Environment, error) {
 	var list moonrakev1alpha1.EnvironmentList
-	if err := h.k8s.List(ctx, &list, client.InNamespace(project)); err != nil {
+	if err := h.discovery.List(ctx, &list, client.InNamespace(project)); err != nil {
 		return nil, apierr.FromKube(err)
 	}
 	all, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "services", Namespace: project})

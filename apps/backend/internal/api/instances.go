@@ -46,14 +46,14 @@ func (h *Handler) envNamespace(r *http.Request, env string) (string, error) {
 	return moonrakev1alpha1.EnvironmentNamespace(project, env), nil
 }
 
-func (h *Handler) instance(r *http.Request, env string) (*moonrakev1alpha1.ServiceInstance, error) {
+func (h *Handler) instance(r *http.Request, cl client.Reader, env string) (*moonrakev1alpha1.ServiceInstance, error) {
 	ns, err := h.envNamespace(r, env)
 	if err != nil {
 		return nil, err
 	}
 	var si moonrakev1alpha1.ServiceInstance
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("service")}, &si); err != nil {
-		return nil, apierr.FromKube(err)
+	if err := cl.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("service")}, &si); err != nil {
+		return nil, apierr.FromUserKube(err)
 	}
 	return &si, nil
 }
@@ -63,9 +63,13 @@ func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
 	var list moonrakev1alpha1.ServiceInstanceList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	out := make([]ServiceInstanceResponse, 0, len(list.Items))
 	for i := range list.Items {
@@ -77,7 +81,11 @@ func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) getInstance(w http.ResponseWriter, r *http.Request) error {
-	si, err := h.instance(r, r.PathValue("env"))
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	si, err := h.instance(r, uc.Client, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
@@ -120,7 +128,11 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 	if err := h.require(r.Context(), id, req.checks(r, h.operatorNS)...); err != nil {
 		return err
 	}
-	si, err := h.instance(r, r.PathValue("env"))
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	si, err := h.instance(r, uc.Client, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
@@ -147,8 +159,8 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 	}
 	setLastActor(si, id)
 
-	if err := h.k8s.Patch(r.Context(), si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Patch(r.Context(), si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(si))
 	return nil
@@ -157,7 +169,11 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 // redeployInstance stamps moonrake.io/resolve-requested with a fresh UUID so the
 // operator resolves the tracked tag again and rolls out any new digest.
 func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error {
-	si, err := h.instance(r, r.PathValue("env"))
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	si, err := h.instance(r, uc.Client, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
@@ -168,8 +184,8 @@ func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error
 	si.Annotations[moonrakev1alpha1.AnnotationResolveRequested] = uuid.NewString()
 	setLastActor(si, identity(r.Context()))
 
-	if err := h.k8s.Patch(r.Context(), si, client.MergeFrom(base)); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Patch(r.Context(), si, client.MergeFrom(base)); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(si))
 	return nil
@@ -198,14 +214,19 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 
-	src, err := h.instance(r, req.FromEnvironment)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+
+	src, err := h.instance(r, uc.Client, req.FromEnvironment)
 	if err != nil {
 		return err
 	}
 	if src.Status.Digest == "" {
 		return apierr.Conflict(fmt.Sprintf("service %q in %q has no resolved digest to promote", service, req.FromEnvironment))
 	}
-	dst, err := h.instance(r, r.PathValue("env"))
+	dst, err := h.instance(r, uc.Client, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
@@ -215,8 +236,8 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 		Config: &moonrakev1alpha1.ReleaseConfig{Digest: src.Status.Digest},
 	}
 	setLastActor(dst, id)
-	if err := h.k8s.Patch(r.Context(), dst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Patch(r.Context(), dst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(dst))
 	return nil

@@ -82,8 +82,12 @@ func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) erro
 			Variables:   req.Variables,
 		},
 	}
-	if err := h.k8s.Create(r.Context(), env); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Create(r.Context(), env); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusCreated, toEnvironmentResponse(env))
 	return nil
@@ -119,8 +123,12 @@ func (h *Handler) patchEnvironment(w http.ResponseWriter, r *http.Request) error
 	if req.Variables != nil {
 		env.Spec.Variables = *req.Variables
 	}
-	if err := h.k8s.Patch(r.Context(), env, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Patch(r.Context(), env, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toEnvironmentResponse(env))
 	return nil
@@ -131,8 +139,12 @@ func (h *Handler) deleteEnvironment(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	if err := h.k8s.Delete(r.Context(), env); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Delete(r.Context(), env); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.NoContent(w)
 	return nil

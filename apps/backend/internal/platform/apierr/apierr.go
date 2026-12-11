@@ -25,6 +25,7 @@ type APIError struct {
 	Status  int       `json:"-"`
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
+	Details any       `json:"details,omitempty"`
 	cause   error
 }
 
@@ -39,6 +40,10 @@ func (e *APIError) Unwrap() error { return e.cause }
 
 func BadRequest(msg string) *APIError {
 	return &APIError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: msg}
+}
+
+func BadRequestWithDetails(msg string, details any) *APIError {
+	return &APIError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: msg, Details: details}
 }
 
 func Unauthorized(msg string) *APIError {
@@ -104,4 +109,31 @@ func FromKube(err error) *APIError {
 	default:
 		return Internal(err)
 	}
+}
+
+// FromUserKube translates Kubernetes API errors from requests executed as the
+// signed-in user (e.g. via impersonation). Unlike FromKube, RBAC Forbidden
+// responses map to 403 Forbidden unless they indicate the backend
+// ServiceAccount lacks impersonation permission.
+func FromUserKube(err error) *APIError {
+	if err == nil {
+		return nil
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae
+	}
+	if k8serrors.IsForbidden(err) {
+		switch {
+		case strings.Contains(err.Error(), "ValidatingAdmissionPolicy"):
+			return BadRequest(err.Error())
+		case strings.Contains(err.Error(), "is being terminated"):
+			return Conflict(err.Error())
+		case strings.Contains(err.Error(), "cannot impersonate"):
+			return Internal(fmt.Errorf("moonrake-ui service account lacks impersonation permission: %w", err))
+		default:
+			return Forbidden(err.Error())
+		}
+	}
+	return FromKube(err)
 }

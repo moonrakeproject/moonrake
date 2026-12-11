@@ -24,11 +24,14 @@ func NewScheme() *runtime.Scheme {
 	return s
 }
 
-// Clients bundles the typed CRD client (with Watch support) and the core
-// clientset (for pod log streaming and events).
+// Clients bundles the backend ServiceAccount clients (used for read-only
+// discovery, SubjectAccessReviews, and release-namespace auth Secrets) along
+// with a per-user client factory for user-scoped writes and sensitive reads.
 type Clients struct {
 	Client    client.WithWatch
 	Clientset kubernetes.Interface
+	Users     UserClients
+	Settings  *SettingsStore
 }
 
 // Connect loads kubeconfig (from path if non-empty, else in-cluster) and
@@ -52,7 +55,11 @@ func Connect(kubeconfigPath string) (*Clients, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create kubernetes clientset: %w", err)
 	}
-	return &Clients{Client: k8sClient, Clientset: cs}, nil
+	users, err := NewClientFactory(restCfg, scheme)
+	if err != nil {
+		return nil, fmt.Errorf("create user client factory: %w", err)
+	}
+	return &Clients{Client: k8sClient, Clientset: cs, Users: users}, nil
 }
 
 func loadRestConfig(path string) (*rest.Config, error) {

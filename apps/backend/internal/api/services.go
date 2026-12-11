@@ -35,7 +35,7 @@ func toServiceResponse(s *moonrakev1alpha1.Service) ServiceResponse {
 
 func (h *Handler) listServices(w http.ResponseWriter, r *http.Request) error {
 	var list moonrakev1alpha1.ServiceList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(r.PathValue("project"))); err != nil {
+	if err := h.discovery.List(r.Context(), &list, client.InNamespace(r.PathValue("project"))); err != nil {
 		return apierr.FromKube(err)
 	}
 	out := make([]ServiceResponse, 0, len(list.Items))
@@ -97,8 +97,12 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 			Env:         req.Env,
 		},
 	}
-	if err := h.k8s.Create(r.Context(), svc); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Create(r.Context(), svc); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusCreated, toServiceResponse(svc))
 	return nil
@@ -173,8 +177,12 @@ func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
 		svc.Spec.Env = *req.Env
 	}
 
-	if err := h.k8s.Patch(r.Context(), svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Patch(r.Context(), svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toServiceResponse(svc))
 	return nil
@@ -185,8 +193,12 @@ func (h *Handler) deleteService(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := h.k8s.Delete(r.Context(), svc); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Delete(r.Context(), svc); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.NoContent(w)
 	return nil

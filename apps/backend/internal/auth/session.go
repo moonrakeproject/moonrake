@@ -27,6 +27,7 @@ var (
 
 // Session is what the cookie carries.
 type Session struct {
+	SID         string    `json:"sid,omitempty"`
 	User        string    `json:"u"`
 	Groups      []string  `json:"g,omitempty"`
 	Name        string    `json:"n,omitempty"`
@@ -90,6 +91,7 @@ func (c *Codec) TTL() time.Duration { return c.ttl }
 func (c *Codec) NewSession(id authz.Identity, passwordTag string) Session {
 	now := c.now()
 	return Session{
+		SID: randomToken(),
 		User: id.User, Groups: id.Groups, Name: id.Name, Email: id.Email, Method: id.Method,
 		IssuedAt: now, Expiry: now.Add(c.ttl), PasswordTag: passwordTag,
 	}
@@ -164,6 +166,19 @@ func (c *Codec) cookie(name, value string, maxAge int) *http.Cookie {
 // seal encrypts v, binding it to the cookie name so a value cannot be moved
 // to another cookie.
 func (c *Codec) seal(name string, v any) (string, error) {
+	value, err := c.sealRaw(name, v)
+	if err != nil {
+		return "", err
+	}
+	if len(value) > maxCookieValue {
+		return "", ErrSessionTooLarge
+	}
+	return value, nil
+}
+
+// sealRaw encrypts v and base64url-encodes it without checking maxCookieValue,
+// for callers that split large ciphertexts across multiple cookies.
+func (c *Codec) sealRaw(name string, v any) (string, error) {
 	plain, err := json.Marshal(v)
 	if err != nil {
 		return "", err
@@ -174,11 +189,7 @@ func (c *Codec) seal(name string, v any) (string, error) {
 		return "", err
 	}
 	sealed := aead.Seal(nonce, nonce, plain, []byte(name))
-	value := base64.RawURLEncoding.EncodeToString(sealed)
-	if len(value) > maxCookieValue {
-		return "", ErrSessionTooLarge
-	}
-	return value, nil
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
 func (c *Codec) open(name, value string, v any) error {

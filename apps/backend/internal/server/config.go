@@ -61,13 +61,18 @@ func LoadConfig() (Config, error) {
 	}
 
 	if issuer := os.Getenv("OIDC_ISSUER_URL"); issuer != "" {
+		offlineScope, err := strconv.ParseBool(env("OIDC_OFFLINE_SCOPE", "true"))
+		if err != nil {
+			return cfg, fmt.Errorf("OIDC_OFFLINE_SCOPE: %w", err)
+		}
 		oidc := &auth.OIDCConfig{
-			IssuerURL:    issuer,
-			ClientID:     os.Getenv("OIDC_CLIENT_ID"),
-			ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
-			RedirectURL:  os.Getenv("OIDC_REDIRECT_URL"),
-			Scopes:       splitList(env("OIDC_SCOPES", "openid,email,profile")),
-			DisplayName:  env("OIDC_DISPLAY_NAME", "SSO"),
+			IssuerURL:           issuer,
+			ClientID:            os.Getenv("OIDC_CLIENT_ID"),
+			ClientSecret:        os.Getenv("OIDC_CLIENT_SECRET"),
+			RedirectURL:         os.Getenv("OIDC_REDIRECT_URL"),
+			Scopes:              splitList(env("OIDC_SCOPES", "openid,email,profile")),
+			DisableOfflineScope: !offlineScope,
+			DisplayName:         env("OIDC_DISPLAY_NAME", "SSO"),
 			Claims: auth.ClaimMapping{
 				UsernameClaim:  env("OIDC_USERNAME_CLAIM", "email"),
 				GroupsClaim:    env("OIDC_GROUPS_CLAIM", "groups"),

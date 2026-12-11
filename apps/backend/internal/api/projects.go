@@ -43,7 +43,7 @@ func toProjectResponse(p *moonrakev1alpha1.Project) ProjectResponse {
 // listProjects returns the projects the identity may see.
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) error {
 	var list moonrakev1alpha1.ProjectList
-	if err := h.k8s.List(r.Context(), &list); err != nil {
+	if err := h.discovery.List(r.Context(), &list); err != nil {
 		return apierr.FromKube(err)
 	}
 	id := identity(r.Context())
@@ -86,6 +86,11 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 		return apierr.Conflict(fmt.Sprintf("namespace %q already exists; choose another project name", name))
 	}
 
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+
 	proj := &moonrakev1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: moonrakev1alpha1.ProjectSpec{
@@ -93,8 +98,8 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 			Variables:   req.Variables,
 		},
 	}
-	if err := h.k8s.Create(r.Context(), proj); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Create(r.Context(), proj); err != nil {
+		return apierr.FromUserKube(err)
 	}
 
 	if req.CreateDefaultEnvironment == nil || *req.CreateDefaultEnvironment {
@@ -109,8 +114,8 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 			ObjectMeta: metav1.ObjectMeta{Name: "production", Namespace: name},
 			Spec:       moonrakev1alpha1.EnvironmentSpec{DisplayName: "Production"},
 		}
-		if err := h.k8s.Create(r.Context(), env); err != nil && !k8serrors.IsAlreadyExists(err) {
-			return apierr.FromKube(err)
+		if err := uc.Client.Create(r.Context(), env); err != nil && !k8serrors.IsAlreadyExists(err) {
+			return apierr.FromUserKube(err)
 		}
 	}
 
@@ -123,7 +128,7 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 func (h *Handler) waitForProjectNamespace(ctx context.Context, project string) error {
 	return wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, namespaceTimeout, true, func(ctx context.Context) (bool, error) {
 		var ns corev1.Namespace
-		err := h.k8s.Get(ctx, client.ObjectKey{Name: project}, &ns)
+		err := h.discovery.Get(ctx, client.ObjectKey{Name: project}, &ns)
 		if k8serrors.IsNotFound(err) {
 			return false, nil
 		}
@@ -164,8 +169,12 @@ func (h *Handler) patchProject(w http.ResponseWriter, r *http.Request) error {
 	if req.Variables != nil {
 		proj.Spec.Variables = *req.Variables
 	}
-	if err := h.k8s.Patch(r.Context(), proj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Patch(r.Context(), proj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toProjectResponse(proj))
 	return nil
@@ -176,8 +185,12 @@ func (h *Handler) deleteProject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := h.k8s.Delete(r.Context(), proj); err != nil {
-		return apierr.FromKube(err)
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+	if err := uc.Client.Delete(r.Context(), proj); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.NoContent(w)
 	return nil

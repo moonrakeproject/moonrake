@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/api"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/auth"
@@ -34,7 +33,7 @@ func Run(ctx context.Context) error {
 		return err
 	}
 
-	srv := New(cfg, authService, clients.Client, clients.Clientset)
+	srv := New(cfg, authService, clients)
 	slog.Info("backend listening",
 		"addr", cfg.Addr,
 		"admin_login", authService.Admin != nil,
@@ -109,8 +108,47 @@ func newAuthService(ctx context.Context, cfg Config, cs kubernetes.Interface) (*
 // New builds the HTTP server. Outermost first: security headers, then
 // cross-origin protection for unsafe methods, then routing. The health check,
 // login endpoints and the web app are public; the API requires a session.
-func New(cfg Config, authService *auth.Service, k8s client.WithWatch, cs kubernetes.Interface) *http.Server {
-	handler := api.New(k8s, cs, authz.NewSAR(cs, cfg.SARCacheTTL), cfg.OperatorNamespace)
+func New(cfg Config, authService *auth.Service, clients *kube.Clients) *http.Server {
+	settingsStore := clients.Settings
+	if settingsStore == nil && clients.Clientset != nil {
+		settingsStore = kube.NewSettingsStore(clients.Clientset, cfg.OperatorNamespace, kube.DefaultSettingsCacheTTL)
+	}
+	if cf, ok := clients.Users.(*kube.ClientFactory); ok && settingsStore != nil {
+		cf.SetSettings(settingsStore)
+	}
+	if settingsStore != nil {
+		authService.TokenForwardingActive = func(ctx context.Context) bool {
+			mode, err := settingsStore.GetAuthMode(ctx)
+			return err == nil && mode == kube.AuthModeTokenForwarding
+		}
+	}
+
+	adminCfg := api.AdminSettingsConfig{
+		Settings:       settingsStore,
+		SAClientset:    clients.Clientset,
+		OIDCConfigured: authService.OIDC != nil,
+	}
+	if cfg.OIDC != nil {
+		adminCfg.OIDCUsernamePrefix = cfg.OIDC.Claims.UsernamePrefix
+		adminCfg.OIDCGroupsPrefix = cfg.OIDC.Claims.GroupsPrefix
+	}
+	if bc, ok := clients.Users.(kube.BearerClients); ok {
+		adminCfg.BearerClientset = func(token string) (kubernetes.Interface, error) {
+			uc, err := bc.ForBearerToken(token)
+			if err != nil {
+				return nil, err
+			}
+			return uc.Clientset, nil
+		}
+	}
+
+	handler := api.New(
+		clients.Client,
+		clients.Users,
+		authz.NewSAR(clients.Clientset, cfg.SARCacheTTL),
+		cfg.OperatorNamespace,
+		api.WithAdminSettings(adminCfg),
+	)
 	authService.Capabilities = handler.GlobalCapabilities
 
 	mux := http.NewServeMux()

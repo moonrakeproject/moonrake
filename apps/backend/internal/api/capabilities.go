@@ -14,8 +14,10 @@ import (
 // cannot drift apart. The routes stay the authority.
 var (
 	globalCapabilities = map[string]rule{
-		"projects.create":   createProjects,
-		"registries.manage": createSharedSecrets,
+		"projects.create":       createProjects,
+		"registries.manage":     createSharedSecrets,
+		"admin.settings.read":   readAdminSettings,
+		"admin.settings.manage": manageAdminSettings,
 	}
 	projectCapabilities = map[string]rule{
 		"project.update":      updateProject,
@@ -74,8 +76,11 @@ func (h *Handler) evaluate(r *http.Request, id authz.Identity, rules map[string]
 	out := make(map[string]bool, len(rules))
 	for name, rl := range rules {
 		c := rl.check(r, h.operatorNS)
-		// Ask about the kind of object, not one named object.
-		c.Name = ""
+		// Ask about the kind of object, not one path-parameterized object,
+		// while preserving fixed singleton resourceNames (e.g. moonrake-settings).
+		if rl.resourceName == "" {
+			c.Name = ""
+		}
 		wg.Go(func() {
 			ok, err := h.az.Allowed(r.Context(), id, c)
 			mu.Lock()

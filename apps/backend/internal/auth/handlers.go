@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,8 +24,14 @@ type Service struct {
 	OIDC *OIDC
 	// Capabilities reports what an identity may do globally, for /me.
 	Capabilities func(ctx context.Context, id authz.Identity) (map[string]bool, error)
+	// TokenForwardingActive reports whether Kubernetes token forwarding mode is
+	// currently enabled. When true, OIDC sessions require a fresh ID token and
+	// return 401 Unauthorized if refresh fails.
+	TokenForwardingActive func(ctx context.Context) bool
 
-	limiter loginLimiter
+	limiter         loginLimiter
+	refreshFlight   tokenFlightGroup
+	recentRefreshes refreshCache
 }
 
 // Register mounts the auth endpoints. Only /api/auth/me needs a session.
@@ -57,6 +64,21 @@ func (s *Service) Require(next http.Handler) http.Handler {
 		}
 		ctx, cancel := context.WithDeadline(authz.WithIdentity(r.Context(), session.Identity()), session.Expiry)
 		defer cancel()
+		if session.Method == "oidc" {
+			rawToken, tokenErr := s.EnsureFreshToken(ctx, w, r, session)
+			if tokenErr == nil && rawToken != "" {
+				ctx = authz.WithBearerToken(ctx, rawToken)
+			} else if tokenErr != nil {
+				if s.TokenForwardingActive != nil && s.TokenForwardingActive(ctx) {
+					slog.WarnContext(ctx, "oidc token refresh failed in token forwarding mode", "user", session.User, "error", tokenErr)
+					httpx.WriteError(w, r, apierr.Unauthorized("session token expired; log in to continue"))
+					return
+				}
+				if !errors.Is(tokenErr, ErrNoTokens) {
+					slog.WarnContext(ctx, "oidc token unavailable", "user", session.User, "error", tokenErr)
+				}
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -137,8 +159,9 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) logout(w http.ResponseWriter, _ *http.Request) {
+func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	s.Codec.ClearSession(w)
+	s.Codec.ClearTokens(w, r)
 	httpx.NoContent(w)
 }
 

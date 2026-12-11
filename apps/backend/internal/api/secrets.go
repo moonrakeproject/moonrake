@@ -54,9 +54,13 @@ func (h *Handler) listEnvSecrets(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
 	var list corev1.SecretList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	out := make([]EnvSecretResponse, 0)
 	for i := range list.Items {
@@ -97,21 +101,26 @@ func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error 
 		data[k] = []byte(v)
 	}
 
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
+
 	var existing corev1.Secret
-	err = h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: secretName}, &existing)
+	err = uc.Client.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: secretName}, &existing)
 	if err == nil {
 		if isOperatorManagedSecret(&existing) {
 			return apierr.Forbidden("cannot modify operator-managed secret")
 		}
 		existing.Data = data
-		if err := h.k8s.Update(r.Context(), &existing); err != nil {
-			return apierr.FromKube(err)
+		if err := uc.Client.Update(r.Context(), &existing); err != nil {
+			return apierr.FromUserKube(err)
 		}
 		httpx.WriteJSON(w, http.StatusOK, toEnvSecretResponse(&existing))
 		return nil
 	}
 	if !k8serrors.IsNotFound(err) {
-		return apierr.FromKube(err)
+		return apierr.FromUserKube(err)
 	}
 
 	secret := &corev1.Secret{
@@ -119,8 +128,8 @@ func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error 
 		Type:       corev1.SecretTypeOpaque,
 		Data:       data,
 	}
-	if err := h.k8s.Create(r.Context(), secret); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Create(r.Context(), secret); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusCreated, toEnvSecretResponse(secret))
 	return nil
@@ -131,15 +140,19 @@ func (h *Handler) deleteEnvSecret(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
+	uc, err := h.userClient(r)
+	if err != nil {
+		return err
+	}
 	var existing corev1.Secret
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("name")}, &existing); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("name")}, &existing); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	if isOperatorManagedSecret(&existing) {
 		return apierr.Forbidden("cannot delete operator-managed secret")
 	}
-	if err := h.k8s.Delete(r.Context(), &existing); err != nil {
-		return apierr.FromKube(err)
+	if err := uc.Client.Delete(r.Context(), &existing); err != nil {
+		return apierr.FromUserKube(err)
 	}
 	httpx.NoContent(w)
 	return nil

@@ -3,10 +3,12 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,9 @@ type OIDCConfig struct {
 	ClientSecret string
 	RedirectURL  string
 	Scopes       []string
+	// DisableOfflineScope suppresses automatically requesting the offline_access
+	// scope (used to obtain refresh tokens for OIDC token forwarding).
+	DisableOfflineScope bool
 	// DisplayName labels the login button, e.g. "Keycloak".
 	DisplayName string
 	Claims      ClaimMapping
@@ -83,11 +88,22 @@ func (o *OIDC) ensure(ctx context.Context) (*oidc.IDTokenVerifier, oauth2.Config
 	if err != nil {
 		return nil, oauth2.Config{}, fmt.Errorf("auth: OIDC discovery for %s: %w", o.cfg.IssuerURL, err)
 	}
-	scopes := o.cfg.Scopes
+	scopes := slices.Clone(o.cfg.Scopes)
 	if len(scopes) == 0 {
 		scopes = []string{oidc.ScopeOpenID, "email", "profile"}
 	}
-	o.verifier = provider.Verifier(&oidc.Config{ClientID: o.cfg.ClientID})
+	if !o.cfg.DisableOfflineScope && !slices.Contains(scopes, oidc.ScopeOfflineAccess) {
+		scopes = append(scopes, oidc.ScopeOfflineAccess)
+	}
+	o.verifier = provider.Verifier(&oidc.Config{
+		ClientID: o.cfg.ClientID,
+		Now: func() time.Time {
+			if o.codec != nil && o.codec.now != nil {
+				return o.codec.now()
+			}
+			return time.Now()
+		},
+	})
 	o.oauth = oauth2.Config{
 		ClientID:     o.cfg.ClientID,
 		ClientSecret: o.cfg.ClientSecret,
@@ -174,7 +190,8 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 		loginError(w, r, "claims")
 		return
 	}
-	if err := o.codec.WriteSession(w, o.codec.NewSession(id, "")); err != nil {
+	session := o.codec.NewSession(id, "")
+	if err := o.codec.WriteSession(w, session); err != nil {
 		if err == ErrSessionTooLarge {
 			loginError(w, r, "groups_too_large")
 			return
@@ -182,8 +199,61 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 		loginError(w, r, "internal")
 		return
 	}
+	tokens := TokenSet{
+		SID:           session.SID,
+		IDToken:       rawID,
+		IDTokenExpiry: idToken.Expiry,
+		RefreshToken:  token.RefreshToken,
+	}
+	if err := o.codec.WriteTokens(w, r, tokens, session.Expiry); err != nil {
+		o.codec.ClearSession(w)
+		slog.ErrorContext(r.Context(), "oidc write tokens", "error", err)
+		loginError(w, r, "internal")
+		return
+	}
 	slog.InfoContext(r.Context(), "login", "method", "oidc", "user", id.User, "groups", len(id.Groups))
 	http.Redirect(w, r, flow.Redirect, http.StatusFound)
+}
+
+// Refresh exchanges refreshToken for a fresh, verified ID token (and optional
+// rotated refresh token) from the OIDC provider.
+func (o *OIDC) Refresh(ctx context.Context, sid, refreshToken string) (TokenSet, error) {
+	if refreshToken == "" {
+		return TokenSet{}, errors.New("auth: no refresh token")
+	}
+	verifier, conf, err := o.ensure(ctx)
+	if err != nil {
+		return TokenSet{}, err
+	}
+	reqCtx := o.context(ctx)
+	// Force oauth2.TokenSource to use the refresh token by supplying an
+	// already-expired token with no access token.
+	src := conf.TokenSource(reqCtx, &oauth2.Token{
+		RefreshToken: refreshToken,
+		Expiry:       time.Unix(1, 0),
+	})
+	tok, err := src.Token()
+	if err != nil {
+		return TokenSet{}, fmt.Errorf("auth: refresh token exchange: %w", err)
+	}
+	rawID, _ := tok.Extra("id_token").(string)
+	if rawID == "" {
+		return TokenSet{}, errors.New("auth: refresh response did not include an id_token")
+	}
+	idToken, err := verifier.Verify(reqCtx, rawID)
+	if err != nil {
+		return TokenSet{}, fmt.Errorf("auth: verify refreshed id token: %w", err)
+	}
+	nextRT := tok.RefreshToken
+	if nextRT == "" {
+		nextRT = refreshToken
+	}
+	return TokenSet{
+		SID:           sid,
+		IDToken:       rawID,
+		IDTokenExpiry: idToken.Expiry,
+		RefreshToken:  nextRT,
+	}, nil
 }
 
 // SafeRedirect returns target if it is a path on this site, else "/".

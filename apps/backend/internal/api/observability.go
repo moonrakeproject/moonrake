@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"time"
 
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/k8sevents"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kubelogs"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
@@ -34,8 +36,15 @@ func (h *Handler) tailServiceLogs(w http.ResponseWriter, r *http.Request) error 
 		limit = n
 	}
 
-	lines, err := kubelogs.Tail(r.Context(), h.cs, ns, r.PathValue("service"), since, limit)
+	uc, err := h.userClient(r)
 	if err != nil {
+		return err
+	}
+	lines, err := kubelogs.Tail(r.Context(), uc.Clientset, ns, r.PathValue("service"), since, limit)
+	if err != nil {
+		if k8serrors.IsForbidden(err) {
+			return apierr.FromUserKube(err)
+		}
 		return apierr.ServiceUnavailable(err.Error())
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"lines": lines})
@@ -47,8 +56,15 @@ func (h *Handler) listServiceEvents(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	events, err := k8sevents.List(r.Context(), h.cs, ns, r.PathValue("service"))
+	uc, err := h.userClient(r)
 	if err != nil {
+		return err
+	}
+	events, err := k8sevents.List(r.Context(), uc.Clientset, ns, r.PathValue("service"))
+	if err != nil {
+		if k8serrors.IsForbidden(err) {
+			return apierr.FromUserKube(err)
+		}
 		return apierr.ServiceUnavailable(err.Error())
 	}
 	httpx.WriteJSON(w, http.StatusOK, events)
