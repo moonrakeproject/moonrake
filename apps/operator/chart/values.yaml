@@ -57,6 +57,15 @@ ui:
       username: admin
     # How long a login lasts.
     sessionTTL: 12h
+  # How the UI backend authenticates user-attributed Kubernetes API calls.
+  kubeAuth:
+    # Grant the UI backend ServiceAccount impersonate on users and groups
+    # (never serviceaccounts, uids, or userextras). Set to false when using
+    # OIDC token forwarding so the ServiceAccount holds no impersonate rights.
+    impersonationEnabled: true
+    # Optional list of group names the UI backend may impersonate. When empty,
+    # any non-system group is permitted by RBAC.
+    allowedImpersonateGroups: []
   # Single sign-on with any OpenID Connect provider, e.g. Keycloak,
   # Authentik, Okta, Microsoft Entra ID, Google, or GitHub through Dex.
   # Users log in as <usernamePrefix><username claim> with groups

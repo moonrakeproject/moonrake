@@ -10,6 +10,7 @@ object is applied.
 - [Environment](#environment)
 - [Service](#service)
 - [ServiceInstance](#serviceinstance)
+- [Plugin](#plugin)
 
 ## Project
 
@@ -21,7 +22,7 @@ Rules:
 
 - `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')`: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
 - `size(self.metadata.name) <= 61`: name must be at most 61 characters so environment names fit in 63
-- `!(self.metadata.name in ['default', 'kube', 'moonrake']) && !self.metadata.name.startsWith('kube-')`: name is reserved: default, kube, moonrake and kube-* are system namespaces
+- `!(self.metadata.name in ['default', 'kube', 'moonrake']) && !self.metadata.name.startsWith('kube-') && !self.metadata.name.startsWith('moonrake-plugin-')`: name is reserved: default, kube, moonrake, kube-* and moonrake-plugin-* are reserved namespaces
 
 ### spec
 
@@ -198,3 +199,73 @@ Rules:
 | `status.phase` | string | Phase summarises the conditions: Pending while waiting on something, Deploying while rolling out, Running once available, Failed when it cannot proceed without a change. | one of `Pending`, `Deploying`, `Running`, `Failed` |
 | `status.readyReplicas` | integer | ReadyReplicas is the number of ready pods. |  |
 | `status.url` | string | URL is the public URL, if any. |  |
+
+## Plugin
+
+Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its own namespace moonrake-plugin-<name> and extends Moonrake with service types, UI panels, and ConnectRPC actions.
+
+Cluster-scoped. Plural `plugins`.
+
+Rules:
+
+- `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')`: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
+- `size(self.metadata.name) <= 47`: name must be at most 47 characters so moonrake-plugin-<name> fits in 63
+
+### spec
+
+| Field | Type | Description | Validation |
+|---|---|---|---|
+| `spec.approvedPermissions` | []object | ApprovedPermissions lists the exact namespaced Kubernetes RBAC rules approved by a cluster admin for this plugin in in-scope Environment namespaces. Wildcards and control-plane API groups are rejected. | max items 64; `self.all(r, r.apiGroups.all(g, !g.contains('*')) && r.resources.all(res, !res.contains('*')) && r.verbs.all(v, !v.contains('*')))`: approvedPermissions must not contain wildcard '*'; `self.all(r, r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io', 'admissionregistration.k8s.io', 'certificates.k8s.io'])))`: approvedPermissions must not grant access to rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io |
+| `spec.approvedPermissions[].apiGroups` | []string | APIGroups lists the API groups containing the resources. Use "" for the core API group. | required; min items 1; max items 16; each item: max length 253 |
+| `spec.approvedPermissions[].resourceNames` | []string | ResourceNames restricts the rule to specific named resources. | max items 64; each item: min length 1; max length 253 |
+| `spec.approvedPermissions[].resources` | []string | Resources lists the resource names this rule applies to. | required; min items 1; max items 64; each item: min length 1; max length 128 |
+| `spec.approvedPermissions[].verbs` | []string | Verbs lists the Kubernetes API verbs granted on the resources. | required; min items 1; max items 16; each item: min length 1; max length 32 |
+| `spec.enabled` | boolean | Enabled controls whether the plugin is active. | default `true` |
+| `spec.pullSecretRef` | object | PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the operator's namespace used to pull the plugin OCI artifact. |  |
+| `spec.pullSecretRef.name` | string | Name of the referenced object. | required; min length 1; max length 253 |
+| `spec.ref` | string | Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g. ghcr.io/moonrakeproject/plugin-app:1.0.0 or a digest reference. The mutable :latest tag is rejected. | required; min length 1; max length 512; `!self.endsWith(':latest')`: ref must not use the mutable :latest tag; pin a version tag or digest |
+| `spec.scope` | object | Scope controls whether the plugin is available cluster-wide or only to specific Projects. | default `{"type":"Cluster"}`; `self.type != 'Projects' \|\| (has(self.projects) && size(self.projects) > 0)`: projects must be non-empty when scope type is Projects; `self.type != 'Cluster' \|\| !has(self.projects) \|\| size(self.projects) == 0`: projects must be empty when scope type is Cluster |
+| `spec.scope.projects` | []string | Projects lists the Project names allowed to use this Plugin when type is Projects. | max items 256; each item: min length 1; max length 61; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
+| `spec.scope.type` | string | Type is Cluster (all Projects) or Projects (only the listed Projects). | default `"Cluster"`; one of `Cluster`, `Projects` |
+
+### status
+
+| Field | Type | Description | Validation |
+|---|---|---|---|
+| `status.actions` | []object | Actions summarises the actions exposed by this plugin. |  |
+| `status.actions[].description` | string | Description explains what the action does. |  |
+| `status.actions[].displayName` | string | DisplayName is the label shown in the UI. |  |
+| `status.actions[].id` | string | ID is the unique identifier of the action within the plugin. | required |
+| `status.actions[].mutating` | boolean | Mutating indicates whether this action changes workload or external state. |  |
+| `status.actions[].role` | string | Role is the minimum built-in role that inherits this action. | one of `viewer`, `deployer`, `editor`, `admin` |
+| `status.actions[].serviceTypes` | []string | ServiceTypes lists the service type IDs this action applies to. |  |
+| `status.actions[].streaming` | boolean | Streaming indicates whether this action uses server-streaming responses. |  |
+| `status.backendEndpoint` | string | BackendEndpoint is the in-cluster URL of the plugin's ConnectRPC backend, if it deploys one. |  |
+| `status.conditions` | []object | Conditions report detailed readiness and reconciliation state. |  |
+| `status.declaredPermissions` | []object | DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested by the plugin manifest. |  |
+| `status.declaredPermissions[].apiGroups` | []string | APIGroups lists the API groups containing the resources. Use "" for the core API group. | required; min items 1; max items 16; each item: max length 253 |
+| `status.declaredPermissions[].resourceNames` | []string | ResourceNames restricts the rule to specific named resources. | max items 64; each item: min length 1; max length 253 |
+| `status.declaredPermissions[].resources` | []string | Resources lists the resource names this rule applies to. | required; min items 1; max items 64; each item: min length 1; max length 128 |
+| `status.declaredPermissions[].verbs` | []string | Verbs lists the Kubernetes API verbs granted on the resources. | required; min items 1; max items 16; each item: min length 1; max length 32 |
+| `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
+| `status.panels` | []object | Panels summarises the UI panels contributed by this plugin. |  |
+| `status.panels[].entrypoint` | string | Entrypoint is the relative ESM module path inside the plugin UI bundle. |  |
+| `status.panels[].icon` | string | Icon is the icon identifier shown in the UI. |  |
+| `status.panels[].id` | string | ID is the unique identifier of the panel within the plugin. | required |
+| `status.panels[].requiredAction` | string | RequiredAction is the plugin action ID required to view or use this panel. |  |
+| `status.panels[].serviceTypes` | []string | ServiceTypes lists the service type IDs this panel applies to. |  |
+| `status.panels[].title` | string | Title is the tab label shown in the UI. |  |
+| `status.phase` | string | Phase summarises the plugin's lifecycle state. | one of `Pending`, `PendingApproval`, `Incompatible`, `Installing`, `Ready`, `Degraded`, `Removing`, `Failed` |
+| `status.pluginApiVersion` | string | PluginAPIVersion is the @moonrake/plugin API version the plugin targets. |  |
+| `status.resolvedDigest` | string | ResolvedDigest is the immutable OCI digest resolved from spec.ref. |  |
+| `status.serviceTypes` | []object | ServiceTypes summarises the service types contributed by this plugin. |  |
+| `status.serviceTypes[].description` | string | Description summarises what this service type runs. |  |
+| `status.serviceTypes[].displayName` | string | DisplayName is the label shown in the UI. |  |
+| `status.serviceTypes[].icon` | string | Icon is the icon identifier shown in the UI. |  |
+| `status.serviceTypes[].id` | string | ID is the unique identifier of the service type within the plugin. | required |
+| `status.serviceTypes[].outputs` | []object | Outputs lists the outputs instances of this service type publish. |  |
+| `status.serviceTypes[].outputs[].description` | string | Description explains what the output contains. |  |
+| `status.serviceTypes[].outputs[].name` | string | Name of the output key. | required |
+| `status.serviceTypes[].outputs[].sensitive` | boolean | Sensitive marks outputs stored in a Secret rather than status.outputs. |  |
+| `status.serviceTypes[].schemaVersion` | integer | SchemaVersion is the current settings schema version for this service type. | min 1 |
+| `status.version` | string | Version is the semantic version reported by the plugin manifest. |  |

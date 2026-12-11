@@ -1,0 +1,393 @@
+package v1alpha1_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+)
+
+const (
+	testReleaseNamespace = "moonrake"
+	testOperatorSA       = "moonrake"
+	testOperatorUser     = "system:serviceaccount:" + testReleaseNamespace + ":" + testOperatorSA
+)
+
+// TestChartAdmissionPolicies renders the templated ValidatingAdmissionPolicies
+// from chart/templates/policy.yaml and verifies them against the envtest API
+// server.
+func TestChartAdmissionPolicies(t *testing.T) {
+	ctx := t.Context()
+
+	objs := renderChartPolicies(t)
+	for _, obj := range objs {
+		if err := k8s.Create(ctx, obj); err != nil {
+			t.Fatalf("create %s %s: %v", obj.GetKind(), obj.GetName(), err)
+		}
+		o := obj.DeepCopy()
+		t.Cleanup(func() {
+			_ = k8s.Delete(context.Background(), o)
+		})
+	}
+
+	opCfg := rest.CopyConfig(restCfg)
+	opCfg.Impersonate = rest.ImpersonationConfig{
+		UserName: testOperatorUser,
+		Groups:   []string{"system:masters"},
+	}
+	opClient, err := client.New(opCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatalf("create operator impersonated client: %v", err)
+	}
+
+	// Ensure a "moonrake" namespace exists for forbidden-namespace tests.
+	_ = k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testReleaseNamespace}})
+
+	waitForChartPolicies(t, opClient)
+
+	t.Run("moonrake-namespace-labels protects moonrake.io/plugin", func(t *testing.T) {
+		nonOpNS := &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "moonrake-plugin-spoof",
+				Labels: map[string]string{v1alpha1.LabelPlugin: "spoof"},
+			},
+		}
+		assertRejected(t, k8s.Create(ctx, nonOpNS), "only the Moonrake operator may set")
+
+		opNS := &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "moonrake-plugin-real",
+				Labels: map[string]string{
+					v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+					v1alpha1.LabelPlugin:    "real",
+				},
+			},
+		}
+		if err := opClient.Create(ctx, opNS); err != nil {
+			t.Fatalf("operator creating plugin namespace: %v", err)
+		}
+
+		// Non-operator must not modify or remove the plugin label.
+		var got corev1.Namespace
+		if err := k8s.Get(ctx, client.ObjectKey{Name: opNS.Name}, &got); err != nil {
+			t.Fatal(err)
+		}
+		got.Labels[v1alpha1.LabelPlugin] = "hijacked"
+		assertRejected(t, k8s.Update(ctx, &got), "only the Moonrake operator may set")
+
+		// Non-operator may still update unrelated labels/annotations.
+		if err := k8s.Get(ctx, client.ObjectKey{Name: opNS.Name}, &got); err != nil {
+			t.Fatal(err)
+		}
+		got.Labels["team"] = "platform"
+		if err := k8s.Update(ctx, &got); err != nil {
+			t.Fatalf("non-operator updating unrelated label on plugin namespace: %v", err)
+		}
+	})
+
+	t.Run("moonrake-plugin-clusterrole-bounds", func(t *testing.T) {
+		validCR := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "moonrake-plugin-postgres-deployer",
+				Labels: map[string]string{
+					v1alpha1.LabelPlugin:             "postgres",
+					"moonrake.io/aggregate-to-admin": "true",
+				},
+			},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{"moonrake.io"},
+				Resources: []string{"serviceinstances/plugin.postgres.backup", "serviceinstances/plugin.postgres.restore"},
+				Verbs:     []string{"execute"},
+			}},
+		}
+		if err := opClient.Create(ctx, validCR); err != nil {
+			t.Fatalf("valid plugin ClusterRole rejected: %v", err)
+		}
+
+		badCases := []struct {
+			name string
+			cr   *rbacv1.ClusterRole
+		}{
+			{
+				name: "wrong apiGroup",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-bad-group",
+						Labels: map[string]string{v1alpha1.LabelPlugin: "postgres"},
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{""},
+						Resources: []string{"serviceinstances/plugin.postgres.backup"},
+						Verbs:     []string{"execute"},
+					}},
+				},
+			},
+			{
+				name: "wrong verb",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-bad-verb",
+						Labels: map[string]string{v1alpha1.LabelPlugin: "postgres"},
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{"moonrake.io"},
+						Resources: []string{"serviceinstances/plugin.postgres.backup"},
+						Verbs:     []string{"update"},
+					}},
+				},
+			},
+			{
+				name: "bad resource pattern",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-bad-resource",
+						Labels: map[string]string{v1alpha1.LabelPlugin: "postgres"},
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{"moonrake.io"},
+						Resources: []string{"serviceinstances/plugin.*"},
+						Verbs:     []string{"execute"},
+					}},
+				},
+			},
+			{
+				name: "non-virtual resource",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-non-virtual",
+						Labels: map[string]string{v1alpha1.LabelPlugin: "postgres"},
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{"moonrake.io"},
+						Resources: []string{"serviceinstances"},
+						Verbs:     []string{"execute"},
+					}},
+				},
+			},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				assertRejected(t, opClient.Create(ctx, tc.cr), "virtual serviceinstances/plugin.<plugin>.<action>")
+			})
+		}
+	})
+
+	t.Run("moonrake-plugin-rbac-bounds", func(t *testing.T) {
+		validRole := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "moonrake-plugin-postgres",
+				Namespace: "acme-staging",
+				Labels:    map[string]string{v1alpha1.LabelPlugin: "postgres"},
+			},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"pods", "services"},
+				Verbs:     []string{"get", "list", "watch"},
+			}},
+		}
+		if err := opClient.Create(ctx, validRole); err != nil {
+			t.Fatalf("valid plugin Role rejected: %v", err)
+		}
+
+		validBinding := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "moonrake-plugin-postgres",
+				Namespace: "acme-staging",
+				Labels:    map[string]string{v1alpha1.LabelPlugin: "postgres"},
+			},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     validRole.Name,
+			},
+			Subjects: []rbacv1.Subject{{
+				Kind:      rbacv1.ServiceAccountKind,
+				Name:      "plugin-postgres",
+				Namespace: v1alpha1.PluginNamespace("postgres"),
+			}},
+		}
+		if err := opClient.Create(ctx, validBinding); err != nil {
+			t.Fatalf("valid plugin RoleBinding rejected: %v", err)
+		}
+
+		// Disallowed namespaces: project namespace (not env), default, kube-system, moonrake.
+		for _, ns := range []string{"acme", "default", "kube-system", testReleaseNamespace} {
+			r := validRole.DeepCopy()
+			r.Name = "bad-ns-role-" + ns
+			r.Namespace = ns
+			assertRejected(t, opClient.Create(ctx, r), "Moonrake environment namespaces")
+
+			rb := validBinding.DeepCopy()
+			rb.Name = "bad-ns-rb-" + ns
+			rb.Namespace = ns
+			assertRejected(t, opClient.Create(ctx, rb), "Moonrake environment namespaces")
+		}
+
+		// Role wildcards.
+		wildcardRole := validRole.DeepCopy()
+		wildcardRole.Name = "bad-wildcard-role"
+		wildcardRole.Rules = []rbacv1.PolicyRule{{
+			APIGroups: []string{""},
+			Resources: []string{"*"},
+			Verbs:     []string{"get"},
+		}}
+		assertRejected(t, opClient.Create(ctx, wildcardRole), "wildcard '*'")
+
+		// Role forbidden API groups.
+		for _, group := range []string{"rbac.authorization.k8s.io", "admissionregistration.k8s.io", "certificates.k8s.io"} {
+			r := validRole.DeepCopy()
+			r.Name = "bad-group-" + strings.Split(group, ".")[0]
+			r.Rules = []rbacv1.PolicyRule{{
+				APIGroups: []string{group},
+				Resources: []string{"roles"},
+				Verbs:     []string{"get"},
+			}}
+			assertRejected(t, opClient.Create(ctx, r), "rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io")
+		}
+
+		// Role forbidden resources.
+		for _, res := range []string{"namespaces", "nodes", "serviceaccounts/token"} {
+			r := validRole.DeepCopy()
+			r.Name = "bad-res-" + strings.ReplaceAll(res, "/", "-")
+			r.Rules = []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{res},
+				Verbs:     []string{"get"},
+			}}
+			assertRejected(t, opClient.Create(ctx, r), "namespaces, nodes, or serviceaccounts/token")
+		}
+
+		// RoleBinding invalid subjects.
+		badBindings := []struct {
+			name     string
+			subjects []rbacv1.Subject
+		}{
+			{
+				name: "wrong subject namespace",
+				subjects: []rbacv1.Subject{{
+					Kind:      rbacv1.ServiceAccountKind,
+					Name:      "plugin-postgres",
+					Namespace: "moonrake-plugin-other",
+				}},
+			},
+			{
+				name: "non-ServiceAccount subject",
+				subjects: []rbacv1.Subject{{
+					Kind:     rbacv1.UserKind,
+					APIGroup: rbacv1.GroupName,
+					Name:     "alice",
+				}},
+			},
+			{
+				name: "multiple subjects",
+				subjects: []rbacv1.Subject{
+					{Kind: rbacv1.ServiceAccountKind, Name: "plugin-postgres", Namespace: "moonrake-plugin-postgres"},
+					{Kind: rbacv1.ServiceAccountKind, Name: "plugin-postgres-2", Namespace: "moonrake-plugin-postgres"},
+				},
+			},
+		}
+		for _, tc := range badBindings {
+			t.Run(tc.name, func(t *testing.T) {
+				rb := validBinding.DeepCopy()
+				rb.Name = "bad-rb-" + strings.ReplaceAll(tc.name, " ", "-")
+				rb.Subjects = tc.subjects
+				assertRejected(t, opClient.Create(ctx, rb), "strictly one ServiceAccount in moonrake-plugin-<plugin>")
+			})
+		}
+	})
+}
+
+func renderChartPolicies(t *testing.T) []*unstructured.Unstructured {
+	t.Helper()
+	raw, err := os.ReadFile("../../chart/templates/policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	// Strip the leading Helm Files.Glob loop (those static policies are already
+	// installed from config/policy in TestMain).
+	const marker = "{{- end }}"
+	if idx := strings.Index(text, marker); idx >= 0 {
+		text = text[idx+len(marker):]
+	}
+	replacer := strings.NewReplacer(
+		`{{- include "moonrake.labels" . | nindent 4 }}`, `app.kubernetes.io/name: moonrake`,
+		`{{ .Release.Namespace }}`, testReleaseNamespace,
+		`{{ include "moonrake.serviceAccountName" . }}`, testOperatorSA,
+	)
+	rendered := replacer.Replace(text)
+
+	var objs []*unstructured.Unstructured
+	dec := utilyaml.NewYAMLOrJSONDecoder(strings.NewReader(rendered), 4096)
+	for {
+		var m map[string]any
+		err := dec.Decode(&m)
+		if errors.Is(err, io.EOF) {
+			return objs
+		}
+		if err != nil {
+			t.Fatalf("decode rendered chart policy.yaml: %v\n%s", err, rendered)
+		}
+		if m != nil {
+			objs = append(objs, &unstructured.Unstructured{Object: m})
+		}
+	}
+}
+
+func waitForChartPolicies(t *testing.T, opClient client.Client) {
+	t.Helper()
+	ctx := t.Context()
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		nsErr := k8s.Create(ctx, &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "policy-probe-ns",
+				Labels: map[string]string{v1alpha1.LabelPlugin: "probe"},
+			},
+		})
+		if nsErr == nil {
+			_ = k8s.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-ns"}})
+		}
+		crErr := opClient.Create(ctx, &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "policy-probe-cr",
+				Labels: map[string]string{v1alpha1.LabelPlugin: "probe"},
+			},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}},
+		})
+		if crErr == nil {
+			_ = opClient.Delete(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-cr"}})
+		}
+		rbErr := opClient.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "policy-probe-role",
+				Namespace: "default",
+				Labels:    map[string]string{v1alpha1.LabelPlugin: "probe"},
+			},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}},
+		})
+		if rbErr == nil {
+			_ = opClient.Delete(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-role", Namespace: "default"}})
+		}
+		if nsErr != nil && strings.Contains(nsErr.Error(), "only the Moonrake operator") &&
+			crErr != nil && strings.Contains(crErr.Error(), "virtual serviceinstances/plugin") &&
+			rbErr != nil && strings.Contains(rbErr.Error(), "Moonrake environment namespaces") {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatal("chart admission policies not enforced after a minute")
+}

@@ -1,0 +1,11 @@
+# error: approvedPermissions must not grant access to rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: bad-perm-group
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0
+  approvedPermissions:
+    - apiGroups: [rbac.authorization.k8s.io]
+      resources: [roles]
+      verbs: [get]

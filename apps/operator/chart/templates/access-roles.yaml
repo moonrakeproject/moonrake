@@ -2,44 +2,77 @@
 Access roles. Bind one in a project's namespace to grant it for the whole
 project (the operator copies the binding into every environment namespace),
 or in an environment's namespace for that environment only. Each role
-includes the one before it. The UI checks these same permissions.
+aggregates the base roles of itself and every role before it, plus any
+plugin action ClusterRoles carrying the matching moonrake.io/aggregate-to-*
+label. The UI checks these same permissions.
 */ -}}
-{{- define "moonrake.rules.viewer" }}
-- apiGroups: [moonrake.io]
-  resources: [projects, environments, services, serviceinstances]
-  verbs: [get, list, watch]
-- apiGroups: [""]
-  resources: [pods, pods/log, events]
-  verbs: [get, list, watch]
-- apiGroups: [events.k8s.io]
-  resources: [events]
-  verbs: [get, list, watch]
-{{- end }}
-{{- define "moonrake.rules.deployer" }}
-# Virtual subresources: redeploy and promote, and scaling.
-- apiGroups: [moonrake.io]
-  resources: [serviceinstances/deploy, serviceinstances/scale]
-  verbs: [update]
-{{- end }}
-{{- define "moonrake.rules.editor" }}
-- apiGroups: [moonrake.io]
-  resources: [environments, services]
-  verbs: [create, update, patch, delete]
-- apiGroups: [moonrake.io]
-  resources: [projects, serviceinstances]
-  verbs: [update, patch]
-- apiGroups: [""]
-  resources: [secrets]
-  verbs: [get, list, watch, create, update, patch, delete]
-{{- end }}
-{{- define "moonrake.rules.admin" }}
-- apiGroups: [moonrake.io]
-  resources: [projects]
-  verbs: [create, delete]
-- apiGroups: [rbac.authorization.k8s.io]
-  resources: [rolebindings]
-  verbs: [get, list, watch, create, update, patch, delete]
-{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: moonrake-viewer-base
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+    moonrake.io/aggregate-to-viewer: "true"
+rules:
+  - apiGroups: [moonrake.io]
+    resources: [projects, environments, services, serviceinstances, plugins]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods, pods/log, events]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: moonrake-deployer-base
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+    moonrake.io/aggregate-to-deployer: "true"
+rules:
+  # Virtual subresources: redeploy and promote, and scaling.
+  - apiGroups: [moonrake.io]
+    resources: [serviceinstances/deploy, serviceinstances/scale]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: moonrake-editor-base
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+    moonrake.io/aggregate-to-editor: "true"
+rules:
+  - apiGroups: [moonrake.io]
+    resources: [environments, services]
+    verbs: [create, update, patch, delete]
+  - apiGroups: [moonrake.io]
+    resources: [projects, serviceinstances]
+    verbs: [update, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: moonrake-admin-base
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+    moonrake.io/aggregate-to-admin: "true"
+rules:
+  - apiGroups: [moonrake.io]
+    resources: [projects]
+    verbs: [create, delete]
+  - apiGroups: [moonrake.io]
+    resources: [plugins]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -47,8 +80,11 @@ metadata:
   labels:
     {{- include "moonrake.labels" . | nindent 4 }}
     rbac.authorization.k8s.io/aggregate-to-view: "true"
-rules:
-  {{- include "moonrake.rules.viewer" . | indent 2 }}
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        moonrake.io/aggregate-to-viewer: "true"
+rules: []
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -56,9 +92,13 @@ metadata:
   name: moonrake-deployer
   labels:
     {{- include "moonrake.labels" . | nindent 4 }}
-rules:
-  {{- include "moonrake.rules.viewer" . | indent 2 }}
-  {{- include "moonrake.rules.deployer" . | indent 2 }}
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        moonrake.io/aggregate-to-viewer: "true"
+    - matchLabels:
+        moonrake.io/aggregate-to-deployer: "true"
+rules: []
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -67,10 +107,15 @@ metadata:
   labels:
     {{- include "moonrake.labels" . | nindent 4 }}
     rbac.authorization.k8s.io/aggregate-to-edit: "true"
-rules:
-  {{- include "moonrake.rules.viewer" . | indent 2 }}
-  {{- include "moonrake.rules.deployer" . | indent 2 }}
-  {{- include "moonrake.rules.editor" . | indent 2 }}
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        moonrake.io/aggregate-to-viewer: "true"
+    - matchLabels:
+        moonrake.io/aggregate-to-deployer: "true"
+    - matchLabels:
+        moonrake.io/aggregate-to-editor: "true"
+rules: []
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -79,8 +124,14 @@ metadata:
   labels:
     {{- include "moonrake.labels" . | nindent 4 }}
     rbac.authorization.k8s.io/aggregate-to-admin: "true"
-rules:
-  {{- include "moonrake.rules.viewer" . | indent 2 }}
-  {{- include "moonrake.rules.deployer" . | indent 2 }}
-  {{- include "moonrake.rules.editor" . | indent 2 }}
-  {{- include "moonrake.rules.admin" . | indent 2 }}
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        moonrake.io/aggregate-to-viewer: "true"
+    - matchLabels:
+        moonrake.io/aggregate-to-deployer: "true"
+    - matchLabels:
+        moonrake.io/aggregate-to-editor: "true"
+    - matchLabels:
+        moonrake.io/aggregate-to-admin: "true"
+rules: []

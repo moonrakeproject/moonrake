@@ -9,6 +9,11 @@ const (
 	LabelProject     = "moonrake.io/project"
 	LabelEnvironment = "moonrake.io/environment"
 	LabelService     = "moonrake.io/service"
+	LabelPlugin      = "moonrake.io/plugin"
+
+	// PluginNamespacePrefix prefixes every dedicated Plugin runtime namespace
+	// (moonrake-plugin-<name>).
+	PluginNamespacePrefix = "moonrake-plugin-"
 
 	// LabelManagedBy marks every object the operator creates.
 	LabelManagedBy = "app.kubernetes.io/managed-by"
@@ -33,6 +38,14 @@ const (
 	// references.
 	FinalizerInstances = "moonrake.io/instances"
 
+	// FinalizerPlugin blocks deleting a Plugin while dependents exist (unless
+	// forced) and cleans up its runtime namespace and RBAC before removal.
+	FinalizerPlugin = "moonrake.io/plugin"
+
+	// AnnotationForceRemove on a Plugin allows deletion to proceed even when
+	// Services still reference service types contributed by the Plugin.
+	AnnotationForceRemove = "moonrake.io/force-remove"
+
 	// AnnotationOwnerUID records the UID of the Environment that owns a
 	// namespace. A namespace is only adopted when it matches.
 	AnnotationOwnerUID = "moonrake.io/owner-uid"
@@ -46,12 +59,16 @@ const (
 	// or "*" allows every Project.
 	AnnotationAllowedProjects = "moonrake.io/projects"
 
-	// LabelPropagated marks RoleBindings the operator copied from a Project's
-	// namespace into its Environment namespaces.
+	// LabelPropagated marks Roles and RoleBindings the operator copied from a
+	// Project's namespace into its Environment namespaces.
 	LabelPropagated = "moonrake.io/propagated"
 
-	// AnnotationPropagatedFrom names the source RoleBinding of a copy.
+	// AnnotationPropagatedFrom names the source Role or RoleBinding of a copy.
 	AnnotationPropagatedFrom = "moonrake.io/propagated-from"
+
+	// LabelActionGrant marks a single-action Role and its RoleBinding in a
+	// Project namespace for propagation into the Project's Environment namespaces.
+	LabelActionGrant = "moonrake.io/action-grant"
 
 	// FieldManager is the server-side apply field manager.
 	FieldManager = "moonrake-operator"
@@ -66,10 +83,8 @@ const (
 	RoleDeployer = "moonrake-deployer"
 	RoleViewer   = "moonrake-viewer"
 
-	// UINamespaceRole is bound to the UI backend's ServiceAccount in every
-	// Moonrake namespace.
-	UINamespaceRole = "moonrake-ui-namespace"
-	// UIRoleBinding is the name of that RoleBinding.
+	// UIRoleBinding is the legacy RoleBinding name cleaned up by the operator
+	// in Project and Environment namespaces.
 	UIRoleBinding = "moonrake-ui"
 )
 
@@ -80,6 +95,11 @@ var AccessRoles = []string{RoleAdmin, RoleEditor, RoleDeployer, RoleViewer}
 // EnvironmentNamespace is the namespace of an Environment's ServiceInstances.
 func EnvironmentNamespace(project, environment string) string {
 	return project + "-" + environment
+}
+
+// PluginNamespace is the dedicated runtime namespace of a Plugin.
+func PluginNamespace(name string) string {
+	return PluginNamespacePrefix + name
 }
 
 // Condition types.

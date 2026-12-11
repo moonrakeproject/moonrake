@@ -1,0 +1,11 @@
+# error: approvedPermissions must not contain wildcard '*'
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: bad-perm-wildcard
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0
+  approvedPermissions:
+    - apiGroups: [""]
+      resources: ["*"]
+      verbs: [get]

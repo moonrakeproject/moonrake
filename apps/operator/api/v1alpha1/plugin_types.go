@@ -1,0 +1,351 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// LocalObjectReference names an object in the operator's namespace.
+type LocalObjectReference struct {
+	// Name of the referenced object.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// PluginScopeType controls which Projects a Plugin is available to.
+// +kubebuilder:validation:Enum=Cluster;Projects
+type PluginScopeType string
+
+// Plugin scope types.
+const (
+	// PluginScopeCluster makes the Plugin available to every Project.
+	PluginScopeCluster PluginScopeType = "Cluster"
+	// PluginScopeProjects restricts the Plugin to the listed Projects.
+	PluginScopeProjects PluginScopeType = "Projects"
+)
+
+// PluginScope configures which Projects may use a Plugin.
+// +kubebuilder:validation:XValidation:rule="self.type != 'Projects' || (has(self.projects) && size(self.projects) > 0)",message="projects must be non-empty when scope type is Projects"
+// +kubebuilder:validation:XValidation:rule="self.type != 'Cluster' || !has(self.projects) || size(self.projects) == 0",message="projects must be empty when scope type is Cluster"
+type PluginScope struct {
+	// Type is Cluster (all Projects) or Projects (only the listed Projects).
+	// +optional
+	// +kubebuilder:default=Cluster
+	Type PluginScopeType `json:"type,omitempty"`
+
+	// Projects lists the Project names allowed to use this Plugin when type is
+	// Projects.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=61
+	// +kubebuilder:validation:items:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
+	Projects []string `json:"projects,omitempty"`
+}
+
+// PluginPolicyRule describes a namespaced Kubernetes RBAC rule declared by or
+// approved for a Plugin in in-scope Environment namespaces.
+type PluginPolicyRule struct {
+	// APIGroups lists the API groups containing the resources. Use "" for the
+	// core API group.
+	// +required
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=253
+	APIGroups []string `json:"apiGroups"`
+
+	// Resources lists the resource names this rule applies to.
+	// +required
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=128
+	Resources []string `json:"resources"`
+
+	// Verbs lists the Kubernetes API verbs granted on the resources.
+	// +required
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=32
+	Verbs []string `json:"verbs"`
+
+	// ResourceNames restricts the rule to specific named resources.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	ResourceNames []string `json:"resourceNames,omitempty"`
+}
+
+// PluginSpec is the desired state of a Plugin.
+type PluginSpec struct {
+	// Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g.
+	// ghcr.io/moonrakeproject/plugin-app:1.0.0 or a digest reference. The
+	// mutable :latest tag is rejected.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:XValidation:rule="!self.endsWith(':latest')",message="ref must not use the mutable :latest tag; pin a version tag or digest"
+	Ref string `json:"ref"`
+
+	// PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the
+	// operator's namespace used to pull the plugin OCI artifact.
+	// +optional
+	PullSecretRef *LocalObjectReference `json:"pullSecretRef,omitempty"`
+
+	// Scope controls whether the plugin is available cluster-wide or only to
+	// specific Projects.
+	// +optional
+	// +kubebuilder:default={type: Cluster}
+	Scope PluginScope `json:"scope,omitempty"`
+
+	// Enabled controls whether the plugin is active.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ApprovedPermissions lists the exact namespaced Kubernetes RBAC rules
+	// approved by a cluster admin for this plugin in in-scope Environment
+	// namespaces. Wildcards and control-plane API groups are rejected.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(r, r.apiGroups.all(g, !g.contains('*')) && r.resources.all(res, !res.contains('*')) && r.verbs.all(v, !v.contains('*')))",message="approvedPermissions must not contain wildcard '*'"
+	// +kubebuilder:validation:XValidation:rule="self.all(r, r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io', 'admissionregistration.k8s.io', 'certificates.k8s.io'])))",message="approvedPermissions must not grant access to rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io"
+	ApprovedPermissions []PluginPolicyRule `json:"approvedPermissions,omitempty"`
+}
+
+// PluginPhase summarises the lifecycle state of a Plugin.
+// +kubebuilder:validation:Enum=Pending;PendingApproval;Incompatible;Installing;Ready;Degraded;Removing;Failed
+type PluginPhase string
+
+// Plugin phases.
+const (
+	PluginPhasePending         PluginPhase = "Pending"
+	PluginPhasePendingApproval PluginPhase = "PendingApproval"
+	PluginPhaseIncompatible    PluginPhase = "Incompatible"
+	PluginPhaseInstalling      PluginPhase = "Installing"
+	PluginPhaseReady           PluginPhase = "Ready"
+	PluginPhaseDegraded        PluginPhase = "Degraded"
+	PluginPhaseRemoving        PluginPhase = "Removing"
+	PluginPhaseFailed          PluginPhase = "Failed"
+)
+
+// PluginActionRole is the minimum built-in Moonrake role that inherits a plugin
+// action through ClusterRole aggregation.
+// +kubebuilder:validation:Enum=viewer;deployer;editor;admin
+type PluginActionRole string
+
+// Plugin action roles.
+const (
+	PluginActionRoleViewer   PluginActionRole = "viewer"
+	PluginActionRoleDeployer PluginActionRole = "deployer"
+	PluginActionRoleEditor   PluginActionRole = "editor"
+	PluginActionRoleAdmin    PluginActionRole = "admin"
+)
+
+// PluginOutputSummary describes one output a plugin service type publishes.
+type PluginOutputSummary struct {
+	// Name of the output key.
+	// +required
+	Name string `json:"name"`
+
+	// Description explains what the output contains.
+	// +optional
+	Description string `json:"description,omitempty"`
+
+	// Sensitive marks outputs stored in a Secret rather than status.outputs.
+	// +optional
+	Sensitive bool `json:"sensitive,omitempty"`
+}
+
+// PluginServiceTypeSummary summarises a service type contributed by a Plugin.
+type PluginServiceTypeSummary struct {
+	// ID is the unique identifier of the service type within the plugin.
+	// +required
+	ID string `json:"id"`
+
+	// DisplayName is the label shown in the UI.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Icon is the icon identifier shown in the UI.
+	// +optional
+	Icon string `json:"icon,omitempty"`
+
+	// Description summarises what this service type runs.
+	// +optional
+	Description string `json:"description,omitempty"`
+
+	// SchemaVersion is the current settings schema version for this service type.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	SchemaVersion int32 `json:"schemaVersion,omitempty"`
+
+	// Outputs lists the outputs instances of this service type publish.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Outputs []PluginOutputSummary `json:"outputs,omitempty"`
+}
+
+// PluginPanelSummary summarises a UI panel contributed by a Plugin.
+type PluginPanelSummary struct {
+	// ID is the unique identifier of the panel within the plugin.
+	// +required
+	ID string `json:"id"`
+
+	// Title is the tab label shown in the UI.
+	// +optional
+	Title string `json:"title,omitempty"`
+
+	// Icon is the icon identifier shown in the UI.
+	// +optional
+	Icon string `json:"icon,omitempty"`
+
+	// ServiceTypes lists the service type IDs this panel applies to.
+	// +optional
+	// +listType=set
+	ServiceTypes []string `json:"serviceTypes,omitempty"`
+
+	// Entrypoint is the relative ESM module path inside the plugin UI bundle.
+	// +optional
+	Entrypoint string `json:"entrypoint,omitempty"`
+
+	// RequiredAction is the plugin action ID required to view or use this panel.
+	// +optional
+	RequiredAction string `json:"requiredAction,omitempty"`
+}
+
+// PluginActionSummary summarises an action exposed by a Plugin backend.
+type PluginActionSummary struct {
+	// ID is the unique identifier of the action within the plugin.
+	// +required
+	ID string `json:"id"`
+
+	// DisplayName is the label shown in the UI.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Description explains what the action does.
+	// +optional
+	Description string `json:"description,omitempty"`
+
+	// ServiceTypes lists the service type IDs this action applies to.
+	// +optional
+	// +listType=set
+	ServiceTypes []string `json:"serviceTypes,omitempty"`
+
+	// Role is the minimum built-in role that inherits this action.
+	// +optional
+	Role PluginActionRole `json:"role,omitempty"`
+
+	// Mutating indicates whether this action changes workload or external state.
+	// +optional
+	Mutating bool `json:"mutating,omitempty"`
+
+	// Streaming indicates whether this action uses server-streaming responses.
+	// +optional
+	Streaming bool `json:"streaming,omitempty"`
+}
+
+// PluginStatus is the observed state of a Plugin. It holds compact metadata
+// only (no UI bundles or Helm charts) so etcd objects stay under 15 KB.
+type PluginStatus struct {
+	// Phase summarises the plugin's lifecycle state.
+	// +optional
+	Phase PluginPhase `json:"phase,omitempty"`
+
+	// Version is the semantic version reported by the plugin manifest.
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// ResolvedDigest is the immutable OCI digest resolved from spec.ref.
+	// +optional
+	ResolvedDigest string `json:"resolvedDigest,omitempty"`
+
+	// PluginAPIVersion is the @moonrake/plugin API version the plugin targets.
+	// +optional
+	PluginAPIVersion string `json:"pluginApiVersion,omitempty"`
+
+	// BackendEndpoint is the in-cluster URL of the plugin's ConnectRPC backend,
+	// if it deploys one.
+	// +optional
+	BackendEndpoint string `json:"backendEndpoint,omitempty"`
+
+	// ServiceTypes summarises the service types contributed by this plugin.
+	// +optional
+	// +listType=map
+	// +listMapKey=id
+	ServiceTypes []PluginServiceTypeSummary `json:"serviceTypes,omitempty"`
+
+	// Panels summarises the UI panels contributed by this plugin.
+	// +optional
+	// +listType=map
+	// +listMapKey=id
+	Panels []PluginPanelSummary `json:"panels,omitempty"`
+
+	// Actions summarises the actions exposed by this plugin.
+	// +optional
+	// +listType=map
+	// +listMapKey=id
+	Actions []PluginActionSummary `json:"actions,omitempty"`
+
+	// DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested
+	// by the plugin manifest.
+	// +optional
+	// +listType=atomic
+	DeclaredPermissions []PluginPolicyRule `json:"declaredPermissions,omitempty"`
+
+	// Conditions report detailed readiness and reconciliation state.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// ObservedGeneration is the metadata.generation the status was written for.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its
+// own namespace moonrake-plugin-<name> and extends Moonrake with service types,
+// UI panels, and ConnectRPC actions.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,categories=moonrake
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 47",message="name must be at most 47 characters so moonrake-plugin-<name> fits in 63"
+type Plugin struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +required
+	Spec PluginSpec `json:"spec"`
+
+	// +optional
+	Status PluginStatus `json:"status,omitempty"`
+}
+
+// PluginList contains a list of Plugin.
+// +kubebuilder:object:root=true
+type PluginList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Plugin `json:"items"`
+}
+
+func init() {
+	register(&Plugin{}, &PluginList{})
+}

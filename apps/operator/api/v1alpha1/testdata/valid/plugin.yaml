@@ -1,0 +1,28 @@
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: app
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0
+---
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: postgres
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-postgres@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  pullSecretRef:
+    name: ghcr-pull
+  scope:
+    type: Projects
+    projects:
+      - acme
+      - demo
+  enabled: true
+  approvedPermissions:
+    - apiGroups: [""]
+      resources: [pods, services, persistentvolumeclaims]
+      verbs: [get, list, watch]
+    - apiGroups: [apps]
+      resources: [statefulsets]
+      verbs: [get, list, watch]

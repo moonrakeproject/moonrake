@@ -1,0 +1,9 @@
+# error: projects must be non-empty when scope type is Projects
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: bad-scope-empty
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0
+  scope:
+    type: Projects

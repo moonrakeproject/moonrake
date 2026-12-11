@@ -1,0 +1,511 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: plugins.moonrake.io
+spec:
+  group: moonrake.io
+  names:
+    categories:
+    - moonrake
+    kind: Plugin
+    listKind: PluginList
+    plural: plugins
+    singular: plugin
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.version
+      name: Version
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its
+          own namespace moonrake-plugin-<name> and extends Moonrake with service types,
+          UI panels, and ConnectRPC actions.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: PluginSpec is the desired state of a Plugin.
+            properties:
+              approvedPermissions:
+                description: |-
+                  ApprovedPermissions lists the exact namespaced Kubernetes RBAC rules
+                  approved by a cluster admin for this plugin in in-scope Environment
+                  namespaces. Wildcards and control-plane API groups are rejected.
+                items:
+                  description: |-
+                    PluginPolicyRule describes a namespaced Kubernetes RBAC rule declared by or
+                    approved for a Plugin in in-scope Environment namespaces.
+                  properties:
+                    apiGroups:
+                      description: |-
+                        APIGroups lists the API groups containing the resources. Use "" for the
+                        core API group.
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    resourceNames:
+                      description: ResourceNames restricts the rule to specific named
+                        resources.
+                      items:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    resources:
+                      description: Resources lists the resource names this rule applies
+                        to.
+                      items:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    verbs:
+                      description: Verbs lists the Kubernetes API verbs granted on
+                        the resources.
+                      items:
+                        maxLength: 32
+                        minLength: 1
+                        type: string
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - apiGroups
+                  - resources
+                  - verbs
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: approvedPermissions must not contain wildcard '*'
+                  rule: self.all(r, r.apiGroups.all(g, !g.contains('*')) && r.resources.all(res,
+                    !res.contains('*')) && r.verbs.all(v, !v.contains('*')))
+                - message: approvedPermissions must not grant access to rbac.authorization.k8s.io,
+                    admissionregistration.k8s.io, or certificates.k8s.io
+                  rule: self.all(r, r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io',
+                    'admissionregistration.k8s.io', 'certificates.k8s.io'])))
+              enabled:
+                default: true
+                description: Enabled controls whether the plugin is active.
+                type: boolean
+              pullSecretRef:
+                description: |-
+                  PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the
+                  operator's namespace used to pull the plugin OCI artifact.
+                properties:
+                  name:
+                    description: Name of the referenced object.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              ref:
+                description: |-
+                  Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g.
+                  ghcr.io/moonrakeproject/plugin-app:1.0.0 or a digest reference. The
+                  mutable :latest tag is rejected.
+                maxLength: 512
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: ref must not use the mutable :latest tag; pin a version
+                    tag or digest
+                  rule: '!self.endsWith('':latest'')'
+              scope:
+                default:
+                  type: Cluster
+                description: |-
+                  Scope controls whether the plugin is available cluster-wide or only to
+                  specific Projects.
+                properties:
+                  projects:
+                    description: |-
+                      Projects lists the Project names allowed to use this Plugin when type is
+                      Projects.
+                    items:
+                      maxLength: 61
+                      minLength: 1
+                      pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
+                  type:
+                    default: Cluster
+                    description: Type is Cluster (all Projects) or Projects (only
+                      the listed Projects).
+                    enum:
+                    - Cluster
+                    - Projects
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: projects must be non-empty when scope type is Projects
+                  rule: self.type != 'Projects' || (has(self.projects) && size(self.projects)
+                    > 0)
+                - message: projects must be empty when scope type is Cluster
+                  rule: self.type != 'Cluster' || !has(self.projects) || size(self.projects)
+                    == 0
+            required:
+            - ref
+            type: object
+          status:
+            description: |-
+              PluginStatus is the observed state of a Plugin. It holds compact metadata
+              only (no UI bundles or Helm charts) so etcd objects stay under 15 KB.
+            properties:
+              actions:
+                description: Actions summarises the actions exposed by this plugin.
+                items:
+                  description: PluginActionSummary summarises an action exposed by
+                    a Plugin backend.
+                  properties:
+                    description:
+                      description: Description explains what the action does.
+                      type: string
+                    displayName:
+                      description: DisplayName is the label shown in the UI.
+                      type: string
+                    id:
+                      description: ID is the unique identifier of the action within
+                        the plugin.
+                      type: string
+                    mutating:
+                      description: Mutating indicates whether this action changes
+                        workload or external state.
+                      type: boolean
+                    role:
+                      description: Role is the minimum built-in role that inherits
+                        this action.
+                      enum:
+                      - viewer
+                      - deployer
+                      - editor
+                      - admin
+                      type: string
+                    serviceTypes:
+                      description: ServiceTypes lists the service type IDs this action
+                        applies to.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    streaming:
+                      description: Streaming indicates whether this action uses server-streaming
+                        responses.
+                      type: boolean
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              backendEndpoint:
+                description: |-
+                  BackendEndpoint is the in-cluster URL of the plugin's ConnectRPC backend,
+                  if it deploys one.
+                type: string
+              conditions:
+                description: Conditions report detailed readiness and reconciliation
+                  state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              declaredPermissions:
+                description: |-
+                  DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested
+                  by the plugin manifest.
+                items:
+                  description: |-
+                    PluginPolicyRule describes a namespaced Kubernetes RBAC rule declared by or
+                    approved for a Plugin in in-scope Environment namespaces.
+                  properties:
+                    apiGroups:
+                      description: |-
+                        APIGroups lists the API groups containing the resources. Use "" for the
+                        core API group.
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    resourceNames:
+                      description: ResourceNames restricts the rule to specific named
+                        resources.
+                      items:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    resources:
+                      description: Resources lists the resource names this rule applies
+                        to.
+                      items:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    verbs:
+                      description: Verbs lists the Kubernetes API verbs granted on
+                        the resources.
+                      items:
+                        maxLength: 32
+                        minLength: 1
+                        type: string
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - apiGroups
+                  - resources
+                  - verbs
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the status
+                  was written for.
+                format: int64
+                type: integer
+              panels:
+                description: Panels summarises the UI panels contributed by this plugin.
+                items:
+                  description: PluginPanelSummary summarises a UI panel contributed
+                    by a Plugin.
+                  properties:
+                    entrypoint:
+                      description: Entrypoint is the relative ESM module path inside
+                        the plugin UI bundle.
+                      type: string
+                    icon:
+                      description: Icon is the icon identifier shown in the UI.
+                      type: string
+                    id:
+                      description: ID is the unique identifier of the panel within
+                        the plugin.
+                      type: string
+                    requiredAction:
+                      description: RequiredAction is the plugin action ID required
+                        to view or use this panel.
+                      type: string
+                    serviceTypes:
+                      description: ServiceTypes lists the service type IDs this panel
+                        applies to.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    title:
+                      description: Title is the tab label shown in the UI.
+                      type: string
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              phase:
+                description: Phase summarises the plugin's lifecycle state.
+                enum:
+                - Pending
+                - PendingApproval
+                - Incompatible
+                - Installing
+                - Ready
+                - Degraded
+                - Removing
+                - Failed
+                type: string
+              pluginApiVersion:
+                description: PluginAPIVersion is the @moonrake/plugin API version
+                  the plugin targets.
+                type: string
+              resolvedDigest:
+                description: ResolvedDigest is the immutable OCI digest resolved from
+                  spec.ref.
+                type: string
+              serviceTypes:
+                description: ServiceTypes summarises the service types contributed
+                  by this plugin.
+                items:
+                  description: PluginServiceTypeSummary summarises a service type
+                    contributed by a Plugin.
+                  properties:
+                    description:
+                      description: Description summarises what this service type runs.
+                      type: string
+                    displayName:
+                      description: DisplayName is the label shown in the UI.
+                      type: string
+                    icon:
+                      description: Icon is the icon identifier shown in the UI.
+                      type: string
+                    id:
+                      description: ID is the unique identifier of the service type
+                        within the plugin.
+                      type: string
+                    outputs:
+                      description: Outputs lists the outputs instances of this service
+                        type publish.
+                      items:
+                        description: PluginOutputSummary describes one output a plugin
+                          service type publishes.
+                        properties:
+                          description:
+                            description: Description explains what the output contains.
+                            type: string
+                          name:
+                            description: Name of the output key.
+                            type: string
+                          sensitive:
+                            description: Sensitive marks outputs stored in a Secret
+                              rather than status.outputs.
+                            type: boolean
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    schemaVersion:
+                      description: SchemaVersion is the current settings schema version
+                        for this service type.
+                      format: int32
+                      minimum: 1
+                      type: integer
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              version:
+                description: Version is the semantic version reported by the plugin
+                  manifest.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: name must be lowercase letters, digits and '-', start with a letter
+            and end with a letter or digit
+          rule: self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - message: name must be at most 47 characters so moonrake-plugin-<name> fits
+            in 63
+          rule: size(self.metadata.name) <= 47
+    served: true
+    storage: true
+    subresources:
+      status: {}

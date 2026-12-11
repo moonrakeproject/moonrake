@@ -1,0 +1,7 @@
+# error: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: 1bad-plugin
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0

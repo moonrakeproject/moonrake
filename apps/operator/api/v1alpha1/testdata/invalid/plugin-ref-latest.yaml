@@ -1,0 +1,7 @@
+# error: ref must not use the mutable :latest tag; pin a version tag or digest
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: bad-ref
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:latest

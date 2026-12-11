@@ -2,24 +2,59 @@ import { MOONRAKE_NAMESPACE } from "../../config.ts";
 import { api, expect, k8s, test } from "../lib/index.ts";
 
 const ui = `system:serviceaccount:${MOONRAKE_NAMESPACE}:moonrake-ui`;
-const can = (verb: string, resource: string, namespace?: string, group?: string) =>
-  k8s.rbac.allowed({ user: ui, verb, resource, namespace, group });
+const can = (verb: string, resource: string, namespace?: string, group?: string, subresource?: string) =>
+  k8s.rbac.allowed({ user: ui, verb, resource, namespace, group, subresource });
 
-// The UI backend acts with its own ServiceAccount after authorizing the user,
-// so that account must not be able to do more than Moonrake needs.
-test("the UI backend's service account is limited to Moonrake namespaces", async ({ request, slug }) => {
+// The UI backend ServiceAccount keeps read-only discovery, SAR, release-namespace
+// auth/registry Secrets, and (when enabled) user/group impersonation. Writes and
+// project/environment reads run as the signed-in user instead.
+test("the UI backend's service account is strictly scoped for user impersonation", async ({ request, slug }) => {
   await api.createProject(request, slug);
   await k8s.rbac.waitForNamespace(`${slug}-production`);
 
+  // Cannot write Moonrake CRDs.
+  expect(await can("create", "projects", undefined, "moonrake.io")).toBe(false);
+  expect(await can("update", "projects", undefined, "moonrake.io")).toBe(false);
+  expect(await can("delete", "projects", undefined, "moonrake.io")).toBe(false);
+  expect(await can("create", "services", slug, "moonrake.io")).toBe(false);
+  expect(await can("delete", "services", slug, "moonrake.io")).toBe(false);
+  expect(await can("create", "serviceinstances", `${slug}-production`, "moonrake.io")).toBe(false);
+  expect(await can("delete", "serviceinstances", `${slug}-production`, "moonrake.io")).toBe(false);
+
+  // Cannot read or write Secrets in project, environment, default, kube-system, or cluster-wide.
   expect(await can("get", "secrets", "default")).toBe(false);
   expect(await can("get", "secrets", "kube-system")).toBe(false);
   expect(await can("list", "secrets")).toBe(false);
+  expect(await can("get", "secrets", slug)).toBe(false);
+  expect(await can("create", "secrets", slug)).toBe(false);
+  expect(await can("get", "secrets", `${slug}-production`)).toBe(false);
+  expect(await can("create", "secrets", `${slug}-production`)).toBe(false);
+  expect(await can("get", "pods", `${slug}-production`, "", "log")).toBe(false);
+
+  // Cannot create RBAC objects.
   expect(await can("create", "rolebindings", slug, "rbac.authorization.k8s.io")).toBe(false);
+  expect(await can("create", "rolebindings", `${slug}-production`, "rbac.authorization.k8s.io")).toBe(false);
+  expect(await can("create", "roles", slug, "rbac.authorization.k8s.io")).toBe(false);
   expect(await can("create", "clusterrolebindings", undefined, "rbac.authorization.k8s.io")).toBe(false);
 
-  // The operator binds it in the project and its environments.
-  await expect.poll(() => can("get", "secrets", slug), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => can("get", "secrets", `${slug}-production`), { timeout: 30_000 }).toBe(true);
-  expect(await can("get", "pods/log", `${slug}-production`)).toBe(true);
+  // Cannot impersonate ServiceAccounts, UIDs, or user extras.
+  expect(await can("impersonate", "serviceaccounts")).toBe(false);
+  expect(await can("impersonate", "serviceaccounts", MOONRAKE_NAMESPACE)).toBe(false);
+  expect(await can("impersonate", "uids")).toBe(false);
+  expect(await can("impersonate", "userextras", undefined, "authentication.k8s.io")).toBe(false);
+
+  // Can perform read-only discovery, SAR, release-namespace Secrets, and user/group impersonation.
+  expect(await can("list", "projects", undefined, "moonrake.io")).toBe(true);
+  expect(await can("list", "environments", undefined, "moonrake.io")).toBe(true);
+  expect(await can("list", "services", undefined, "moonrake.io")).toBe(true);
+  expect(await can("list", "serviceinstances", undefined, "moonrake.io")).toBe(true);
+  expect(await can("list", "plugins", undefined, "moonrake.io")).toBe(true);
+  expect(await can("list", "namespaces")).toBe(true);
+  expect(await can("get", "secrets", MOONRAKE_NAMESPACE)).toBe(true);
   expect(await can("create", "subjectaccessreviews", undefined, "authorization.k8s.io")).toBe(true);
+
+  if (process.env.MOONRAKE_IMPERSONATION_ENABLED !== "false") {
+    expect(await can("impersonate", "users")).toBe(true);
+    expect(await can("impersonate", "groups")).toBe(true);
+  }
 });

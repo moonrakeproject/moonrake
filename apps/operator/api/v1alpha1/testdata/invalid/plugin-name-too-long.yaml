@@ -1,0 +1,7 @@
+# error: name must be at most 47 characters so moonrake-plugin-<name> fits in 63
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: a23456789012345678901234567890123456789012345678
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0

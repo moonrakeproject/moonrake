@@ -21,9 +21,10 @@ metadata:
   labels:
     {{- include "moonrake.ui.labels" . | nindent 4 }}
 ---
-# Cluster-wide, the UI backend reads and writes Moonrake resources and asks
-# Kubernetes whether the logged-in user may do something. It cannot read
-# Secrets, pods or events outside Moonrake namespaces.
+# Cluster-wide, the UI backend has read-only discovery on Moonrake resources
+# and namespaces, asks Kubernetes whether the logged-in user may do something,
+# and (when enabled) impersonates users and groups only. It holds no write
+# permissions on CRDs, RBAC, or project/environment Secrets.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -32,14 +33,26 @@ metadata:
     {{- include "moonrake.ui.labels" . | nindent 4 }}
 rules:
   - apiGroups: [moonrake.io]
-    resources: [projects, environments, services, serviceinstances]
-    verbs: [get, list, watch, create, update, patch, delete]
+    resources: [projects, environments, services, serviceinstances, plugins]
+    verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, list, watch]
   - apiGroups: [authorization.k8s.io]
     resources: [subjectaccessreviews]
     verbs: [create]
+  {{- if .Values.ui.kubeAuth.impersonationEnabled }}
+  - apiGroups: [""]
+    resources: [users]
+    verbs: [impersonate]
+  - apiGroups: [""]
+    resources: [groups]
+    {{- with .Values.ui.kubeAuth.allowedImpersonateGroups }}
+    resourceNames:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    verbs: [impersonate]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -56,30 +69,8 @@ subjects:
     name: {{ include "moonrake.ui.fullname" . }}
     namespace: {{ .Release.Namespace }}
 ---
-# What the UI backend may do in each project and environment namespace. The
-# operator binds it there; the name is fixed so the operator knows it.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: moonrake-ui-namespace
-  labels:
-    {{- include "moonrake.ui.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get, list, watch, create, update, patch, delete]
-  - apiGroups: [""]
-    resources: [pods, events]
-    verbs: [get, list, watch]
-  - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
-  - apiGroups: [events.k8s.io]
-    resources: [events]
-    verbs: [get, list, watch]
----
-# In the release namespace: the login and session Secrets, and shared
-# registry credentials.
+# In the release namespace: the login and session Secrets, shared registry
+# credentials, and read-only access to the platform settings ConfigMap.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -91,6 +82,10 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [moonrake-settings]
+    verbs: [get, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

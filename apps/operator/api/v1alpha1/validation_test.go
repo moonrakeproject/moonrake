@@ -21,6 +21,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
@@ -46,7 +47,11 @@ var fixtureNamespaces = map[string]map[string]string{
 	"demo-production": environmentLabels("demo", "production"),
 }
 
-var k8s client.Client
+var (
+	k8s     client.Client
+	restCfg *rest.Config
+	scheme  *runtime.Scheme
+)
 
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
@@ -65,7 +70,8 @@ func run(m *testing.M) int {
 	}
 	defer func() { _ = env.Stop() }()
 
-	scheme := runtime.NewScheme()
+	restCfg = cfg
+	scheme = runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 	k8s, err = client.New(cfg, client.Options{Scheme: scheme})
@@ -233,6 +239,30 @@ func TestPullSecretScopeDefault(t *testing.T) {
 	}
 	if got.Spec.Source.Config.PullSecret.Scope != v1alpha1.RegistryProject {
 		t.Errorf("scope = %q, want Project", got.Spec.Source.Config.PullSecret.Scope)
+	}
+}
+
+func TestPluginDefaults(t *testing.T) {
+	p := &v1alpha1.Plugin{
+		ObjectMeta: metav1.ObjectMeta{Name: "dflt-plugin"},
+		Spec: v1alpha1.PluginSpec{
+			Ref: "ghcr.io/moonrakeproject/plugin-dflt:1.0.0",
+		},
+	}
+	mustCreate(t, p)
+
+	var got v1alpha1.Plugin
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(p), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Enabled == nil || !*got.Spec.Enabled {
+		t.Errorf("enabled = %v, want true", got.Spec.Enabled)
+	}
+	if got.Spec.Scope.Type != v1alpha1.PluginScopeCluster {
+		t.Errorf("scope.type = %q, want Cluster", got.Spec.Scope.Type)
+	}
+	if got := v1alpha1.PluginNamespace("app"); got != "moonrake-plugin-app" {
+		t.Errorf("PluginNamespace(app) = %q, want moonrake-plugin-app", got)
 	}
 }
 

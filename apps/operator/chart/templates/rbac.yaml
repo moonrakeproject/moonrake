@@ -55,3 +55,51 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "moonrake.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+---
+# Platform settings in the release namespace: lets cluster admins read and
+# update ConfigMap/moonrake-settings (and create it on first save).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "moonrake.fullname" . }}-settings-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [moonrake-settings]
+    verbs: [get, watch, update, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+{{- $settingsSubjects := list }}
+{{- if .Values.access.bindAdminGroup }}
+{{- $settingsSubjects = append $settingsSubjects (dict "apiGroup" "rbac.authorization.k8s.io" "kind" "Group" "name" "moonrake:admins") }}
+{{- end }}
+{{- range $b := .Values.access.clusterBindings }}
+{{- if eq $b.role "moonrake-admin" }}
+{{- range $b.users }}
+{{- $settingsSubjects = append $settingsSubjects (dict "apiGroup" "rbac.authorization.k8s.io" "kind" "User" "name" .) }}
+{{- end }}
+{{- range $b.groups }}
+{{- $settingsSubjects = append $settingsSubjects (dict "apiGroup" "rbac.authorization.k8s.io" "kind" "Group" "name" .) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $settingsSubjects }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "moonrake.fullname" . }}-settings-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "moonrake.fullname" . }}-settings-admin
+subjects:
+  {{- toYaml $settingsSubjects | nindent 2 }}
+{{- end }}

@@ -1,0 +1,11 @@
+# error: projects must be empty when scope type is Cluster
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: bad-scope-cluster
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0
+  scope:
+    type: Cluster
+    projects:
+      - acme

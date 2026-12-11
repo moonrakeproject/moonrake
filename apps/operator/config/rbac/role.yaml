@@ -111,12 +111,17 @@ rules:
   - update
   - watch
 - apiGroups:
+  - moonrake.io
+  resources:
+  - serviceinstances/*
+  verbs:
+  - execute
+- apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
   - moonrake-admin
   - moonrake-deployer
   - moonrake-editor
-  - moonrake-ui-namespace
   - moonrake-viewer
   resources:
   - clusterroles
@@ -126,6 +131,7 @@ rules:
   - rbac.authorization.k8s.io
   resources:
   - rolebindings
+  - roles
   verbs:
   - create
   - delete
