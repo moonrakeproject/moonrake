@@ -332,17 +332,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Mint GitHub App token for plugin-${{ matrix.plugin }}
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MOONRAKE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.MOONRAKE_BOT_PRIVATE_KEY }}
+          owner: moonrakeproject
+          repositories: plugin-${{ matrix.plugin }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Mirror and tag moonrakeproject/plugin-${{ matrix.plugin }}
         env:
           PLUGIN_NAME: ${{ matrix.plugin }}
           VERSION: ${{ needs.version.outputs.version }}
-          MIRROR_TOKEN: ${{ secrets.PLUGIN_MIRROR_TOKEN }}
+          MIRROR_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          if [[ -z "${MIRROR_TOKEN}" ]]; then
-            echo "::error::PLUGIN_MIRROR_TOKEN secret is required in the release environment to mirror and tag plugin-${PLUGIN_NAME}"
-            exit 1
-          fi
           split_sha="$(git subtree split --prefix="plugins/${PLUGIN_NAME}")"
           remote_url="https://x-access-token:${MIRROR_TOKEN}@github.com/moonrakeproject/plugin-${PLUGIN_NAME}.git"
           git push "${remote_url}" "${split_sha}:refs/heads/main" "${split_sha}:refs/tags/v${VERSION}"

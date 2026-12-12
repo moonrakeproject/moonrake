@@ -39,17 +39,29 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Mint GitHub App token for plugin-${{ matrix.plugin }}
+        id: app-token
+        if: ${{ vars.MOONRAKE_BOT_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MOONRAKE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.MOONRAKE_BOT_PRIVATE_KEY }}
+          owner: moonrakeproject
+          repositories: plugin-${{ matrix.plugin }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Mirror plugins/${{ matrix.plugin }} to moonrakeproject/plugin-${{ matrix.plugin }}
         env:
           PLUGIN_NAME: ${{ matrix.plugin }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
-          MIRROR_TOKEN: ${{ secrets.PLUGIN_MIRROR_TOKEN }}
+          MIRROR_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
 
           if [ -z "${MIRROR_TOKEN}" ]; then
-            echo "PLUGIN_MIRROR_TOKEN secret is not set; skipping mirror push."
+            echo "MOONRAKE_BOT_CLIENT_ID / MOONRAKE_BOT_PRIVATE_KEY not configured; skipping mirror push."
             exit 0
           fi
 
