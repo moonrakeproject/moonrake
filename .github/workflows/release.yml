@@ -250,7 +250,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
       - run: pnpm install --frozen-lockfile
@@ -258,9 +257,7 @@ jobs:
       - name: Build publishable packages
         run: pnpm --filter @moonrake/plugin --filter @moonrake/ui --filter @moonrake/cli build
 
-      - name: Publish @moonrake/plugin, @moonrake/ui, and @moonrake/cli to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish @moonrake/plugin, @moonrake/ui, and @moonrake/cli via npm Trusted Publishing
         run: |
           set -euo pipefail
           case "${VERSION}" in
@@ -270,5 +267,62 @@ jobs:
             *) npm_tag="latest" ;;
           esac
           for pkg in packages/plugin packages/ui packages/cli; do
-            pnpm --dir "${pkg}" publish --access public --tag "${npm_tag}" --provenance --no-git-checks
+            npm publish "./${pkg}" --access public --tag "${npm_tag}"
           done
+
+      - name: Wait for published packages on npm registry
+        run: |
+          set -euo pipefail
+          for pkg in @moonrake/plugin @moonrake/ui @moonrake/cli; do
+            for attempt in $(seq 1 18); do
+              if [[ "$(npm view "${pkg}@${VERSION}" version 2>/dev/null || true)" == "${VERSION}" ]]; then
+                break
+              fi
+              if [[ "${attempt}" -eq 18 ]]; then
+                echo "::error::Timed out waiting for ${pkg}@${VERSION} on npm"
+                exit 1
+              fi
+              sleep 5
+            done
+          done
+
+  release-plugins:
+    needs: [version, release-packages]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin:
+          - app
+          - valkey
+          - postgres
+          - nats
+          - meilisearch
+          - seaweedfs
+          - clickhouse
+          - keycloak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.version.outputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Mirror and tag moonrakeproject/plugin-${{ matrix.plugin }}
+        env:
+          PLUGIN_NAME: ${{ matrix.plugin }}
+          VERSION: ${{ needs.version.outputs.version }}
+          MIRROR_TOKEN: ${{ secrets.PLUGIN_MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MIRROR_TOKEN}" ]]; then
+            echo "::error::PLUGIN_MIRROR_TOKEN secret is required in the release environment to mirror and tag plugin-${PLUGIN_NAME}"
+            exit 1
+          fi
+          split_sha="$(git subtree split --prefix="plugins/${PLUGIN_NAME}")"
+          remote_url="https://x-access-token:${MIRROR_TOKEN}@github.com/moonrakeproject/plugin-${PLUGIN_NAME}.git"
+          git push "${remote_url}" "${split_sha}:refs/heads/main" "${split_sha}:refs/tags/v${VERSION}"

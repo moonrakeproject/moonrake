@@ -49,7 +49,10 @@ jobs:
 
           printf '%s' "${GITHUB_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
           docker buildx create --use --name moonrake-builder || docker buildx use moonrake-builder
-          docker buildx build --platform linux/amd64,linux/arm64 --push -t "${backend_image}" .
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${REPOSITORY}" \
+            --label "org.opencontainers.image.version=${version}" \
+            -t "${backend_image}" .
 
-          npm run build -- --image "${backend_image}" --push "ghcr.io/${repo}:${version}"
-          npm run build -- --image "${backend_image}" --push "ghcr.io/${repo}:${REF_NAME}"
+          npm run build -- --version "${version}" --image "${backend_image}" --push "ghcr.io/${repo}:${version}"
+          npm run build -- --version "${version}" --image "${backend_image}" --push "ghcr.io/${repo}:${REF_NAME}"
