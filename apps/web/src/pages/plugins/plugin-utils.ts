@@ -15,6 +15,13 @@ export interface ValidateOciRefResult {
   error?: string;
 }
 
+export interface CapabilityMeta {
+  capability: api.PluginCapability;
+  label: string;
+  description: string;
+  mutating: boolean;
+}
+
 function getPhaseMeta(phase: string): PhaseMeta {
   switch (phase) {
     case "Ready":
@@ -117,19 +124,30 @@ function validateOciRef(rawRef: string): ValidateOciRefResult {
   return { valid: true };
 }
 
-function policyRuleKey(rule: api.PluginPolicyRule): string {
-  const groups = [...rule.apiGroups].sort().join(",");
-  const resources = [...rule.resources].sort().join(",");
-  const verbs = [...rule.verbs].sort().join(",");
-  const resourceNames = rule.resourceNames
-    ? [...rule.resourceNames].sort().join(",")
-    : "";
-  return `${groups}|${resources}|${verbs}|${resourceNames}`;
-}
-
-function formatApiGroups(groups: readonly string[]): string {
-  if (groups.length === 0) return "core";
-  return groups.map((g) => (g === "" ? "core" : g)).join(", ");
+function getCapabilityMeta(capability: api.PluginCapability): CapabilityMeta {
+  switch (capability) {
+    case "component:read":
+      return {
+        capability,
+        label: "Read component",
+        description: "Read component status & revisions",
+        mutating: false,
+      };
+    case "component:write":
+      return {
+        capability,
+        label: "Write component",
+        description: "Update component settings & rollback",
+        mutating: true,
+      };
+    case "jobs:run":
+      return {
+        capability,
+        label: "Run jobs",
+        description: "Run & list component jobs",
+        mutating: true,
+      };
+  }
 }
 
 function getLatestConditionMessage(
@@ -177,8 +195,7 @@ export const pluginUtils = {
   getPhaseMeta,
   formatShortDigest,
   validateOciRef,
-  policyRuleKey,
-  formatApiGroups,
+  getCapabilityMeta,
   getLatestConditionMessage,
   buildDependentsTree,
 };

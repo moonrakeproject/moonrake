@@ -183,7 +183,7 @@ export default function Plugins() {
         },
       },
       {
-        id: "capabilities",
+        id: "contributes",
         header: "Contributes",
         filterable: false,
         cell: (row) => {
@@ -211,6 +211,37 @@ export default function Plugins() {
               <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5">
                 {actionCount} {actionCount === 1 ? "action" : "actions"}
               </span>
+            </div>
+          );
+        },
+      },
+      {
+        id: "capabilities",
+        header: "Capabilities",
+        accessor: (row) => (row.approvedCapabilities ?? []).join(", "),
+        cell: (row) => {
+          const caps = row.approvedCapabilities ?? [];
+          if (caps.length === 0) {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {caps.map((cap) => {
+                const meta = pluginUtils.getCapabilityMeta(cap);
+                return (
+                  <TooltipTrigger key={cap} delay={200}>
+                    <span className="inline-flex">
+                      <StatusBadge
+                        tone={meta.mutating ? "warning" : "info"}
+                        size="sm"
+                      >
+                        <span className="font-mono">{cap}</span>
+                      </StatusBadge>
+                    </span>
+                    <Tooltip placement="top">{meta.description}</Tooltip>
+                  </TooltipTrigger>
+                );
+              })}
             </div>
           );
         },
@@ -278,7 +309,7 @@ export default function Plugins() {
         <div>
           <h1 className="text-2xl font-semibold">Plugins</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Install, review permissions, scope, and manage cluster plugins.
+            Install, review capabilities, scope, and manage cluster plugins.
           </p>
         </div>
 

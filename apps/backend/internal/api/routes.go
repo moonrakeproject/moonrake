@@ -261,11 +261,14 @@ func (h *Handler) Routes() []route {
 }
 
 // Register mounts every route, each behind require (the session check),
-// authorization and, for mutations, the audit log.
+// authorization and, for mutations, the audit log. Internal plugin platform
+// callback routes are mounted separately without user session middleware and
+// authenticate strictly via HMAC-SHA256 signed bearer tokens.
 func (h *Handler) Register(mux *http.ServeMux, require func(http.Handler) http.Handler) {
 	for _, rt := range h.Routes() {
 		mux.Handle(rt.pattern, require(h.serve(rt)))
 	}
+	h.registerPlatformCallbackRoutes(mux)
 }
 
 func (h *Handler) serve(rt route) http.Handler {

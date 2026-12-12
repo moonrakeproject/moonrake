@@ -27,16 +27,15 @@ type ComponentOutputResponse struct {
 }
 
 type InstanceResponse struct {
-	Name             string                              `json:"name"`
-	Namespace        string                              `json:"namespace"`
-	CreatedAt        time.Time                           `json:"createdAt"`
-	LastActor        string                              `json:"lastActor,omitempty"`
-	SchemaVersion    int32                               `json:"schemaVersion,omitempty"`
-	Settings         json.RawMessage                     `json:"settings,omitempty"`
-	HelmRelease      *moonrakev1alpha1.HelmReleaseStatus `json:"helmRelease,omitempty"`
-	ComponentOutputs map[string]ComponentOutputResponse  `json:"componentOutputs,omitempty"`
-	Spec             moonrakev1alpha1.InstanceSpec       `json:"spec"`
-	Status           moonrakev1alpha1.InstanceStatus     `json:"status"`
+	Name             string                             `json:"name"`
+	Namespace        string                             `json:"namespace"`
+	CreatedAt        time.Time                          `json:"createdAt"`
+	LastActor        string                             `json:"lastActor,omitempty"`
+	SchemaVersion    int32                              `json:"schemaVersion,omitempty"`
+	Settings         json.RawMessage                    `json:"settings,omitempty"`
+	ComponentOutputs map[string]ComponentOutputResponse `json:"componentOutputs,omitempty"`
+	Spec             moonrakev1alpha1.InstanceSpec      `json:"spec"`
+	Status           moonrakev1alpha1.InstanceStatus    `json:"status"`
 }
 
 func sanitizeComponentOutputs(raw map[string]moonrakev1alpha1.OutputValue) (map[string]ComponentOutputResponse, map[string]moonrakev1alpha1.OutputValue) {
@@ -70,7 +69,6 @@ func toInstanceResponse(inst *moonrakev1alpha1.Instance) InstanceResponse {
 		LastActor:        inst.Annotations[moonrakev1alpha1.AnnotationLastActor],
 		SchemaVersion:    inst.Spec.SchemaVersion,
 		Settings:         cloneRawJSON(inst.Spec.Settings),
-		HelmRelease:      inst.Status.HelmRelease,
 		ComponentOutputs: outputsResp,
 		Spec:             inst.Spec,
 		Status:           statusCopy,

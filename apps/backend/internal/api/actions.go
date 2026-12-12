@@ -153,6 +153,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 		devSess        = h.devTunnels.get(id.User, pluginName)
 		actionDef      moonrakev1alpha1.PluginActionSummary
 		componentTypes []moonrakev1alpha1.PluginComponentTypeSummary
+		capabilities   []moonrakev1alpha1.PluginCapability
 		endpoint       string
 	)
 	if devSess != nil {
@@ -162,6 +163,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 			return fail(apierr.NotFound(fmt.Sprintf("action %q not found on plugin %q", actionName, pluginName)))
 		}
 		componentTypes = devSess.summaries.ComponentTypes
+		capabilities = devSess.summaries.DeclaredCapabilities
 	} else {
 		plugin, err := h.requirePlugin(r.Context(), pluginName)
 		if err != nil {
@@ -189,6 +191,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 			return failUnavailable(pluginName, "plugin action proxy is not configured")
 		}
 		componentTypes = plugin.Status.ComponentTypes
+		capabilities = plugin.Spec.ApprovedCapabilities
 		endpoint = plugin.Status.BackendEndpoint
 	}
 
@@ -222,7 +225,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 		return fail(err)
 	}
 
-	actionCtx, err := h.buildActionContext(r, id, proj, envObj, comp, &inst, pluginName, componentType)
+	actionCtx, err := h.buildActionContext(r, id, proj, envObj, comp, &inst, pluginName, componentType, capabilities, devSess != nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -409,6 +412,8 @@ func (h *Handler) buildActionContext(
 	inst *moonrakev1alpha1.Instance,
 	pluginName string,
 	componentType string,
+	capabilities []moonrakev1alpha1.PluginCapability,
+	isDev bool,
 ) (*pluginv1.ActionContext, error) {
 	ctx := r.Context()
 	envNS := moonrakev1alpha1.EnvironmentNamespace(proj.Name, envObj.Name)
@@ -557,7 +562,7 @@ func (h *Handler) buildActionContext(
 		return nil, apierr.Internal(err)
 	}
 
-	return &pluginv1.ActionContext{
+	actionCtx := &pluginv1.ActionContext{
 		Project:       proj.Name,
 		Environment:   envObj.Name,
 		Namespace:     envNS,
@@ -570,7 +575,25 @@ func (h *Handler) buildActionContext(
 		Settings:  settingsStruct,
 		Variables: variables,
 		Outputs:   outputs,
-	}, nil
+	}
+
+	if len(capabilities) > 0 {
+		token, err := h.MintPlatformToken(PlatformTokenClaims{
+			Project:      proj.Name,
+			Environment:  envObj.Name,
+			Namespace:    envNS,
+			Component:    comp.Name,
+			Plugin:       pluginName,
+			Capabilities: slices.Clone(capabilities),
+		})
+		if err != nil {
+			return nil, apierr.Internal(err)
+		}
+		actionCtx.PlatformUrl = h.platformCallbackURLForRequest(r, isDev)
+		actionCtx.PlatformToken = token
+	}
+
+	return actionCtx, nil
 }
 
 func mergeActionSettings(comp *moonrakev1alpha1.Component, inst *moonrakev1alpha1.Instance) (*structpb.Struct, error) {

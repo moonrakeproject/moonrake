@@ -11,19 +11,14 @@ import (
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
-// OCI 1.1 media types and annotations for Moonrake plugin artifacts.
+// OCI 1.1 media types for Moonrake plugin artifacts.
 const (
 	// MediaTypeManifest identifies the plugin manifest JSON config or layer.
 	MediaTypeManifest = "application/vnd.moonrake.plugin.manifest.v1+json"
 	// MediaTypeUI identifies the gzipped tar archive of the plugin ESM UI bundle.
 	MediaTypeUI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip"
-	// MediaTypeComponentChart identifies a gzipped tar Helm chart for a single component type.
-	MediaTypeComponentChart = "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip"
 	// MediaTypeMigrations identifies the gzipped tar archive of settings migrations.
 	MediaTypeMigrations = "application/vnd.moonrake.plugin.migrations.v1+tar+gzip"
-
-	// AnnotationComponentType names the component type ID for a MediaTypeComponentChart layer.
-	AnnotationComponentType = "dev.moonrake.component-type"
 )
 
 // Manifest is the full parsed manifest.json embedded in a Moonrake plugin OCI
@@ -41,7 +36,7 @@ type Manifest struct {
 	ComponentTypes   []ComponentTypeManifest     `json:"componentTypes,omitempty"`
 	Panels           []PanelManifest             `json:"panels,omitempty"`
 	Actions          []ActionManifest            `json:"actions,omitempty"`
-	Permissions      []v1alpha1.PluginPolicyRule `json:"permissions,omitempty"`
+	Capabilities     []v1alpha1.PluginCapability `json:"capabilities,omitempty"`
 	Backend          *BackendManifest            `json:"backend,omitempty"`
 }
 
@@ -53,13 +48,14 @@ type ComponentTypeManifest struct {
 	Description    string           `json:"description,omitempty"`
 	SchemaVersion  int32            `json:"schemaVersion,omitempty"`
 	SettingsSchema json.RawMessage  `json:"settingsSchema,omitempty"`
+	Workload       json.RawMessage  `json:"workload,omitempty"`
 	Outputs        []OutputManifest `json:"outputs,omitempty"`
-	Chart          string           `json:"chart,omitempty"`
 }
 
 // OutputManifest describes a single output published by a component type.
 type OutputManifest struct {
 	Name        string `json:"name"`
+	Value       string `json:"value,omitempty"`
 	Description string `json:"description,omitempty"`
 	Sensitive   bool   `json:"sensitive,omitempty"`
 }
@@ -92,10 +88,22 @@ type BackendManifest struct {
 
 // StatusSummaries holds compact metadata summaries derived from a Manifest.
 type StatusSummaries struct {
-	ComponentTypes      []v1alpha1.PluginComponentTypeSummary
-	Panels              []v1alpha1.PluginPanelSummary
-	Actions             []v1alpha1.PluginActionSummary
-	DeclaredPermissions []v1alpha1.PluginPolicyRule
+	ComponentTypes       []v1alpha1.PluginComponentTypeSummary
+	Panels               []v1alpha1.PluginPanelSummary
+	Actions              []v1alpha1.PluginActionSummary
+	DeclaredCapabilities []v1alpha1.PluginCapability
+}
+
+// IsValidCapability reports whether c is a supported Moonrake plugin capability.
+func IsValidCapability(c v1alpha1.PluginCapability) bool {
+	switch c {
+	case v1alpha1.PluginCapabilityComponentRead,
+		v1alpha1.PluginCapabilityComponentWrite,
+		v1alpha1.PluginCapabilityJobsRun:
+		return true
+	default:
+		return false
+	}
 }
 
 // ParseManifest unmarshals and validates a plugin manifest JSON payload.
@@ -124,6 +132,17 @@ func (m *Manifest) Validate() error {
 	}
 	if strings.TrimSpace(m.PluginAPIVersion) == "" {
 		return fmt.Errorf("plugin manifest missing required field \"pluginApiVersion\"")
+	}
+
+	seenCaps := make(map[v1alpha1.PluginCapability]struct{}, len(m.Capabilities))
+	for i, c := range m.Capabilities {
+		if !IsValidCapability(c) {
+			return fmt.Errorf("plugin manifest capabilities[%d] has unsupported capability %q", i, c)
+		}
+		if _, dup := seenCaps[c]; dup {
+			return fmt.Errorf("plugin manifest has duplicate capability %q", c)
+		}
+		seenCaps[c] = struct{}{}
 	}
 
 	seenComponentTypes := make(map[string]struct{}, len(m.ComponentTypes))
@@ -231,16 +250,8 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 		}
 	}
 
-	if len(m.Permissions) > 0 {
-		out.DeclaredPermissions = make([]v1alpha1.PluginPolicyRule, 0, len(m.Permissions))
-		for _, rule := range m.Permissions {
-			out.DeclaredPermissions = append(out.DeclaredPermissions, v1alpha1.PluginPolicyRule{
-				APIGroups:     slices.Clone(rule.APIGroups),
-				Resources:     slices.Clone(rule.Resources),
-				Verbs:         slices.Clone(rule.Verbs),
-				ResourceNames: slices.Clone(rule.ResourceNames),
-			})
-		}
+	if len(m.Capabilities) > 0 {
+		out.DeclaredCapabilities = slices.Clone(m.Capabilities)
 	}
 
 	return out

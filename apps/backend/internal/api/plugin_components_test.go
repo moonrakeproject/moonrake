@@ -298,10 +298,9 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 		},
 		Status: moonrakev1alpha1.InstanceStatus{
 			Phase: moonrakev1alpha1.PhaseRunning,
-			HelmRelease: &moonrakev1alpha1.HelmReleaseStatus{
-				ReleaseName:  "db",
-				Revision:     3,
-				ChartVersion: "1.0.0",
+			Runtime: &moonrakev1alpha1.InstanceRuntimeStatus{
+				Revision: 3,
+				Image:    "postgres:16",
 			},
 			ComponentOutputs: map[string]moonrakev1alpha1.OutputValue{
 				"host":     {Value: "db.demo-staging.svc", Sensitive: false},
@@ -339,7 +338,7 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawBody), &got); err != nil {
 		t.Fatalf("decode instance: %v", err)
 	}
-	if got.SchemaVersion != 2 || got.HelmRelease == nil || got.HelmRelease.Revision != 3 {
+	if got.SchemaVersion != 2 || got.Status.Runtime == nil || got.Status.Runtime.Revision != 3 {
 		t.Fatalf("instance response metadata = %+v", got)
 	}
 	if got.ComponentOutputs["host"].Value != "db.demo-staging.svc" || got.ComponentOutputs["host"].Sensitive {

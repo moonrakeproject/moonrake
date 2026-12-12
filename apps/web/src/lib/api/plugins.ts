@@ -4,9 +4,9 @@ import { queryClient } from "../reactquery";
 import { requestJSON, requestVoid } from "./client";
 import type {
   Plugin,
+  PluginCapability,
   PluginDependentsResponse,
   PluginInspectResponse,
-  PluginPolicyRule,
   PluginPullSecretRef,
   PluginScope,
 } from "./types";
@@ -23,7 +23,7 @@ export interface InstallPluginArgs {
   pullSecretRef?: PluginPullSecretRef;
   scope: PluginScope;
   enabled?: boolean;
-  approvedPermissions: PluginPolicyRule[];
+  approvedCapabilities: PluginCapability[];
 }
 
 export interface UpdatePluginArgs {
@@ -33,7 +33,7 @@ export interface UpdatePluginArgs {
   clearPullSecret?: boolean;
   scope?: PluginScope;
   enabled?: boolean;
-  approvedPermissions?: PluginPolicyRule[];
+  approvedCapabilities?: PluginCapability[];
 }
 
 export interface RemovePluginArgs {

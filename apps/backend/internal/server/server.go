@@ -148,14 +148,24 @@ func New(cfg Config, authService *auth.Service, clients *kube.Clients) *http.Ser
 	pluginPuller := oci.NewPuller(cfg.PluginCacheDir)
 	pluginPuller.Insecure = cfg.PluginOCIInsecure
 
+	handlerOpts := []api.Option{
+		api.WithAdminSettings(adminCfg),
+		api.WithPluginRegistry(pluginPuller),
+		api.WithActionProxy(pluginrpc.NewProxy(&pluginrpc.KubeTokenProvider{Reader: clients.Client})),
+	}
+	if cfg.InternalURL != "" {
+		handlerOpts = append(handlerOpts, api.WithInternalURL(cfg.InternalURL))
+	}
+	if len(cfg.PlatformCallbackKey) > 0 {
+		handlerOpts = append(handlerOpts, api.WithPlatformCallbackKey(cfg.PlatformCallbackKey))
+	}
+
 	handler := api.New(
 		clients.Client,
 		clients.Users,
 		authz.NewSAR(clients.Clientset, cfg.SARCacheTTL),
 		cfg.OperatorNamespace,
-		api.WithAdminSettings(adminCfg),
-		api.WithPluginRegistry(pluginPuller),
-		api.WithActionProxy(pluginrpc.NewProxy(&pluginrpc.KubeTokenProvider{Reader: clients.Client})),
+		handlerOpts...,
 	)
 	authService.Capabilities = handler.GlobalCapabilities
 

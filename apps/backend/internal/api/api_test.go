@@ -149,6 +149,7 @@ func newTestServerWithOpts(t *testing.T, id authz.Identity, policy authztest.Pol
 			&moonrakev1alpha1.Component{},
 			&moonrakev1alpha1.Instance{},
 			&moonrakev1alpha1.Plugin{},
+			&moonrakev1alpha1.Task{},
 		).
 		Build()
 	cs := k8sfake.NewClientset()

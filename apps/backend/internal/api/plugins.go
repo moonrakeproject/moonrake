@@ -40,49 +40,49 @@ type PluginScopeResponse struct {
 
 // PluginStatusResponse summarizes the observed status of an installed Plugin.
 type PluginStatusResponse struct {
-	Phase               moonrakev1alpha1.PluginPhase                `json:"phase"`
-	Version             string                                      `json:"version,omitempty"`
-	ResolvedDigest      string                                      `json:"resolvedDigest,omitempty"`
-	PluginAPIVersion    string                                        `json:"pluginApiVersion,omitempty"`
-	BackendEndpoint     string                                        `json:"backendEndpoint,omitempty"`
-	UIEntry             string                                        `json:"uiEntry,omitempty"`
-	ComponentTypes      []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
-	Panels              []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
-	Actions             []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
-	DeclaredPermissions []moonrakev1alpha1.PluginPolicyRule           `json:"declaredPermissions"`
-	Conditions          []metav1.Condition                            `json:"conditions"`
+	Phase                moonrakev1alpha1.PluginPhase                `json:"phase"`
+	Version              string                                      `json:"version,omitempty"`
+	ResolvedDigest       string                                      `json:"resolvedDigest,omitempty"`
+	PluginAPIVersion     string                                      `json:"pluginApiVersion,omitempty"`
+	BackendEndpoint      string                                      `json:"backendEndpoint,omitempty"`
+	UIEntry              string                                      `json:"uiEntry,omitempty"`
+	ComponentTypes       []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
+	Panels               []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
+	Actions              []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
+	DeclaredCapabilities []moonrakev1alpha1.PluginCapability           `json:"declaredCapabilities"`
+	Conditions           []metav1.Condition                            `json:"conditions"`
 }
 
 // PluginResponse is the API representation of a cluster-scoped v1alpha1.Plugin.
 type PluginResponse struct {
-	Name                string                                  `json:"name"`
-	Ref                 string                                  `json:"ref"`
-	PullSecretRef       *moonrakev1alpha1.LocalObjectReference  `json:"pullSecretRef,omitempty"`
-	Scope               PluginScopeResponse                    `json:"scope"`
-	Enabled             bool                                   `json:"enabled"`
-	Dev                 bool                                   `json:"dev,omitempty"`
-	ApprovedPermissions []moonrakev1alpha1.PluginPolicyRule    `json:"approvedPermissions"`
-	Status              PluginStatusResponse                   `json:"status"`
-	CreatedAt           time.Time                              `json:"createdAt"`
+	Name                 string                                 `json:"name"`
+	Ref                  string                                 `json:"ref"`
+	PullSecretRef        *moonrakev1alpha1.LocalObjectReference `json:"pullSecretRef,omitempty"`
+	Scope                PluginScopeResponse                    `json:"scope"`
+	Enabled              bool                                   `json:"enabled"`
+	Dev                  bool                                   `json:"dev,omitempty"`
+	ApprovedCapabilities []moonrakev1alpha1.PluginCapability    `json:"approvedCapabilities"`
+	Status               PluginStatusResponse                   `json:"status"`
+	CreatedAt            time.Time                              `json:"createdAt"`
 }
 
 // PluginInspectResponse is returned by POST /api/plugins/inspect.
 type PluginInspectResponse struct {
-	Name                        string                                      `json:"name"`
-	DisplayName                 string                                      `json:"displayName,omitempty"`
-	Description                 string                                      `json:"description,omitempty"`
-	Version                     string                                      `json:"version"`
-	ResolvedDigest              string                                      `json:"resolvedDigest"`
-	PluginAPIVersion            string                                      `json:"pluginApiVersion"`
-	Compatible                  bool                                          `json:"compatible"`
-	IncompatibleReason          string                                        `json:"incompatibleReason,omitempty"`
-	UIEntry                     string                                        `json:"uiEntry,omitempty"`
-	ComponentTypes              []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
-	Panels                      []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
-	Actions                     []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
-	DeclaredPermissions         []moonrakev1alpha1.PluginPolicyRule           `json:"declaredPermissions"`
-	AddedPermissions            []moonrakev1alpha1.PluginPolicyRule           `json:"addedPermissions,omitempty"`
-	ExistingApprovedPermissions []moonrakev1alpha1.PluginPolicyRule           `json:"existingApprovedPermissions,omitempty"`
+	Name                         string                                      `json:"name"`
+	DisplayName                  string                                      `json:"displayName,omitempty"`
+	Description                  string                                      `json:"description,omitempty"`
+	Version                      string                                      `json:"version"`
+	ResolvedDigest               string                                      `json:"resolvedDigest"`
+	PluginAPIVersion             string                                      `json:"pluginApiVersion"`
+	Compatible                   bool                                        `json:"compatible"`
+	IncompatibleReason           string                                      `json:"incompatibleReason,omitempty"`
+	UIEntry                      string                                      `json:"uiEntry,omitempty"`
+	ComponentTypes               []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
+	Panels                       []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
+	Actions                      []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
+	DeclaredCapabilities         []moonrakev1alpha1.PluginCapability           `json:"declaredCapabilities"`
+	AddedCapabilities            []moonrakev1alpha1.PluginCapability           `json:"addedCapabilities,omitempty"`
+	ExistingApprovedCapabilities []moonrakev1alpha1.PluginCapability           `json:"existingApprovedCapabilities,omitempty"`
 }
 
 // PluginDependentEnvironment lists dependent Components inside one Environment.
@@ -153,21 +153,21 @@ type inspectPluginRequest struct {
 }
 
 type createPluginRequest struct {
-	Name                string                              `json:"name,omitempty"`
-	Ref                 string                              `json:"ref"`
-	PullSecretRef       *pullSecretRefInput                 `json:"pullSecretRef,omitempty"`
-	Scope               *moonrakev1alpha1.PluginScope       `json:"scope,omitempty"`
-	Enabled             *bool                               `json:"enabled,omitempty"`
-	ApprovedPermissions []moonrakev1alpha1.PluginPolicyRule `json:"approvedPermissions,omitempty"`
+	Name                 string                              `json:"name,omitempty"`
+	Ref                  string                              `json:"ref"`
+	PullSecretRef        *pullSecretRefInput                 `json:"pullSecretRef,omitempty"`
+	Scope                *moonrakev1alpha1.PluginScope       `json:"scope,omitempty"`
+	Enabled              *bool                               `json:"enabled,omitempty"`
+	ApprovedCapabilities []moonrakev1alpha1.PluginCapability `json:"approvedCapabilities,omitempty"`
 }
 
 type patchPluginRequest struct {
-	Ref                 *string                              `json:"ref,omitempty"`
-	PullSecretRef       *pullSecretRefInput                  `json:"pullSecretRef,omitempty"`
-	ClearPullSecret     bool                                 `json:"clearPullSecret,omitempty"`
-	Scope               *moonrakev1alpha1.PluginScope        `json:"scope,omitempty"`
-	Enabled             *bool                                `json:"enabled,omitempty"`
-	ApprovedPermissions *[]moonrakev1alpha1.PluginPolicyRule `json:"approvedPermissions,omitempty"`
+	Ref                  *string                              `json:"ref,omitempty"`
+	PullSecretRef        *pullSecretRefInput                  `json:"pullSecretRef,omitempty"`
+	ClearPullSecret      bool                                 `json:"clearPullSecret,omitempty"`
+	Scope                *moonrakev1alpha1.PluginScope        `json:"scope,omitempty"`
+	Enabled              *bool                                `json:"enabled,omitempty"`
+	ApprovedCapabilities *[]moonrakev1alpha1.PluginCapability `json:"approvedCapabilities,omitempty"`
 }
 
 func toPluginResponse(p *moonrakev1alpha1.Plugin) PluginResponse {
@@ -196,20 +196,20 @@ func toPluginResponse(p *moonrakev1alpha1.Plugin) PluginResponse {
 			Type:     scopeType,
 			Projects: nonNilSlice(p.Spec.Scope.Projects),
 		},
-		Enabled:             enabled,
-		ApprovedPermissions: nonNilSlice(p.Spec.ApprovedPermissions),
+		Enabled:              enabled,
+		ApprovedCapabilities: nonNilSlice(p.Spec.ApprovedCapabilities),
 		Status: PluginStatusResponse{
-			Phase:               phase,
-			Version:             p.Status.Version,
-			ResolvedDigest:      p.Status.ResolvedDigest,
-			PluginAPIVersion:    p.Status.PluginAPIVersion,
-			BackendEndpoint:     p.Status.BackendEndpoint,
-			UIEntry:             p.Status.UIEntry,
-			ComponentTypes:      nonNilSlice(p.Status.ComponentTypes),
-			Panels:              nonNilSlice(p.Status.Panels),
-			Actions:             nonNilSlice(p.Status.Actions),
-			DeclaredPermissions: nonNilSlice(p.Status.DeclaredPermissions),
-			Conditions:          nonNilSlice(p.Status.Conditions),
+			Phase:                phase,
+			Version:              p.Status.Version,
+			ResolvedDigest:       p.Status.ResolvedDigest,
+			PluginAPIVersion:     p.Status.PluginAPIVersion,
+			BackendEndpoint:      p.Status.BackendEndpoint,
+			UIEntry:              p.Status.UIEntry,
+			ComponentTypes:       nonNilSlice(p.Status.ComponentTypes),
+			Panels:               nonNilSlice(p.Status.Panels),
+			Actions:              nonNilSlice(p.Status.Actions),
+			DeclaredCapabilities: nonNilSlice(p.Status.DeclaredCapabilities),
+			Conditions:           nonNilSlice(p.Status.Conditions),
 		},
 		CreatedAt: p.CreationTimestamp.Time,
 	}
@@ -347,19 +347,19 @@ func (h *Handler) inspectPlugin(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	resp := PluginInspectResponse{
-		Name:                res.Manifest.Name,
-		DisplayName:         res.Manifest.DisplayName,
-		Description:         res.Manifest.Description,
-		Version:             res.Manifest.Version,
-		ResolvedDigest:      res.Digest,
-		PluginAPIVersion:    res.Manifest.PluginAPIVersion,
-		Compatible:          res.Compatible,
-		IncompatibleReason:  res.IncompatibleReason,
-		UIEntry:             res.Manifest.UIEntry,
-		ComponentTypes:      nonNilSlice(res.Summaries.ComponentTypes),
-		Panels:              nonNilSlice(res.Summaries.Panels),
-		Actions:             nonNilSlice(res.Summaries.Actions),
-		DeclaredPermissions: nonNilSlice(res.Summaries.DeclaredPermissions),
+		Name:                 res.Manifest.Name,
+		DisplayName:          res.Manifest.DisplayName,
+		Description:          res.Manifest.Description,
+		Version:              res.Manifest.Version,
+		ResolvedDigest:       res.Digest,
+		PluginAPIVersion:     res.Manifest.PluginAPIVersion,
+		Compatible:           res.Compatible,
+		IncompatibleReason:   res.IncompatibleReason,
+		UIEntry:              res.Manifest.UIEntry,
+		ComponentTypes:       nonNilSlice(res.Summaries.ComponentTypes),
+		Panels:               nonNilSlice(res.Summaries.Panels),
+		Actions:              nonNilSlice(res.Summaries.Actions),
+		DeclaredCapabilities: nonNilSlice(res.Summaries.DeclaredCapabilities),
 	}
 
 	lookupName := strings.TrimSpace(req.ExistingPlugin)
@@ -370,8 +370,8 @@ func (h *Handler) inspectPlugin(w http.ResponseWriter, r *http.Request) error {
 		var existing moonrakev1alpha1.Plugin
 		err := h.discovery.Get(r.Context(), client.ObjectKey{Name: lookupName}, &existing)
 		if err == nil {
-			resp.ExistingApprovedPermissions = slices.Clone(existing.Spec.ApprovedPermissions)
-			resp.AddedPermissions = unapprovedPermissions(res.Summaries.DeclaredPermissions, existing.Spec.ApprovedPermissions)
+			resp.ExistingApprovedCapabilities = slices.Clone(existing.Spec.ApprovedCapabilities)
+			resp.AddedCapabilities = unapprovedCapabilities(res.Summaries.DeclaredCapabilities, existing.Spec.ApprovedCapabilities)
 		} else if !k8serrors.IsNotFound(err) {
 			return apierr.FromKube(err)
 		}
@@ -419,6 +419,11 @@ func (h *Handler) createPlugin(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	approvedCaps, err := validatePluginCapabilities(req.ApprovedCapabilities)
+	if err != nil {
+		return err
+	}
+
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -427,11 +432,11 @@ func (h *Handler) createPlugin(w http.ResponseWriter, r *http.Request) error {
 	plugin := &moonrakev1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: moonrakev1alpha1.PluginSpec{
-			Ref:                 ref,
-			PullSecretRef:       req.PullSecretRef.toLocalObjectRef(),
-			Scope:               scope,
-			Enabled:             &enabled,
-			ApprovedPermissions: req.ApprovedPermissions,
+			Ref:                  ref,
+			PullSecretRef:        req.PullSecretRef.toLocalObjectRef(),
+			Scope:                scope,
+			Enabled:              &enabled,
+			ApprovedCapabilities: approvedCaps,
 		},
 	}
 
@@ -480,8 +485,12 @@ func (h *Handler) patchPlugin(w http.ResponseWriter, r *http.Request) error {
 		v := *req.Enabled
 		plugin.Spec.Enabled = &v
 	}
-	if req.ApprovedPermissions != nil {
-		plugin.Spec.ApprovedPermissions = *req.ApprovedPermissions
+	if req.ApprovedCapabilities != nil {
+		approvedCaps, err := validatePluginCapabilities(*req.ApprovedCapabilities)
+		if err != nil {
+			return err
+		}
+		plugin.Spec.ApprovedCapabilities = approvedCaps
 	}
 
 	uc, err := h.userClient(r)
@@ -880,60 +889,37 @@ func normalizePluginScope(in *moonrakev1alpha1.PluginScope) (moonrakev1alpha1.Pl
 	}
 }
 
-// unapprovedPermissions returns every rule in declared that is not completely
-// covered by approved, using order-independent tuple matching across apiGroups,
-// resources, verbs, and resourceNames (mirroring the operator).
-func unapprovedPermissions(declared, approved []moonrakev1alpha1.PluginPolicyRule) []moonrakev1alpha1.PluginPolicyRule {
-	var added []moonrakev1alpha1.PluginPolicyRule
-	for _, rule := range declared {
-		if !isPolicyRuleCovered(rule, approved) {
-			added = append(added, rule)
+// validatePluginCapabilities verifies every requested capability against the
+// supported Moonrake capability enum and deduplicates while preserving order.
+func validatePluginCapabilities(caps []moonrakev1alpha1.PluginCapability) ([]moonrakev1alpha1.PluginCapability, error) {
+	if len(caps) == 0 {
+		return nil, nil
+	}
+	out := make([]moonrakev1alpha1.PluginCapability, 0, len(caps))
+	seen := make(map[moonrakev1alpha1.PluginCapability]struct{}, len(caps))
+	for _, c := range caps {
+		if !oci.IsValidCapability(c) {
+			return nil, apierr.BadRequest(fmt.Sprintf("unsupported plugin capability %q", c))
+		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// unapprovedCapabilities returns every capability in declared that is not in
+// approved (mirroring the operator).
+func unapprovedCapabilities(declared, approved []moonrakev1alpha1.PluginCapability) []moonrakev1alpha1.PluginCapability {
+	var added []moonrakev1alpha1.PluginCapability
+	for _, c := range declared {
+		if !slices.Contains(approved, c) {
+			added = append(added, c)
 		}
 	}
 	return added
-}
-
-func isPolicyRuleCovered(declared moonrakev1alpha1.PluginPolicyRule, approved []moonrakev1alpha1.PluginPolicyRule) bool {
-	if len(declared.APIGroups) == 0 || len(declared.Resources) == 0 || len(declared.Verbs) == 0 {
-		return false
-	}
-	resourceNames := declared.ResourceNames
-	if len(resourceNames) == 0 {
-		resourceNames = []string{""}
-	}
-	for _, g := range declared.APIGroups {
-		for _, res := range declared.Resources {
-			for _, v := range declared.Verbs {
-				for _, rn := range resourceNames {
-					if !isPolicyTupleCovered(g, res, v, rn, approved) {
-						return false
-					}
-				}
-			}
-		}
-	}
-	return true
-}
-
-func isPolicyTupleCovered(apiGroup, resource, verb, resourceName string, approved []moonrakev1alpha1.PluginPolicyRule) bool {
-	for _, rule := range approved {
-		if !slices.Contains(rule.APIGroups, apiGroup) {
-			continue
-		}
-		if !slices.Contains(rule.Resources, resource) {
-			continue
-		}
-		if !slices.Contains(rule.Verbs, verb) {
-			continue
-		}
-		if len(rule.ResourceNames) == 0 {
-			return true
-		}
-		if resourceName != "" && slices.Contains(rule.ResourceNames, resourceName) {
-			return true
-		}
-	}
-	return false
 }
 
 func hasUnsafeEscapedPath(escaped string) bool {

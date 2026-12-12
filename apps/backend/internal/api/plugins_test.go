@@ -53,7 +53,7 @@ func startPluginTestRegistry(t *testing.T, authHeader string) (*httptest.Server,
 	return srv, u.Host, puller
 }
 
-func testPluginManifest(name, version, apiVersion string, perms []moonrakev1alpha1.PluginPolicyRule) *oci.Manifest {
+func testPluginManifest(name, version, apiVersion string, caps []moonrakev1alpha1.PluginCapability) *oci.Manifest {
 	return &oci.Manifest{
 		Name:             name,
 		DisplayName:      "PostgreSQL Plugin",
@@ -80,7 +80,7 @@ func testPluginManifest(name, version, apiVersion string, perms []moonrakev1alph
 			Role:           moonrakev1alpha1.PluginActionRoleDeployer,
 			Mutating:       true,
 		}},
-		Permissions: perms,
+		Capabilities: caps,
 	}
 }
 
@@ -114,17 +114,22 @@ func TestPluginsCRUDAndUserClientExecution(t *testing.T) {
 		t.Fatalf("create with :latest = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 
+	// Reject invalid capability on create.
+	if rec := s.do(t, http.MethodPost, "/api/plugins", map[string]any{
+		"name":                 "postgres",
+		"ref":                  ref1,
+		"approvedCapabilities": []string{"cluster:admin"},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("create with invalid capability = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
 	// Create without explicit name (inferred from manifest) and verify userClient create.
 	s.rec.reset()
 	rec := s.do(t, http.MethodPost, "/api/plugins", map[string]any{
-		"ref":           ref1,
-		"pullSecretRef": map[string]string{"name": "ghcr-creds"},
-		"scope":         map[string]any{"type": "Projects", "projects": []string{"acme"}},
-		"approvedPermissions": []map[string]any{{
-			"apiGroups": []string{"apps"},
-			"resources": []string{"statefulsets"},
-			"verbs":     []string{"get", "list"},
-		}},
+		"ref":                  ref1,
+		"pullSecretRef":        map[string]string{"name": "ghcr-creds"},
+		"scope":                map[string]any{"type": "Projects", "projects": []string{"acme"}},
+		"approvedCapabilities": []string{"component:read"},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create plugin = %d %s", rec.Code, rec.Body.String())
@@ -145,6 +150,9 @@ func TestPluginsCRUDAndUserClientExecution(t *testing.T) {
 	}
 	if created.Scope.Type != moonrakev1alpha1.PluginScopeProjects || !slices.Equal(created.Scope.Projects, []string{"acme"}) {
 		t.Fatalf("scope = %+v", created.Scope)
+	}
+	if !slices.Equal(created.ApprovedCapabilities, []moonrakev1alpha1.PluginCapability{moonrakev1alpha1.PluginCapabilityComponentRead}) {
+		t.Fatalf("approvedCapabilities = %+v", created.ApprovedCapabilities)
 	}
 
 	// GET single plugin.
@@ -170,19 +178,22 @@ func TestPluginsCRUDAndUserClientExecution(t *testing.T) {
 		t.Fatalf("patch with :latest = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 
+	// Reject invalid capability on patch.
+	if rec := s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"approvedCapabilities": []string{"invalid:cap"},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("patch with invalid capability = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
 	// PATCH plugin via userClient.
 	s.rec.reset()
 	disabled := false
 	rec = s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
-		"ref":             ref2,
-		"clearPullSecret": true,
-		"scope":           map[string]any{"type": "Cluster"},
-		"enabled":         disabled,
-		"approvedPermissions": []map[string]any{{
-			"apiGroups": []string{"apps"},
-			"resources": []string{"statefulsets"},
-			"verbs":     []string{"get", "list", "watch"},
-		}},
+		"ref":                  ref2,
+		"clearPullSecret":      true,
+		"scope":                map[string]any{"type": "Cluster"},
+		"enabled":              disabled,
+		"approvedCapabilities": []string{"component:read", "jobs:run"},
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch plugin = %d %s", rec.Code, rec.Body.String())
@@ -196,6 +207,12 @@ func TestPluginsCRUDAndUserClientExecution(t *testing.T) {
 	}
 	if patched.Ref != ref2 || patched.PullSecretRef != nil || patched.Enabled || patched.Scope.Type != moonrakev1alpha1.PluginScopeCluster {
 		t.Fatalf("patched = %+v", patched)
+	}
+	if !slices.Equal(patched.ApprovedCapabilities, []moonrakev1alpha1.PluginCapability{
+		moonrakev1alpha1.PluginCapabilityComponentRead,
+		moonrakev1alpha1.PluginCapabilityJobsRun,
+	}) {
+		t.Fatalf("patched approvedCapabilities = %+v", patched.ApprovedCapabilities)
 	}
 
 	// DELETE plugin with no dependents via userClient.
@@ -212,7 +229,7 @@ func TestPluginsCRUDAndUserClientExecution(t *testing.T) {
 	}
 }
 
-func TestPluginInspectPermissionDiffAndIncompatibleAPI(t *testing.T) {
+func TestPluginInspectCapabilityDiffAndIncompatibleAPI(t *testing.T) {
 	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("reguser:regpass"))
 	_, regHost, puller := startPluginTestRegistry(t, wantAuth)
 
@@ -229,12 +246,12 @@ func TestPluginInspectPermissionDiffAndIncompatibleAPI(t *testing.T) {
 	}
 
 	v2Ref := regHost + "/moonrake/plugin-pg:2.0.0"
-	v2Perms := []moonrakev1alpha1.PluginPolicyRule{
-		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"get", "list"}},
-		{APIGroups: []string{"batch"}, Resources: []string{"cronjobs"}, Verbs: []string{"create", "get"}},
+	v2Caps := []moonrakev1alpha1.PluginCapability{
+		moonrakev1alpha1.PluginCapabilityComponentRead,
+		moonrakev1alpha1.PluginCapabilityJobsRun,
 	}
 	v2Digest, err := oci.Push(context.Background(), v2Ref, oci.ArtifactInput{
-		Manifest: testPluginManifest("postgres", "2.0.0", "1.0", v2Perms),
+		Manifest: testPluginManifest("postgres", "2.0.0", "1.0", v2Caps),
 	}, oci.PushOptions{Insecure: true, PullSecret: dockerCfg})
 	if err != nil {
 		t.Fatalf("push v2: %v", err)
@@ -251,8 +268,8 @@ func TestPluginInspectPermissionDiffAndIncompatibleAPI(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "postgres"},
 		Spec: moonrakev1alpha1.PluginSpec{
 			Ref: regHost + "/moonrake/plugin-pg:1.0.0",
-			ApprovedPermissions: []moonrakev1alpha1.PluginPolicyRule{
-				{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"list", "get", "watch"}},
+			ApprovedCapabilities: []moonrakev1alpha1.PluginCapability{
+				moonrakev1alpha1.PluginCapabilityComponentRead,
 			},
 		},
 	}
@@ -264,7 +281,7 @@ func TestPluginInspectPermissionDiffAndIncompatibleAPI(t *testing.T) {
 
 	s := newTestServerWithOpts(t, admin, adminPolicy, []api.Option{api.WithPluginRegistry(puller)}, installed, pullSecret)
 
-	// Upgrade inspect computes addedPermissions (cronjobs only; statefulsets already covered).
+	// Upgrade inspect computes addedCapabilities (jobs:run only; component:read already approved).
 	rec := s.do(t, http.MethodPost, "/api/plugins/inspect", map[string]any{
 		"ref":           v2Ref,
 		"pullSecretRef": "private-oci",
@@ -279,11 +296,11 @@ func TestPluginInspectPermissionDiffAndIncompatibleAPI(t *testing.T) {
 	if !inspected.Compatible || inspected.ResolvedDigest != v2Digest {
 		t.Fatalf("inspect = %+v", inspected)
 	}
-	if len(inspected.AddedPermissions) != 1 || inspected.AddedPermissions[0].Resources[0] != "cronjobs" {
-		t.Fatalf("addedPermissions = %+v, want only cronjobs rule", inspected.AddedPermissions)
+	if !slices.Equal(inspected.AddedCapabilities, []moonrakev1alpha1.PluginCapability{moonrakev1alpha1.PluginCapabilityJobsRun}) {
+		t.Fatalf("addedCapabilities = %+v, want [jobs:run]", inspected.AddedCapabilities)
 	}
-	if len(inspected.ExistingApprovedPermissions) != 1 {
-		t.Fatalf("existingApprovedPermissions = %+v", inspected.ExistingApprovedPermissions)
+	if !slices.Equal(inspected.ExistingApprovedCapabilities, []moonrakev1alpha1.PluginCapability{moonrakev1alpha1.PluginCapabilityComponentRead}) {
+		t.Fatalf("existingApprovedCapabilities = %+v", inspected.ExistingApprovedCapabilities)
 	}
 
 	// Incompatible pluginApiVersion returns 200 with compatible=false and reason.

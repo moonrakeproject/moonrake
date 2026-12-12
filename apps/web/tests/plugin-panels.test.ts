@@ -12,7 +12,7 @@ function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
     ref: "ghcr.io/moonrakeproject/plugin-postgres:1.0.0",
     scope: { type: "Cluster" },
     enabled: true,
-    approvedPermissions: [],
+    approvedCapabilities: [],
     status: {
       phase: "Ready",
       version: "1.0.0",

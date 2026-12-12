@@ -186,11 +186,30 @@ export interface ComponentOutputValue {
   sensitive?: boolean;
 }
 
-export interface HelmReleaseStatus {
-  releaseName?: string;
+export interface InstancePodSummary {
+  name: string;
+  phase?: string;
+  ready?: boolean;
+  restarts?: number;
+  image?: string;
+  startedAt?: string;
+}
+
+export interface InstanceRuntimeStatus {
   revision?: number;
-  chartVersion?: string;
-  inputHash?: string;
+  image?: string;
+  desiredReplicas?: number;
+  readyReplicas?: number;
+  availableReplicas?: number;
+  updatedReplicas?: number;
+  pods?: InstancePodSummary[];
+}
+
+export interface InstanceRevisionSummary {
+  revision: number;
+  image?: string;
+  settings?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface InstanceSpec {
@@ -214,7 +233,8 @@ export interface InstanceStatus {
   lastResolvedRequest?: string;
   outputs?: Outputs;
   componentOutputs?: Record<string, ComponentOutputValue>;
-  helmRelease?: HelmReleaseStatus;
+  runtime?: InstanceRuntimeStatus;
+  revisions?: InstanceRevisionSummary[];
   conditions?: Condition[];
   observedGeneration?: number;
 }
@@ -374,12 +394,10 @@ export interface ComponentEvent {
   count: number;
 }
 
-export interface PluginPolicyRule {
-  apiGroups: string[];
-  resources: string[];
-  verbs: string[];
-  resourceNames?: string[];
-}
+export type PluginCapability =
+  | "component:read"
+  | "component:write"
+  | "jobs:run";
 
 export type PluginScopeType = "Cluster" | "Projects";
 
@@ -443,7 +461,7 @@ export interface PluginStatus {
   componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
-  declaredPermissions?: PluginPolicyRule[];
+  declaredCapabilities?: PluginCapability[];
   conditions?: PluginCondition[];
 }
 
@@ -454,7 +472,7 @@ export interface Plugin {
   scope: PluginScope;
   enabled: boolean;
   dev?: boolean;
-  approvedPermissions: PluginPolicyRule[];
+  approvedCapabilities: PluginCapability[];
   status: PluginStatus;
 }
 
@@ -471,9 +489,9 @@ export interface PluginInspectResponse {
   componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
-  declaredPermissions: PluginPolicyRule[];
-  addedPermissions?: PluginPolicyRule[];
-  existingApprovedPermissions?: PluginPolicyRule[];
+  declaredCapabilities: PluginCapability[];
+  addedCapabilities?: PluginCapability[];
+  existingApprovedCapabilities?: PluginCapability[];
 }
 
 export interface PluginDependentEnvironment {

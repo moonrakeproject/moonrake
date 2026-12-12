@@ -143,7 +143,7 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           pullSecretRef: cleanSecret ? { name: cleanSecret } : undefined,
           clearPullSecret: hadPullSecret && !cleanSecret ? true : undefined,
           scope: cleanScope,
-          approvedPermissions: inspectResult.declaredPermissions,
+          approvedCapabilities: inspectResult.declaredCapabilities,
         });
         toast.success(`Updated plugin ${existingPlugin.name}`);
       } else {
@@ -153,7 +153,7 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           pullSecretRef: cleanSecret ? { name: cleanSecret } : undefined,
           scope: cleanScope,
           enabled: true,
-          approvedPermissions: inspectResult.declaredPermissions,
+          approvedCapabilities: inspectResult.declaredCapabilities,
         });
         toast.success(`Installed plugin ${inspectResult.name}`);
       }
@@ -184,8 +184,8 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           </DialogTitle>
           <DialogDescription>
             {isUpdate
-              ? "Inspect a new pinned OCI reference to review changes and permission diffs before updating."
-              : "Inspect a pinned OCI plugin bundle to review its capabilities and Kubernetes permissions before installing."}
+              ? "Inspect a new pinned OCI reference to review changes and capability diffs before updating."
+              : "Inspect a pinned OCI plugin bundle to review its features and requested platform capabilities before installing."}
           </DialogDescription>
         </DialogHeader>
 
@@ -292,14 +292,14 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
   const componentTypes = inspectResult.componentTypes ?? [];
   const panels = inspectResult.panels ?? [];
   const actions = inspectResult.actions ?? [];
-  const declaredPermissions = inspectResult.declaredPermissions ?? [];
-  const addedPermissions = inspectResult.addedPermissions ?? [];
+  const declaredCapabilities = inspectResult.declaredCapabilities ?? [];
+  const addedCapabilities = inspectResult.addedCapabilities ?? [];
 
   const requiresApproval = isUpdate
-    ? addedPermissions.length > 0 ||
+    ? addedCapabilities.length > 0 ||
       (existingPlugin?.status.phase === "PendingApproval" &&
-        declaredPermissions.length > 0)
-    : declaredPermissions.length > 0;
+        declaredCapabilities.length > 0)
+    : declaredCapabilities.length > 0;
 
   const canConfirm =
     inspectResult.compatible &&
@@ -335,8 +335,8 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           <DialogDescription>
             {inspectResult.description ||
               (isUpdate
-                ? "Review the updated plugin manifest and permissions before applying."
-                : "Review the plugin manifest and approve its Kubernetes permissions before installing.")}
+                ? "Review the updated plugin manifest and platform capabilities before applying."
+                : "Review the plugin manifest and approve its platform capabilities before installing.")}
           </DialogDescription>
         </div>
       </DialogHeader>
@@ -511,23 +511,25 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
 
         <Separator />
 
-        {/* Permissions */}
+        {/* Platform capabilities */}
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-foreground">
-              Kubernetes API permissions
+              Platform capabilities
             </h3>
-            {declaredPermissions.length > 0 && (
+            {declaredCapabilities.length > 0 && (
               <span className="text-[11px] text-muted-foreground tabular-nums">
-                {declaredPermissions.length}{" "}
-                {declaredPermissions.length === 1 ? "rule" : "rules"}
+                {declaredCapabilities.length}{" "}
+                {declaredCapabilities.length === 1
+                  ? "capability"
+                  : "capabilities"}
               </span>
             )}
           </div>
 
           <PermissionsList
-            declaredPermissions={declaredPermissions}
-            addedPermissions={addedPermissions}
+            declaredCapabilities={declaredCapabilities}
+            addedCapabilities={addedCapabilities}
             isUpdate={isUpdate}
           />
         </div>
@@ -546,7 +548,7 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
               className="mt-0.5 size-3.5 shrink-0 cursor-pointer rounded border-border accent-primary"
             />
             <span className="font-medium text-foreground">
-              I approve these Kubernetes permissions
+              I approve these platform capabilities
             </span>
           </label>
         )}

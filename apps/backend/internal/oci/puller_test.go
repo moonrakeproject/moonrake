@@ -65,11 +65,10 @@ func sampleManifest(apiVersion string) *Manifest {
 			Role:           v1alpha1.PluginActionRoleDeployer,
 			Mutating:       true,
 		}},
-		Permissions: []v1alpha1.PluginPolicyRule{{
-			APIGroups: []string{"apps"},
-			Resources: []string{"statefulsets"},
-			Verbs:     []string{"get", "list", "watch"},
-		}},
+		Capabilities: []v1alpha1.PluginCapability{
+			v1alpha1.PluginCapabilityComponentRead,
+			v1alpha1.PluginCapabilityJobsRun,
+		},
 	}
 }
 

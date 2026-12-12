@@ -54,6 +54,7 @@ func TestPublicAndProtectedRoutes(t *testing.T) {
 		{"/api/plugins", http.StatusUnauthorized},
 		{"/api/registries", http.StatusUnauthorized},
 		{"/api/sse/projects/a/environments/b/status", http.StatusUnauthorized},
+		{"/internal/plugin-callback/component/status", http.StatusUnauthorized},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
@@ -140,6 +141,7 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 		"system prefix":         {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://moonrake", "OIDC_GROUPS_PREFIX": "system:"},
 		"oidc without redirect": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c"},
 		"bad public url":        {"PUBLIC_URL": "moonrake.example.com"},
+		"bad internal url":      {"MOONRAKE_INTERNAL_URL": "moonrake-ui:8080"},
 		"non-positive session":  {"AUTH_SESSION_TTL": "0s"},
 		"invalid groups filter": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://moonrake", "OIDC_GROUPS_FILTER": "("},
 		"bad oci insecure":      {"MOONRAKE_PLUGIN_OCI_INSECURE": "not-a-bool"},
@@ -182,6 +184,17 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.InternalURL != "http://moonrake-ui.moonrake.svc.cluster.local:8080" {
+		t.Fatalf("default InternalURL = %q", cfg.InternalURL)
+	}
+	t.Setenv("MOONRAKE_INTERNAL_URL", "http://127.0.0.1:8080/")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.InternalURL != "http://127.0.0.1:8080" {
+		t.Fatalf("override InternalURL = %q", cfg.InternalURL)
 	}
 	if !cfg.PluginOCIInsecure {
 		t.Fatal("override PluginOCIInsecure = false, want true")

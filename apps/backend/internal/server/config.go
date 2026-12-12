@@ -26,6 +26,13 @@ type Config struct {
 	// PublicURL is where users reach the UI, e.g. https://moonrake.example.com.
 	// HTTPS makes cookies Secure; it is also the default OIDC redirect base.
 	PublicURL string
+	// InternalURL is the in-cluster base URL plugin backends use to reach
+	// /internal/plugin-callback endpoints.
+	InternalURL string
+	// PlatformCallbackKey is the optional HMAC-SHA256 signing key for short-lived
+	// plugin platform callback tokens. If empty, a random 32-byte key is
+	// generated at startup.
+	PlatformCallbackKey []byte
 
 	AdminEnabled  bool
 	AdminUser     string
@@ -38,16 +45,22 @@ type Config struct {
 }
 
 func LoadConfig() (Config, error) {
+	operatorNS := env("OPERATOR_NAMESPACE", "moonrake")
+	defaultInternalURL := fmt.Sprintf("http://moonrake-ui.%s.svc.cluster.local:8080", operatorNS)
 	cfg := Config{
 		Addr:              env("ADDR", ":8080"),
 		ShutdownTimeout:   10 * time.Second,
 		KubeconfigPath:    os.Getenv("KUBECONFIG"),
-		OperatorNamespace: env("OPERATOR_NAMESPACE", "moonrake"),
+		OperatorNamespace: operatorNS,
 		PluginCacheDir:    env("PLUGIN_CACHE_DIR", filepath.Join(os.TempDir(), "moonrake-plugin-cache")),
 		PublicURL:         strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/"),
+		InternalURL:       strings.TrimSuffix(env("MOONRAKE_INTERNAL_URL", defaultInternalURL), "/"),
 		AdminUser:         env("AUTH_ADMIN_USER", "admin"),
 		AdminSecret:       env("AUTH_ADMIN_SECRET", "moonrake-ui-auth"),
 		SessionSecret:     env("AUTH_SESSION_SECRET", "moonrake-ui-session"),
+	}
+	if key := os.Getenv("MOONRAKE_PLATFORM_CALLBACK_KEY"); key != "" {
+		cfg.PlatformCallbackKey = []byte(key)
 	}
 	var err error
 	if cfg.AdminEnabled, err = strconv.ParseBool(env("AUTH_ADMIN_ENABLED", "true")); err != nil {
@@ -66,6 +79,12 @@ func LoadConfig() (Config, error) {
 		u, err := url.Parse(cfg.PublicURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return cfg, fmt.Errorf("PUBLIC_URL must be an http(s) URL: %q", cfg.PublicURL)
+		}
+	}
+	if cfg.InternalURL != "" {
+		u, err := url.Parse(cfg.InternalURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return cfg, fmt.Errorf("MOONRAKE_INTERNAL_URL must be an http(s) URL: %q", cfg.InternalURL)
 		}
 	}
 

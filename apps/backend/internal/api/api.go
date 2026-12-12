@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,15 +45,19 @@ type Position struct {
 
 // Handler serves the Moonrake REST and SSE endpoints.
 type Handler struct {
-	discovery     client.Reader
-	users         kube.UserClients
-	az            authz.Authorizer
-	operatorNS    string
-	adminSettings AdminSettingsConfig
-	plugins       oci.PluginRegistry
-	actionProxy   pluginrpc.ActionProxy
-	outputs       OutputsReader
-	devTunnels    *devTunnelRegistry
+	discovery      client.Reader
+	platformClient client.Client
+	users          kube.UserClients
+	az             authz.Authorizer
+	operatorNS     string
+	adminSettings  AdminSettingsConfig
+	plugins        oci.PluginRegistry
+	actionProxy    pluginrpc.ActionProxy
+	outputs        OutputsReader
+	devTunnels     *devTunnelRegistry
+	internalURL    string
+	platformKey    []byte
+	platformClock  func() time.Time
 }
 
 // Option customizes a Handler constructed with New.
@@ -88,6 +94,41 @@ func WithOutputsReader(r OutputsReader) Option {
 	}
 }
 
+// WithPlatformClient overrides the Kubernetes client used by internal plugin
+// platform callback endpoints to read/patch Instances and create/list Tasks.
+func WithPlatformClient(cl client.Client) Option {
+	return func(h *Handler) {
+		h.platformClient = cl
+	}
+}
+
+// WithPlatformCallbackKey configures the HMAC-SHA256 signing key used to mint
+// and verify short-lived plugin platform callback tokens.
+func WithPlatformCallbackKey(key []byte) Option {
+	return func(h *Handler) {
+		if len(key) > 0 {
+			h.platformKey = slices.Clone(key)
+		}
+	}
+}
+
+// WithInternalURL configures the in-cluster base URL (e.g.
+// http://moonrake-ui.moonrake.svc.cluster.local:8080) advertised to plugin
+// backends for scoped platform callbacks.
+func WithInternalURL(rawURL string) Option {
+	return func(h *Handler) {
+		h.internalURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	}
+}
+
+// WithPlatformClock overrides the clock used for platform callback token
+// issuance and expiry checks (intended for tests).
+func WithPlatformClock(clock func() time.Time) Option {
+	return func(h *Handler) {
+		h.platformClock = clock
+	}
+}
+
 // New creates a Handler backed by a read-only discovery client, a per-user
 // Kubernetes client provider, and an authorizer.
 func New(discovery client.Reader, users kube.UserClients, az authz.Authorizer, operatorNamespace string, opts ...Option) *Handler {
@@ -101,10 +142,16 @@ func New(discovery client.Reader, users kube.UserClients, az authz.Authorizer, o
 		operatorNS: operatorNamespace,
 		devTunnels: newDevTunnelRegistry(),
 	}
+	if cl, ok := discovery.(client.Client); ok {
+		h.platformClient = cl
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(h)
 		}
+	}
+	if len(h.platformKey) == 0 {
+		h.platformKey = generateRandomPlatformKey()
 	}
 	if h.outputs == nil && discovery != nil {
 		h.outputs = KubeOutputsReader{Reader: discovery}
