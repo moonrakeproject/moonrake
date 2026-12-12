@@ -27,7 +27,7 @@ resources:
       namespaced: true
     domain: io
     group: moonrake
-    kind: Service
+    kind: Component
     path: github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1
     version: v1alpha1
   - api:
@@ -35,7 +35,7 @@ resources:
       namespaced: true
     domain: io
     group: moonrake
-    kind: ServiceInstance
+    kind: Instance
     path: github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1
     version: v1alpha1
 version: "3"

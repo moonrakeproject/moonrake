@@ -1,6 +1,6 @@
 apiVersion: v2
 name: moonrake
-description: Moonrake operator and web UI. Describe projects, environments and services as Kubernetes resources and get running apps.
+description: Moonrake operator and web UI. Describe projects, environments and components as Kubernetes resources and get running apps.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

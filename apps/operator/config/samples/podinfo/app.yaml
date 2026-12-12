@@ -1,5 +1,5 @@
-# Two podinfo Services in staging and production. The operator creates one
-# ServiceInstance per Service per Environment, tracking the "6.7.1" tag.
+# Two podinfo Components in staging and production. The operator creates one
+# Instance per Component per Environment, tracking the "6.7.1" tag.
 apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
@@ -13,7 +13,7 @@ metadata:
   namespace: demo
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: api
   namespace: demo
@@ -29,7 +29,7 @@ spec:
     path: /healthz
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: web
   namespace: demo
@@ -46,4 +46,4 @@ spec:
   env:
     - name: PODINFO_BACKEND_URL
       valueFrom:
-        serviceRef: { name: api, output: internalUrl }
+        componentRef: { name: api, output: internalUrl }

@@ -43,40 +43,40 @@ const (
 	migrationRetryAfter = 2 * time.Second
 )
 
-// varRefPattern matches ${{ <targetService>.<OUTPUT> }} references in settings
+// varRefPattern matches ${{ <targetComponent>.<OUTPUT> }} references in settings
 // and environment variable values.
 var varRefPattern = regexp.MustCompile(`\$\{\{\s*([a-z](?:[-a-z0-9]*[a-z0-9])?)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 
 // exactVarRefPattern matches a string consisting solely of a single
-// ${{ <targetService>.<OUTPUT> }} expression.
+// ${{ <targetComponent>.<OUTPUT> }} expression.
 var exactVarRefPattern = regexp.MustCompile(`^\s*\$\{\{\s*([a-z](?:[-a-z0-9]*[a-z0-9])?)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}\s*$`)
 
 // resolvedPlugin bundles the validated Plugin CR, cached OCI artifact, and
-// service type manifest for a plugin-backed Service.
+// component type manifest for a plugin-backed Component.
 type resolvedPlugin struct {
-	plugin      *v1alpha1.Plugin
-	artifact    *oci.CachedArtifact
-	serviceType *oci.ServiceTypeManifest
+	plugin        *v1alpha1.Plugin
+	artifact      *oci.CachedArtifact
+	componentType *oci.ComponentTypeManifest
 }
 
-// resolvePluginForService verifies that svc's Plugin exists, allows project,
-// is Ready, has a cached OCI artifact, and declares svc.Spec.ServiceType.
+// resolvePluginForComponent verifies that comp's Plugin exists, allows project,
+// is Ready, has a cached OCI artifact, and declares comp.Spec.ComponentType.
 // When a non-transient precondition fails, it returns a condition reason and
 // message with err == nil.
-func resolvePluginForService(
+func resolvePluginForComponent(
 	ctx context.Context,
 	c client.Reader,
 	apiReader client.Reader,
 	puller PluginPuller,
 	operatorNamespace string,
 	project string,
-	svc *v1alpha1.Service,
+	comp *v1alpha1.Component,
 ) (res *resolvedPlugin, reason, message string, transient bool, err error) {
 	var plugin v1alpha1.Plugin
-	if err := c.Get(ctx, client.ObjectKey{Name: svc.Spec.Plugin}, &plugin); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: comp.Spec.Plugin}, &plugin); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, v1alpha1.ReasonPluginNotFound,
-				fmt.Sprintf("plugin %q does not exist", svc.Spec.Plugin), false, nil
+				fmt.Sprintf("plugin %q does not exist", comp.Spec.Plugin), false, nil
 		}
 		return nil, "", "", false, err
 	}
@@ -113,26 +113,26 @@ func resolvePluginForService(
 		return nil, v1alpha1.ReasonFetchFailed, fmt.Sprintf("fetch plugin %q: %v", plugin.Name, err), true, nil
 	}
 
-	stManifest := findServiceTypeManifest(artifact.Manifest, svc.Spec.ServiceType)
-	if stManifest == nil {
+	ctManifest := findComponentTypeManifest(artifact.Manifest, comp.Spec.ComponentType)
+	if ctManifest == nil {
 		return nil, v1alpha1.ReasonPluginNotFound,
-			fmt.Sprintf("plugin %q does not declare service type %q", plugin.Name, svc.Spec.ServiceType), false, nil
+			fmt.Sprintf("plugin %q does not declare component type %q", plugin.Name, comp.Spec.ComponentType), false, nil
 	}
 
 	return &resolvedPlugin{
-		plugin:      &plugin,
-		artifact:    artifact,
-		serviceType: stManifest,
+		plugin:        &plugin,
+		artifact:      artifact,
+		componentType: ctManifest,
 	}, "", "", false, nil
 }
 
-func findServiceTypeManifest(m *oci.Manifest, id string) *oci.ServiceTypeManifest {
+func findComponentTypeManifest(m *oci.Manifest, id string) *oci.ComponentTypeManifest {
 	if m == nil {
 		return nil
 	}
-	for i := range m.ServiceTypes {
-		if m.ServiceTypes[i].ID == id {
-			return &m.ServiceTypes[i]
+	for i := range m.ComponentTypes {
+		if m.ComponentTypes[i].ID == id {
+			return &m.ComponentTypes[i]
 		}
 	}
 	return nil
@@ -242,24 +242,24 @@ func rawSettingsBackup(j *apiextensionsv1.JSON) string {
 	return string(bytes.TrimSpace(j.Raw))
 }
 
-// reconcilePlugin handles reconciliation for a plugin-backed ServiceInstance.
-func (r *ServiceInstanceReconciler) reconcilePlugin(
+// reconcilePlugin handles reconciliation for a plugin-backed Instance.
+func (r *InstanceReconciler) reconcilePlugin(
 	ctx context.Context,
-	si *v1alpha1.ServiceInstance,
-	svc *v1alpha1.Service,
+	inst *v1alpha1.Instance,
+	comp *v1alpha1.Component,
 	env *v1alpha1.Environment,
 	st *instanceStatus,
 ) (ctrl.Result, error) {
-	project := svc.Namespace
+	project := comp.Namespace
 
 	// Ensure finalizer so Helm releases are uninstalled cleanly on deletion.
-	if err := r.ensureHelmFinalizer(ctx, si); err != nil {
+	if err := r.ensureHelmFinalizer(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// 1. Verify Plugin exists, is in scope, is Ready, and fetch its artifact.
-	resolved, reason, msg, transient, err := resolvePluginForService(
-		ctx, r.Client, r.APIReader, r.Puller, r.OperatorNamespace, project, svc,
+	resolved, reason, msg, transient, err := resolvePluginForComponent(
+		ctx, r.Client, r.APIReader, r.Puller, r.OperatorNamespace, project, comp,
 	)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -276,30 +276,30 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
-	chartPath := resolved.artifact.ServiceChartPath(svc.Spec.ServiceType)
+	chartPath := resolved.artifact.ComponentChartPath(comp.Spec.ComponentType)
 	if chartPath == "" {
 		st.fail(v1alpha1.ReasonPluginNotFound,
-			fmt.Sprintf("plugin %q artifact is missing Helm chart for service type %q", svc.Spec.Plugin, svc.Spec.ServiceType))
+			fmt.Sprintf("plugin %q artifact is missing Helm chart for component type %q", comp.Spec.Plugin, comp.Spec.ComponentType))
 		return ctrl.Result{}, nil
 	}
 
-	// 2. Ensure parent Service has migrated to the plugin's target schema version
+	// 2. Ensure parent Component has migrated to the plugin's target schema version
 	// before merging and deploying. Never touch a running Helm release while a
 	// migration or settings validation is failing.
-	targetVer := resolved.serviceType.SchemaVersion
-	if targetVer > 0 && svc.Spec.SchemaVersion > 0 && svc.Spec.SchemaVersion < targetVer {
-		if cond := meta.FindStatusCondition(svc.Status.Conditions, v1alpha1.ConditionReady); cond != nil &&
+	targetVer := resolved.componentType.SchemaVersion
+	if targetVer > 0 && comp.Spec.SchemaVersion > 0 && comp.Spec.SchemaVersion < targetVer {
+		if cond := meta.FindStatusCondition(comp.Status.Conditions, v1alpha1.ConditionReady); cond != nil &&
 			cond.Status == metav1.ConditionFalse &&
 			(cond.Reason == v1alpha1.ReasonMigrationFailed || cond.Reason == v1alpha1.ReasonInvalidSettings) {
 			st.fail(cond.Reason, cond.Message)
 			return ctrl.Result{}, nil
 		}
-		st.wait(v1alpha1.ReasonDeploying, fmt.Sprintf("waiting for service %q settings migration to v%d", svc.Name, targetVer))
+		st.wait(v1alpha1.ReasonDeploying, fmt.Sprintf("waiting for component %q settings migration to v%d", comp.Name, targetVer))
 		return ctrl.Result{}, nil
 	}
-	if targetVer > 0 && svc.Spec.SchemaVersion > targetVer {
+	if targetVer > 0 && comp.Spec.SchemaVersion > targetVer {
 		st.fail(v1alpha1.ReasonMigrationFailed,
-			fmt.Sprintf("service %q schemaVersion v%d exceeds plugin target v%d", svc.Name, svc.Spec.SchemaVersion, targetVer))
+			fmt.Sprintf("component %q schemaVersion v%d exceeds plugin target v%d", comp.Name, comp.Spec.SchemaVersion, targetVer))
 		return ctrl.Result{}, nil
 	}
 
@@ -308,38 +308,38 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 		validator = schema.NewValidator()
 	}
 
-	svcSettings, err := decodeSettingsJSON(svc.Spec.Settings)
+	compSettings, err := decodeSettingsJSON(comp.Spec.Settings)
 	if err != nil {
-		st.fail(v1alpha1.ReasonInvalidSettings, fmt.Sprintf("service settings: %v", err))
+		st.fail(v1alpha1.ReasonInvalidSettings, fmt.Sprintf("component settings: %v", err))
 		return ctrl.Result{}, nil
 	}
 
-	// 3. Migrate per-environment ServiceInstance.spec.settings overrides when needed.
-	siSettings, err := decodeSettingsJSON(si.Spec.Settings)
+	// 3. Migrate per-environment Instance.spec.settings overrides when needed.
+	instSettings, err := decodeSettingsJSON(inst.Spec.Settings)
 	if err != nil {
 		st.fail(v1alpha1.ReasonInvalidSettings, fmt.Sprintf("instance settings: %v", err))
 		return ctrl.Result{}, nil
 	}
 	if targetVer > 0 {
-		if si.Spec.SchemaVersion > targetVer {
+		if inst.Spec.SchemaVersion > targetVer {
 			st.fail(v1alpha1.ReasonMigrationFailed,
-				fmt.Sprintf("instance schemaVersion v%d exceeds plugin target v%d", si.Spec.SchemaVersion, targetVer))
+				fmt.Sprintf("instance schemaVersion v%d exceeds plugin target v%d", inst.Spec.SchemaVersion, targetVer))
 			return ctrl.Result{}, nil
 		}
-		if si.Spec.SchemaVersion > 0 && si.Spec.SchemaVersion < targetVer {
-			if si.Spec.Settings != nil && len(bytes.TrimSpace(si.Spec.Settings.Raw)) > 0 {
+		if inst.Spec.SchemaVersion > 0 && inst.Spec.SchemaVersion < targetVer {
+			if inst.Spec.Settings != nil && len(bytes.TrimSpace(inst.Spec.Settings.Raw)) > 0 {
 				token, tokErr := readPluginBackendToken(ctx, r.APIReader, r.Client, resolved.plugin)
 				if tokErr != nil {
 					return ctrl.Result{}, tokErr
 				}
 				migratedOverride, migErr := migrate.Run(ctx, migrate.RunArgs{
-					Endpoint:    resolved.plugin.Status.BackendEndpoint,
-					Token:       token,
-					ServiceType: svc.Spec.ServiceType,
-					FromVersion: si.Spec.SchemaVersion,
-					ToVersion:   targetVer,
-					Settings:    siSettings,
-					HTTPClient:  r.MigrateHTTPClient,
+					Endpoint:      resolved.plugin.Status.BackendEndpoint,
+					Token:         token,
+					ComponentType: comp.Spec.ComponentType,
+					FromVersion:   inst.Spec.SchemaVersion,
+					ToVersion:     targetVer,
+					Settings:      instSettings,
+					HTTPClient:    r.MigrateHTTPClient,
 				})
 				if migErr != nil {
 					if errors.Is(migErr, migrate.ErrBackendUnavailable) {
@@ -349,12 +349,12 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 					st.fail(v1alpha1.ReasonMigrationFailed, migErr.Error())
 					return ctrl.Result{}, nil
 				}
-				candidateMerged := deepMergeMaps(svcSettings, migratedOverride)
+				candidateMerged := deepMergeMaps(compSettings, migratedOverride)
 				if valErr := validator.Validate(schema.ValidateArgs{
-					Digest:      resolved.artifact.Digest,
-					ServiceType: svc.Spec.ServiceType,
-					Schema:      resolved.serviceType.SettingsSchema,
-					Settings:    candidateMerged,
+					Digest:        resolved.artifact.Digest,
+					ComponentType: comp.Spec.ComponentType,
+					Schema:        resolved.componentType.SettingsSchema,
+					Settings:      candidateMerged,
 				}); valErr != nil {
 					st.fail(v1alpha1.ReasonInvalidSettings, valErr.Error())
 					return ctrl.Result{}, nil
@@ -363,38 +363,38 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 				if encErr != nil {
 					return ctrl.Result{}, fmt.Errorf("encode migrated instance settings: %w", encErr)
 				}
-				base := si.DeepCopy()
-				if si.Annotations == nil {
-					si.Annotations = map[string]string{}
+				base := inst.DeepCopy()
+				if inst.Annotations == nil {
+					inst.Annotations = map[string]string{}
 				}
-				si.Annotations[v1alpha1.AnnotationPreMigrationBackup] = rawSettingsBackup(si.Spec.Settings)
-				si.Spec.Settings = encoded
-				si.Spec.SchemaVersion = targetVer
-				if err := r.Patch(ctx, si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+				inst.Annotations[v1alpha1.AnnotationPreMigrationBackup] = rawSettingsBackup(inst.Spec.Settings)
+				inst.Spec.Settings = encoded
+				inst.Spec.SchemaVersion = targetVer
+				if err := r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 					return ctrl.Result{}, err
 				}
-				st.ObservedGeneration = si.Generation
-				st.generation = si.Generation
-				siSettings = migratedOverride
+				st.ObservedGeneration = inst.Generation
+				st.generation = inst.Generation
+				instSettings = migratedOverride
 			} else {
-				base := si.DeepCopy()
-				si.Spec.SchemaVersion = targetVer
-				if err := r.Patch(ctx, si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+				base := inst.DeepCopy()
+				inst.Spec.SchemaVersion = targetVer
+				if err := r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 					return ctrl.Result{}, err
 				}
-				st.ObservedGeneration = si.Generation
-				st.generation = si.Generation
+				st.ObservedGeneration = inst.Generation
+				st.generation = inst.Generation
 			}
 		}
 	}
 
-	// 4. Deep-merge Service + ServiceInstance settings and validate against JSON Schema 2020-12.
-	mergedSettings := deepMergeMaps(svcSettings, siSettings)
+	// 4. Deep-merge Component + Instance settings and validate against JSON Schema 2020-12.
+	mergedSettings := deepMergeMaps(compSettings, instSettings)
 	if err := validator.Validate(schema.ValidateArgs{
-		Digest:      resolved.artifact.Digest,
-		ServiceType: svc.Spec.ServiceType,
-		Schema:      resolved.serviceType.SettingsSchema,
-		Settings:    mergedSettings,
+		Digest:        resolved.artifact.Digest,
+		ComponentType: comp.Spec.ComponentType,
+		Schema:        resolved.componentType.SettingsSchema,
+		Settings:      mergedSettings,
 	}); err != nil {
 		st.fail(v1alpha1.ReasonInvalidSettings, err.Error())
 		return ctrl.Result{}, nil
@@ -402,19 +402,19 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 
 	// Stamp initial schemaVersion on instance overrides once validated so future
 	// upgrades know which version they were written against.
-	if targetVer > 0 && si.Spec.SchemaVersion == 0 && si.Spec.Settings != nil && len(bytes.TrimSpace(si.Spec.Settings.Raw)) > 0 {
-		base := si.DeepCopy()
-		si.Spec.SchemaVersion = targetVer
-		if err := r.Patch(ctx, si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+	if targetVer > 0 && inst.Spec.SchemaVersion == 0 && inst.Spec.Settings != nil && len(bytes.TrimSpace(inst.Spec.Settings.Raw)) > 0 {
+		base := inst.DeepCopy()
+		inst.Spec.SchemaVersion = targetVer
+		if err := r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
-		st.ObservedGeneration = si.Generation
-		st.generation = si.Generation
+		st.ObservedGeneration = inst.Generation
+		st.generation = inst.Generation
 	}
 
-	// 5. Resolve ${{ <targetService>.<OUTPUT> }} in merged settings (in memory
+	// 5. Resolve ${{ <targetComponent>.<OUTPUT> }} in merged settings (in memory
 	// only — never written back to CRD specs) and in merged env vars.
-	resolvedSettings, waiting, err := r.resolveSettingsRefs(ctx, si.Namespace, mergedSettings)
+	resolvedSettings, waiting, err := r.resolveSettingsRefs(ctx, inst.Namespace, mergedSettings)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -423,7 +423,7 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
-	helmEnv, waiting, err := r.helmEnv(ctx, si, svc)
+	helmEnv, waiting, err := r.helmEnv(ctx, inst, comp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -437,8 +437,8 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, fmt.Errorf("helm runner is not configured")
 	}
 
-	labels := pluginServiceLabels(project, env.Name, si.Name, svc.Spec.Plugin, si.Namespace)
-	values := r.buildPluginHelmValues(project, env.Name, si, svc, helmEnv, labels, resolvedSettings)
+	labels := pluginComponentLabels(project, env.Name, inst.Name, comp.Spec.Plugin, inst.Namespace)
+	values := r.buildPluginHelmValues(project, env.Name, inst, comp, helmEnv, labels, resolvedSettings)
 	inputHash, err := computeHelmInputHash(resolved.artifact.Digest, chartPath, values, labels)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("hash helm release inputs: %w", err)
@@ -446,8 +446,8 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 
 	if st.HelmRelease == nil || st.HelmRelease.InputHash != inputHash {
 		info, deployErr := r.Helm.InstallOrUpgrade(ctx, helm.ReleaseArgs{
-			Namespace:   si.Namespace,
-			ReleaseName: si.Name,
+			Namespace:   inst.Namespace,
+			ReleaseName: inst.Name,
 			ChartPath:   chartPath,
 			Values:      values,
 			Labels:      labels,
@@ -479,32 +479,32 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 	}
 	extracted, err := outputs.Extract(ctx, outputs.ExtractArgs{
 		Reader:       reader,
-		Namespace:    si.Namespace,
-		InstanceName: si.Name,
-		Declared:     resolved.serviceType.Outputs,
+		Namespace:    inst.Namespace,
+		InstanceName: inst.Name,
+		Declared:     resolved.componentType.Outputs,
 	})
 	if err != nil {
 		st.fail(v1alpha1.ReasonRolloutFailed, fmt.Sprintf("extract outputs: %v", err))
 		return ctrl.Result{}, nil
 	}
 
-	if err := r.syncOutputsSecret(ctx, si, labels, extracted.SecretData); err != nil {
+	if err := r.syncOutputsSecret(ctx, inst, labels, extracted.SecretData); err != nil {
 		return ctrl.Result{}, fmt.Errorf("sync outputs secret: %w", err)
 	}
 
 	if len(extracted.StatusOutputs) > 0 {
-		st.ServiceOutputs = extracted.StatusOutputs
+		st.ComponentOutputs = extracted.StatusOutputs
 	} else {
-		st.ServiceOutputs = nil
+		st.ComponentOutputs = nil
 	}
-	if len(si.Spec.Domains) > 0 {
-		st.URL = "http://" + si.Spec.Domains[0]
+	if len(inst.Spec.Domains) > 0 {
+		st.URL = "http://" + inst.Spec.Domains[0]
 	} else {
 		st.URL = ""
 	}
 
 	// 8. Report readiness.
-	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("plugin %s/%s (%s)", svc.Spec.Plugin, svc.Spec.ServiceType, resolved.plugin.Status.Version))
+	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("plugin %s/%s (%s)", comp.Spec.Plugin, comp.Spec.ComponentType, resolved.plugin.Status.Version))
 	if len(extracted.Missing) > 0 {
 		st.available(false, v1alpha1.ReasonDeploying, fmt.Sprintf("waiting for outputs: %s", strings.Join(extracted.Missing, ", ")))
 		return ctrl.Result{RequeueAfter: outputsRetryAfter}, nil
@@ -513,52 +513,52 @@ func (r *ServiceInstanceReconciler) reconcilePlugin(
 	return ctrl.Result{}, nil
 }
 
-func (r *ServiceInstanceReconciler) ensureHelmFinalizer(ctx context.Context, si *v1alpha1.ServiceInstance) error {
-	base := si.DeepCopy()
-	controllerutil.AddFinalizer(si, v1alpha1.FinalizerHelmRelease)
-	if equality.Semantic.DeepEqual(base.ObjectMeta, si.ObjectMeta) {
+func (r *InstanceReconciler) ensureHelmFinalizer(ctx context.Context, inst *v1alpha1.Instance) error {
+	base := inst.DeepCopy()
+	controllerutil.AddFinalizer(inst, v1alpha1.FinalizerHelmRelease)
+	if equality.Semantic.DeepEqual(base.ObjectMeta, inst.ObjectMeta) {
 		return nil
 	}
-	return r.Patch(ctx, si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	return r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
-func (r *ServiceInstanceReconciler) finalize(ctx context.Context, si *v1alpha1.ServiceInstance) error {
-	if !controllerutil.ContainsFinalizer(si, v1alpha1.FinalizerHelmRelease) {
+func (r *InstanceReconciler) finalize(ctx context.Context, inst *v1alpha1.Instance) error {
+	if !controllerutil.ContainsFinalizer(inst, v1alpha1.FinalizerHelmRelease) {
 		return nil
 	}
 	if r.Helm != nil {
-		if err := r.Helm.Uninstall(ctx, si.Namespace, si.Name); err != nil {
-			return fmt.Errorf("uninstall helm release %s/%s: %w", si.Namespace, si.Name, err)
+		if err := r.Helm.Uninstall(ctx, inst.Namespace, inst.Name); err != nil {
+			return fmt.Errorf("uninstall helm release %s/%s: %w", inst.Namespace, inst.Name, err)
 		}
 	}
 	// Clean up owned outputs Secret explicitly (envtest has no GC controller).
 	var sec corev1.Secret
-	secKey := client.ObjectKey{Namespace: si.Namespace, Name: outputs.SecretName(si.Name)}
-	if err := r.Get(ctx, secKey, &sec); err == nil && metav1.IsControlledBy(&sec, si) {
+	secKey := client.ObjectKey{Namespace: inst.Namespace, Name: outputs.SecretName(inst.Name)}
+	if err := r.Get(ctx, secKey, &sec); err == nil && metav1.IsControlledBy(&sec, inst) {
 		if err := r.Delete(ctx, &sec); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete outputs secret %s: %w", secKey, err)
 		}
 	}
 
-	base := si.DeepCopy()
-	controllerutil.RemoveFinalizer(si, v1alpha1.FinalizerHelmRelease)
-	return r.Patch(ctx, si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	base := inst.DeepCopy()
+	controllerutil.RemoveFinalizer(inst, v1alpha1.FinalizerHelmRelease)
+	return r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
-func (r *ServiceInstanceReconciler) syncOutputsSecret(
+func (r *InstanceReconciler) syncOutputsSecret(
 	ctx context.Context,
-	si *v1alpha1.ServiceInstance,
+	inst *v1alpha1.Instance,
 	labels map[string]string,
 	secretData map[string][]byte,
 ) error {
-	secretName := outputs.SecretName(si.Name)
+	secretName := outputs.SecretName(inst.Name)
 	if len(secretData) == 0 {
 		var existing corev1.Secret
-		err := r.Get(ctx, client.ObjectKey{Namespace: si.Namespace, Name: secretName}, &existing)
+		err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: secretName}, &existing)
 		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if metav1.IsControlledBy(&existing, si) {
+		if metav1.IsControlledBy(&existing, inst) {
 			return client.IgnoreNotFound(r.Delete(ctx, &existing))
 		}
 		return nil
@@ -566,13 +566,13 @@ func (r *ServiceInstanceReconciler) syncOutputsSecret(
 
 	owner := metav1ac.OwnerReference().
 		WithAPIVersion(v1alpha1.GroupVersion.String()).
-		WithKind("ServiceInstance").
-		WithName(si.Name).
-		WithUID(si.UID).
+		WithKind("Instance").
+		WithName(inst.Name).
+		WithUID(inst.UID).
 		WithController(true).
 		WithBlockOwnerDeletion(true)
 
-	secApply := corev1ac.Secret(secretName, si.Namespace).
+	secApply := corev1ac.Secret(secretName, inst.Namespace).
 		WithLabels(labels).
 		WithOwnerReferences(owner).
 		WithType(corev1.SecretTypeOpaque).
@@ -580,22 +580,22 @@ func (r *ServiceInstanceReconciler) syncOutputsSecret(
 	return r.apply(ctx, secApply)
 }
 
-func pluginServiceLabels(project, environment, service, plugin, namespace string) map[string]string {
+func pluginComponentLabels(project, environment, component, plugin, namespace string) map[string]string {
 	return map[string]string{
 		v1alpha1.LabelManagedBy:      v1alpha1.ManagedByValue,
 		v1alpha1.LabelProject:        project,
 		v1alpha1.LabelEnvironment:    environment,
-		v1alpha1.LabelService:        service,
+		v1alpha1.LabelComponent:      component,
 		v1alpha1.LabelPlugin:         plugin,
-		"app.kubernetes.io/name":     service,
+		"app.kubernetes.io/name":     component,
 		"app.kubernetes.io/instance": namespace,
 	}
 }
 
-func (r *ServiceInstanceReconciler) buildPluginHelmValues(
+func (r *InstanceReconciler) buildPluginHelmValues(
 	project, environment string,
-	si *v1alpha1.ServiceInstance,
-	svc *v1alpha1.Service,
+	inst *v1alpha1.Instance,
+	comp *v1alpha1.Component,
 	helmEnv []map[string]any,
 	labels map[string]string,
 	resolvedSettings map[string]any,
@@ -609,19 +609,19 @@ func (r *ServiceInstanceReconciler) buildPluginHelmValues(
 		}
 	}
 
-	domains := make([]string, len(si.Spec.Domains))
-	copy(domains, si.Spec.Domains)
+	domains := make([]string, len(inst.Spec.Domains))
+	copy(domains, inst.Spec.Domains)
 
 	moonrake := map[string]any{
-		"project":     project,
-		"environment": environment,
-		"namespace":   si.Namespace,
-		"service":     si.Name,
-		"serviceType": svc.Spec.ServiceType,
-		"domains":     domains,
-		"gateway":     gatewayVal,
-		"env":         helmEnv,
-		"labels":      maps.Clone(labels),
+		"project":       project,
+		"environment":   environment,
+		"namespace":     inst.Namespace,
+		"component":     inst.Name,
+		"componentType": comp.Spec.ComponentType,
+		"domains":       domains,
+		"gateway":       gatewayVal,
+		"env":           helmEnv,
+		"labels":        maps.Clone(labels),
 	}
 
 	values := map[string]any{
@@ -658,7 +658,7 @@ func computeHelmInputHash(digest, chartPath string, values map[string]any, label
 }
 
 // resolvedOutput describes a single output looked up from a sibling
-// ServiceInstance in the same Environment namespace.
+// Instance in the same Environment namespace.
 type resolvedOutput struct {
 	found      bool
 	sensitive  bool
@@ -667,25 +667,25 @@ type resolvedOutput struct {
 	secretKey  string
 }
 
-// lookupServiceOutput resolves outputName from targetService in namespace,
-// checking status.serviceOutputs (and <targetService>-outputs Secret for
+// lookupComponentOutput resolves outputName from targetComponent in namespace,
+// checking status.componentOutputs (and <targetComponent>-outputs Secret for
 // sensitive outputs) first, then falling back to legacy status.outputs.
-func (r *ServiceInstanceReconciler) lookupServiceOutput(
+func (r *InstanceReconciler) lookupComponentOutput(
 	ctx context.Context,
-	namespace, targetService, outputName string,
+	namespace, targetComponent, outputName string,
 ) (resolvedOutput, error) {
-	var other v1alpha1.ServiceInstance
-	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: targetService}, &other); err != nil {
+	var other v1alpha1.Instance
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: targetComponent}, &other); err != nil {
 		if apierrors.IsNotFound(err) {
 			return resolvedOutput{}, nil
 		}
 		return resolvedOutput{}, err
 	}
 
-	// 1. Plugin-backed serviceOutputs map.
-	if entry, ok := other.Status.ServiceOutputs[outputName]; ok {
+	// 1. Plugin-backed componentOutputs map.
+	if entry, ok := other.Status.ComponentOutputs[outputName]; ok {
 		if entry.Sensitive {
-			secName := outputs.SecretName(targetService)
+			secName := outputs.SecretName(targetComponent)
 			reader := r.APIReader
 			if reader == nil {
 				reader = r.Client
@@ -721,7 +721,7 @@ func (r *ServiceInstanceReconciler) lookupServiceOutput(
 	// 2. Legacy status.outputs fallback.
 	if out := other.Status.Outputs; out != nil {
 		var val string
-		switch v1alpha1.ServiceOutput(outputName) {
+		switch v1alpha1.ComponentOutput(outputName) {
 		case v1alpha1.OutputHost:
 			val = out.Host
 		case v1alpha1.OutputPort:
@@ -742,8 +742,8 @@ func (r *ServiceInstanceReconciler) lookupServiceOutput(
 }
 
 // resolveSettingsRefs walks settings recursively and replaces all
-// ${{ <targetService>.<OUTPUT> }} tokens in memory.
-func (r *ServiceInstanceReconciler) resolveSettingsRefs(
+// ${{ <targetComponent>.<OUTPUT> }} tokens in memory.
+func (r *InstanceReconciler) resolveSettingsRefs(
 	ctx context.Context,
 	namespace string,
 	settings map[string]any,
@@ -759,7 +759,7 @@ func (r *ServiceInstanceReconciler) resolveSettingsRefs(
 	return resMap, "", nil
 }
 
-func (r *ServiceInstanceReconciler) resolveValueRefs(
+func (r *InstanceReconciler) resolveValueRefs(
 	ctx context.Context,
 	namespace string,
 	v any,
@@ -792,7 +792,7 @@ func (r *ServiceInstanceReconciler) resolveValueRefs(
 	}
 }
 
-func (r *ServiceInstanceReconciler) resolveStringRefs(
+func (r *InstanceReconciler) resolveStringRefs(
 	ctx context.Context,
 	namespace string,
 	s string,
@@ -809,14 +809,14 @@ func (r *ServiceInstanceReconciler) resolveStringRefs(
 	last := 0
 	for _, m := range matches {
 		b.WriteString(s[last:m[0]])
-		targetSvc := s[m[2]:m[3]]
+		targetComp := s[m[2]:m[3]]
 		outputName := s[m[4]:m[5]]
-		out, err := r.lookupServiceOutput(ctx, namespace, targetSvc, outputName)
+		out, err := r.lookupComponentOutput(ctx, namespace, targetComp, outputName)
 		if err != nil {
 			return "", "", err
 		}
 		if !out.found {
-			return "", fmt.Sprintf("waiting for output %s of service %q", outputName, targetSvc), nil
+			return "", fmt.Sprintf("waiting for output %s of component %q", outputName, targetComp), nil
 		}
 		b.WriteString(out.value)
 		last = m[1]
@@ -826,25 +826,25 @@ func (r *ServiceInstanceReconciler) resolveStringRefs(
 }
 
 // helmEnv resolves merged env vars into Kubernetes container-env-shaped maps
-// for Helm values, using secretKeyRef for sensitive service outputs so secrets
+// for Helm values, using secretKeyRef for sensitive component outputs so secrets
 // are never passed in plaintext env lists.
-func (r *ServiceInstanceReconciler) helmEnv(
+func (r *InstanceReconciler) helmEnv(
 	ctx context.Context,
-	si *v1alpha1.ServiceInstance,
-	svc *v1alpha1.Service,
+	inst *v1alpha1.Instance,
+	comp *v1alpha1.Component,
 ) (vars []map[string]any, waiting string, err error) {
-	merged := mergeEnv(svc.Spec.Env, si.Spec.Env)
+	merged := mergeEnv(comp.Spec.Env, inst.Spec.Env)
 	vars = make([]map[string]any, 0, len(merged))
 	for _, v := range merged {
 		switch {
 		case v.Value != nil:
 			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
-				out, err := r.lookupServiceOutput(ctx, si.Namespace, m[1], m[2])
+				out, err := r.lookupComponentOutput(ctx, inst.Namespace, m[1], m[2])
 				if err != nil {
 					return nil, "", err
 				}
 				if !out.found {
-					return nil, fmt.Sprintf("waiting for output %s of service %q for %s", m[2], m[1], v.Name), nil
+					return nil, fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
 				}
 				if out.sensitive {
 					vars = append(vars, map[string]any{
@@ -861,7 +861,7 @@ func (r *ServiceInstanceReconciler) helmEnv(
 				vars = append(vars, map[string]any{"name": v.Name, "value": out.value})
 				continue
 			}
-			resolved, waitMsg, err := r.resolveStringRefs(ctx, si.Namespace, *v.Value)
+			resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
 			if err != nil {
 				return nil, "", err
 			}
@@ -881,14 +881,14 @@ func (r *ServiceInstanceReconciler) helmEnv(
 				},
 			})
 
-		case v.ValueFrom != nil && v.ValueFrom.ServiceRef != nil:
-			ref := v.ValueFrom.ServiceRef
-			out, err := r.lookupServiceOutput(ctx, si.Namespace, ref.Name, string(ref.Output))
+		case v.ValueFrom != nil && v.ValueFrom.ComponentRef != nil:
+			ref := v.ValueFrom.ComponentRef
+			out, err := r.lookupComponentOutput(ctx, inst.Namespace, ref.Name, string(ref.Output))
 			if err != nil {
 				return nil, "", err
 			}
 			if !out.found {
-				return nil, fmt.Sprintf("waiting for output %s of service %q for %s", ref.Output, ref.Name, v.Name), nil
+				return nil, fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
 			}
 			if out.sensitive {
 				vars = append(vars, map[string]any{
@@ -908,15 +908,15 @@ func (r *ServiceInstanceReconciler) helmEnv(
 	return vars, "", nil
 }
 
-// reconcilePluginService validates and migrates a plugin-backed Service's
+// reconcilePluginComponent validates and migrates a plugin-backed Component's
 // settings. It returns (reason, message, requeueAfter, err); when reason is
 // non-empty, callers set Ready=False with that reason.
-func (r *ServiceReconciler) reconcilePluginService(
+func (r *ComponentReconciler) reconcilePluginComponent(
 	ctx context.Context,
-	svc *v1alpha1.Service,
+	comp *v1alpha1.Component,
 ) (reason, message string, requeueAfter time.Duration, err error) {
-	resolved, reason, msg, transient, err := resolvePluginForService(
-		ctx, r.Client, r.APIReader, r.Puller, r.OperatorNamespace, svc.Namespace, svc,
+	resolved, reason, msg, transient, err := resolvePluginForComponent(
+		ctx, r.Client, r.APIReader, r.Puller, r.OperatorNamespace, comp.Namespace, comp,
 	)
 	if err != nil || reason != "" {
 		if transient {
@@ -930,34 +930,34 @@ func (r *ServiceReconciler) reconcilePluginService(
 		validator = schema.NewValidator()
 	}
 
-	curSettings, err := decodeSettingsJSON(svc.Spec.Settings)
+	curSettings, err := decodeSettingsJSON(comp.Spec.Settings)
 	if err != nil {
 		return v1alpha1.ReasonInvalidSettings, err.Error(), 0, nil
 	}
 
-	targetVer := resolved.serviceType.SchemaVersion
+	targetVer := resolved.componentType.SchemaVersion
 	if targetVer > 0 {
 		switch {
-		case svc.Spec.SchemaVersion > targetVer:
+		case comp.Spec.SchemaVersion > targetVer:
 			return v1alpha1.ReasonMigrationFailed,
-				fmt.Sprintf("service schemaVersion v%d exceeds plugin target v%d", svc.Spec.SchemaVersion, targetVer), 0, nil
+				fmt.Sprintf("component schemaVersion v%d exceeds plugin target v%d", comp.Spec.SchemaVersion, targetVer), 0, nil
 
-		case svc.Spec.SchemaVersion > 0 && svc.Spec.SchemaVersion < targetVer:
+		case comp.Spec.SchemaVersion > 0 && comp.Spec.SchemaVersion < targetVer:
 			token, tokErr := readPluginBackendToken(ctx, r.APIReader, r.Client, resolved.plugin)
 			if tokErr != nil {
 				return "", "", 0, tokErr
 			}
 			migrated, migErr := migrate.Run(ctx, migrate.RunArgs{
-				Endpoint:     resolved.plugin.Status.BackendEndpoint,
-				Token:        token,
-				ServiceType:  svc.Spec.ServiceType,
-				FromVersion:  svc.Spec.SchemaVersion,
-				ToVersion:    targetVer,
-				Settings:     curSettings,
-				TargetSchema: resolved.serviceType.SettingsSchema,
-				Digest:       resolved.artifact.Digest,
-				Validator:    validator,
-				HTTPClient:   r.MigrateHTTPClient,
+				Endpoint:      resolved.plugin.Status.BackendEndpoint,
+				Token:         token,
+				ComponentType: comp.Spec.ComponentType,
+				FromVersion:   comp.Spec.SchemaVersion,
+				ToVersion:     targetVer,
+				Settings:      curSettings,
+				TargetSchema:  resolved.componentType.SettingsSchema,
+				Digest:        resolved.artifact.Digest,
+				Validator:     validator,
+				HTTPClient:    r.MigrateHTTPClient,
 			})
 			if migErr != nil {
 				if errors.Is(migErr, migrate.ErrBackendUnavailable) {
@@ -970,33 +970,33 @@ func (r *ServiceReconciler) reconcilePluginService(
 			}
 			encoded, encErr := encodeSettingsJSON(migrated)
 			if encErr != nil {
-				return "", "", 0, fmt.Errorf("encode migrated service settings: %w", encErr)
+				return "", "", 0, fmt.Errorf("encode migrated component settings: %w", encErr)
 			}
-			base := svc.DeepCopy()
-			if svc.Annotations == nil {
-				svc.Annotations = map[string]string{}
+			base := comp.DeepCopy()
+			if comp.Annotations == nil {
+				comp.Annotations = map[string]string{}
 			}
-			svc.Annotations[v1alpha1.AnnotationPreMigrationBackup] = rawSettingsBackup(svc.Spec.Settings)
-			svc.Spec.Settings = encoded
-			svc.Spec.SchemaVersion = targetVer
-			if err := r.Patch(ctx, svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+			comp.Annotations[v1alpha1.AnnotationPreMigrationBackup] = rawSettingsBackup(comp.Spec.Settings)
+			comp.Spec.Settings = encoded
+			comp.Spec.SchemaVersion = targetVer
+			if err := r.Patch(ctx, comp, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 				return "", "", 0, err
 			}
 			return "", "", 0, nil
 
 		default:
 			if valErr := validator.Validate(schema.ValidateArgs{
-				Digest:      resolved.artifact.Digest,
-				ServiceType: svc.Spec.ServiceType,
-				Schema:      resolved.serviceType.SettingsSchema,
-				Settings:    curSettings,
+				Digest:        resolved.artifact.Digest,
+				ComponentType: comp.Spec.ComponentType,
+				Schema:        resolved.componentType.SettingsSchema,
+				Settings:      curSettings,
 			}); valErr != nil {
 				return v1alpha1.ReasonInvalidSettings, valErr.Error(), 0, nil
 			}
-			if svc.Spec.SchemaVersion == 0 {
-				base := svc.DeepCopy()
-				svc.Spec.SchemaVersion = targetVer
-				if err := r.Patch(ctx, svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+			if comp.Spec.SchemaVersion == 0 {
+				base := comp.DeepCopy()
+				comp.Spec.SchemaVersion = targetVer
+				if err := r.Patch(ctx, comp, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 					return "", "", 0, err
 				}
 			}
@@ -1005,10 +1005,10 @@ func (r *ServiceReconciler) reconcilePluginService(
 	}
 
 	if valErr := validator.Validate(schema.ValidateArgs{
-		Digest:      resolved.artifact.Digest,
-		ServiceType: svc.Spec.ServiceType,
-		Schema:      resolved.serviceType.SettingsSchema,
-		Settings:    curSettings,
+		Digest:        resolved.artifact.Digest,
+		ComponentType: comp.Spec.ComponentType,
+		Schema:        resolved.componentType.SettingsSchema,
+		Settings:      curSettings,
 	}); valErr != nil {
 		return v1alpha1.ReasonInvalidSettings, valErr.Error(), 0, nil
 	}
@@ -1031,12 +1031,12 @@ func readPluginBackendToken(ctx context.Context, apiReader, fallback client.Read
 	return string(sec.Data[PluginTokenSecretKey]), nil
 }
 
-// enqueueServicesForPlugin returns reconcile requests for every Service
+// enqueueComponentsForPlugin returns reconcile requests for every Component
 // referencing pluginName via label moonrake.io/plugin.
-func enqueueServicesForPlugin(ctx context.Context, c client.Reader, pluginName string) []ctrl.Request {
-	var list v1alpha1.ServiceList
+func enqueueComponentsForPlugin(ctx context.Context, c client.Reader, pluginName string) []ctrl.Request {
+	var list v1alpha1.ComponentList
 	if err := c.List(ctx, &list, client.MatchingLabels{v1alpha1.LabelPlugin: pluginName}); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "list services for plugin", "plugin", pluginName)
+		ctrl.LoggerFrom(ctx).Error(err, "list components for plugin", "plugin", pluginName)
 		return nil
 	}
 	reqs := make([]ctrl.Request, 0, len(list.Items))
@@ -1047,9 +1047,9 @@ func enqueueServicesForPlugin(ctx context.Context, c client.Reader, pluginName s
 }
 
 // enqueueInstancesForPlugin returns reconcile requests for every
-// ServiceInstance referencing pluginName via label moonrake.io/plugin.
+// Instance referencing pluginName via label moonrake.io/plugin.
 func enqueueInstancesForPlugin(ctx context.Context, c client.Reader, pluginName string) []ctrl.Request {
-	var list v1alpha1.ServiceInstanceList
+	var list v1alpha1.InstanceList
 	if err := c.List(ctx, &list, client.MatchingLabels{v1alpha1.LabelPlugin: pluginName}); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "list instances for plugin", "plugin", pluginName)
 		return nil

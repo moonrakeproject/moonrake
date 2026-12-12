@@ -139,19 +139,19 @@ func TestAccessPropagation(t *testing.T) {
 func TestAccessActionGrantPropagation(t *testing.T) {
 	newProject(t, "act", "staging")
 
-	grantRole := actionGrantRole("act", "grant-backup", "serviceinstances/plugin.postgres.backup")
+	grantRole := actionGrantRole("act", "grant-backup", "instances/plugin.postgres.backup")
 	create(t, grantRole)
 	grantBinding := actionGrantBinding("act", "grant-backup-alice", "grant-backup", "oidc:alice@example.com")
 	create(t, grantBinding)
 
 	t.Run("action-grant role and binding are copied into environment namespaces", func(t *testing.T) {
-		eventually(t, propagatedRole("act-staging", "grant-backup", "serviceinstances/plugin.postgres.backup"))
+		eventually(t, propagatedRole("act-staging", "grant-backup", "instances/plugin.postgres.backup"))
 		eventually(t, propagatedActionBinding("act-staging", "grant-backup-alice", "grant-backup", "oidc:alice@example.com"))
 	})
 
 	t.Run("new environments receive action-grant copies", func(t *testing.T) {
 		newEnvironment(t, "dev", "act")
-		eventually(t, propagatedRole("act-dev", "grant-backup", "serviceinstances/plugin.postgres.backup"))
+		eventually(t, propagatedRole("act-dev", "grant-backup", "instances/plugin.postgres.backup"))
 		eventually(t, propagatedActionBinding("act-dev", "grant-backup-alice", "grant-backup", "oidc:alice@example.com"))
 	})
 
@@ -162,7 +162,7 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 		}
 		latest.Rules = []rbacv1.PolicyRule{{
 			APIGroups: []string{v1alpha1.GroupVersion.Group},
-			Resources: []string{"serviceinstances/plugin.postgres.backup", "serviceinstances/plugin.postgres.restore"},
+			Resources: []string{"instances/plugin.postgres.backup", "instances/plugin.postgres.restore"},
 			Verbs:     []string{"execute"},
 		}}
 		if err := k8s.Update(t.Context(), &latest); err != nil {
@@ -170,7 +170,7 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 		}
 		for _, ns := range []string{"act-staging", "act-dev"} {
 			eventually(t, propagatedRole(ns, "grant-backup",
-				"serviceinstances/plugin.postgres.backup", "serviceinstances/plugin.postgres.restore"))
+				"instances/plugin.postgres.backup", "instances/plugin.postgres.restore"))
 		}
 	})
 
@@ -188,7 +188,7 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 		create(t, actionGrantBinding("act", "bad-secrets-rb", "bad-secrets", "oidc:mallory@example.com"))
 
 		// Role with wildcard plugin resource.
-		wildcardRole := actionGrantRole("act", "bad-wildcard", "serviceinstances/plugin.*")
+		wildcardRole := actionGrantRole("act", "bad-wildcard", "instances/plugin.*")
 		create(t, wildcardRole)
 		create(t, actionGrantBinding("act", "bad-wildcard-rb", "bad-wildcard", "oidc:mallory@example.com"))
 
@@ -201,7 +201,7 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 			},
 			Rules: []rbacv1.PolicyRule{{
 				APIGroups: []string{v1alpha1.GroupVersion.Group},
-				Resources: []string{"serviceinstances/plugin.postgres.backup"},
+				Resources: []string{"instances/plugin.postgres.backup"},
 				Verbs:     []string{"update"},
 			}},
 		}
@@ -209,7 +209,7 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 		create(t, actionGrantBinding("act", "bad-verb-rb", "bad-verb", "oidc:mallory@example.com"))
 
 		// Unlabelled Role with valid rule.
-		unlabelledRole := actionGrantRole("act", "no-label-role", "serviceinstances/plugin.postgres.backup")
+		unlabelledRole := actionGrantRole("act", "no-label-role", "instances/plugin.postgres.backup")
 		unlabelledRole.Labels = nil
 		create(t, unlabelledRole)
 		create(t, actionGrantBinding("act", "no-label-role-rb", "no-label-role", "oidc:erin@example.com"))
@@ -242,11 +242,11 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 		}
 		create(t, unmanaged)
 
-		create(t, actionGrantRole("act", "grant-conflict", "serviceinstances/plugin.redis.flush"))
+		create(t, actionGrantRole("act", "grant-conflict", "instances/plugin.redis.flush"))
 		create(t, actionGrantBinding("act", "grant-conflict-bob", "grant-conflict", "oidc:bob@example.com"))
 
 		// Wait until the non-conflicting environment receives both copies.
-		eventually(t, propagatedRole("act-dev", "grant-conflict", "serviceinstances/plugin.redis.flush"))
+		eventually(t, propagatedRole("act-dev", "grant-conflict", "instances/plugin.redis.flush"))
 		eventually(t, propagatedActionBinding("act-dev", "grant-conflict-bob", "grant-conflict", "oidc:bob@example.com"))
 
 		got, err := role("act-staging", "moonrake-project-grant-conflict")
@@ -262,7 +262,7 @@ func TestAccessActionGrantPropagation(t *testing.T) {
 	})
 
 	t.Run("environment action-grants are left alone", func(t *testing.T) {
-		create(t, actionGrantRole("act-staging", "local-grant", "serviceinstances/plugin.postgres.backup"))
+		create(t, actionGrantRole("act-staging", "local-grant", "instances/plugin.postgres.backup"))
 		create(t, actionGrantBinding("act-staging", "local-grant-dave", "local-grant", "oidc:dave@example.com"))
 		touch(t, grantBinding)
 		eventually(t, propagatedActionBinding("act-staging", "grant-backup-alice", "grant-backup", "oidc:alice@example.com"))

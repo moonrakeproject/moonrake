@@ -35,7 +35,7 @@ spec:
         description: |-
           Environment is one copy of a Project, such as staging or production. It
           lives in the Project's namespace and gets the namespace
-          <project>-<environment> for its ServiceInstances.
+          <project>-<environment> for its Instances.
         properties:
           apiVersion:
             description: |-
@@ -64,7 +64,7 @@ spec:
                 type: string
               variables:
                 description: |-
-                  Variables are injected into every Service in this Environment and
+                  Variables are injected into every Component in this Environment and
                   override Project variables with the same name. Only plain values are
                   supported.
                 items:
@@ -82,9 +82,29 @@ spec:
                       maxLength: 32768
                       type: string
                     valueFrom:
-                      description: ValueFrom reads the value from another Service
+                      description: ValueFrom reads the value from another Component
                         or a Secret.
                       properties:
+                        componentRef:
+                          description: |-
+                            ComponentRef reads an output of another Component's instance in the same
+                            Environment.
+                          properties:
+                            name:
+                              description: Name of the Component.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            output:
+                              description: Output to read.
+                              maxLength: 128
+                              minLength: 1
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                              type: string
+                          required:
+                          - name
+                          - output
+                          type: object
                         secretRef:
                           description: SecretRef reads a key of a Secret in the Environment's
                             namespace.
@@ -103,30 +123,11 @@ spec:
                           - key
                           - name
                           type: object
-                        serviceRef:
-                          description: |-
-                            ServiceRef reads an output of another Service's instance in the same
-                            Environment.
-                          properties:
-                            name:
-                              description: Name of the Service.
-                              maxLength: 63
-                              minLength: 1
-                              type: string
-                            output:
-                              description: Output to read.
-                              maxLength: 128
-                              minLength: 1
-                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
-                              type: string
-                          required:
-                          - name
-                          - output
-                          type: object
                       type: object
                       x-kubernetes-validations:
-                      - message: exactly one of serviceRef or secretRef must be set
-                        rule: has(self.serviceRef) != has(self.secretRef)
+                      - message: exactly one of componentRef or secretRef must be
+                          set
+                        rule: has(self.componentRef) != has(self.secretRef)
                   required:
                   - name
                   type: object
@@ -140,7 +141,7 @@ spec:
                 x-kubernetes-list-type: map
                 x-kubernetes-validations:
                 - message: environment variables support only value; use valueFrom
-                    in Service or ServiceInstance env
+                    in Component or Instance env
                   rule: self.all(v, has(v.value))
             type: object
           status:
@@ -210,7 +211,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               namespace:
-                description: Namespace holding this Environment's ServiceInstances.
+                description: Namespace holding this Environment's Instances.
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the metadata.generation the status

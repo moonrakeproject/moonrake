@@ -1,11 +1,11 @@
 # error: tag is not allowed when release type is pin
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a3
   namespace: acme-staging
 spec:
-  service: a3
+  component: a3
   release:
     type: pin
     config:

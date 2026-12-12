@@ -1,11 +1,11 @@
 # error: spec.domains: Too many
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a5
   namespace: acme-staging
 spec:
-  service: a5
+  component: a5
   release:
     type: track
   domains: [a.acme.com, b.acme.com, c.acme.com, d.acme.com, e.acme.com, f.acme.com, g.acme.com, h.acme.com, i.acme.com, j.acme.com, k.acme.com]

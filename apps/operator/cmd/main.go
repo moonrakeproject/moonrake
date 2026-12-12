@@ -30,7 +30,7 @@ func main() {
 	flag.StringVar(&webhookAddr, "webhook-bind-address", ":9000", "Address the GitHub webhook receiver binds to; 0 disables it.")
 	opts := controller.Options{}
 	flag.StringVar(&opts.OperatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "moonrake"),
-		"Namespace holding shared registry Secrets, used by Services with pullSecret scope Cluster.")
+		"Namespace holding shared registry Secrets, used by Components with pullSecret scope Cluster.")
 	flag.StringVar(&opts.PluginCacheDir, "plugin-cache-dir", controller.DefaultPluginCacheDir,
 		"Local directory where unpacked OCI plugin artifacts are cached by digest.")
 	var uiServiceAccount string

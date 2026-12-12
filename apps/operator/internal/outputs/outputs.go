@@ -1,4 +1,4 @@
-// Package outputs extracts declared plugin service outputs from deployed
+// Package outputs extracts declared plugin component outputs from deployed
 // Kubernetes resources and splits non-sensitive status outputs from sensitive
 // Secret data.
 package outputs
@@ -26,15 +26,15 @@ func SecretName(instanceName string) string {
 	return instanceName + v1alpha1.OutputsSecretSuffix
 }
 
-// ExtractArgs configures output extraction for a single ServiceInstance.
+// ExtractArgs configures output extraction for a single Instance.
 type ExtractArgs struct {
 	// Reader reads Secrets and Services directly from the API server.
 	Reader client.Reader
 	// Namespace is the Environment namespace (<project>-<environment>).
 	Namespace string
-	// InstanceName is the ServiceInstance name.
+	// InstanceName is the Instance name.
 	InstanceName string
-	// Declared lists the outputs from the plugin service type manifest.
+	// Declared lists the outputs from the plugin component type manifest.
 	Declared []oci.OutputManifest
 }
 

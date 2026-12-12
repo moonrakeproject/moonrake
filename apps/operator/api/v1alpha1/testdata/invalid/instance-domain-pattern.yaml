@@ -1,11 +1,11 @@
 # error: spec.domains[0]: Invalid value
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a6
   namespace: acme-staging
 spec:
-  service: a6
+  component: a6
   release:
     type: track
   domains: [Api.Acme.com]

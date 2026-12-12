@@ -2,7 +2,7 @@
 #
 # Copy to .github/workflows/build.yml in your app's repo. Pushing to GHCR
 # publishes a package linked to the repo, which sends a `registry_package`
-# webhook that Moonrake uses to deploy. The `main` tag is what a Service with
+# webhook that Moonrake uses to deploy. The `main` tag is what a Component with
 # `tag: main` tracks.
 name: build
 

@@ -15,7 +15,7 @@ metadata:
     moonrake.io/aggregate-to-viewer: "true"
 rules:
   - apiGroups: [moonrake.io]
-    resources: [projects, environments, services, serviceinstances, plugins]
+    resources: [projects, environments, components, instances, plugins]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [pods, pods/log, events]
@@ -34,7 +34,7 @@ metadata:
 rules:
   # Virtual subresources: redeploy and promote, and scaling.
   - apiGroups: [moonrake.io]
-    resources: [serviceinstances/deploy, serviceinstances/scale]
+    resources: [instances/deploy, instances/scale]
     verbs: [update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -46,10 +46,10 @@ metadata:
     moonrake.io/aggregate-to-editor: "true"
 rules:
   - apiGroups: [moonrake.io]
-    resources: [environments, services]
+    resources: [environments, components]
     verbs: [create, update, patch, delete]
   - apiGroups: [moonrake.io]
-    resources: [projects, serviceinstances]
+    resources: [projects, instances]
     verbs: [update, patch]
   - apiGroups: [""]
     resources: [secrets]

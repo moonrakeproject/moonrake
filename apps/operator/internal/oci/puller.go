@@ -38,7 +38,6 @@ const (
 	backendChartFileName = "backend-chart.tgz"
 	chartsDirName        = "charts"
 	uiDirName            = "ui"
-	migrationsDirName    = "migrations"
 )
 
 // Puller resolves, inspects, pulls, and caches Moonrake OCI 1.1 plugin
@@ -80,7 +79,7 @@ func NewPuller(cacheDir string) *Puller {
 }
 
 // InspectResult holds the lightweight metadata resolved by Puller.Inspect
-// without pulling UI, Helm chart, or migration blobs.
+// without pulling UI or Helm chart blobs.
 type InspectResult struct {
 	Digest    string
 	Manifest  *Manifest
@@ -108,12 +107,12 @@ func (a *CachedArtifact) BackendChartPath() string {
 	return ""
 }
 
-// ServiceChartPath returns the path to charts/<serviceType>.tgz if present, or "".
-func (a *CachedArtifact) ServiceChartPath(serviceType string) string {
-	if a == nil || a.Dir == "" || !isSafeIdentifier(serviceType) {
+// ComponentChartPath returns the path to charts/<componentType>.tgz if present, or "".
+func (a *CachedArtifact) ComponentChartPath(componentType string) string {
+	if a == nil || a.Dir == "" || !isSafeIdentifier(componentType) {
 		return ""
 	}
-	p := filepath.Join(a.Dir, chartsDirName, serviceType+".tgz")
+	p := filepath.Join(a.Dir, chartsDirName, componentType+".tgz")
 	if info, err := os.Stat(p); err == nil && !info.IsDir() {
 		return p
 	}
@@ -132,22 +131,9 @@ func (a *CachedArtifact) UIDir() string {
 	return ""
 }
 
-// MigrationsDir returns the path to the unpacked migrations directory if
-// present, or "".
-func (a *CachedArtifact) MigrationsDir() string {
-	if a == nil || a.Dir == "" {
-		return ""
-	}
-	p := filepath.Join(a.Dir, migrationsDirName)
-	if info, err := os.Stat(p); err == nil && info.IsDir() {
-		return p
-	}
-	return ""
-}
-
 // Inspect resolves ref to an immutable digest, fetches only the plugin manifest
 // JSON blob, validates required fields, and checks API version compatibility.
-// It does not pull UI, chart, or migration layers and does not write to CacheDir.
+// It does not pull UI or chart layers and does not write to CacheDir.
 func (p *Puller) Inspect(ctx context.Context, ref string, pullSecretBytes []byte) (*InspectResult, error) {
 	parsedRef, err := ValidateRef(ref, p.nameOptions()...)
 	if err != nil {
@@ -354,7 +340,6 @@ func (p *Puller) pullLayersIntoDir(
 	var (
 		hasBackendChart bool
 		hasUI           bool
-		hasMigrations   bool
 		seenCharts      = make(map[string]struct{})
 	)
 
@@ -384,38 +369,38 @@ func (p *Puller) pullLayersIntoDir(
 				return fmt.Errorf("write %s: %w", backendChartFileName, err)
 			}
 
-		case MediaTypeServiceChart:
-			serviceType := ""
+		case MediaTypeComponentChart:
+			componentType := ""
 			if layerDesc.Annotations != nil {
-				serviceType = layerDesc.Annotations[AnnotationServiceType]
+				componentType = layerDesc.Annotations[AnnotationComponentType]
 			}
-			if !isSafeIdentifier(serviceType) {
+			if !isSafeIdentifier(componentType) {
 				return fmt.Errorf(
-					"%w: service chart layer has invalid %s annotation %q",
+					"%w: component chart layer has invalid %s annotation %q",
 					ErrPathTraversal,
-					AnnotationServiceType,
-					serviceType,
+					AnnotationComponentType,
+					componentType,
 				)
 			}
-			if _, dup := seenCharts[serviceType]; dup {
-				return fmt.Errorf("duplicate service chart layer for service type %q", serviceType)
+			if _, dup := seenCharts[componentType]; dup {
+				return fmt.Errorf("duplicate component chart layer for component type %q", componentType)
 			}
-			seenCharts[serviceType] = struct{}{}
+			seenCharts[componentType] = struct{}{}
 
 			data, err := readBlobVerified(repo, layerDesc, maxLayer, remoteOpts)
 			if err != nil {
-				return fmt.Errorf("read service chart layer %q: %w", serviceType, err)
+				return fmt.Errorf("read component chart layer %q: %w", componentType, err)
 			}
 			if err := validateTarGz(data, maxExtract, maxFiles); err != nil {
-				return fmt.Errorf("validate service chart archive %q: %w", serviceType, err)
+				return fmt.Errorf("validate component chart archive %q: %w", componentType, err)
 			}
 			chartsDir := filepath.Join(destDir, chartsDirName)
 			if err := os.MkdirAll(chartsDir, 0o750); err != nil {
 				return fmt.Errorf("create charts dir: %w", err)
 			}
-			chartPath := filepath.Join(chartsDir, serviceType+".tgz")
+			chartPath := filepath.Join(chartsDir, componentType+".tgz")
 			if err := os.WriteFile(chartPath, data, 0o640); err != nil {
-				return fmt.Errorf("write chart for %q: %w", serviceType, err)
+				return fmt.Errorf("write chart for %q: %w", componentType, err)
 			}
 
 		case MediaTypeUI:
@@ -429,19 +414,6 @@ func (p *Puller) pullLayersIntoDir(
 			}
 			if err := extractTarGz(data, filepath.Join(destDir, uiDirName), maxExtract, maxFiles); err != nil {
 				return fmt.Errorf("extract UI layer: %w", err)
-			}
-
-		case MediaTypeMigrations:
-			if hasMigrations {
-				return fmt.Errorf("duplicate migrations layer in OCI manifest")
-			}
-			hasMigrations = true
-			data, err := readBlobVerified(repo, layerDesc, maxLayer, remoteOpts)
-			if err != nil {
-				return fmt.Errorf("read migrations layer: %w", err)
-			}
-			if err := extractTarGz(data, filepath.Join(destDir, migrationsDirName), maxExtract, maxFiles); err != nil {
-				return fmt.Errorf("extract migrations layer: %w", err)
 			}
 		}
 	}

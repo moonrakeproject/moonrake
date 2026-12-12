@@ -34,7 +34,7 @@ spec:
       openAPIV3Schema:
         description: |-
           Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its
-          own namespace moonrake-plugin-<name> and extends Moonrake with service types,
+          own namespace moonrake-plugin-<name> and extends Moonrake with component types,
           UI panels, and ConnectRPC actions.
         properties:
           apiVersion:
@@ -204,6 +204,13 @@ spec:
                   description: PluginActionSummary summarises an action exposed by
                     a Plugin backend.
                   properties:
+                    componentTypes:
+                      description: ComponentTypes lists the component type IDs this
+                        action applies to.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
                     description:
                       description: Description explains what the action does.
                       type: string
@@ -227,13 +234,6 @@ spec:
                       - editor
                       - admin
                       type: string
-                    serviceTypes:
-                      description: ServiceTypes lists the service type IDs this action
-                        applies to.
-                      items:
-                        type: string
-                      type: array
-                      x-kubernetes-list-type: set
                     streaming:
                       description: Streaming indicates whether this action uses server-streaming
                         responses.
@@ -250,6 +250,64 @@ spec:
                   BackendEndpoint is the in-cluster URL of the plugin's ConnectRPC backend,
                   if it deploys one.
                 type: string
+              componentTypes:
+                description: ComponentTypes summarises the component types contributed
+                  by this plugin.
+                items:
+                  description: PluginComponentTypeSummary summarises a component type
+                    contributed by a Plugin.
+                  properties:
+                    description:
+                      description: Description summarises what this component type
+                        runs.
+                      type: string
+                    displayName:
+                      description: DisplayName is the label shown in the UI.
+                      type: string
+                    icon:
+                      description: Icon is the icon identifier shown in the UI.
+                      type: string
+                    id:
+                      description: ID is the unique identifier of the component type
+                        within the plugin.
+                      type: string
+                    outputs:
+                      description: Outputs lists the outputs instances of this component
+                        type publish.
+                      items:
+                        description: PluginOutputSummary describes one output a plugin
+                          component type publishes.
+                        properties:
+                          description:
+                            description: Description explains what the output contains.
+                            type: string
+                          name:
+                            description: Name of the output key.
+                            type: string
+                          sensitive:
+                            description: Sensitive marks outputs stored in a Secret
+                              rather than status.outputs.
+                            type: boolean
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    schemaVersion:
+                      description: SchemaVersion is the current settings schema version
+                        for this component type.
+                      format: int32
+                      minimum: 1
+                      type: integer
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
               conditions:
                 description: Conditions report detailed readiness and reconciliation
                   state.
@@ -381,6 +439,13 @@ spec:
                   description: PluginPanelSummary summarises a UI panel contributed
                     by a Plugin.
                   properties:
+                    componentTypes:
+                      description: ComponentTypes lists the component type IDs this
+                        panel applies to.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
                     entrypoint:
                       description: Entrypoint is the relative ESM module path inside
                         the plugin UI bundle.
@@ -396,13 +461,6 @@ spec:
                       description: RequiredAction is the plugin action ID required
                         to view or use this panel.
                       type: string
-                    serviceTypes:
-                      description: ServiceTypes lists the service type IDs this panel
-                        applies to.
-                      items:
-                        type: string
-                      type: array
-                      x-kubernetes-list-type: set
                     title:
                       description: Title is the tab label shown in the UI.
                       type: string
@@ -433,63 +491,6 @@ spec:
                 description: ResolvedDigest is the immutable OCI digest resolved from
                   spec.ref.
                 type: string
-              serviceTypes:
-                description: ServiceTypes summarises the service types contributed
-                  by this plugin.
-                items:
-                  description: PluginServiceTypeSummary summarises a service type
-                    contributed by a Plugin.
-                  properties:
-                    description:
-                      description: Description summarises what this service type runs.
-                      type: string
-                    displayName:
-                      description: DisplayName is the label shown in the UI.
-                      type: string
-                    icon:
-                      description: Icon is the icon identifier shown in the UI.
-                      type: string
-                    id:
-                      description: ID is the unique identifier of the service type
-                        within the plugin.
-                      type: string
-                    outputs:
-                      description: Outputs lists the outputs instances of this service
-                        type publish.
-                      items:
-                        description: PluginOutputSummary describes one output a plugin
-                          service type publishes.
-                        properties:
-                          description:
-                            description: Description explains what the output contains.
-                            type: string
-                          name:
-                            description: Name of the output key.
-                            type: string
-                          sensitive:
-                            description: Sensitive marks outputs stored in a Secret
-                              rather than status.outputs.
-                            type: boolean
-                        required:
-                        - name
-                        type: object
-                      type: array
-                      x-kubernetes-list-map-keys:
-                      - name
-                      x-kubernetes-list-type: map
-                    schemaVersion:
-                      description: SchemaVersion is the current settings schema version
-                        for this service type.
-                      format: int32
-                      minimum: 1
-                      type: integer
-                  required:
-                  - id
-                  type: object
-                type: array
-                x-kubernetes-list-map-keys:
-                - id
-                x-kubernetes-list-type: map
               version:
                 description: Version is the semantic version reported by the plugin
                   manifest.

@@ -11,14 +11,14 @@ type EnvironmentSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	DisplayName string `json:"displayName,omitempty"`
 
-	// Variables are injected into every Service in this Environment and
+	// Variables are injected into every Component in this Environment and
 	// override Project variables with the same name. Only plain values are
 	// supported.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=256
-	// +kubebuilder:validation:XValidation:rule="self.all(v, has(v.value))",message="environment variables support only value; use valueFrom in Service or ServiceInstance env"
+	// +kubebuilder:validation:XValidation:rule="self.all(v, has(v.value))",message="environment variables support only value; use valueFrom in Component or Instance env"
 	Variables []EnvVar `json:"variables,omitempty"`
 }
 
@@ -35,7 +35,7 @@ const (
 
 // EnvironmentStatus is the observed state of an Environment.
 type EnvironmentStatus struct {
-	// Namespace holding this Environment's ServiceInstances.
+	// Namespace holding this Environment's Instances.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 
@@ -59,7 +59,7 @@ type EnvironmentStatus struct {
 
 // Environment is one copy of a Project, such as staging or production. It
 // lives in the Project's namespace and gets the namespace
-// <project>-<environment> for its ServiceInstances.
+// <project>-<environment> for its Instances.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,categories=moonrake

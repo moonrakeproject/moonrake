@@ -24,16 +24,16 @@ func TestMigrateSettingsConnectRPCRoundTrip(t *testing.T) {
 		gotToken = r.Header.Get(migrate.PluginTokenHeader)
 
 		var req struct {
-			ServiceType  string `json:"serviceType"`
-			FromVersion  int32  `json:"fromVersion"`
-			ToVersion    int32  `json:"toVersion"`
-			SettingsJSON string `json:"settingsJson"`
+			ComponentType string `json:"componentType"`
+			FromVersion   int32  `json:"fromVersion"`
+			ToVersion     int32  `json:"toVersion"`
+			SettingsJSON  string `json:"settingsJson"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if req.ServiceType != "postgres" || req.FromVersion != 1 || req.ToVersion != 3 {
+		if req.ComponentType != "postgres" || req.FromVersion != 1 || req.ToVersion != 3 {
 			http.Error(w, "unexpected request metadata", http.StatusBadRequest)
 			return
 		}
@@ -72,15 +72,15 @@ func TestMigrateSettingsConnectRPCRoundTrip(t *testing.T) {
 	}`)
 
 	out, err := migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:     srv.URL,
-		Token:        wantToken,
-		ServiceType:  "postgres",
-		FromVersion:  1,
-		ToVersion:    3,
-		Settings:     map[string]any{"storage": "20Gi", "tier": "small"},
-		TargetSchema: targetSchema,
-		Digest:       "sha256:test",
-		Validator:    schema.NewValidator(),
+		Endpoint:      srv.URL,
+		Token:         wantToken,
+		ComponentType: "postgres",
+		FromVersion:   1,
+		ToVersion:     3,
+		Settings:      map[string]any{"storage": "20Gi", "tier": "small"},
+		TargetSchema:  targetSchema,
+		Digest:        "sha256:test",
+		Validator:     schema.NewValidator(),
 	})
 	if err != nil {
 		t.Fatalf("migrate.Run failed: %v", err)
@@ -107,11 +107,11 @@ func TestMigrateSettingsRejectsInvalidOutputAgainstTargetSchema(t *testing.T) {
 	defer srv.Close()
 
 	_, err := migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:    srv.URL,
-		ServiceType: "cache",
-		FromVersion: 1,
-		ToVersion:   2,
-		Settings:    map[string]any{"mem": "bad-value"},
+		Endpoint:      srv.URL,
+		ComponentType: "cache",
+		FromVersion:   1,
+		ToVersion:     2,
+		Settings:      map[string]any{"mem": "bad-value"},
 		TargetSchema: []byte(`{
 			"$schema": "https://json-schema.org/draft/2020-12/schema",
 			"type": "object",
@@ -139,10 +139,10 @@ func TestMigrateSettingsClassifiesUnavailableAndPermanentErrors(t *testing.T) {
 	defer unavail.Close()
 
 	_, err := migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:    unavail.URL,
-		ServiceType: "pg",
-		FromVersion: 1,
-		ToVersion:   2,
+		Endpoint:      unavail.URL,
+		ComponentType: "pg",
+		FromVersion:   1,
+		ToVersion:     2,
 	})
 	if !errors.Is(err, migrate.ErrBackendUnavailable) {
 		t.Fatalf("expected ErrBackendUnavailable for 503, got: %v", err)
@@ -159,10 +159,10 @@ func TestMigrateSettingsClassifiesUnavailableAndPermanentErrors(t *testing.T) {
 	defer permanent.Close()
 
 	_, err = migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:    permanent.URL,
-		ServiceType: "pg",
-		FromVersion: 1,
-		ToVersion:   3,
+		Endpoint:      permanent.URL,
+		ComponentType: "pg",
+		FromVersion:   1,
+		ToVersion:     3,
 	})
 	if err == nil || errors.Is(err, migrate.ErrBackendUnavailable) || !strings.Contains(err.Error(), "no migration path") {
 		t.Fatalf("expected permanent Connect error, got: %v", err)
@@ -177,11 +177,11 @@ func TestMigrateSettingsClassifiesUnavailableAndPermanentErrors(t *testing.T) {
 	defer slow.Close()
 
 	_, err = migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:    slow.URL,
-		ServiceType: "pg",
-		FromVersion: 1,
-		ToVersion:   2,
-		Timeout:     40 * time.Millisecond,
+		Endpoint:      slow.URL,
+		ComponentType: "pg",
+		FromVersion:   1,
+		ToVersion:     2,
+		Timeout:       40 * time.Millisecond,
 	})
 	if !errors.Is(err, migrate.ErrBackendUnavailable) {
 		t.Fatalf("expected ErrBackendUnavailable on timeout, got: %v", err)
@@ -191,10 +191,10 @@ func TestMigrateSettingsClassifiesUnavailableAndPermanentErrors(t *testing.T) {
 func TestMigrateSettingsSameVersionAndDowngrade(t *testing.T) {
 	// Same version makes zero network calls and validates against schema.
 	out, err := migrate.Run(t.Context(), migrate.RunArgs{
-		ServiceType: "pg",
-		FromVersion: 2,
-		ToVersion:   2,
-		Settings:    map[string]any{"storage": "10Gi"},
+		ComponentType: "pg",
+		FromVersion:   2,
+		ToVersion:     2,
+		Settings:      map[string]any{"storage": "10Gi"},
 	})
 	if err != nil || out["storage"] != "10Gi" {
 		t.Fatalf("same-version run got (%+v, %v)", out, err)
@@ -202,18 +202,18 @@ func TestMigrateSettingsSameVersionAndDowngrade(t *testing.T) {
 
 	// Downgrade rejected.
 	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
-		ServiceType: "pg",
-		FromVersion: 3,
-		ToVersion:   2,
+		ComponentType: "pg",
+		FromVersion:   3,
+		ToVersion:     2,
 	}); err == nil || !strings.Contains(err.Error(), "downgrade") {
 		t.Fatalf("expected downgrade error, got: %v", err)
 	}
 
 	// Missing endpoint when version bump needed.
 	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
-		ServiceType: "pg",
-		FromVersion: 1,
-		ToVersion:   2,
+		ComponentType: "pg",
+		FromVersion:   1,
+		ToVersion:     2,
 	}); err == nil || !strings.Contains(err.Error(), "endpoint is empty") {
 		t.Fatalf("expected empty endpoint error, got: %v", err)
 	}

@@ -31,7 +31,7 @@ func (w workload) httpRoute(gateway Gateway) *gatewayv1ac.HTTPRouteApplyConfigur
 			WithRules(gatewayv1ac.HTTPRouteRule().WithBackendRefs(
 				gatewayv1ac.HTTPBackendRef().
 					WithName(gatewayv1.ObjectName(w.instance.Name)).
-					WithPort(w.service.Spec.Port))))
+					WithPort(w.component.Spec.Port))))
 }
 
 // schemeFor returns https when a listener of gw that can serve host uses

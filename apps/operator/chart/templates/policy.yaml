@@ -53,7 +53,7 @@ spec:
   validationActions: [Deny]
 ---
 # Operator-managed plugin ClusterRoles may only grant execute on virtual
-# moonrake.io serviceinstances/plugin.<plugin>.<action> subresources.
+# moonrake.io instances/plugin.<plugin>.<action> subresources.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -83,9 +83,9 @@ spec:
           (!has(r.nonResourceURLs) || size(r.nonResourceURLs) == 0) &&
           has(r.apiGroups) && r.apiGroups == ['moonrake.io'] &&
           has(r.resources) && size(r.resources) > 0 &&
-          r.resources.all(res, res.matches('^serviceinstances/plugin\\.[a-z0-9-]+\\.[a-z0-9-]+$')) &&
+          r.resources.all(res, res.matches('^instances/plugin\\.[a-z0-9-]+\\.[a-z0-9-]+$')) &&
           has(r.verbs) && r.verbs == ['execute']))
-      message: operator-managed plugin ClusterRoles may only grant execute on virtual serviceinstances/plugin.<plugin>.<action> resources in moonrake.io
+      message: operator-managed plugin ClusterRoles may only grant execute on virtual instances/plugin.<plugin>.<action> resources in moonrake.io
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

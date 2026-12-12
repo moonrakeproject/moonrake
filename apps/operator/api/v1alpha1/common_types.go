@@ -8,7 +8,7 @@ import (
 const (
 	LabelProject     = "moonrake.io/project"
 	LabelEnvironment = "moonrake.io/environment"
-	LabelService     = "moonrake.io/service"
+	LabelComponent   = "moonrake.io/component"
 	LabelPlugin      = "moonrake.io/plugin"
 
 	// PluginNamespacePrefix prefixes every dedicated Plugin runtime namespace
@@ -23,11 +23,11 @@ const (
 	// variables in each Environment's namespace.
 	EnvironmentVariablesSecret = "moonrake-environment-variables"
 
-	// OutputsSecretSuffix is appended to a ServiceInstance name to form the
+	// OutputsSecretSuffix is appended to an Instance name to form the
 	// Secret name that holds its sensitive outputs in the Environment namespace.
 	OutputsSecretSuffix = "-outputs"
 
-	// AnnotationResolveRequested is set on a ServiceInstance by the webhook
+	// AnnotationResolveRequested is set on an Instance by the webhook
 	// receiver to the GitHub delivery ID that asked for the tracked tag to be
 	// resolved again. The controller resolves when it differs from
 	// status.lastResolvedRequest.
@@ -41,13 +41,13 @@ const (
 	// when it is deleted.
 	FinalizerNamespace = "moonrake.io/namespace"
 
-	// FinalizerInstances deletes a Service's ServiceInstances, which live in
+	// FinalizerInstances deletes a Component's Instances, which live in
 	// other namespaces and so cannot be garbage collected through owner
 	// references.
 	FinalizerInstances = "moonrake.io/instances"
 
 	// FinalizerHelmRelease uninstalls the Helm release deployed by a
-	// plugin-backed ServiceInstance before the instance is deleted.
+	// plugin-backed Instance before the instance is deleted.
 	FinalizerHelmRelease = "moonrake.io/helm-release"
 
 	// FinalizerPlugin blocks deleting a Plugin while dependents exist (unless
@@ -55,7 +55,7 @@ const (
 	FinalizerPlugin = "moonrake.io/plugin"
 
 	// AnnotationForceRemove on a Plugin allows deletion to proceed even when
-	// Services still reference service types contributed by the Plugin.
+	// Components still reference component types contributed by the Plugin.
 	AnnotationForceRemove = "moonrake.io/force-remove"
 
 	// AnnotationOwnerUID records the UID of the Environment that owns a
@@ -63,7 +63,7 @@ const (
 	AnnotationOwnerUID = "moonrake.io/owner-uid"
 
 	// AnnotationLastActor is set by the UI backend to the identity that last
-	// deployed, promoted or edited a ServiceInstance.
+	// deployed, promoted or edited an Instance.
 	AnnotationLastActor = "moonrake.io/last-actor"
 
 	// AnnotationAllowedProjects on a shared registry Secret in the operator's
@@ -104,7 +104,7 @@ const (
 // namespace into its Environment namespaces.
 var AccessRoles = []string{RoleAdmin, RoleEditor, RoleDeployer, RoleViewer}
 
-// EnvironmentNamespace is the namespace of an Environment's ServiceInstances.
+// EnvironmentNamespace is the namespace of an Environment's Instances.
 func EnvironmentNamespace(project, environment string) string {
 	return project + "-" + environment
 }
@@ -132,7 +132,7 @@ const (
 	ReasonNamespaceConflict      = "NamespaceConflict"
 	ReasonNamespaceTerminating   = "NamespaceTerminating"
 	ReasonDependencyNotReady     = "DependencyNotReady"
-	ReasonServiceNotFound        = "ServiceNotFound"
+	ReasonComponentNotFound      = "ComponentNotFound"
 	ReasonEnvironmentNotFound    = "EnvironmentNotFound"
 	ReasonResolved               = "Resolved"
 	ReasonResolveFailed          = "ResolveFailed"
@@ -179,42 +179,42 @@ type EnvVar struct {
 	// +kubebuilder:validation:MaxLength=32768
 	Value *string `json:"value,omitempty"`
 
-	// ValueFrom reads the value from another Service or a Secret.
+	// ValueFrom reads the value from another Component or a Secret.
 	// +optional
 	ValueFrom *EnvVarSource `json:"valueFrom,omitempty"`
 }
 
-// EnvVarSource holds exactly one of serviceRef or secretRef.
-// +kubebuilder:validation:XValidation:rule="has(self.serviceRef) != has(self.secretRef)",message="exactly one of serviceRef or secretRef must be set"
+// EnvVarSource holds exactly one of componentRef or secretRef.
+// +kubebuilder:validation:XValidation:rule="has(self.componentRef) != has(self.secretRef)",message="exactly one of componentRef or secretRef must be set"
 type EnvVarSource struct {
-	// ServiceRef reads an output of another Service's instance in the same
+	// ComponentRef reads an output of another Component's instance in the same
 	// Environment.
 	// +optional
-	ServiceRef *ServiceRef `json:"serviceRef,omitempty"`
+	ComponentRef *ComponentRef `json:"componentRef,omitempty"`
 
 	// SecretRef reads a key of a Secret in the Environment's namespace.
 	// +optional
 	SecretRef *SecretKeyRef `json:"secretRef,omitempty"`
 }
 
-// ServiceOutput names a value a ServiceInstance publishes in status.outputs
-// or status.serviceOutputs.
+// ComponentOutput names a value an Instance publishes in status.outputs
+// or status.componentOutputs.
 // +kubebuilder:validation:MinLength=1
 // +kubebuilder:validation:MaxLength=128
 // +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
-type ServiceOutput string
+type ComponentOutput string
 
-// Service outputs.
+// Component outputs.
 const (
-	OutputHost        ServiceOutput = "host"
-	OutputPort        ServiceOutput = "port"
-	OutputInternalURL ServiceOutput = "internalUrl"
-	OutputURL         ServiceOutput = "url"
+	OutputHost        ComponentOutput = "host"
+	OutputPort        ComponentOutput = "port"
+	OutputInternalURL ComponentOutput = "internalUrl"
+	OutputURL         ComponentOutput = "url"
 )
 
-// ServiceRef points at another Service of the same Project by its name.
-type ServiceRef struct {
-	// Name of the Service.
+// ComponentRef points at another Component of the same Project by its name.
+type ComponentRef struct {
+	// Name of the Component.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
@@ -222,7 +222,7 @@ type ServiceRef struct {
 
 	// Output to read.
 	// +required
-	Output ServiceOutput `json:"output"`
+	Output ComponentOutput `json:"output"`
 }
 
 // SecretKeyRef points at one key of a Secret.

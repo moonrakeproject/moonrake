@@ -15,7 +15,7 @@ leaderElection: true
 logLevel: info
 
 gateway:
-  # Gateway API Gateway that ServiceInstance domains attach to, as
+  # Gateway API Gateway that Instance domains attach to, as
   # namespace/name or namespace/name/listener. Its listeners must allow routes
   # from Environment namespaces, which are labelled
   # app.kubernetes.io/managed-by=moonrake-operator. Leave empty to run without
@@ -115,6 +115,19 @@ access:
   # role is moonrake-admin, moonrake-editor, moonrake-deployer or moonrake-viewer. For one
   # project or environment, create a RoleBinding in its namespace instead.
   clusterBindings: []
+
+plugins:
+  # Default App plugin (container image and GitHub deployments).
+  app:
+    enabled: true
+    # Pinned OCI 1.1 artifact reference (:latest is rejected).
+    ref: ghcr.io/moonrakeproject/plugin-app:0.1.0
+    # Optional kubernetes.io/dockerconfigjson Secret in the operator namespace.
+    pullSecretRef: ""
+    # Scope: Cluster (all projects) or Projects (only listed projects).
+    scope:
+      type: Cluster
+      projects: []
 
 serviceAccount:
   create: true

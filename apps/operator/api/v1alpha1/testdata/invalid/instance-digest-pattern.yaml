@@ -1,11 +1,11 @@
 # error: spec.release.config.digest: Invalid value
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a4
   namespace: acme-staging
 spec:
-  service: a4
+  component: a4
   release:
     type: pin
     config:

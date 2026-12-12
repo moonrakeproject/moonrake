@@ -19,10 +19,10 @@ import (
 // Environment's variables Secret changes.
 const annotationVariablesHash = "moonrake.io/variables-hash"
 
-// workload is everything needed to build the objects a ServiceInstance runs.
+// workload is everything needed to build the objects an Instance runs.
 type workload struct {
-	instance      *v1alpha1.ServiceInstance
-	service       *v1alpha1.Service
+	instance      *v1alpha1.Instance
+	component     *v1alpha1.Component
 	environment   string
 	image         string
 	env           []*corev1ac.EnvVarApplyConfiguration
@@ -36,44 +36,44 @@ type workload struct {
 func (w workload) labels() map[string]string {
 	return map[string]string{
 		v1alpha1.LabelManagedBy:      v1alpha1.ManagedByValue,
-		v1alpha1.LabelProject:        w.service.Namespace,
+		v1alpha1.LabelProject:        w.component.Namespace,
 		v1alpha1.LabelEnvironment:    w.environment,
-		v1alpha1.LabelService:        w.instance.Name,
+		v1alpha1.LabelComponent:      w.instance.Name,
 		"app.kubernetes.io/name":     w.instance.Name,
 		"app.kubernetes.io/instance": w.instance.Namespace,
 	}
 }
 
 func (w workload) selector() map[string]string {
-	return map[string]string{v1alpha1.LabelService: w.instance.Name}
+	return map[string]string{v1alpha1.LabelComponent: w.instance.Name}
 }
 
 func (w workload) owner() *metav1ac.OwnerReferenceApplyConfiguration {
 	return metav1ac.OwnerReference().
 		WithAPIVersion(v1alpha1.GroupVersion.String()).
-		WithKind("ServiceInstance").
+		WithKind("Instance").
 		WithName(w.instance.Name).
 		WithUID(w.instance.UID).
 		WithController(true).
 		WithBlockOwnerDeletion(true)
 }
 
-// replicas is the instance override, else the Service default.
+// replicas is the instance override, else the Component default.
 func (w workload) replicas() int32 {
 	if w.instance.Spec.Replicas != nil {
 		return *w.instance.Spec.Replicas
 	}
-	if w.service.Spec.Replicas != nil {
-		return *w.service.Spec.Replicas
+	if w.component.Spec.Replicas != nil {
+		return *w.component.Spec.Replicas
 	}
 	return 1
 }
 
-// resources merges instance overrides over Service defaults field by field,
+// resources merges instance overrides over Component defaults field by field,
 // applied as both requests and limits.
 func (w workload) resources() *corev1ac.ResourceRequirementsApplyConfiguration {
 	list := corev1.ResourceList{}
-	for _, r := range []*v1alpha1.Resources{w.service.Spec.Resources, w.instance.Spec.Resources} {
+	for _, r := range []*v1alpha1.Resources{w.component.Spec.Resources, w.instance.Spec.Resources} {
 		if r == nil {
 			continue
 		}
@@ -91,7 +91,7 @@ func (w workload) resources() *corev1ac.ResourceRequirementsApplyConfiguration {
 }
 
 func (w workload) deployment() *appsv1ac.DeploymentApplyConfiguration {
-	port := w.service.Spec.Port
+	port := w.component.Spec.Port
 	container := corev1ac.Container().
 		WithName("app").
 		WithImage(w.image).
@@ -102,7 +102,7 @@ func (w workload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 	if res := w.resources(); res != nil {
 		container.WithResources(res)
 	}
-	if hc := w.service.Spec.HealthCheck; hc != nil {
+	if hc := w.component.Spec.HealthCheck; hc != nil {
 		probePort := port
 		if hc.Port != nil {
 			probePort = *hc.Port
@@ -135,7 +135,7 @@ func (w workload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 }
 
 func (w workload) internalService() *corev1ac.ServiceApplyConfiguration {
-	port := w.service.Spec.Port
+	port := w.component.Spec.Port
 	return corev1ac.Service(w.instance.Name, w.instance.Namespace).
 		WithLabels(w.labels()).
 		WithOwnerReferences(w.owner()).
@@ -149,10 +149,10 @@ func (w workload) internalService() *corev1ac.ServiceApplyConfiguration {
 				WithTargetPort(intstr.FromInt32(port))))
 }
 
-// outputs are the values other Services read through serviceRef.
+// outputs are the values other Components read through componentRef.
 func (w workload) outputs() *v1alpha1.Outputs {
 	host := fmt.Sprintf("%s.%s.svc", w.instance.Name, w.instance.Namespace)
-	port := w.service.Spec.Port
+	port := w.component.Spec.Port
 	return &v1alpha1.Outputs{
 		Host:        host,
 		Port:        port,
@@ -173,10 +173,10 @@ func (w workload) url() string {
 	return scheme + "://" + w.instance.Spec.Domains[0]
 }
 
-// mergeEnv returns Service env with instance env overriding by name. Service
+// mergeEnv returns Component env with instance env overriding by name. Component
 // order is kept; new instance variables are appended.
-func mergeEnv(service, instance []v1alpha1.EnvVar) []v1alpha1.EnvVar {
-	merged := slices.Clone(service)
+func mergeEnv(component, instance []v1alpha1.EnvVar) []v1alpha1.EnvVar {
+	merged := slices.Clone(component)
 	for _, v := range instance {
 		i := slices.IndexFunc(merged, func(m v1alpha1.EnvVar) bool { return m.Name == v.Name })
 		if i >= 0 {

@@ -109,7 +109,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 			},
 			Rules: []rbacv1.PolicyRule{{
 				APIGroups: []string{"moonrake.io"},
-				Resources: []string{"serviceinstances/plugin.postgres.backup", "serviceinstances/plugin.postgres.restore"},
+				Resources: []string{"instances/plugin.postgres.backup", "instances/plugin.postgres.restore"},
 				Verbs:     []string{"execute"},
 			}},
 		}
@@ -130,7 +130,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 					},
 					Rules: []rbacv1.PolicyRule{{
 						APIGroups: []string{""},
-						Resources: []string{"serviceinstances/plugin.postgres.backup"},
+						Resources: []string{"instances/plugin.postgres.backup"},
 						Verbs:     []string{"execute"},
 					}},
 				},
@@ -144,7 +144,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 					},
 					Rules: []rbacv1.PolicyRule{{
 						APIGroups: []string{"moonrake.io"},
-						Resources: []string{"serviceinstances/plugin.postgres.backup"},
+						Resources: []string{"instances/plugin.postgres.backup"},
 						Verbs:     []string{"update"},
 					}},
 				},
@@ -158,7 +158,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 					},
 					Rules: []rbacv1.PolicyRule{{
 						APIGroups: []string{"moonrake.io"},
-						Resources: []string{"serviceinstances/plugin.*"},
+						Resources: []string{"instances/plugin.*"},
 						Verbs:     []string{"execute"},
 					}},
 				},
@@ -172,7 +172,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 					},
 					Rules: []rbacv1.PolicyRule{{
 						APIGroups: []string{"moonrake.io"},
-						Resources: []string{"serviceinstances"},
+						Resources: []string{"instances"},
 						Verbs:     []string{"execute"},
 					}},
 				},
@@ -180,7 +180,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 		}
 		for _, tc := range badCases {
 			t.Run(tc.name, func(t *testing.T) {
-				assertRejected(t, opClient.Create(ctx, tc.cr), "virtual serviceinstances/plugin.<plugin>.<action>")
+				assertRejected(t, opClient.Create(ctx, tc.cr), "virtual instances/plugin.<plugin>.<action>")
 			})
 		}
 	})
@@ -383,7 +383,7 @@ func waitForChartPolicies(t *testing.T, opClient client.Client) {
 			_ = opClient.Delete(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-role", Namespace: "default"}})
 		}
 		if nsErr != nil && strings.Contains(nsErr.Error(), "only the Moonrake operator") &&
-			crErr != nil && strings.Contains(crErr.Error(), "virtual serviceinstances/plugin") &&
+			crErr != nil && strings.Contains(crErr.Error(), "virtual instances/plugin") &&
 			rbErr != nil && strings.Contains(rbErr.Error(), "Moonrake environment namespaces") {
 			return
 		}

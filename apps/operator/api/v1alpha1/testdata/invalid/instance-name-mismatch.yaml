@@ -1,10 +1,10 @@
-# error: name must equal spec.service
+# error: name must equal spec.component
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: api
   namespace: acme-staging
 spec:
-  service: web
+  component: web
   release:
     type: track

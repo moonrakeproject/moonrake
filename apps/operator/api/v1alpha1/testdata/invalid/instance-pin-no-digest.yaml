@@ -1,10 +1,10 @@
 # error: digest is required when release type is pin
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a2
   namespace: acme-staging
 spec:
-  service: a2
+  component: a2
   release:
     type: pin

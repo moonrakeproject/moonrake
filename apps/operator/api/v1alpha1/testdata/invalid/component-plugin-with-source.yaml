@@ -1,12 +1,12 @@
-# error: plugin and serviceType must be set together and cannot be combined with source or port
+# error: plugin and componentType must be set together and cannot be combined with source or port
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: mixed-svc
   namespace: acme
 spec:
   plugin: postgres
-  serviceType: postgres
+  componentType: postgres
   source:
     type: github
     config:

@@ -1,11 +1,11 @@
 # error: digest is not allowed when release type is track
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a1
   namespace: acme-staging
 spec:
-  service: a1
+  component: a1
   release:
     type: track
     config:

@@ -1,5 +1,5 @@
 // Package v1alpha1 contains the moonrake.io/v1alpha1 API: Project, Environment,
-// Service, ServiceInstance and Plugin.
+// Component, Instance and Plugin.
 // +kubebuilder:object:generate=true
 // +groupName=moonrake.io
 package v1alpha1

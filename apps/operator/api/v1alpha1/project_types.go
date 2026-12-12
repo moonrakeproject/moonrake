@@ -11,13 +11,13 @@ type ProjectSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	DisplayName string `json:"displayName,omitempty"`
 
-	// Variables are injected into every Service in every Environment of the
+	// Variables are injected into every Component in every Environment of the
 	// project. Only plain values are supported.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=256
-	// +kubebuilder:validation:XValidation:rule="self.all(v, has(v.value))",message="project variables support only value; use valueFrom in Service or ServiceInstance env"
+	// +kubebuilder:validation:XValidation:rule="self.all(v, has(v.value))",message="project variables support only value; use valueFrom in Component or Instance env"
 	Variables []EnvVar `json:"variables,omitempty"`
 }
 
@@ -34,7 +34,7 @@ const (
 
 // ProjectStatus is the observed state of a Project.
 type ProjectStatus struct {
-	// Namespace holding this Project's Environments and Services.
+	// Namespace holding this Project's Environments and Components.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 
@@ -61,8 +61,8 @@ type ProjectStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// Project groups Environments and Services. It owns a namespace with the same
-// name, where its Environments and Services live.
+// Project groups Environments and Components. It owns a namespace with the same
+// name, where its Environments and Components live.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,categories=moonrake

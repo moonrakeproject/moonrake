@@ -60,7 +60,7 @@ func TestReceiver(t *testing.T) {
 			wantStatus: http.StatusUnauthorized,
 		},
 		{
-			name: "event the service does not listen to is ignored", event: "workflow_run",
+			name: "event the component does not listen to is ignored", event: "workflow_run",
 			body:     `{"action":"completed","workflow_run":{"conclusion":"success"},"repository":{"full_name":"acme/api"}}`,
 			signWith: secret, wantStatus: http.StatusAccepted,
 		},
@@ -120,7 +120,7 @@ func TestReceiverIgnoresRepeatedDelivery(t *testing.T) {
 	}
 }
 
-// A repo can feed Services in several projects; only the project whose
+// A repo can feed Components in several projects; only the project whose
 // secret signed the delivery deploys.
 func TestReceiverOnlyDeploysVerifiedProject(t *testing.T) {
 	c := fixtures(t)
@@ -154,17 +154,17 @@ func deliver(r http.Handler, event, delivery, body, key string) *httptest.Respon
 
 // fixtures: in project acme, api tracks in staging and is pinned in
 // production, and worker uses the same repo with a different secret. Project
-// shop has its own api Service on the same repo with its own secret.
+// shop has its own api Component on the same repo with its own secret.
 func fixtures(t *testing.T) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 
-	service := func(project, name, secretName string) *v1alpha1.Service {
-		return &v1alpha1.Service{
+	component := func(project, name, secretName string) *v1alpha1.Component {
+		return &v1alpha1.Component{
 			ObjectMeta: metav1.ObjectMeta{Namespace: project, Name: name},
-			Spec: v1alpha1.ServiceSpec{
+			Spec: v1alpha1.ComponentSpec{
 				Source: v1alpha1.Source{
 					Type:   v1alpha1.SourceGitHub,
 					Config: v1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api", Tag: "main"},
@@ -180,18 +180,18 @@ func fixtures(t *testing.T) client.Client {
 			},
 		}
 	}
-	instance := func(project, env, name string, release v1alpha1.Release) *v1alpha1.ServiceInstance {
-		return &v1alpha1.ServiceInstance{
+	instance := func(project, env, name string, release v1alpha1.Release) *v1alpha1.Instance {
+		return &v1alpha1.Instance{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: v1alpha1.EnvironmentNamespace(project, env),
 				Name:      name,
 				Labels: map[string]string{
 					v1alpha1.LabelProject:     project,
 					v1alpha1.LabelEnvironment: env,
-					v1alpha1.LabelService:     name,
+					v1alpha1.LabelComponent:   name,
 				},
 			},
-			Spec: v1alpha1.ServiceInstanceSpec{Service: name, Release: release},
+			Spec: v1alpha1.InstanceSpec{Component: name, Release: release},
 		}
 	}
 	webhookSecret := func(project, name, value string) *corev1.Secret {
@@ -204,9 +204,9 @@ func fixtures(t *testing.T) client.Client {
 	track := v1alpha1.Release{Type: v1alpha1.ReleaseTrack}
 	pin := v1alpha1.Release{Type: v1alpha1.ReleasePin, Config: &v1alpha1.ReleaseConfig{Digest: "sha256:" + strings.Repeat("a", 64)}}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		service("acme", "api", "github-webhook"),
-		service("acme", "worker", "worker-webhook"),
-		service("shop", "api", "github-webhook"),
+		component("acme", "api", "github-webhook"),
+		component("acme", "worker", "worker-webhook"),
+		component("shop", "api", "github-webhook"),
 		webhookSecret("acme", "github-webhook", secret),
 		webhookSecret("acme", "worker-webhook", "another"),
 		webhookSecret("shop", "github-webhook", shopSecret),
@@ -220,9 +220,9 @@ func fixtures(t *testing.T) client.Client {
 func annotation(t *testing.T, c client.Client, key string) string {
 	t.Helper()
 	ns, name, _ := strings.Cut(key, "/")
-	var si v1alpha1.ServiceInstance
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, &si); err != nil {
+	var inst v1alpha1.Instance
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, &inst); err != nil {
 		t.Fatal(err)
 	}
-	return si.Annotations[v1alpha1.AnnotationResolveRequested]
+	return inst.Annotations[v1alpha1.AnnotationResolveRequested]
 }

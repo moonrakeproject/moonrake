@@ -1,9 +1,9 @@
-# error: must be created in a Moonrake project namespace
+# error: name must be at most 63 characters
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
-  name: api
-  namespace: default
+  name: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+  namespace: acme
 spec:
   source:
     type: github

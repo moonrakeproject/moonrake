@@ -4,18 +4,18 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: serviceinstances.moonrake.io
+  name: instances.moonrake.io
 spec:
   group: moonrake.io
   names:
     categories:
     - moonrake
-    kind: ServiceInstance
-    listKind: ServiceInstanceList
-    plural: serviceinstances
+    kind: Instance
+    listKind: InstanceList
+    plural: instances
     shortNames:
-    - si
-    singular: serviceinstance
+    - inst
+    singular: instance
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -39,7 +39,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          ServiceInstance is a Service running in one Environment. It lives in the
+          Instance is a Component running in one Environment. It lives in the
           Environment's namespace and holds what differs there.
         properties:
           apiVersion:
@@ -60,8 +60,18 @@ spec:
           metadata:
             type: object
           spec:
-            description: ServiceInstanceSpec is the desired state of a ServiceInstance.
+            description: InstanceSpec is the desired state of an Instance.
             properties:
+              component:
+                description: |-
+                  Component is the name of the Component this is an instance of. It must equal
+                  metadata.name.
+                maxLength: 63
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: component is immutable
+                  rule: self == oldSelf
               domains:
                 description: |-
                   Domains served by this instance through an HTTPRoute on the operator's
@@ -74,7 +84,7 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               env:
-                description: Env overrides Service variables with the same name.
+                description: Env overrides Component variables with the same name.
                 items:
                   description: |-
                     EnvVar is an environment variable: a name plus exactly one of value or
@@ -90,9 +100,29 @@ spec:
                       maxLength: 32768
                       type: string
                     valueFrom:
-                      description: ValueFrom reads the value from another Service
+                      description: ValueFrom reads the value from another Component
                         or a Secret.
                       properties:
+                        componentRef:
+                          description: |-
+                            ComponentRef reads an output of another Component's instance in the same
+                            Environment.
+                          properties:
+                            name:
+                              description: Name of the Component.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            output:
+                              description: Output to read.
+                              maxLength: 128
+                              minLength: 1
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                              type: string
+                          required:
+                          - name
+                          - output
+                          type: object
                         secretRef:
                           description: SecretRef reads a key of a Secret in the Environment's
                             namespace.
@@ -111,30 +141,11 @@ spec:
                           - key
                           - name
                           type: object
-                        serviceRef:
-                          description: |-
-                            ServiceRef reads an output of another Service's instance in the same
-                            Environment.
-                          properties:
-                            name:
-                              description: Name of the Service.
-                              maxLength: 63
-                              minLength: 1
-                              type: string
-                            output:
-                              description: Output to read.
-                              maxLength: 128
-                              minLength: 1
-                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
-                              type: string
-                          required:
-                          - name
-                          - output
-                          type: object
                       type: object
                       x-kubernetes-validations:
-                      - message: exactly one of serviceRef or secretRef must be set
-                        rule: has(self.serviceRef) != has(self.secretRef)
+                      - message: exactly one of componentRef or secretRef must be
+                          set
+                        rule: has(self.componentRef) != has(self.secretRef)
                   required:
                   - name
                   type: object
@@ -148,8 +159,8 @@ spec:
                 x-kubernetes-list-type: map
               release:
                 description: |-
-                  Release says which image version to run for legacy app Services.
-                  Optional for plugin-backed Services.
+                  Release says which image version to run for legacy app Components.
+                  Optional for plugin-backed Components.
                 properties:
                   config:
                     description: Config holds the tag to track or the digest to pin.
@@ -159,7 +170,7 @@ spec:
                         pattern: ^sha256:[a-f0-9]{64}$
                         type: string
                       tag:
-                        description: Tag to track. Defaults to the Service's tag.
+                        description: Tag to track. Defaults to the Component's tag.
                         maxLength: 128
                         pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
                         type: string
@@ -183,12 +194,12 @@ spec:
                 - message: tag is not allowed when release type is pin
                   rule: self.type != 'pin' || !has(self.config) || !has(self.config.tag)
               replicas:
-                description: Replicas overrides the Service's replicas.
+                description: Replicas overrides the Component's replicas.
                 format: int32
                 minimum: 0
                 type: integer
               resources:
-                description: Resources overrides the Service's resources.
+                description: Resources overrides the Component's resources.
                 properties:
                   cpu:
                     anyOf:
@@ -211,27 +222,39 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
-              service:
-                description: |-
-                  Service is the name of the Service this is an instance of. It must equal
-                  metadata.name.
-                maxLength: 63
-                minLength: 1
-                type: string
-                x-kubernetes-validations:
-                - message: service is immutable
-                  rule: self == oldSelf
               settings:
                 description: |-
                   Settings holds per-environment JSON overrides deep-merged over the
-                  parent Service's settings.
+                  parent Component's settings.
                 x-kubernetes-preserve-unknown-fields: true
             required:
-            - service
+            - component
             type: object
           status:
-            description: ServiceInstanceStatus is the observed state of a ServiceInstance.
+            description: InstanceStatus is the observed state of an Instance.
             properties:
+              componentOutputs:
+                additionalProperties:
+                  description: |-
+                    OutputValue holds one output published by a plugin-backed Instance.
+                    Sensitive outputs have Sensitive=true and an empty Value; their actual value
+                    is stored in the <instance>-outputs Secret in the Environment namespace.
+                  properties:
+                    sensitive:
+                      description: |-
+                        Sensitive indicates the value is stored in the <instance>-outputs Secret
+                        rather than in status.
+                      type: boolean
+                    value:
+                      description: Value is the plaintext output value. Always empty
+                        when Sensitive is true.
+                      type: string
+                  type: object
+                description: |-
+                  ComponentOutputs holds declared outputs for plugin-backed Instances.
+                  Sensitive outputs are marked Sensitive=true with an empty Value and
+                  stored in the <instance>-outputs Secret.
+                type: object
               conditions:
                 description: |-
                   Conditions: SourceReady (the image resolved), Available (the Deployment
@@ -349,7 +372,7 @@ spec:
                     description: InternalURL is http://host:port.
                     type: string
                   port:
-                    description: Port is the Service's port.
+                    description: Port is the Component's port.
                     format: int32
                     type: integer
                   url:
@@ -373,28 +396,6 @@ spec:
                 description: ReadyReplicas is the number of ready pods.
                 format: int32
                 type: integer
-              serviceOutputs:
-                additionalProperties:
-                  description: |-
-                    OutputValue holds one output published by a plugin-backed ServiceInstance.
-                    Sensitive outputs have Sensitive=true and an empty Value; their actual value
-                    is stored in the <instance>-outputs Secret in the Environment namespace.
-                  properties:
-                    sensitive:
-                      description: |-
-                        Sensitive indicates the value is stored in the <instance>-outputs Secret
-                        rather than in status.
-                      type: boolean
-                    value:
-                      description: Value is the plaintext output value. Always empty
-                        when Sensitive is true.
-                      type: string
-                  type: object
-                description: |-
-                  ServiceOutputs holds declared outputs for plugin-backed ServiceInstances.
-                  Sensitive outputs are marked Sensitive=true with an empty Value and
-                  stored in the <instance>-outputs Secret.
-                type: object
               url:
                 description: URL is the public URL, if any.
                 type: string
@@ -403,8 +404,8 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: name must equal spec.service
-          rule: self.metadata.name == self.spec.service
+        - message: name must equal spec.component
+          rule: self.metadata.name == self.spec.component
     served: true
     storage: true
     subresources:

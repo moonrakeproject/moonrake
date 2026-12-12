@@ -1,30 +1,30 @@
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: pg-main
   namespace: acme
 spec:
   displayName: Main Postgres
   plugin: postgres
-  serviceType: postgres
+  componentType: postgres
   schemaVersion: 1
   settings:
     version: "16"
     storageSize: 20Gi
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: pg-main
   namespace: acme-staging
 spec:
-  service: pg-main
+  component: pg-main
   schemaVersion: 1
   settings:
     storageSize: 10Gi
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: worker
   namespace: acme
@@ -38,6 +38,6 @@ spec:
   env:
     - name: DATABASE_URL
       valueFrom:
-        serviceRef:
+        componentRef:
           name: pg-main
           output: DATABASE_URL

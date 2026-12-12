@@ -1,11 +1,11 @@
 # error: spec.replicas: Invalid value
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: a7
   namespace: acme-staging
 spec:
-  service: a7
+  component: a7
   release:
     type: track
   replicas: -1

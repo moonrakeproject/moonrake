@@ -33,7 +33,7 @@ type Release struct {
 
 // ReleaseConfig holds tag for track releases and digest for pin releases.
 type ReleaseConfig struct {
-	// Tag to track. Defaults to the Service's tag.
+	// Tag to track. Defaults to the Component's tag.
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`
@@ -45,18 +45,18 @@ type ReleaseConfig struct {
 	Digest string `json:"digest,omitempty"`
 }
 
-// ServiceInstanceSpec is the desired state of a ServiceInstance.
-type ServiceInstanceSpec struct {
-	// Service is the name of the Service this is an instance of. It must equal
+// InstanceSpec is the desired state of an Instance.
+type InstanceSpec struct {
+	// Component is the name of the Component this is an instance of. It must equal
 	// metadata.name.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="service is immutable"
-	Service string `json:"service"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="component is immutable"
+	Component string `json:"component"`
 
-	// Release says which image version to run for legacy app Services.
-	// Optional for plugin-backed Services.
+	// Release says which image version to run for legacy app Components.
+	// Optional for plugin-backed Components.
 	// +optional
 	Release Release `json:"release,omitempty,omitzero"`
 
@@ -66,20 +66,20 @@ type ServiceInstanceSpec struct {
 	SchemaVersion int32 `json:"schemaVersion,omitempty"`
 
 	// Settings holds per-environment JSON overrides deep-merged over the
-	// parent Service's settings.
+	// parent Component's settings.
 	// +optional
 	Settings *apiextensionsv1.JSON `json:"settings,omitempty"`
 
-	// Replicas overrides the Service's replicas.
+	// Replicas overrides the Component's replicas.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Replicas *int32 `json:"replicas,omitempty"`
 
-	// Resources overrides the Service's resources.
+	// Resources overrides the Component's resources.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 
-	// Env overrides Service variables with the same name.
+	// Env overrides Component variables with the same name.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -96,25 +96,25 @@ type ServiceInstanceSpec struct {
 	Domains []string `json:"domains,omitempty"`
 }
 
-// ServiceInstancePhase summarises the state of a ServiceInstance.
+// InstancePhase summarises the state of an Instance.
 // +kubebuilder:validation:Enum=Pending;Deploying;Running;Failed
-type ServiceInstancePhase string
+type InstancePhase string
 
-// ServiceInstance phases.
+// Instance phases.
 const (
-	PhasePending   ServiceInstancePhase = "Pending"
-	PhaseDeploying ServiceInstancePhase = "Deploying"
-	PhaseRunning   ServiceInstancePhase = "Running"
-	PhaseFailed    ServiceInstancePhase = "Failed"
+	PhasePending   InstancePhase = "Pending"
+	PhaseDeploying InstancePhase = "Deploying"
+	PhaseRunning   InstancePhase = "Running"
+	PhaseFailed    InstancePhase = "Failed"
 )
 
-// Outputs are values other Services can read through serviceRef.
+// Outputs are values other Components can read through componentRef.
 type Outputs struct {
 	// Host is the in-cluster DNS name.
 	// +optional
 	Host string `json:"host,omitempty"`
 
-	// Port is the Service's port.
+	// Port is the Component's port.
 	// +optional
 	Port int32 `json:"port,omitempty"`
 
@@ -128,7 +128,7 @@ type Outputs struct {
 	URL string `json:"url,omitempty"`
 }
 
-// OutputValue holds one output published by a plugin-backed ServiceInstance.
+// OutputValue holds one output published by a plugin-backed Instance.
 // Sensitive outputs have Sensitive=true and an empty Value; their actual value
 // is stored in the <instance>-outputs Secret in the Environment namespace.
 type OutputValue struct {
@@ -143,7 +143,7 @@ type OutputValue struct {
 }
 
 // HelmReleaseStatus records the deployed Helm release for a plugin-backed
-// ServiceInstance.
+// Instance.
 type HelmReleaseStatus struct {
 	// ReleaseName is the Helm release name in the Environment namespace.
 	// +optional
@@ -163,8 +163,8 @@ type HelmReleaseStatus struct {
 	InputHash string `json:"inputHash,omitempty"`
 }
 
-// ServiceInstanceStatus is the observed state of a ServiceInstance.
-type ServiceInstanceStatus struct {
+// InstanceStatus is the observed state of an Instance.
+type InstanceStatus struct {
 	// Digest is the exact image running.
 	// +optional
 	Digest string `json:"digest,omitempty"`
@@ -178,7 +178,7 @@ type ServiceInstanceStatus struct {
 	// Deploying while rolling out, Running once available, Failed when it
 	// cannot proceed without a change.
 	// +optional
-	Phase ServiceInstancePhase `json:"phase,omitempty"`
+	Phase InstancePhase `json:"phase,omitempty"`
 
 	// URL is the public URL, if any.
 	// +optional
@@ -201,11 +201,11 @@ type ServiceInstanceStatus struct {
 	// +optional
 	Outputs *Outputs `json:"outputs,omitempty"`
 
-	// ServiceOutputs holds declared outputs for plugin-backed ServiceInstances.
+	// ComponentOutputs holds declared outputs for plugin-backed Instances.
 	// Sensitive outputs are marked Sensitive=true with an empty Value and
 	// stored in the <instance>-outputs Secret.
 	// +optional
-	ServiceOutputs map[string]OutputValue `json:"serviceOutputs,omitempty"`
+	ComponentOutputs map[string]OutputValue `json:"componentOutputs,omitempty"`
 
 	// HelmRelease records the deployed Helm release for plugin-backed instances.
 	// +optional
@@ -224,36 +224,36 @@ type ServiceInstanceStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// ServiceInstance is a Service running in one Environment. It lives in the
+// Instance is a Component running in one Environment. It lives in the
 // Environment's namespace and holds what differs there.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:categories=moonrake,shortName=si
+// +kubebuilder:resource:categories=moonrake,shortName=inst
 // +kubebuilder:printcolumn:name="Release",type=string,JSONPath=`.spec.release.type`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.status.url`
 // +kubebuilder:printcolumn:name="Digest",type=string,JSONPath=`.status.digest`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.service",message="name must equal spec.service"
-type ServiceInstance struct {
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.component",message="name must equal spec.component"
+type Instance struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	// +required
-	Spec ServiceInstanceSpec `json:"spec"`
+	Spec InstanceSpec `json:"spec"`
 
 	// +optional
-	Status ServiceInstanceStatus `json:"status,omitempty"`
+	Status InstanceStatus `json:"status,omitempty"`
 }
 
-// ServiceInstanceList contains a list of ServiceInstance.
+// InstanceList contains a list of Instance.
 // +kubebuilder:object:root=true
-type ServiceInstanceList struct {
+type InstanceList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []ServiceInstance `json:"items"`
+	Items           []Instance `json:"items"`
 }
 
 func init() {
-	register(&ServiceInstance{}, &ServiceInstanceList{})
+	register(&Instance{}, &InstanceList{})
 }

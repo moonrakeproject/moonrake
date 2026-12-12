@@ -1,17 +1,17 @@
 Moonrake is installed in {{ .Release.Namespace }}.
 
 Each Project gets a namespace of the same name, holding its Environments and
-Services; each Environment gets the namespace <project>-<environment>. List
+Components; each Environment gets the namespace <project>-<environment>. List
 everything Moonrake manages with:
 
-  kubectl get moonrake,si -A
+  kubectl get moonrake,inst -A
 
 Registry credentials for a project go in its namespace; shared ones go in
 {{ .Release.Namespace }} (use them with pullSecret scope Cluster). Webhook
 secrets go in the project's namespace.
 {{- if not .Values.gateway.ref }}
 
-gateway.ref is not set, so ServiceInstance domains are not served. Set it to a
+gateway.ref is not set, so Instance domains are not served. Set it to a
 Gateway API Gateway (namespace/name) to enable them.
 {{- end }}
 {{- if and .Values.webhook.enabled (not .Values.webhook.route.enabled) }}

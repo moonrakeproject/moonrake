@@ -16,7 +16,7 @@ import (
 )
 
 // order is the order kinds appear in the reference.
-var order = []string{"Project", "Environment", "Service", "ServiceInstance", "Plugin"}
+var order = []string{"Project", "Environment", "Component", "Instance", "Plugin"}
 
 func main() {
 	dir := "config/crd/bases"

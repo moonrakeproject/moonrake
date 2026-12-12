@@ -22,7 +22,7 @@ import (
 )
 
 // ProjectReconciler gives each Project a namespace of the same name, where its
-// Environments and Services live, and deletes the Project's namespaces when
+// Environments and Components live, and deletes the Project's namespaces when
 // the Project is deleted.
 type ProjectReconciler struct {
 	client.Client
@@ -113,7 +113,7 @@ func (r *ProjectReconciler) ensureFinalizer(ctx context.Context, project *v1alph
 }
 
 // finalize deletes the Project's namespace, which deletes its Environments
-// and Services, then any Environment namespace still labelled with the
+// and Components, then any Environment namespace still labelled with the
 // Project, and removes the finalizer once they are all gone.
 func (r *ProjectReconciler) finalize(ctx context.Context, project *v1alpha1.Project) error {
 	if !controllerutil.ContainsFinalizer(project, v1alpha1.FinalizerNamespace) {

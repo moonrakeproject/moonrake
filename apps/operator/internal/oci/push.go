@@ -36,11 +36,8 @@ type ArtifactInput struct {
 	// BackendChart is an optional tar.gz Helm chart for the plugin backend.
 	BackendChart []byte
 
-	// ServiceCharts maps service type ID to its tar.gz Helm chart bytes.
-	ServiceCharts map[string][]byte
-
-	// Migrations is an optional tar.gz archive of settings migrations.
-	Migrations []byte
+	// ComponentCharts maps component type ID to its tar.gz Helm chart bytes.
+	ComponentCharts map[string][]byte
 }
 
 // PushOptions configures Push.
@@ -196,28 +193,22 @@ func buildArtifactImage(artifact ArtifactInput) (v1.Image, error) {
 		}
 	}
 
-	if len(artifact.ServiceCharts) > 0 {
-		serviceTypes := make([]string, 0, len(artifact.ServiceCharts))
-		for st := range artifact.ServiceCharts {
-			serviceTypes = append(serviceTypes, st)
+	if len(artifact.ComponentCharts) > 0 {
+		componentTypes := make([]string, 0, len(artifact.ComponentCharts))
+		for ct := range artifact.ComponentCharts {
+			componentTypes = append(componentTypes, ct)
 		}
-		slices.Sort(serviceTypes)
+		slices.Sort(componentTypes)
 
-		for _, st := range serviceTypes {
+		for _, ct := range componentTypes {
 			err := appendLayer(
-				artifact.ServiceCharts[st],
-				MediaTypeServiceChart,
-				map[string]string{AnnotationServiceType: st},
+				artifact.ComponentCharts[ct],
+				MediaTypeComponentChart,
+				map[string]string{AnnotationComponentType: ct},
 			)
 			if err != nil {
-				return nil, fmt.Errorf("add service chart layer %q: %w", st, err)
+				return nil, fmt.Errorf("add component chart layer %q: %w", ct, err)
 			}
-		}
-	}
-
-	if len(artifact.Migrations) > 0 {
-		if err := appendLayer(artifact.Migrations, MediaTypeMigrations, nil); err != nil {
-			return nil, fmt.Errorf("add migrations layer: %w", err)
 		}
 	}
 

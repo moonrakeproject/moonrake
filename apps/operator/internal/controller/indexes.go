@@ -20,23 +20,23 @@ func environmentsOf(ctx context.Context, c client.Reader, project string) ([]v1a
 	return list.Items, nil
 }
 
-// servicesOf lists the Services of a project, which live in the project's
+// componentsOf lists the Components of a project, which live in the project's
 // namespace.
-func servicesOf(ctx context.Context, c client.Reader, project string) ([]v1alpha1.Service, error) {
-	var list v1alpha1.ServiceList
+func componentsOf(ctx context.Context, c client.Reader, project string) ([]v1alpha1.Component, error) {
+	var list v1alpha1.ComponentList
 	if err := c.List(ctx, &list, client.InNamespace(project)); err != nil {
 		return nil, err
 	}
 	return list.Items, nil
 }
 
-// InstancesOf lists the ServiceInstances of a project's Service in every
+// InstancesOf lists the Instances of a project's Component in every
 // Environment, by the labels the operator keeps on them.
-func InstancesOf(ctx context.Context, c client.Reader, project, service string) ([]v1alpha1.ServiceInstance, error) {
-	var list v1alpha1.ServiceInstanceList
+func InstancesOf(ctx context.Context, c client.Reader, project, component string) ([]v1alpha1.Instance, error) {
+	var list v1alpha1.InstanceList
 	if err := c.List(ctx, &list, client.MatchingLabels{
-		v1alpha1.LabelProject: project,
-		v1alpha1.LabelService: service,
+		v1alpha1.LabelProject:   project,
+		v1alpha1.LabelComponent: component,
 	}); err != nil {
 		return nil, err
 	}

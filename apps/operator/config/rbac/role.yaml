@@ -109,10 +109,10 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
+  - components
   - environments
   - plugins
   - projects
-  - services
   verbs:
   - get
   - list
@@ -122,21 +122,21 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
+  - components/finalizers
   - environments/finalizers
+  - instances/finalizers
   - plugins/finalizers
   - projects/finalizers
-  - serviceinstances/finalizers
-  - services/finalizers
   verbs:
   - update
 - apiGroups:
   - moonrake.io
   resources:
+  - components/status
   - environments/status
+  - instances/status
   - plugins/status
   - projects/status
-  - serviceinstances/status
-  - services/status
   verbs:
   - get
   - patch
@@ -144,7 +144,7 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
-  - serviceinstances
+  - instances
   verbs:
   - create
   - delete
@@ -156,7 +156,7 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
-  - serviceinstances/*
+  - instances/*
   verbs:
   - execute
 - apiGroups:

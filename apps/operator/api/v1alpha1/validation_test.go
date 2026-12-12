@@ -187,30 +187,30 @@ func TestInvalidFixtures(t *testing.T) {
 }
 
 func TestImmutableFields(t *testing.T) {
-	si := &v1alpha1.ServiceInstance{
+	inst := &v1alpha1.Instance{
 		ObjectMeta: metav1.ObjectMeta{Name: "imm-worker", Namespace: "acme-staging"},
-		Spec: v1alpha1.ServiceInstanceSpec{
-			Service: "imm-worker",
-			Release: v1alpha1.Release{Type: v1alpha1.ReleaseTrack},
+		Spec: v1alpha1.InstanceSpec{
+			Component: "imm-worker",
+			Release:   v1alpha1.Release{Type: v1alpha1.ReleaseTrack},
 		},
 	}
-	mustCreate(t, si)
-	si.Spec.Service = "imm-other"
-	assertRejected(t, k8s.Update(t.Context(), si), "service is immutable")
+	mustCreate(t, inst)
+	inst.Spec.Component = "imm-other"
+	assertRejected(t, k8s.Update(t.Context(), inst), "component is immutable")
 }
 
-func TestServiceDefaults(t *testing.T) {
-	svc := minimalService("dflt-api", "acme")
-	svc.Spec.Source.Trigger = &v1alpha1.Trigger{
+func TestComponentDefaults(t *testing.T) {
+	comp := minimalComponent("dflt-api", "acme")
+	comp.Spec.Source.Trigger = &v1alpha1.Trigger{
 		Type: v1alpha1.TriggerGitHubWebhook,
 		Config: v1alpha1.TriggerConfig{
 			SecretRef: v1alpha1.SecretKeyRef{Name: "github-webhook", Key: "secret"},
 		},
 	}
-	mustCreate(t, svc)
+	mustCreate(t, comp)
 
-	var got v1alpha1.Service
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(svc), &got); err != nil {
+	var got v1alpha1.Component
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(comp), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Spec.Source.Config.Tag != "latest" {
@@ -229,12 +229,12 @@ func TestServiceDefaults(t *testing.T) {
 }
 
 func TestPullSecretScopeDefault(t *testing.T) {
-	svc := minimalService("scope-api", "acme")
-	svc.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{Name: "ghcr"}
-	mustCreate(t, svc)
+	comp := minimalComponent("scope-api", "acme")
+	comp.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{Name: "ghcr"}
+	mustCreate(t, comp)
 
-	var got v1alpha1.Service
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(svc), &got); err != nil {
+	var got v1alpha1.Component
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(comp), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Spec.Source.Config.PullSecret.Scope != v1alpha1.RegistryProject {
@@ -270,7 +270,7 @@ func TestPluginDefaults(t *testing.T) {
 // policy has no test that expects its message.
 func TestEveryRuleCovered(t *testing.T) {
 	covered := map[string]bool{
-		"service is immutable": true, // TestImmutableFields
+		"component is immutable": true, // TestImmutableFields
 	}
 	for _, file := range fixtureFiles(t, "invalid") {
 		covered[expectedError(t, file)] = true
@@ -337,10 +337,10 @@ func ruleMessages(s *apiextensionsv1.JSONSchemaProps) []string {
 	return msgs
 }
 
-func minimalService(name, namespace string) *v1alpha1.Service {
-	return &v1alpha1.Service{
+func minimalComponent(name, namespace string) *v1alpha1.Component {
+	return &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec: v1alpha1.ServiceSpec{
+		Spec: v1alpha1.ComponentSpec{
 			Source: v1alpha1.Source{
 				Type:   v1alpha1.SourceGitHub,
 				Config: v1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api"},

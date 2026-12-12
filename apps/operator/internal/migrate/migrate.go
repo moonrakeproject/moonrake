@@ -1,5 +1,5 @@
 // Package migrate calls a plugin backend's ConnectRPC MigrateSettings RPC when
-// a Moonrake plugin upgrades a service type's schema, and validates the result
+// a Moonrake plugin upgrades a component type's schema, and validates the result
 // against the target JSON Schema 2020-12 in Go before the operator patches
 // Kubernetes resources.
 package migrate
@@ -47,9 +47,9 @@ type RunArgs struct {
 	// Token is the shared secret from moonrake-plugin-token sent in
 	// X-Moonrake-Plugin-Token.
 	Token string
-	// ServiceType is the plugin service type identifier being migrated.
-	ServiceType string
-	// FromVersion is the Service/ServiceInstance's current schemaVersion.
+	// ComponentType is the plugin component type identifier being migrated.
+	ComponentType string
+	// FromVersion is the Component/Instance's current schemaVersion.
 	FromVersion int32
 	// ToVersion is the plugin's target schemaVersion.
 	ToVersion int32
@@ -69,10 +69,10 @@ type RunArgs struct {
 }
 
 type migrateSettingsRequest struct {
-	ServiceType  string `json:"serviceType"`
-	FromVersion  int32  `json:"fromVersion"`
-	ToVersion    int32  `json:"toVersion"`
-	SettingsJSON string `json:"settingsJson"`
+	ComponentType string `json:"componentType"`
+	FromVersion   int32  `json:"fromVersion"`
+	ToVersion     int32  `json:"toVersion"`
+	SettingsJSON  string `json:"settingsJson"`
 }
 
 type migrateSettingsResponse struct {
@@ -90,14 +90,14 @@ type connectErrorBody struct {
 func Run(ctx context.Context, args RunArgs) (map[string]any, error) {
 	if args.ToVersion < args.FromVersion {
 		return nil, fmt.Errorf("cannot downgrade settings for %q from v%d to v%d",
-			args.ServiceType, args.FromVersion, args.ToVersion)
+			args.ComponentType, args.FromVersion, args.ToVersion)
 	}
 
 	current := cloneMap(args.Settings)
 	if args.FromVersion != args.ToVersion {
 		if strings.TrimSpace(args.Endpoint) == "" {
 			return nil, fmt.Errorf("plugin backend endpoint is empty; cannot migrate %q from v%d to v%d",
-				args.ServiceType, args.FromVersion, args.ToVersion)
+				args.ComponentType, args.FromVersion, args.ToVersion)
 		}
 
 		migrated, err := callMigrateRPC(ctx, args, current)
@@ -113,10 +113,10 @@ func Run(ctx context.Context, args RunArgs) (map[string]any, error) {
 			validator = schema.NewValidator()
 		}
 		if err := validator.Validate(schema.ValidateArgs{
-			Digest:      args.Digest,
-			ServiceType: args.ServiceType,
-			Schema:      args.TargetSchema,
-			Settings:    current,
+			Digest:        args.Digest,
+			ComponentType: args.ComponentType,
+			Schema:        args.TargetSchema,
+			Settings:      current,
 		}); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrValidationFailed, err)
 		}
@@ -132,10 +132,10 @@ func callMigrateRPC(ctx context.Context, args RunArgs, settings map[string]any) 
 	}
 
 	reqBody, err := json.Marshal(migrateSettingsRequest{
-		ServiceType:  args.ServiceType,
-		FromVersion:  args.FromVersion,
-		ToVersion:    args.ToVersion,
-		SettingsJSON: string(settingsBytes),
+		ComponentType: args.ComponentType,
+		FromVersion:   args.FromVersion,
+		ToVersion:     args.ToVersion,
+		SettingsJSON:  string(settingsBytes),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode MigrateSettings request: %w", err)

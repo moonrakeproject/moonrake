@@ -1,4 +1,4 @@
-# error: project variables support only value; use valueFrom in Service or ServiceInstance env
+# error: project variables support only value; use valueFrom in Component or Instance env
 apiVersion: moonrake.io/v1alpha1
 kind: Project
 metadata:

@@ -1,6 +1,6 @@
 # error: spec.source.config.image: Invalid value
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: tagged
   namespace: acme

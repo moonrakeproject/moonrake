@@ -1,5 +1,5 @@
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: web
   namespace: acme
@@ -12,11 +12,11 @@ spec:
   port: 3000
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: web
   namespace: acme-staging
 spec:
-  service: web
+  component: web
   release:
     type: track

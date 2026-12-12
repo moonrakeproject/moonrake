@@ -1,5 +1,5 @@
 // Package schema compiles, caches, and evaluates JSON Schema 2020-12
-// documents declared by Moonrake plugin service types.
+// documents declared by Moonrake plugin component types.
 package schema
 
 import (
@@ -17,12 +17,12 @@ import (
 )
 
 type cacheKey struct {
-	digest      string
-	serviceType string
+	digest        string
+	componentType string
 }
 
 // Validator compiles and caches JSON Schema 2020-12 schemas keyed by
-// (digest, serviceType).
+// (digest, componentType).
 type Validator struct {
 	mu    sync.RWMutex
 	cache map[cacheKey]*jsonschema.Schema
@@ -40,8 +40,8 @@ type ValidateArgs struct {
 	// Digest is the immutable plugin OCI digest used as part of the cache key.
 	// When empty, the compiled schema is not cached.
 	Digest string
-	// ServiceType identifies the service type within the plugin.
-	ServiceType string
+	// ComponentType identifies the component type within the plugin.
+	ComponentType string
 	// Schema is the raw JSON Schema 2020-12 document. Empty skips validation.
 	Schema []byte
 	// Settings is the settings document to validate (map[string]any, raw JSON
@@ -57,9 +57,9 @@ func (v *Validator) Validate(args ValidateArgs) error {
 		return nil
 	}
 
-	sch, err := v.compiled(args.Digest, args.ServiceType, trimmed)
+	sch, err := v.compiled(args.Digest, args.ComponentType, trimmed)
 	if err != nil {
-		return fmt.Errorf("compile settings schema for %q: %w", args.ServiceType, err)
+		return fmt.Errorf("compile settings schema for %q: %w", args.ComponentType, err)
 	}
 
 	inst, err := normalizeInstance(args.Settings)
@@ -73,8 +73,8 @@ func (v *Validator) Validate(args ValidateArgs) error {
 	return nil
 }
 
-func (v *Validator) compiled(digest, serviceType string, raw []byte) (*jsonschema.Schema, error) {
-	key := cacheKey{digest: digest, serviceType: serviceType}
+func (v *Validator) compiled(digest, componentType string, raw []byte) (*jsonschema.Schema, error) {
+	key := cacheKey{digest: digest, componentType: componentType}
 	if digest != "" {
 		v.mu.RLock()
 		sch, ok := v.cache[key]
@@ -92,9 +92,9 @@ func (v *Validator) compiled(digest, serviceType string, raw []byte) (*jsonschem
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 
-	id := fmt.Sprintf("moonrake://plugin/%s/%s.schema.json", digest, serviceType)
+	id := fmt.Sprintf("moonrake://plugin/%s/%s.schema.json", digest, componentType)
 	if digest == "" {
-		id = fmt.Sprintf("moonrake://plugin/uncached/%s.schema.json", serviceType)
+		id = fmt.Sprintf("moonrake://plugin/uncached/%s.schema.json", componentType)
 	}
 	if err := compiler.AddResource(id, doc); err != nil {
 		return nil, fmt.Errorf("register schema resource: %w", err)

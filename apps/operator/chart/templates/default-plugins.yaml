@@ -1,0 +1,36 @@
+{{- if and .Values.plugins .Values.plugins.app .Values.plugins.app.enabled }}
+{{- $app := .Values.plugins.app }}
+{{- $scopeType := default "Cluster" ($app.scope.type | default "Cluster") }}
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: app
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+spec:
+  ref: {{ $app.ref | quote }}
+  {{- if $app.pullSecretRef }}
+  pullSecretRef:
+    name: {{ $app.pullSecretRef | quote }}
+  {{- end }}
+  scope:
+    type: {{ $scopeType }}
+    {{- if and (eq $scopeType "Projects") $app.scope.projects }}
+    projects:
+      {{- toYaml $app.scope.projects | nindent 6 }}
+    {{- end }}
+  enabled: true
+  approvedPermissions:
+    - apiGroups: [apps]
+      resources: [deployments]
+      verbs: [get, list, patch]
+    - apiGroups: [apps]
+      resources: [replicasets]
+      verbs: [get, list]
+    - apiGroups: [""]
+      resources: [pods]
+      verbs: [get, list]
+    - apiGroups: [moonrake.io]
+      resources: [instances]
+      verbs: [get, list, patch]
+{{- end }}

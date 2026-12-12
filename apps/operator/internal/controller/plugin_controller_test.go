@@ -52,11 +52,11 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
 		Backend:          &oci.BackendManifest{Port: 9090, HealthPath: "/healthz"},
-		ServiceTypes: []oci.ServiceTypeManifest{
+		ComponentTypes: []oci.ComponentTypeManifest{
 			{ID: "postgres", DisplayName: "PostgreSQL", SchemaVersion: 1},
 		},
 		Panels: []oci.PanelManifest{
-			{ID: "metrics", Title: "Metrics", ServiceTypes: []string{"postgres"}, Entrypoint: "./metrics.js"},
+			{ID: "metrics", Title: "Metrics", ComponentTypes: []string{"postgres"}, Entrypoint: "./metrics.js"},
 		},
 		Actions: []oci.ActionManifest{
 			{ID: "inspect", DisplayName: "Inspect", Role: v1alpha1.PluginActionRoleViewer},
@@ -101,9 +101,9 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 	if plugin.Status.BackendEndpoint != wantEndpoint {
 		t.Fatalf("backendEndpoint = %q, want %q", plugin.Status.BackendEndpoint, wantEndpoint)
 	}
-	if len(plugin.Status.ServiceTypes) != 1 || len(plugin.Status.Panels) != 1 || len(plugin.Status.Actions) != 2 {
-		t.Fatalf("unexpected status summaries: st=%d panels=%d actions=%d",
-			len(plugin.Status.ServiceTypes), len(plugin.Status.Panels), len(plugin.Status.Actions))
+	if len(plugin.Status.ComponentTypes) != 1 || len(plugin.Status.Panels) != 1 || len(plugin.Status.Actions) != 2 {
+		t.Fatalf("unexpected status summaries: ct=%d panels=%d actions=%d",
+			len(plugin.Status.ComponentTypes), len(plugin.Status.Panels), len(plugin.Status.Actions))
 	}
 
 	// Verify runtime namespace, ServiceAccount, token Secret, NetworkPolicy.
@@ -172,8 +172,8 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 		role     string
 		resource string
 	}{
-		{"viewer", "serviceinstances/plugin.demo.inspect"},
-		{"editor", "serviceinstances/plugin.demo.backup"},
+		{"viewer", "instances/plugin.demo.inspect"},
+		{"editor", "instances/plugin.demo.backup"},
 	} {
 		var cr rbacv1.ClusterRole
 		name := "moonrake-plugin-demo-" + tc.role
@@ -492,14 +492,14 @@ func TestPluginSafeRemovalAndForceRemove(t *testing.T) {
 		return nil
 	})
 
-	// Create a dependent Service labelled moonrake.io/plugin=rem and a user workload object in rem-proj-prod.
-	depSvc := &v1alpha1.Service{
+	// Create a dependent Component labelled moonrake.io/plugin=rem and a user workload object in rem-proj-prod.
+	depComp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "rem-proj",
 			Name:      "db",
 			Labels:    map[string]string{v1alpha1.LabelPlugin: "rem"},
 		},
-		Spec: v1alpha1.ServiceSpec{
+		Spec: v1alpha1.ComponentSpec{
 			Port: 5432,
 			Source: v1alpha1.Source{
 				Type:   v1alpha1.SourceGitHub,
@@ -507,7 +507,7 @@ func TestPluginSafeRemovalAndForceRemove(t *testing.T) {
 			},
 		},
 	}
-	create(t, depSvc)
+	create(t, depComp)
 
 	userWorkload := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -583,9 +583,9 @@ func TestPluginSafeRemovalAndForceRemove(t *testing.T) {
 	finishNamespaceDeletion(t, pluginNS)
 	eventually(t, gone(plugin))
 
-	// User Service and workload in rem-proj-prod MUST remain untouched.
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(depSvc), depSvc); err != nil {
-		t.Fatalf("dependent service should remain untouched: %v", err)
+	// User Component and workload in rem-proj-prod MUST remain untouched.
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(depComp), depComp); err != nil {
+		t.Fatalf("dependent component should remain untouched: %v", err)
 	}
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(userWorkload), userWorkload); err != nil {
 		t.Fatalf("user workload should remain untouched: %v", err)

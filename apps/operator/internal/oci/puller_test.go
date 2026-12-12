@@ -173,22 +173,15 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTarGz chart b: %v", err)
 	}
-	migrationsTar, err := BuildTarGz(map[string][]byte{
-		"a/1_to_2.json": []byte(`{"ops":[]}`),
-	})
-	if err != nil {
-		t.Fatalf("BuildTarGz migrations: %v", err)
-	}
 
 	pushedDigest, err := Push(ctx, tagRef, ArtifactInput{
 		Manifest:     manifest,
 		UI:           uiTar,
 		BackendChart: backendChart,
-		ServiceCharts: map[string][]byte{
+		ComponentCharts: map[string][]byte{
 			"a": chartA,
 			"b": chartB,
 		},
-		Migrations: migrationsTar,
 	}, PushOptions{Insecure: true})
 	if err != nil {
 		t.Fatalf("Push failed: %v", err)
@@ -231,8 +224,8 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	if entries, err := os.ReadDir(cacheDir); err != nil || len(entries) != 0 {
 		t.Fatalf("Inspect should not populate cacheDir; entries=%v err=%v", entries, err)
 	}
-	if len(inspected.Summaries.ServiceTypes) != 2 {
-		t.Fatalf("Inspect Summaries.ServiceTypes len = %d, want 2", len(inspected.Summaries.ServiceTypes))
+	if len(inspected.Summaries.ComponentTypes) != 2 {
+		t.Fatalf("Inspect Summaries.ComponentTypes len = %d, want 2", len(inspected.Summaries.ComponentTypes))
 	}
 	if len(inspected.Summaries.Panels) != 1 || inspected.Summaries.Panels[0].ID != "overview" {
 		t.Fatalf("Inspect Summaries.Panels = %+v, want overview panel", inspected.Summaries.Panels)
@@ -259,7 +252,7 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 		t.Fatalf("art.Dir = %q, want %q", art.Dir, wantDir)
 	}
 
-	// Verify manifest.json, backend-chart.tgz, charts/a.tgz, charts/b.tgz, ui/, migrations/.
+	// Verify manifest.json, backend-chart.tgz, charts/a.tgz, charts/b.tgz, ui/.
 	if _, err := os.Stat(filepath.Join(art.Dir, "manifest.json")); err != nil {
 		t.Fatalf("manifest.json missing: %v", err)
 	}
@@ -273,20 +266,20 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	}
 
 	for id, wantBytes := range map[string][]byte{"a": chartA, "b": chartB} {
-		p := art.ServiceChartPath(id)
+		p := art.ComponentChartPath(id)
 		if p == "" {
-			t.Fatalf("ServiceChartPath(%q) is empty", id)
+			t.Fatalf("ComponentChartPath(%q) is empty", id)
 		}
 		got, err := os.ReadFile(p)
 		if err != nil || !bytes.Equal(got, wantBytes) {
 			t.Fatalf("charts/%s.tgz content mismatch (err=%v)", id, err)
 		}
 	}
-	if p := art.ServiceChartPath("nonexistent"); p != "" {
-		t.Fatalf("ServiceChartPath(nonexistent) = %q, want empty", p)
+	if p := art.ComponentChartPath("nonexistent"); p != "" {
+		t.Fatalf("ComponentChartPath(nonexistent) = %q, want empty", p)
 	}
-	if p := art.ServiceChartPath("../evil"); p != "" {
-		t.Fatalf("ServiceChartPath(../evil) = %q, want empty", p)
+	if p := art.ComponentChartPath("../evil"); p != "" {
+		t.Fatalf("ComponentChartPath(../evil) = %q, want empty", p)
 	}
 
 	if uiDir := art.UIDir(); uiDir == "" {
@@ -295,15 +288,6 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(uiDir, "assets", "style.css"))
 		if err != nil || string(got) != "body { color: #fff; }\n" {
 			t.Fatalf("UI file mismatch: got %q err=%v", got, err)
-		}
-	}
-
-	if migDir := art.MigrationsDir(); migDir == "" {
-		t.Fatal("MigrationsDir() is empty")
-	} else {
-		got, err := os.ReadFile(filepath.Join(migDir, "a", "1_to_2.json"))
-		if err != nil || string(got) != `{"ops":[]}` {
-			t.Fatalf("migrations file mismatch: got %q err=%v", got, err)
 		}
 	}
 
@@ -331,8 +315,8 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	if cachedArt.Digest != pushedDigest {
 		t.Fatalf("offline Fetch digest = %q, want %q", cachedArt.Digest, pushedDigest)
 	}
-	if cachedArt.ServiceChartPath("a") == "" || cachedArt.ServiceChartPath("b") == "" {
-		t.Fatal("offline Fetch missing cached service charts")
+	if cachedArt.ComponentChartPath("a") == "" || cachedArt.ComponentChartPath("b") == "" {
+		t.Fatal("offline Fetch missing cached component charts")
 	}
 }
 
@@ -420,7 +404,7 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 			chartKey: "a",
 		},
 		{
-			name:     "traversal in service-type annotation",
+			name:     "traversal in component-type annotation",
 			entry:    tar.Header{Name: "Chart.yaml", Mode: 0o644, Typeflag: tar.TypeReg},
 			body:     []byte("ok"),
 			asChart:  true,
@@ -435,7 +419,7 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 			archive := mustBuildRawTarGz(t, tc.entry, tc.body)
 			input := ArtifactInput{Manifest: sampleManifest("1.0")}
 			if tc.asChart {
-				input.ServiceCharts = map[string][]byte{tc.chartKey: archive}
+				input.ComponentCharts = map[string][]byte{tc.chartKey: archive}
 			} else {
 				input.UI = archive
 			}
@@ -683,29 +667,29 @@ func sampleManifest(apiVersion string) *Manifest {
 	return &Manifest{
 		Name:             "suite",
 		DisplayName:      "Suite Plugin",
-		Description:      "Multi-service-type test plugin",
+		Description:      "Multi-component-type test plugin",
 		Icon:             "box",
 		Version:          "1.2.0",
 		Homepage:         "https://moonrake.io",
 		Repository:       "https://github.com/moonrakeproject/plugin-suite",
 		PluginAPIVersion: apiVersion,
-		ServiceTypes: []ServiceTypeManifest{
+		ComponentTypes: []ComponentTypeManifest{
 			{
 				ID:             "a",
-				DisplayName:    "Service A",
+				DisplayName:    "Component A",
 				Icon:           "database",
-				Description:    "Primary service",
+				Description:    "Primary component",
 				SchemaVersion:  1,
 				SettingsSchema: json.RawMessage(`{"type":"object","properties":{"replicas":{"type":"integer"}}}`),
 				Outputs: []OutputManifest{
-					{Name: "url", Description: "Service URL"},
+					{Name: "url", Description: "Component URL"},
 					{Name: "password", Description: "Admin password", Sensitive: true},
 				},
 				Chart: "charts/a.tgz",
 			},
 			{
 				ID:            "b",
-				DisplayName:   "Service B",
+				DisplayName:   "Component B",
 				SchemaVersion: 2,
 				Chart:         "charts/b.tgz",
 			},
@@ -715,19 +699,19 @@ func sampleManifest(apiVersion string) *Manifest {
 				ID:             "overview",
 				Title:          "Overview",
 				Icon:           "activity",
-				ServiceTypes:   []string{"a", "b"},
+				ComponentTypes: []string{"a", "b"},
 				Entrypoint:     "./index.js",
 				RequiredAction: "inspect",
 			},
 		},
 		Actions: []ActionManifest{
 			{
-				ID:           "restart",
-				DisplayName:  "Restart",
-				Description:  "Restart workload",
-				ServiceTypes: []string{"a"},
-				Role:         v1alpha1.PluginActionRoleEditor,
-				Mutating:     true,
+				ID:             "restart",
+				DisplayName:    "Restart",
+				Description:    "Restart workload",
+				ComponentTypes: []string{"a"},
+				Role:           v1alpha1.PluginActionRoleEditor,
+				Mutating:       true,
 			},
 		},
 		Permissions: []v1alpha1.PluginPolicyRule{

@@ -30,7 +30,7 @@ const propagatedPrefix = "moonrake-project-"
 
 // actionGrantResourcePrefix is the only virtual resource prefix allowed in
 // propagated single-action grant Roles.
-const actionGrantResourcePrefix = "serviceinstances/plugin."
+const actionGrantResourcePrefix = "instances/plugin."
 
 // AccessReconciler manages Role and RoleBinding propagation in a Project's
 // namespaces:
@@ -40,13 +40,13 @@ const actionGrantResourcePrefix = "serviceinstances/plugin."
 //     so a binding in the Project namespace covers the whole Project.
 //   - It copies human-created single-action Roles (labelled
 //     moonrake.io/action-grant=true, containing only virtual
-//     serviceinstances/plugin.* execute rules) and their labelled RoleBindings
+//     instances/plugin.* execute rules) and their labelled RoleBindings
 //     from the Project's namespace into every Environment namespace.
 //   - It cleans up any legacy operator-managed moonrake-ui RoleBinding left
 //     behind from earlier versions.
 //
 // The operator holds bind on the four built-in ClusterRoles and execute on
-// serviceinstances/*, not escalate, so it cannot grant anything else.
+// instances/*, not escalate, so it cannot grant anything else.
 type AccessReconciler struct {
 	client.Client
 	Recorder events.EventRecorder
@@ -58,7 +58,7 @@ type AccessReconciler struct {
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=moonrake-admin;moonrake-editor;moonrake-deployer;moonrake-viewer
-// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/*,verbs=execute
+// +kubebuilder:rbac:groups=moonrake.io,resources=instances/*,verbs=execute
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile brings the propagated Roles and RoleBindings of one Project's
@@ -154,7 +154,7 @@ func (r *AccessReconciler) sourceRoles(ctx context.Context, namespace string) ([
 		}
 		if !isActionGrantRole(role) {
 			r.Recorder.Eventf(role, nil, corev1.EventTypeWarning, "InvalidActionGrant", "Propagate",
-				"role %s/%s has rules outside virtual serviceinstances/plugin.* execute actions; not propagating", namespace, role.Name)
+				"role %s/%s has rules outside virtual instances/plugin.* execute actions; not propagating", namespace, role.Name)
 			continue
 		}
 		roles = append(roles, *role)
@@ -163,7 +163,7 @@ func (r *AccessReconciler) sourceRoles(ctx context.Context, namespace string) ([
 }
 
 // isActionGrantRole reports whether role contains at least one rule and every
-// rule is a virtual moonrake.io serviceinstances/plugin.<plugin>.<action>
+// rule is a virtual moonrake.io instances/plugin.<plugin>.<action>
 // execute rule without wildcards.
 func isActionGrantRole(role *rbacv1.Role) bool {
 	if len(role.Rules) == 0 {

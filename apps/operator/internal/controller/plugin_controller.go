@@ -56,48 +56,48 @@ type PluginPuller interface {
 	Fetch(ctx context.Context, ref string, pullSecretBytes []byte) (*oci.CachedArtifact, error)
 }
 
-// DependentsChecker counts Moonrake Services and ServiceInstances that still
+// DependentsChecker counts Moonrake Components and Instances that still
 // depend on a Plugin before removal.
 type DependentsChecker interface {
 	CountDependents(ctx context.Context, pluginName string) (int, error)
 }
 
-// LabelDependentsChecker counts Services and ServiceInstances labelled with
+// LabelDependentsChecker counts Components and Instances labelled with
 // moonrake.io/plugin=<name>.
 type LabelDependentsChecker struct {
 	client.Reader
 }
 
-// CountDependents returns the number of Services and uncounted ServiceInstances
+// CountDependents returns the number of Components and uncounted Instances
 // carrying label moonrake.io/plugin=<pluginName>.
 func (c LabelDependentsChecker) CountDependents(ctx context.Context, pluginName string) (int, error) {
 	selector := client.MatchingLabels{v1alpha1.LabelPlugin: pluginName}
 
-	var services v1alpha1.ServiceList
-	if err := c.List(ctx, &services, selector); err != nil {
-		return 0, fmt.Errorf("list dependent services: %w", err)
+	var components v1alpha1.ComponentList
+	if err := c.List(ctx, &components, selector); err != nil {
+		return 0, fmt.Errorf("list dependent components: %w", err)
 	}
-	seenServices := make(map[string]struct{}, len(services.Items))
+	seenComponents := make(map[string]struct{}, len(components.Items))
 	count := 0
-	for i := range services.Items {
-		svc := &services.Items[i]
-		seenServices[svc.Namespace+"/"+svc.Name] = struct{}{}
+	for i := range components.Items {
+		comp := &components.Items[i]
+		seenComponents[comp.Namespace+"/"+comp.Name] = struct{}{}
 		count++
 	}
 
-	var instances v1alpha1.ServiceInstanceList
+	var instances v1alpha1.InstanceList
 	if err := c.List(ctx, &instances, selector); err != nil {
-		return 0, fmt.Errorf("list dependent service instances: %w", err)
+		return 0, fmt.Errorf("list dependent instances: %w", err)
 	}
 	for i := range instances.Items {
-		si := &instances.Items[i]
-		proj := si.Labels[v1alpha1.LabelProject]
-		svcName := si.Labels[v1alpha1.LabelService]
-		if svcName == "" {
-			svcName = si.Spec.Service
+		inst := &instances.Items[i]
+		proj := inst.Labels[v1alpha1.LabelProject]
+		compName := inst.Labels[v1alpha1.LabelComponent]
+		if compName == "" {
+			compName = inst.Spec.Component
 		}
-		if proj != "" && svcName != "" {
-			if _, alreadyCounted := seenServices[proj+"/"+svcName]; alreadyCounted {
+		if proj != "" && compName != "" {
+			if _, alreadyCounted := seenComponents[proj+"/"+compName]; alreadyCounted {
 				continue
 			}
 		}
@@ -365,7 +365,7 @@ func applyInspectMetadata(status *v1alpha1.PluginStatus, inspect *oci.InspectRes
 	status.Version = inspect.Manifest.Version
 	status.ResolvedDigest = inspect.Digest
 	status.PluginAPIVersion = inspect.Manifest.PluginAPIVersion
-	status.ServiceTypes = inspect.Summaries.ServiceTypes
+	status.ComponentTypes = inspect.Summaries.ComponentTypes
 	status.Panels = inspect.Summaries.Panels
 	status.Actions = inspect.Summaries.Actions
 	status.DeclaredPermissions = inspect.Summaries.DeclaredPermissions
@@ -375,7 +375,7 @@ func applyArtifactMetadata(status *v1alpha1.PluginStatus, artifact *oci.CachedAr
 	status.Version = artifact.Manifest.Version
 	status.ResolvedDigest = artifact.Digest
 	status.PluginAPIVersion = artifact.Manifest.PluginAPIVersion
-	status.ServiceTypes = artifact.Summaries.ServiceTypes
+	status.ComponentTypes = artifact.Summaries.ComponentTypes
 	status.Panels = artifact.Summaries.Panels
 	status.Actions = artifact.Summaries.Actions
 	status.DeclaredPermissions = artifact.Summaries.DeclaredPermissions
@@ -637,7 +637,7 @@ func (r *PluginReconciler) finalize(ctx context.Context, plugin *v1alpha1.Plugin
 			return ctrl.Result{}, err
 		}
 		if count > 0 {
-			msg := fmt.Sprintf("cannot remove plugin %q: %d dependent service(s) still reference it; remove dependents or set annotation %s=true",
+			msg := fmt.Sprintf("cannot remove plugin %q: %d dependent component(s) still reference it; remove dependents or set annotation %s=true",
 				plugin.Name, count, v1alpha1.AnnotationForceRemove)
 			status.Phase = v1alpha1.PluginPhaseRemoving
 			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -655,7 +655,7 @@ func (r *PluginReconciler) finalize(ctx context.Context, plugin *v1alpha1.Plugin
 		}
 	}
 
-	clearMsg := "no dependent services found"
+	clearMsg := "no dependent components found"
 	if forceRemove {
 		clearMsg = "forced removal requested; leaving user workloads untouched"
 	}
@@ -744,7 +744,7 @@ func (r *PluginReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&rbacv1.Role{}, enqueueByPluginLabel).
 		Watches(&rbacv1.RoleBinding{}, enqueueByPluginLabel).
 		Watches(&networkingv1.NetworkPolicy{}, enqueueByPluginLabel).
-		Watches(&v1alpha1.Service{}, enqueueByPluginLabel).
-		Watches(&v1alpha1.ServiceInstance{}, enqueueByPluginLabel).
+		Watches(&v1alpha1.Component{}, enqueueByPluginLabel).
+		Watches(&v1alpha1.Instance{}, enqueueByPluginLabel).
 		Complete(r)
 }

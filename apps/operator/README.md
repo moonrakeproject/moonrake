@@ -6,12 +6,12 @@ image; a GitHub webhook tells Moonrake to deploy it.
 
 | Kind | Lives in | What it is |
 |------|----------|------------|
-| `Project` | the cluster | Groups Environments and Services; variables for all of them. Gets the namespace `acme` |
+| `Project` | the cluster | Groups Environments and Components; variables for all of them. Gets the namespace `acme` |
 | `Environment` | `acme` | A copy of the project, such as `staging`; gets the namespace `acme-staging` |
-| `Service` | `acme` | An app, defined once per project: where its image comes from, its port and defaults |
-| `ServiceInstance` | `acme-staging` | A Service in one Environment: the image it runs, replicas, env and domains |
+| `Component` | `acme` | A workload, defined once per project: its plugin/type or image source, port and defaults |
+| `Instance` | `acme-staging` | A Component in one Environment: the image it runs, replicas, env and domains |
 
-A Service gets one ServiceInstance in every Environment of its project. An
+A Component gets one Instance in every Environment of its project. An
 instance either **tracks** a tag, and redeploys when GitHub says a new image is
 ready, or is **pinned** to one exact digest. Promoting staging to production
 means pinning production to the digest staging runs.
@@ -114,7 +114,7 @@ EOF
 kubectl wait --for=jsonpath='{.status.phase}'=Active project/acme
 ```
 
-Moonrake creates the namespace `acme`, where the project's Environments, Services
+Moonrake creates the namespace `acme`, where the project's Environments, Components
 and Secrets live.
 
 If the package is private (the default for private repos), give the project a
@@ -155,7 +155,7 @@ metadata:
   namespace: acme
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: api
   namespace: acme
@@ -178,10 +178,10 @@ spec:
 ```
 
 Moonrake creates the namespaces `acme-staging` and `acme-production` and an `api`
-ServiceInstance in each, both tracking `main`. Watch them come up:
+Instance in each, both tracking `main`. Watch them come up:
 
 ```bash
-kubectl get si -A -w
+kubectl get inst -A -w
 ```
 
 They reach `Running` once the image from step 3 exists. If an instance shows
@@ -198,7 +198,7 @@ In the app's repo, open **Settings → Webhooks → Add webhook**:
 
 GitHub sends a ping first; it should get a green check. `registry_package`
 fires when the workflow publishes the image. If you push to another registry,
-pick **Workflow runs** instead and set `events: [workflow_run]` on the Service;
+pick **Workflow runs** instead and set `events: [workflow_run]` on the Component;
 Moonrake then redeploys after every successful workflow run.
 
 ### 7. Ship a change
@@ -208,7 +208,7 @@ which resolves `main` to its new digest and rolls it out to every tracking
 instance:
 
 ```bash
-kubectl -n acme-staging get si api -w -o wide   # watch DIGEST change
+kubectl -n acme-staging get inst api -w -o wide   # watch DIGEST change
 ```
 
 ### 8. Add a domain
@@ -216,9 +216,9 @@ kubectl -n acme-staging get si api -w -o wide   # watch DIGEST change
 Domains belong to one Environment. Add one to production:
 
 ```bash
-kubectl -n acme-production patch si api --type=merge \
+kubectl -n acme-production patch inst api --type=merge \
   -p '{"spec":{"domains":["api.example.com"]}}'
-kubectl -n acme-production get si api   # URL column shows the address
+kubectl -n acme-production get inst api   # URL column shows the address
 ```
 
 ### 9. Promote
@@ -227,15 +227,15 @@ Pin production to the exact image staging runs. Production then ignores new
 images until the next promotion:
 
 ```bash
-DIGEST=$(kubectl -n acme-staging get si api -o jsonpath='{.status.digest}')
-kubectl -n acme-production patch si api --type=merge \
+DIGEST=$(kubectl -n acme-staging get inst api -o jsonpath='{.status.digest}')
+kubectl -n acme-production patch inst api --type=merge \
   -p "{\"spec\":{\"release\":{\"type\":\"pin\",\"config\":{\"digest\":\"$DIGEST\"}}}}"
 ```
 
 To make production track `main` again:
 
 ```bash
-kubectl -n acme-production patch si api --type=merge \
+kubectl -n acme-production patch inst api --type=merge \
   -p '{"spec":{"release":{"type":"track","config":null}}}'
 ```
 
@@ -246,9 +246,9 @@ Moonrake ships four ClusterRoles, each including the one before:
 
 | Role | Can |
 |---|---|
-| `moonrake-viewer` | See Projects, Environments, Services and instances, logs and events |
+| `moonrake-viewer` | See Projects, Environments, Components and instances, logs and events |
 | `moonrake-deployer` | Also deploy, promote and scale |
-| `moonrake-editor` | Also change Environments, Services, instances, variables and Secrets |
+| `moonrake-editor` | Also change Environments, Components, instances, variables and Secrets |
 | `moonrake-admin` | Also create and delete Projects and grant access |
 
 Bind one in a project's namespace for the whole project; the operator copies
@@ -275,7 +275,7 @@ into Kubernetes' built-in `view`, `edit` and `admin`.
 
 One command creates a kind cluster, builds the operator image, installs it with
 Helm and deploys [config/samples/podinfo](config/samples/podinfo), two podinfo
-Services in staging and production:
+Components in staging and production:
 
 ```bash
 make e2e        # or hack/e2e-kind.sh; CLEANUP=1 deletes the cluster after
@@ -289,7 +289,7 @@ so routes are created but not served.
 Start with the instance's conditions and events:
 
 ```bash
-kubectl -n <environment> describe si <service>
+kubectl -n <environment> describe inst <component>
 kubectl -n moonrake logs deploy/moonrake
 ```
 
@@ -301,17 +301,17 @@ The `Ready` condition's reason says what is wrong:
 | `PullSecretNotFound` | The pull secret does not exist: in the project's namespace, or in `moonrake` for `scope: Cluster` | Create it there (step 4) |
 | `PullSecretInvalid` | The pull secret is not a `kubernetes.io/dockerconfigjson` Secret | Recreate it with `kubectl create secret docker-registry` |
 | `PullSecretNotAllowed` | A shared pull secret's `moonrake.io/projects` annotation does not list the project | Add the project to the annotation, or use a project secret |
-| `DependencyNotReady` | A `serviceRef` points at a Service with no instance or output yet in this Environment | Create that Service; `url` outputs also need domains |
-| `RolloutFailed` | The Deployment missed its progress deadline | `kubectl -n <environment> describe deploy <service>`; often a failing health check or crash |
+| `DependencyNotReady` | A `componentRef` points at a Component with no instance or output yet in this Environment | Create that Component; `url` outputs also need domains |
+| `RolloutFailed` | The Deployment missed its progress deadline | `kubectl -n <environment> describe deploy <component>`; often a failing health check or crash |
 | `GatewayNotConfigured` | The instance has domains but the Gateway API CRDs or `gateway.ref` are missing | Install a Gateway API implementation, set `gateway.ref`, restart the operator |
 | `GatewayNotFound` | `gateway.ref` names a Gateway that does not exist | Create it or fix `gateway.ref` |
 | `RouteNotAccepted` | The Gateway rejected the HTTPRoute; the message says why | Usually the listener's `allowedRoutes` excludes the namespace |
-| `ServiceNotFound`, `EnvironmentNotFound` | The instance points at a missing Service, or sits in a namespace that is not an Environment's | Fix the instance or create what is missing |
+| `ComponentNotFound`, `EnvironmentNotFound` | The instance points at a missing Component, or sits in a namespace that is not an Environment's | Fix the instance or create what is missing |
 | `NamespaceConflict` | On Projects and Environments: the namespace Moonrake would create (`<project>` or `<project>-<environment>`) already exists and is not theirs | Rename the Project or Environment; Moonrake never takes over a namespace |
-| `ProjectNotFound` | On Environments and Services: the Project is missing | Create the Project |
+| `ProjectNotFound` | On Environments and Components: the Project is missing | Create the Project |
 
 Webhook problems show up on the GitHub side (**Settings → Webhooks → Recent
-deliveries**) and as `InvalidSignature` events on the Service when the secret
+deliveries**) and as `InvalidSignature` events on the Component when the secret
 does not match. Failed deliveries can be redelivered from there; Moonrake does not
 poll registries.
 
@@ -339,9 +339,9 @@ Chart values ([chart/values.yaml](chart/values.yaml) has all of them):
 | `replicaCount`, `leaderElection` | `1`, `true` | Replicas; only the leader reconciles, all serve webhooks |
 | `logLevel` | `info` | `debug`, `info` or `error` |
 
-Pull and webhook Secrets referenced by Services live in the project's namespace;
+Pull and webhook Secrets referenced by Components live in the project's namespace;
 shared registry Secrets (`pullSecret.scope: Cluster`) live in the release
-namespace. Admission policies keep Environments and Services in project
+namespace. Admission policies keep Environments and Components in project
 namespaces and stop anyone but the operator from labelling a namespace as a
 Moonrake one, so the chart needs Kubernetes 1.30 or newer.
 
@@ -370,8 +370,8 @@ make run ARGS=--gateway=gateway-system/public   # run against the current cluste
 - `api/v1alpha1`: the types. Each file in `testdata/invalid` starts with
   `# error: <message>` and must be rejected with that message;
   `TestEveryRuleCovered` fails if a CEL rule has no test.
-- `internal/controller`: the five controllers (project, environment, service,
-  instance and access), tested against envtest with an
+- `internal/controller`: the controllers (project, environment, component,
+  instance, plugin and access), tested against envtest with an
   in-memory registry. envtest has no garbage collector or namespace controller,
   so cascading deletes are checked through owner references and on kind.
 - `internal/webhook`: the GitHub webhook receiver.

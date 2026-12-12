@@ -51,10 +51,10 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 		}
 		for range 2 {
 			err := v.Validate(schema.ValidateArgs{
-				Digest:      "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				ServiceType: "postgres",
-				Schema:      []byte(postgresSchema),
-				Settings:    settings,
+				Digest:        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				ComponentType: "postgres",
+				Schema:        []byte(postgresSchema),
+				Settings:      settings,
 			})
 			if err != nil {
 				t.Fatalf("unexpected validation error: %v", err)
@@ -64,8 +64,8 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 
 	t.Run("accepts empty schema as no-op", func(t *testing.T) {
 		if err := v.Validate(schema.ValidateArgs{
-			ServiceType: "custom",
-			Settings:    map[string]any{"anything": true},
+			ComponentType: "custom",
+			Settings:      map[string]any{"anything": true},
 		}); err != nil {
 			t.Fatalf("expected nil error for empty schema, got %v", err)
 		}
@@ -73,10 +73,10 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 
 	t.Run("reports missing required fields clearly", func(t *testing.T) {
 		err := v.Validate(schema.ValidateArgs{
-			Digest:      "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-			ServiceType: "postgres",
-			Schema:      []byte(postgresSchema),
-			Settings:    nil,
+			Digest:        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			ComponentType: "postgres",
+			Schema:        []byte(postgresSchema),
+			Settings:      nil,
 		})
 		if err == nil {
 			t.Fatal("expected error for missing required properties")
@@ -88,9 +88,9 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 
 	t.Run("reports nested field-level violations", func(t *testing.T) {
 		err := v.Validate(schema.ValidateArgs{
-			Digest:      "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-			ServiceType: "postgres",
-			Schema:      []byte(postgresSchema),
+			Digest:        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			ComponentType: "postgres",
+			Schema:        []byte(postgresSchema),
 			Settings: json.RawMessage(`{
 				"version": "14",
 				"storageSize": "10GB",
@@ -111,8 +111,8 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 
 	t.Run("rejects unknown property when additionalProperties is false", func(t *testing.T) {
 		err := v.Validate(schema.ValidateArgs{
-			ServiceType: "postgres",
-			Schema:      []byte(postgresSchema),
+			ComponentType: "postgres",
+			Schema:        []byte(postgresSchema),
 			Settings: map[string]any{
 				"version":     "16",
 				"storageSize": "10Gi",

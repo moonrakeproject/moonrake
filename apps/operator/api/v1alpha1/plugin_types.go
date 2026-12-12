@@ -151,7 +151,7 @@ const (
 	PluginActionRoleAdmin    PluginActionRole = "admin"
 )
 
-// PluginOutputSummary describes one output a plugin service type publishes.
+// PluginOutputSummary describes one output a plugin component type publishes.
 type PluginOutputSummary struct {
 	// Name of the output key.
 	// +required
@@ -166,9 +166,9 @@ type PluginOutputSummary struct {
 	Sensitive bool `json:"sensitive,omitempty"`
 }
 
-// PluginServiceTypeSummary summarises a service type contributed by a Plugin.
-type PluginServiceTypeSummary struct {
-	// ID is the unique identifier of the service type within the plugin.
+// PluginComponentTypeSummary summarises a component type contributed by a Plugin.
+type PluginComponentTypeSummary struct {
+	// ID is the unique identifier of the component type within the plugin.
 	// +required
 	ID string `json:"id"`
 
@@ -180,16 +180,16 @@ type PluginServiceTypeSummary struct {
 	// +optional
 	Icon string `json:"icon,omitempty"`
 
-	// Description summarises what this service type runs.
+	// Description summarises what this component type runs.
 	// +optional
 	Description string `json:"description,omitempty"`
 
-	// SchemaVersion is the current settings schema version for this service type.
+	// SchemaVersion is the current settings schema version for this component type.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	SchemaVersion int32 `json:"schemaVersion,omitempty"`
 
-	// Outputs lists the outputs instances of this service type publish.
+	// Outputs lists the outputs instances of this component type publish.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -210,10 +210,10 @@ type PluginPanelSummary struct {
 	// +optional
 	Icon string `json:"icon,omitempty"`
 
-	// ServiceTypes lists the service type IDs this panel applies to.
+	// ComponentTypes lists the component type IDs this panel applies to.
 	// +optional
 	// +listType=set
-	ServiceTypes []string `json:"serviceTypes,omitempty"`
+	ComponentTypes []string `json:"componentTypes,omitempty"`
 
 	// Entrypoint is the relative ESM module path inside the plugin UI bundle.
 	// +optional
@@ -238,10 +238,10 @@ type PluginActionSummary struct {
 	// +optional
 	Description string `json:"description,omitempty"`
 
-	// ServiceTypes lists the service type IDs this action applies to.
+	// ComponentTypes lists the component type IDs this action applies to.
 	// +optional
 	// +listType=set
-	ServiceTypes []string `json:"serviceTypes,omitempty"`
+	ComponentTypes []string `json:"componentTypes,omitempty"`
 
 	// Role is the minimum built-in role that inherits this action.
 	// +optional
@@ -280,11 +280,11 @@ type PluginStatus struct {
 	// +optional
 	BackendEndpoint string `json:"backendEndpoint,omitempty"`
 
-	// ServiceTypes summarises the service types contributed by this plugin.
+	// ComponentTypes summarises the component types contributed by this plugin.
 	// +optional
 	// +listType=map
 	// +listMapKey=id
-	ServiceTypes []PluginServiceTypeSummary `json:"serviceTypes,omitempty"`
+	ComponentTypes []PluginComponentTypeSummary `json:"componentTypes,omitempty"`
 
 	// Panels summarises the UI panels contributed by this plugin.
 	// +optional
@@ -316,7 +316,7 @@ type PluginStatus struct {
 }
 
 // Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its
-// own namespace moonrake-plugin-<name> and extends Moonrake with service types,
+// own namespace moonrake-plugin-<name> and extends Moonrake with component types,
 // UI panels, and ConnectRPC actions.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

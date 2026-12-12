@@ -1,12 +1,12 @@
-# error: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
+# error: Unsupported value: "gitlab"
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
-  name: api-
+  name: gitlab
   namespace: acme
 spec:
   source:
-    type: github
+    type: gitlab
     config:
       repo: acme/api
       image: ghcr.io/acme/api

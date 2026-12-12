@@ -33,7 +33,7 @@ metadata:
     {{- include "moonrake.ui.labels" . | nindent 4 }}
 rules:
   - apiGroups: [moonrake.io]
-    resources: [projects, environments, services, serviceinstances, plugins]
+    resources: [projects, environments, components, instances, plugins]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [namespaces]

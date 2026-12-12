@@ -32,57 +32,57 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/outputs"
 )
 
-func TestServiceCreatesInstances(t *testing.T) {
+func TestComponentCreatesInstances(t *testing.T) {
 	newProject(t, "fan", "staging", "production")
 	pushImage(t, "fan/api")
-	svc := newService(t, "api", "fan", "fan/api", "main")
+	comp := newComponent(t, "api", "fan", "fan/api", "main")
 
 	eventually(t, func() error {
 		for _, env := range []string{"staging", "production"} {
-			si, err := getInstance("fan-"+env, "api")
+			inst, err := getInstance("fan-"+env, "api")
 			if err != nil {
 				return err
 			}
-			if si.Spec.Release.Type != v1alpha1.ReleaseTrack {
-				return fmt.Errorf("instance in %s: release %v", env, si.Spec.Release)
+			if inst.Spec.Release.Type != v1alpha1.ReleaseTrack {
+				return fmt.Errorf("instance in %s: release %v", env, inst.Spec.Release)
 			}
-			if err := hasInstanceLabels(si, "fan", env, "api"); err != nil {
+			if err := hasInstanceLabels(inst, "fan", env, "api"); err != nil {
 				return err
 			}
-			if len(si.OwnerReferences) != 0 {
-				return fmt.Errorf("instance in %s has owner references %v; instances cannot be owned across namespaces", env, si.OwnerReferences)
+			if len(inst.OwnerReferences) != 0 {
+				return fmt.Errorf("instance in %s has owner references %v; instances cannot be owned across namespaces", env, inst.OwnerReferences)
 			}
 		}
-		return serviceInstances("fan", "api", "production", "staging")()
+		return componentInstances("fan", "api", "production", "staging")()
 	})
 
 	t.Run("never overwrites an instance", func(t *testing.T) {
-		si, err := getInstance("fan-production", "api")
+		inst, err := getInstance("fan-production", "api")
 		if err != nil {
 			t.Fatal(err)
 		}
-		patch := client.MergeFrom(si.DeepCopy())
-		si.Spec.Replicas = ptr.To[int32](3)
-		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		patch := client.MergeFrom(inst.DeepCopy())
+		inst.Spec.Replicas = ptr.To[int32](3)
+		if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 			t.Fatal(err)
 		}
-		touch(t, svc)
+		touch(t, comp)
 		eventually(t, deploymentReplicas("fan-production", "api", 3))
 	})
 
 	t.Run("new environments get an instance", func(t *testing.T) {
 		newEnvironment(t, "dev", "fan")
-		eventually(t, serviceInstances("fan", "api", "dev", "production", "staging"))
+		eventually(t, componentInstances("fan", "api", "dev", "production", "staging"))
 	})
 }
 
-func TestServiceDeletionDeletesInstances(t *testing.T) {
+func TestComponentDeletionDeletesInstances(t *testing.T) {
 	newProject(t, "del", "staging", "production")
 	pushImage(t, "del/api")
-	svc := newService(t, "api", "del", "del/api", "main")
-	eventually(t, serviceInstances("del", "api", "production", "staging"))
+	comp := newComponent(t, "api", "del", "del/api", "main")
+	eventually(t, componentInstances("del", "api", "production", "staging"))
 
-	if err := k8s.Delete(t.Context(), svc); err != nil {
+	if err := k8s.Delete(t.Context(), comp); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() error {
@@ -93,27 +93,27 @@ func TestServiceDeletionDeletesInstances(t *testing.T) {
 		}
 		return nil
 	})
-	eventually(t, gone(svc))
+	eventually(t, gone(comp))
 }
 
-func TestSameServiceNameInTwoProjects(t *testing.T) {
+func TestSameComponentNameInTwoProjects(t *testing.T) {
 	newProject(t, "twa", "staging")
 	newProject(t, "twb", "staging")
 	pushImage(t, "twa/web")
 	pushImage(t, "twb/web")
-	a := newService(t, "web", "twa", "twa/web", "main")
-	newService(t, "web", "twb", "twb/web", "main")
-	eventually(t, serviceInstances("twa", "web", "staging"))
-	eventually(t, serviceInstances("twb", "web", "staging"))
+	a := newComponent(t, "web", "twa", "twa/web", "main")
+	newComponent(t, "web", "twb", "twb/web", "main")
+	eventually(t, componentInstances("twa", "web", "staging"))
+	eventually(t, componentInstances("twb", "web", "staging"))
 
 	for _, project := range []string{"twa", "twb"} {
-		si := mustInstance(t, project+"-staging", "web")
-		if err := hasInstanceLabels(si, project, "staging", "web"); err != nil {
+		inst := mustInstance(t, project+"-staging", "web")
+		if err := hasInstanceLabels(inst, project, "staging", "web"); err != nil {
 			t.Error(err)
 		}
 	}
 
-	// Deleting one project's Service leaves the other's instance alone.
+	// Deleting one project's Component leaves the other's instance alone.
 	if err := k8s.Delete(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
@@ -126,42 +126,42 @@ func TestSameServiceNameInTwoProjects(t *testing.T) {
 func TestInstanceLabelsRepaired(t *testing.T) {
 	newProject(t, "lbl", "staging")
 	pushImage(t, "lbl/api")
-	newService(t, "api", "lbl", "lbl/api", "main")
-	eventually(t, serviceInstances("lbl", "api", "staging"))
+	newComponent(t, "api", "lbl", "lbl/api", "main")
+	eventually(t, componentInstances("lbl", "api", "staging"))
 
-	si := mustInstance(t, "lbl-staging", "api")
-	patch := client.MergeFrom(si.DeepCopy())
-	si.Labels = map[string]string{v1alpha1.LabelProject: "wrong"}
-	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+	inst := mustInstance(t, "lbl-staging", "api")
+	patch := client.MergeFrom(inst.DeepCopy())
+	inst.Labels = map[string]string{v1alpha1.LabelProject: "wrong"}
+	if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, instanceStatus("lbl-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-		return hasInstanceLabels(si, "lbl", "staging", "api")
+	eventually(t, instanceStatus("lbl-staging", "api", func(inst *v1alpha1.Instance) error {
+		return hasInstanceLabels(inst, "lbl", "staging", "api")
 	}))
 }
 
 func TestInstanceDeploysTrackedTag(t *testing.T) {
 	newProject(t, "trk", "staging")
 	digest := pushImage(t, "trk/api")
-	newService(t, "api", "trk", "trk/api", "main", func(s *v1alpha1.Service) {
-		s.Spec.HealthCheck = &v1alpha1.HealthCheck{Path: "/healthz"}
-		s.Spec.Resources = &v1alpha1.Resources{CPU: ptr.To(resource.MustParse("250m"))}
-		s.Spec.Env = []v1alpha1.EnvVar{
-			{Name: "MODE", Value: ptr.To("service")},
+	newComponent(t, "api", "trk", "trk/api", "main", func(c *v1alpha1.Component) {
+		c.Spec.HealthCheck = &v1alpha1.HealthCheck{Path: "/healthz"}
+		c.Spec.Resources = &v1alpha1.Resources{CPU: ptr.To(resource.MustParse("250m"))}
+		c.Spec.Env = []v1alpha1.EnvVar{
+			{Name: "MODE", Value: ptr.To("component")},
 			{Name: "TOKEN", ValueFrom: &v1alpha1.EnvVarSource{SecretRef: &v1alpha1.SecretKeyRef{Name: "token", Key: "value"}}},
 		}
 	})
 	image := fmt.Sprintf("%s/trk/api:main@%s", registryHost, digest)
 
-	eventually(t, instanceStatus("trk-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Digest != digest || si.Status.Image != image {
-			return fmt.Errorf("digest %q image %q, want %q", si.Status.Digest, si.Status.Image, image)
+	eventually(t, instanceStatus("trk-staging", "api", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Digest != digest || inst.Status.Image != image {
+			return fmt.Errorf("digest %q image %q, want %q", inst.Status.Digest, inst.Status.Image, image)
 		}
-		if !meta.IsStatusConditionTrue(si.Status.Conditions, v1alpha1.ConditionSourceReady) {
+		if !meta.IsStatusConditionTrue(inst.Status.Conditions, v1alpha1.ConditionSourceReady) {
 			return errors.New("SourceReady not true")
 		}
-		if si.Status.Phase != v1alpha1.PhaseDeploying {
-			return fmt.Errorf("phase = %s, want Deploying", si.Status.Phase)
+		if inst.Status.Phase != v1alpha1.PhaseDeploying {
+			return fmt.Errorf("phase = %s, want Deploying", inst.Status.Phase)
 		}
 		return nil
 	}))
@@ -184,7 +184,7 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		if len(c.EnvFrom) != 1 || c.EnvFrom[0].SecretRef.Name != v1alpha1.EnvironmentVariablesSecret {
 			t.Errorf("envFrom = %+v", c.EnvFrom)
 		}
-		if len(c.Env) != 2 || c.Env[0].Value != "service" || c.Env[1].ValueFrom.SecretKeyRef.Name != "token" {
+		if len(c.Env) != 2 || c.Env[0].Value != "component" || c.Env[1].ValueFrom.SecretKeyRef.Name != "token" {
 			t.Errorf("env = %+v", c.Env)
 		}
 		if !metav1.IsControlledBy(d, mustInstance(t, "trk-staging", "api")) {
@@ -200,7 +200,7 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "api"}, &s); err != nil {
 			t.Fatal(err)
 		}
-		if s.Spec.Ports[0].Port != 8080 || s.Spec.Selector[v1alpha1.LabelService] != "api" {
+		if s.Spec.Ports[0].Port != 8080 || s.Spec.Selector[v1alpha1.LabelComponent] != "api" {
 			t.Errorf("service spec = %+v", s.Spec)
 		}
 		out := mustInstance(t, "trk-staging", "api").Status.Outputs
@@ -209,11 +209,11 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		}
 	})
 
-	t.Run("instance env overrides service env", func(t *testing.T) {
-		si := mustInstance(t, "trk-staging", "api")
-		patch := client.MergeFrom(si.DeepCopy())
-		si.Spec.Env = []v1alpha1.EnvVar{{Name: "MODE", Value: ptr.To("instance")}}
-		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+	t.Run("instance env overrides component env", func(t *testing.T) {
+		inst := mustInstance(t, "trk-staging", "api")
+		patch := client.MergeFrom(inst.DeepCopy())
+		inst.Spec.Env = []v1alpha1.EnvVar{{Name: "MODE", Value: ptr.To("instance")}}
+		if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 			t.Fatal(err)
 		}
 		eventually(t, func() error {
@@ -231,25 +231,25 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 
 	t.Run("running once the deployment is available", func(t *testing.T) {
 		markAvailable(t, "trk-staging", "api")
-		eventually(t, instanceStatus("trk-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-			if si.Status.Phase != v1alpha1.PhaseRunning || si.Status.ReadyReplicas != 1 {
-				return fmt.Errorf("phase %s, ready %d", si.Status.Phase, si.Status.ReadyReplicas)
+		eventually(t, instanceStatus("trk-staging", "api", func(inst *v1alpha1.Instance) error {
+			if inst.Status.Phase != v1alpha1.PhaseRunning || inst.Status.ReadyReplicas != 1 {
+				return fmt.Errorf("phase %s, ready %d", inst.Status.Phase, inst.Status.ReadyReplicas)
 			}
-			return readyIs(si.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonAvailable)
+			return readyIs(inst.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonAvailable)
 		}))
 	})
 
 	t.Run("webhook annotation resolves the tag again", func(t *testing.T) {
 		newDigest := pushImage(t, "trk/api")
-		si := mustInstance(t, "trk-staging", "api")
-		patch := client.MergeFrom(si.DeepCopy())
-		si.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-1"}
-		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		inst := mustInstance(t, "trk-staging", "api")
+		patch := client.MergeFrom(inst.DeepCopy())
+		inst.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-1"}
+		if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, instanceStatus("trk-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-			if si.Status.Digest != newDigest || si.Status.LastResolvedRequest != "delivery-1" {
-				return fmt.Errorf("digest %s, last request %q", si.Status.Digest, si.Status.LastResolvedRequest)
+		eventually(t, instanceStatus("trk-staging", "api", func(inst *v1alpha1.Instance) error {
+			if inst.Status.Digest != newDigest || inst.Status.LastResolvedRequest != "delivery-1" {
+				return fmt.Errorf("digest %s, last request %q", inst.Status.Digest, inst.Status.LastResolvedRequest)
 			}
 			return nil
 		}))
@@ -260,11 +260,11 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 func TestPinRunsExactDigest(t *testing.T) {
 	newProject(t, "pin", "staging", "production")
 	pushImage(t, "pin/api")
-	newService(t, "api", "pin", "pin/api", "main")
+	newComponent(t, "api", "pin", "pin/api", "main")
 
 	var staging string
-	eventually(t, instanceStatus("pin-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-		staging = si.Status.Digest
+	eventually(t, instanceStatus("pin-staging", "api", func(inst *v1alpha1.Instance) error {
+		staging = inst.Status.Digest
 		if staging == "" {
 			return errors.New("staging not resolved")
 		}
@@ -273,10 +273,10 @@ func TestPinRunsExactDigest(t *testing.T) {
 	eventually(t, func() error { _, err := getInstance("pin-production", "api"); return err })
 
 	// Promote: pin production to the digest staging runs, then move main.
-	si := mustInstance(t, "pin-production", "api")
-	patch := client.MergeFrom(si.DeepCopy())
-	si.Spec.Release = v1alpha1.Release{Type: v1alpha1.ReleasePin, Config: &v1alpha1.ReleaseConfig{Digest: staging}}
-	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+	inst := mustInstance(t, "pin-production", "api")
+	patch := client.MergeFrom(inst.DeepCopy())
+	inst.Spec.Release = v1alpha1.Release{Type: v1alpha1.ReleasePin, Config: &v1alpha1.ReleaseConfig{Digest: staging}}
+	if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 		t.Fatal(err)
 	}
 	pushImage(t, "pin/api")
@@ -284,41 +284,41 @@ func TestPinRunsExactDigest(t *testing.T) {
 	eventually(t, deploymentImage("pin-production", "api", fmt.Sprintf("%s/pin/api@%s", registryHost, staging)))
 
 	// A webhook for the moved tag leaves the pinned instance alone.
-	si = mustInstance(t, "pin-production", "api")
-	patch = client.MergeFrom(si.DeepCopy())
-	si.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-2"}
-	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+	inst = mustInstance(t, "pin-production", "api")
+	patch = client.MergeFrom(inst.DeepCopy())
+	inst.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-2"}
+	if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, instanceStatus("pin-production", "api", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.ObservedGeneration != si.Generation {
+	eventually(t, instanceStatus("pin-production", "api", func(inst *v1alpha1.Instance) error {
+		if inst.Status.ObservedGeneration != inst.Generation {
 			return errors.New("not reconciled yet")
 		}
-		if si.Status.Digest != staging {
-			return fmt.Errorf("digest = %s, want %s", si.Status.Digest, staging)
+		if inst.Status.Digest != staging {
+			return fmt.Errorf("digest = %s, want %s", inst.Status.Digest, staging)
 		}
 		return nil
 	}))
 }
 
-func TestServiceRefWaitsForDependency(t *testing.T) {
+func TestComponentRefWaitsForDependency(t *testing.T) {
 	newProject(t, "dep", "staging")
 	pushImage(t, "dep/web")
 	pushImage(t, "dep/cache")
-	newService(t, "web", "dep", "dep/web", "main", func(s *v1alpha1.Service) {
-		s.Spec.Env = []v1alpha1.EnvVar{{Name: "CACHE_URL", ValueFrom: &v1alpha1.EnvVarSource{
-			ServiceRef: &v1alpha1.ServiceRef{Name: "cache", Output: v1alpha1.OutputInternalURL},
+	newComponent(t, "web", "dep", "dep/web", "main", func(c *v1alpha1.Component) {
+		c.Spec.Env = []v1alpha1.EnvVar{{Name: "CACHE_URL", ValueFrom: &v1alpha1.EnvVarSource{
+			ComponentRef: &v1alpha1.ComponentRef{Name: "cache", Output: v1alpha1.OutputInternalURL},
 		}}}
 	})
 
-	eventually(t, instanceStatus("dep-staging", "web", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhasePending {
-			return fmt.Errorf("phase = %s", si.Status.Phase)
+	eventually(t, instanceStatus("dep-staging", "web", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhasePending {
+			return fmt.Errorf("phase = %s", inst.Status.Phase)
 		}
-		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
+		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
 	}))
 
-	newService(t, "cache", "dep", "dep/cache", "main", func(s *v1alpha1.Service) { s.Spec.Port = 6379 })
+	newComponent(t, "cache", "dep", "dep/cache", "main", func(c *v1alpha1.Component) { c.Spec.Port = 6379 })
 	eventually(t, func() error {
 		var d appsv1.Deployment
 		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "dep-staging", Name: "web"}, &d); err != nil {
@@ -335,13 +335,13 @@ func TestServiceRefWaitsForDependency(t *testing.T) {
 func TestDomainsCreateHTTPRoute(t *testing.T) {
 	newProject(t, "dom", "production")
 	pushImage(t, "dom/api")
-	newService(t, "api", "dom", "dom/api", "main")
+	newComponent(t, "api", "dom", "dom/api", "main")
 	eventually(t, func() error { _, err := getInstance("dom-production", "api"); return err })
 
-	si := mustInstance(t, "dom-production", "api")
-	patch := client.MergeFrom(si.DeepCopy())
-	si.Spec.Domains = []string{"api.dom.test"}
-	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+	inst := mustInstance(t, "dom-production", "api")
+	patch := client.MergeFrom(inst.DeepCopy())
+	inst.Spec.Domains = []string{"api.dom.test"}
+	if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKey{Namespace: "dom-production", Name: "api"}
@@ -365,9 +365,9 @@ func TestDomainsCreateHTTPRoute(t *testing.T) {
 	})
 
 	t.Run("https url from the matching listener", func(t *testing.T) {
-		eventually(t, instanceStatus("dom-production", "api", func(si *v1alpha1.ServiceInstance) error {
-			if si.Status.URL != "https://api.dom.test" {
-				return fmt.Errorf("url = %q", si.Status.URL)
+		eventually(t, instanceStatus("dom-production", "api", func(inst *v1alpha1.Instance) error {
+			if inst.Status.URL != "https://api.dom.test" {
+				return fmt.Errorf("url = %q", inst.Status.URL)
 			}
 			return nil
 		}))
@@ -386,16 +386,16 @@ func TestDomainsCreateHTTPRoute(t *testing.T) {
 		if err := k8s.Status().Update(t.Context(), &route); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, instanceStatus("dom-production", "api", func(si *v1alpha1.ServiceInstance) error {
-			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonRouteNotAccepted)
+		eventually(t, instanceStatus("dom-production", "api", func(inst *v1alpha1.Instance) error {
+			return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonRouteNotAccepted)
 		}))
 	})
 
 	t.Run("removing domains removes the route", func(t *testing.T) {
-		si := mustInstance(t, "dom-production", "api")
-		patch := client.MergeFrom(si.DeepCopy())
-		si.Spec.Domains = nil
-		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		inst := mustInstance(t, "dom-production", "api")
+		patch := client.MergeFrom(inst.DeepCopy())
+		inst.Spec.Domains = nil
+		if err := k8s.Patch(t.Context(), inst, patch); err != nil {
 			t.Fatal(err)
 		}
 		eventually(t, gone(&gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}))
@@ -406,25 +406,25 @@ func TestResolveFailures(t *testing.T) {
 	newProject(t, "bad", "staging")
 
 	t.Run("missing tag fails", func(t *testing.T) {
-		newService(t, "api", "bad", "bad/api", "nope")
-		eventually(t, instanceStatus("bad-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-			if si.Status.Phase != v1alpha1.PhaseFailed {
-				return fmt.Errorf("phase = %s", si.Status.Phase)
+		newComponent(t, "api", "bad", "bad/api", "nope")
+		eventually(t, instanceStatus("bad-staging", "api", func(inst *v1alpha1.Instance) error {
+			if inst.Status.Phase != v1alpha1.PhaseFailed {
+				return fmt.Errorf("phase = %s", inst.Status.Phase)
 			}
-			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonResolveFailed)
+			return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonResolveFailed)
 		}))
 	})
 
 	t.Run("missing pull secret waits", func(t *testing.T) {
 		pushImage(t, "bad/web")
-		newService(t, "web", "bad", "bad/web", "main", func(s *v1alpha1.Service) {
-			s.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{Name: "missing"}
+		newComponent(t, "web", "bad", "bad/web", "main", func(c *v1alpha1.Component) {
+			c.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{Name: "missing"}
 		})
-		eventually(t, instanceStatus("bad-staging", "web", func(si *v1alpha1.ServiceInstance) error {
-			if si.Status.Phase != v1alpha1.PhasePending {
-				return fmt.Errorf("phase = %s", si.Status.Phase)
+		eventually(t, instanceStatus("bad-staging", "web", func(inst *v1alpha1.Instance) error {
+			if inst.Status.Phase != v1alpha1.PhasePending {
+				return fmt.Errorf("phase = %s", inst.Status.Phase)
 			}
-			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPullSecretNotFound)
+			return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPullSecretNotFound)
 		}))
 	})
 }
@@ -441,9 +441,9 @@ func TestPullSecretScopes(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		service string
-		ref     v1alpha1.PullSecretRef
-		reason  string
+		component string
+		ref       v1alpha1.PullSecretRef
+		reason    string
 	}{
 		{"project", v1alpha1.PullSecretRef{Name: "project-pull"}, ""},
 		{"shared", v1alpha1.PullSecretRef{Name: "shared-pull", Scope: v1alpha1.RegistryCluster}, ""},
@@ -451,28 +451,28 @@ func TestPullSecretScopes(t *testing.T) {
 		{"wrongtype", v1alpha1.PullSecretRef{Name: "opaque"}, v1alpha1.ReasonPullSecretInvalid},
 		{"elsewhere", v1alpha1.PullSecretRef{Name: "project-pull", Scope: v1alpha1.RegistryCluster}, v1alpha1.ReasonPullSecretNotFound},
 	} {
-		t.Run(tc.service, func(t *testing.T) {
-			pushImage(t, "reg/"+tc.service)
-			newService(t, tc.service, "reg", "reg/"+tc.service, "main", func(s *v1alpha1.Service) {
-				s.Spec.Source.Config.PullSecret = &tc.ref
+		t.Run(tc.component, func(t *testing.T) {
+			pushImage(t, "reg/"+tc.component)
+			newComponent(t, tc.component, "reg", "reg/"+tc.component, "main", func(c *v1alpha1.Component) {
+				c.Spec.Source.Config.PullSecret = &tc.ref
 			})
 			if tc.reason != "" {
-				eventually(t, instanceStatus("reg-staging", tc.service, func(si *v1alpha1.ServiceInstance) error {
-					return readyIs(si.Status.Conditions, metav1.ConditionFalse, tc.reason)
+				eventually(t, instanceStatus("reg-staging", tc.component, func(inst *v1alpha1.Instance) error {
+					return readyIs(inst.Status.Conditions, metav1.ConditionFalse, tc.reason)
 				}))
 				return
 			}
 			eventually(t, func() error {
-				d, err := deployment("reg-staging", tc.service)
+				d, err := deployment("reg-staging", tc.component)
 				if err != nil {
 					return err
 				}
 				pull := d.Spec.Template.Spec.ImagePullSecrets
-				if len(pull) != 1 || pull[0].Name != tc.service+"-pull" {
+				if len(pull) != 1 || pull[0].Name != tc.component+"-pull" {
 					return fmt.Errorf("imagePullSecrets = %v", pull)
 				}
 				var copied corev1.Secret
-				return k8s.Get(t.Context(), client.ObjectKey{Namespace: "reg-staging", Name: tc.service + "-pull"}, &copied)
+				return k8s.Get(t.Context(), client.ObjectKey{Namespace: "reg-staging", Name: tc.component + "-pull"}, &copied)
 			})
 		})
 	}
@@ -519,15 +519,15 @@ func newEnvironment(t *testing.T, name, project string) {
 	eventually(t, envReady(env, metav1.ConditionTrue, v1alpha1.ReasonReconciled))
 }
 
-func newService(t *testing.T, svcName, project, repo, tag string, edits ...func(*v1alpha1.Service)) *v1alpha1.Service {
+func newComponent(t *testing.T, compName, project, repo, tag string, edits ...func(*v1alpha1.Component)) *v1alpha1.Component {
 	t.Helper()
-	svc := &v1alpha1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: svcName, Namespace: project},
-		Spec: v1alpha1.ServiceSpec{
+	comp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Name: compName, Namespace: project},
+		Spec: v1alpha1.ComponentSpec{
 			Source: v1alpha1.Source{
 				Type: v1alpha1.SourceGitHub,
 				Config: v1alpha1.SourceConfig{
-					Repo:  "acme/" + project + "-" + svcName,
+					Repo:  "acme/" + project + "-" + compName,
 					Image: registryHost + "/" + repo,
 					Tag:   tag,
 				},
@@ -536,10 +536,10 @@ func newService(t *testing.T, svcName, project, repo, tag string, edits ...func(
 		},
 	}
 	for _, edit := range edits {
-		edit(svc)
+		edit(comp)
 	}
-	create(t, svc)
-	return svc
+	create(t, comp)
+	return comp
 }
 
 func dockerSecret(namespace, name string, annotations map[string]string) *corev1.Secret {
@@ -550,11 +550,11 @@ func dockerSecret(namespace, name string, annotations map[string]string) *corev1
 	}
 }
 
-func hasInstanceLabels(si *v1alpha1.ServiceInstance, project, env, service string) error {
-	l := si.Labels
-	if l[v1alpha1.LabelProject] != project || l[v1alpha1.LabelEnvironment] != env || l[v1alpha1.LabelService] != service {
-		return fmt.Errorf("instance %s/%s labels = %v, want project %s, environment %s, service %s",
-			si.Namespace, si.Name, l, project, env, service)
+func hasInstanceLabels(inst *v1alpha1.Instance, project, env, component string) error {
+	l := inst.Labels
+	if l[v1alpha1.LabelProject] != project || l[v1alpha1.LabelEnvironment] != env || l[v1alpha1.LabelComponent] != component {
+		return fmt.Errorf("instance %s/%s labels = %v, want project %s, environment %s, component %s",
+			inst.Namespace, inst.Name, l, project, env, component)
 	}
 	return nil
 }
@@ -568,41 +568,41 @@ func touch(t *testing.T, obj client.Object) {
 	}
 }
 
-func getInstance(namespace, name string) (*v1alpha1.ServiceInstance, error) {
-	var si v1alpha1.ServiceInstance
-	err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &si)
-	return &si, err
+func getInstance(namespace, name string) (*v1alpha1.Instance, error) {
+	var inst v1alpha1.Instance
+	err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &inst)
+	return &inst, err
 }
 
-func mustInstance(t *testing.T, namespace, name string) *v1alpha1.ServiceInstance {
+func mustInstance(t *testing.T, namespace, name string) *v1alpha1.Instance {
 	t.Helper()
-	si, err := getInstance(namespace, name)
+	inst, err := getInstance(namespace, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return si
+	return inst
 }
 
-func instanceStatus(namespace, name string, check func(*v1alpha1.ServiceInstance) error) func() error {
+func instanceStatus(namespace, name string, check func(*v1alpha1.Instance) error) func() error {
 	return func() error {
-		si, err := getInstance(namespace, name)
+		inst, err := getInstance(namespace, name)
 		if err != nil {
 			return err
 		}
-		return check(si)
+		return check(inst)
 	}
 }
 
-func serviceInstances(project, name string, want ...string) func() error {
+func componentInstances(project, name string, want ...string) func() error {
 	return func() error {
-		var svc v1alpha1.Service
-		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: project, Name: name}, &svc); err != nil {
+		var comp v1alpha1.Component
+		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: project, Name: name}, &comp); err != nil {
 			return err
 		}
-		if !slices.Equal(svc.Status.Instances, want) {
-			return fmt.Errorf("instances = %v, want %v", svc.Status.Instances, want)
+		if !slices.Equal(comp.Status.Instances, want) {
+			return fmt.Errorf("instances = %v, want %v", comp.Status.Instances, want)
 		}
-		return readyIs(svc.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonReconciled)
+		return readyIs(comp.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonReconciled)
 	}
 }
 
@@ -678,26 +678,26 @@ func markAvailable(t *testing.T, namespace, name string) {
 	})
 }
 
-func pushServicePlugin(
+func pushComponentPlugin(
 	t *testing.T,
 	repoTag string,
 	manifest *oci.Manifest,
-	serviceTypes []string,
+	componentTypes []string,
 	withBackend bool,
 ) string {
 	t.Helper()
 	input := oci.ArtifactInput{
-		Manifest:      manifest,
-		ServiceCharts: map[string][]byte{},
+		Manifest:        manifest,
+		ComponentCharts: map[string][]byte{},
 	}
-	for _, st := range serviceTypes {
+	for _, ct := range componentTypes {
 		chartBytes, err := oci.BuildTarGz(map[string][]byte{
-			st + "/Chart.yaml": []byte("apiVersion: v2\nname: " + st + "\nversion: 1.0.0\n"),
+			ct + "/Chart.yaml": []byte("apiVersion: v2\nname: " + ct + "\nversion: 1.0.0\n"),
 		})
 		if err != nil {
-			t.Fatalf("build service chart %s: %v", st, err)
+			t.Fatalf("build component chart %s: %v", ct, err)
 		}
-		input.ServiceCharts[st] = chartBytes
+		input.ComponentCharts[ct] = chartBytes
 	}
 	if withBackend {
 		backendChart, err := oci.BuildTarGz(map[string][]byte{
@@ -710,7 +710,7 @@ func pushServicePlugin(
 	}
 	ref := registryHost + "/" + repoTag
 	if _, err := oci.Push(t.Context(), ref, input, oci.PushOptions{Insecure: true}); err != nil {
-		t.Fatalf("push service plugin %s: %v", ref, err)
+		t.Fatalf("push component plugin %s: %v", ref, err)
 	}
 	return ref
 }
@@ -737,7 +737,7 @@ func installReadyPlugin(t *testing.T, name, ref string, scope v1alpha1.PluginSco
 	return p
 }
 
-func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
+func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 	ctx := t.Context()
 	newProject(t, "pgproj", "staging")
 
@@ -761,11 +761,11 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 		}
 	}`)
 
-	ref := pushServicePlugin(t, "plugins/pgstack:1.0.0", &oci.Manifest{
+	ref := pushComponentPlugin(t, "plugins/pgstack:1.0.0", &oci.Manifest{
 		Name:             "pgstack",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
-		ServiceTypes: []oci.ServiceTypeManifest{
+		ComponentTypes: []oci.ComponentTypeManifest{
 			{
 				ID:             "postgres",
 				DisplayName:    "PostgreSQL",
@@ -795,76 +795,76 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 
 	installReadyPlugin(t, "pgstack", ref, v1alpha1.PluginScope{Type: v1alpha1.PluginScopeCluster})
 
-	// Create plugin-backed postgres Service (no source, no port).
-	pgSvc := &v1alpha1.Service{
+	// Create plugin-backed postgres Component (no source, no port).
+	pgComp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj", Name: "postgres"},
-		Spec: v1alpha1.ServiceSpec{
-			Plugin:      "pgstack",
-			ServiceType: "postgres",
-			Settings:    &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageSize":"20Gi","replicas":1}`)},
+		Spec: v1alpha1.ComponentSpec{
+			Plugin:        "pgstack",
+			ComponentType: "postgres",
+			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageSize":"20Gi","replicas":1}`)},
 		},
 	}
-	create(t, pgSvc)
+	create(t, pgComp)
 
-	// Create a plugin-backed consumer Service referencing ${{ postgres.DATABASE_URL }} in settings
-	// AND env[].valueFrom.serviceRef, plus a legacy app Service referencing postgres.DATABASE_URL.
-	workerSvc := &v1alpha1.Service{
+	// Create a plugin-backed consumer Component referencing ${{ postgres.DATABASE_URL }} in settings
+	// AND env[].valueFrom.componentRef, plus a legacy app Component referencing postgres.DATABASE_URL.
+	workerComp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj", Name: "job-runner"},
-		Spec: v1alpha1.ServiceSpec{
-			Plugin:      "pgstack",
-			ServiceType: "worker",
-			Settings:    &apiextensionsv1.JSON{Raw: []byte(`{"databaseUrl":"${{ postgres.DATABASE_URL }}"}`)},
+		Spec: v1alpha1.ComponentSpec{
+			Plugin:        "pgstack",
+			ComponentType: "worker",
+			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"databaseUrl":"${{ postgres.DATABASE_URL }}"}`)},
 			Env: []v1alpha1.EnvVar{
-				{Name: "DB_URL_ENV", ValueFrom: &v1alpha1.EnvVarSource{ServiceRef: &v1alpha1.ServiceRef{Name: "postgres", Output: "DATABASE_URL"}}},
-				{Name: "DB_HOST", ValueFrom: &v1alpha1.EnvVarSource{ServiceRef: &v1alpha1.ServiceRef{Name: "postgres", Output: "PGHOST"}}},
+				{Name: "DB_URL_ENV", ValueFrom: &v1alpha1.EnvVarSource{ComponentRef: &v1alpha1.ComponentRef{Name: "postgres", Output: "DATABASE_URL"}}},
+				{Name: "DB_HOST", ValueFrom: &v1alpha1.EnvVarSource{ComponentRef: &v1alpha1.ComponentRef{Name: "postgres", Output: "PGHOST"}}},
 			},
 		},
 	}
-	create(t, workerSvc)
+	create(t, workerComp)
 
 	pushImage(t, "pgproj/api")
-	newService(t, "api", "pgproj", "pgproj/api", "main", func(s *v1alpha1.Service) {
-		s.Spec.Env = []v1alpha1.EnvVar{
-			{Name: "DATABASE_URL", ValueFrom: &v1alpha1.EnvVarSource{ServiceRef: &v1alpha1.ServiceRef{Name: "postgres", Output: "DATABASE_URL"}}},
+	newComponent(t, "api", "pgproj", "pgproj/api", "main", func(c *v1alpha1.Component) {
+		c.Spec.Env = []v1alpha1.EnvVar{
+			{Name: "DATABASE_URL", ValueFrom: &v1alpha1.EnvVarSource{ComponentRef: &v1alpha1.ComponentRef{Name: "postgres", Output: "DATABASE_URL"}}},
 			{Name: "PG_HOST", Value: ptr.To("${{ postgres.PGHOST }}")},
 		}
 	})
 
 	// Before postgres workload resources exist, consumers must be Pending with DependencyNotReady.
-	eventually(t, instanceStatus("pgproj-staging", "job-runner", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhasePending {
-			return fmt.Errorf("worker phase=%s, want Pending", si.Status.Phase)
+	eventually(t, instanceStatus("pgproj-staging", "job-runner", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhasePending {
+			return fmt.Errorf("worker phase=%s, want Pending", inst.Status.Phase)
 		}
-		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
+		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
 	}))
-	eventually(t, instanceStatus("pgproj-staging", "api", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhasePending {
-			return fmt.Errorf("api phase=%s, want Pending", si.Status.Phase)
+	eventually(t, instanceStatus("pgproj-staging", "api", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhasePending {
+			return fmt.Errorf("api phase=%s, want Pending", inst.Status.Phase)
 		}
-		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
+		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
 	}))
 
-	// Verify Service and ServiceInstance carry moonrake.io/plugin label and postgres Helm chart deployed.
+	// Verify Component and Instance carry moonrake.io/plugin label and postgres Helm chart deployed.
 	eventually(t, func() error {
-		var s v1alpha1.Service
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgSvc), &s); err != nil {
+		var c v1alpha1.Component
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgComp), &c); err != nil {
 			return err
 		}
-		if s.Labels[v1alpha1.LabelPlugin] != "pgstack" {
-			return fmt.Errorf("service plugin label = %q, want pgstack", s.Labels[v1alpha1.LabelPlugin])
+		if c.Labels[v1alpha1.LabelPlugin] != "pgstack" {
+			return fmt.Errorf("component plugin label = %q, want pgstack", c.Labels[v1alpha1.LabelPlugin])
 		}
-		if s.Spec.SchemaVersion != 1 {
-			return fmt.Errorf("service schemaVersion = %d, want 1", s.Spec.SchemaVersion)
+		if c.Spec.SchemaVersion != 1 {
+			return fmt.Errorf("component schemaVersion = %d, want 1", c.Spec.SchemaVersion)
 		}
-		si, err := getInstance("pgproj-staging", "postgres")
+		inst, err := getInstance("pgproj-staging", "postgres")
 		if err != nil {
 			return err
 		}
-		if si.Labels[v1alpha1.LabelPlugin] != "pgstack" {
-			return fmt.Errorf("instance plugin label = %q, want pgstack", si.Labels[v1alpha1.LabelPlugin])
+		if inst.Labels[v1alpha1.LabelPlugin] != "pgstack" {
+			return fmt.Errorf("instance plugin label = %q, want pgstack", inst.Labels[v1alpha1.LabelPlugin])
 		}
-		if si.Status.HelmRelease == nil || si.Status.HelmRelease.ReleaseName != "postgres" || si.Status.HelmRelease.Revision < 1 {
-			return fmt.Errorf("helmRelease = %+v", si.Status.HelmRelease)
+		if inst.Status.HelmRelease == nil || inst.Status.HelmRelease.ReleaseName != "postgres" || inst.Status.HelmRelease.Revision < 1 {
+			return fmt.Errorf("helmRelease = %+v", inst.Status.HelmRelease)
 		}
 		return nil
 	})
@@ -888,10 +888,10 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 		}
 		moonrake, _ := last.Values["moonrake"].(map[string]any)
 		if moonrake["project"] != "pgproj" || moonrake["environment"] != "staging" ||
-			moonrake["service"] != "postgres" || moonrake["serviceType"] != "postgres" {
+			moonrake["component"] != "postgres" || moonrake["componentType"] != "postgres" {
 			return fmt.Errorf("moonrake values = %+v", moonrake)
 		}
-		if last.Labels[v1alpha1.LabelPlugin] != "pgstack" || last.Labels[v1alpha1.LabelService] != "postgres" {
+		if last.Labels[v1alpha1.LabelPlugin] != "pgstack" || last.Labels[v1alpha1.LabelComponent] != "postgres" {
 			return fmt.Errorf("helm labels = %+v", last.Labels)
 		}
 		return nil
@@ -914,21 +914,21 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 	wantDSN := "postgres://pguser:supersecret@postgres.pgproj-staging.svc:5432/appdb"
 
 	// Postgres instance becomes Running with plaintext outputs in status and sensitive outputs isolated in postgres-outputs Secret.
-	eventually(t, instanceStatus("pgproj-staging", "postgres", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhaseRunning {
-			return fmt.Errorf("postgres phase=%s conditions=%+v", si.Status.Phase, si.Status.Conditions)
+	eventually(t, instanceStatus("pgproj-staging", "postgres", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhaseRunning {
+			return fmt.Errorf("postgres phase=%s conditions=%+v", inst.Status.Phase, inst.Status.Conditions)
 		}
-		if si.Status.ServiceOutputs["PGHOST"].Value != "postgres.pgproj-staging.svc" {
-			return fmt.Errorf("PGHOST = %+v", si.Status.ServiceOutputs["PGHOST"])
+		if inst.Status.ComponentOutputs["PGHOST"].Value != "postgres.pgproj-staging.svc" {
+			return fmt.Errorf("PGHOST = %+v", inst.Status.ComponentOutputs["PGHOST"])
 		}
-		if si.Status.ServiceOutputs["PGPORT"].Value != "5432" {
-			return fmt.Errorf("PGPORT = %+v", si.Status.ServiceOutputs["PGPORT"])
+		if inst.Status.ComponentOutputs["PGPORT"].Value != "5432" {
+			return fmt.Errorf("PGPORT = %+v", inst.Status.ComponentOutputs["PGPORT"])
 		}
-		if !si.Status.ServiceOutputs["PGPASSWORD"].Sensitive || si.Status.ServiceOutputs["PGPASSWORD"].Value != "" {
-			return fmt.Errorf("PGPASSWORD leaked or not sensitive: %+v", si.Status.ServiceOutputs["PGPASSWORD"])
+		if !inst.Status.ComponentOutputs["PGPASSWORD"].Sensitive || inst.Status.ComponentOutputs["PGPASSWORD"].Value != "" {
+			return fmt.Errorf("PGPASSWORD leaked or not sensitive: %+v", inst.Status.ComponentOutputs["PGPASSWORD"])
 		}
-		if !si.Status.ServiceOutputs["DATABASE_URL"].Sensitive || si.Status.ServiceOutputs["DATABASE_URL"].Value != "" {
-			return fmt.Errorf("DATABASE_URL leaked or not sensitive: %+v", si.Status.ServiceOutputs["DATABASE_URL"])
+		if !inst.Status.ComponentOutputs["DATABASE_URL"].Sensitive || inst.Status.ComponentOutputs["DATABASE_URL"].Value != "" {
+			return fmt.Errorf("DATABASE_URL leaked or not sensitive: %+v", inst.Status.ComponentOutputs["DATABASE_URL"])
 		}
 		return nil
 	}))
@@ -938,7 +938,7 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 		t.Fatalf("get postgres-outputs secret: %v", err)
 	}
 	if !metav1.IsControlledBy(&outSecret, mustInstance(t, "pgproj-staging", "postgres")) {
-		t.Fatalf("postgres-outputs secret not owned by ServiceInstance: %v", outSecret.OwnerReferences)
+		t.Fatalf("postgres-outputs secret not owned by Instance: %v", outSecret.OwnerReferences)
 	}
 	if outSecret.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
 		t.Fatalf("postgres-outputs missing managed-by label: %v", outSecret.Labels)
@@ -949,9 +949,9 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 
 	// Plugin consumer job-runner resolves ${{ postgres.DATABASE_URL }} in memory into Helm values
 	// (never writing it back to its CRD spec!) and wires sensitive env via secretKeyRef.
-	eventually(t, instanceStatus("pgproj-staging", "job-runner", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhaseRunning {
-			return fmt.Errorf("job-runner phase=%s conditions=%+v", si.Status.Phase, si.Status.Conditions)
+	eventually(t, instanceStatus("pgproj-staging", "job-runner", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhaseRunning {
+			return fmt.Errorf("job-runner phase=%s conditions=%+v", inst.Status.Phase, inst.Status.Conditions)
 		}
 		return nil
 	}))
@@ -964,13 +964,13 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 	if wSettings["databaseUrl"] != wantDSN {
 		t.Fatalf("job-runner resolved settings.databaseUrl = %v, want %q", wSettings["databaseUrl"], wantDSN)
 	}
-	// Verify secret was NEVER written back to workerSvc CRD spec.
-	var storedWorkerSvc v1alpha1.Service
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(workerSvc), &storedWorkerSvc); err != nil {
+	// Verify secret was NEVER written back to workerComp CRD spec.
+	var storedWorkerComp v1alpha1.Component
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(workerComp), &storedWorkerComp); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(storedWorkerSvc.Spec.Settings.Raw), "supersecret") {
-		t.Fatalf("sensitive output leaked into Service.spec.settings: %s", storedWorkerSvc.Spec.Settings.Raw)
+	if strings.Contains(string(storedWorkerComp.Spec.Settings.Raw), "supersecret") {
+		t.Fatalf("sensitive output leaked into Component.spec.settings: %s", storedWorkerComp.Spec.Settings.Raw)
 	}
 	// Verify moonrake.env uses secretKeyRef for DATABASE_URL and plain value for PGHOST.
 	wMoonrake, _ := lastWorker.Values["moonrake"].(map[string]any)
@@ -1009,40 +1009,40 @@ func TestPluginServiceDeployOutputsWiringAndDelete(t *testing.T) {
 
 	// Invalid settings update sets InvalidSettings WITHOUT touching the running Helm release.
 	callsBeforeInvalid := len(fakeHelm.installCalls("pgproj-staging", "postgres"))
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgSvc), pgSvc); err != nil {
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgComp), pgComp); err != nil {
 		t.Fatal(err)
 	}
-	badPatch := client.MergeFrom(pgSvc.DeepCopy())
-	pgSvc.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"version":"14","storageSize":"not-valid"}`)}
-	if err := k8s.Patch(ctx, pgSvc, badPatch); err != nil {
+	badPatch := client.MergeFrom(pgComp.DeepCopy())
+	pgComp.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"version":"14","storageSize":"not-valid"}`)}
+	if err := k8s.Patch(ctx, pgComp, badPatch); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() error {
-		var s v1alpha1.Service
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgSvc), &s); err != nil {
+		var c v1alpha1.Component
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgComp), &c); err != nil {
 			return err
 		}
-		return readyIs(s.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonInvalidSettings)
+		return readyIs(c.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonInvalidSettings)
 	})
-	eventually(t, instanceStatus("pgproj-staging", "postgres", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhaseFailed {
-			return fmt.Errorf("phase=%s, want Failed", si.Status.Phase)
+	eventually(t, instanceStatus("pgproj-staging", "postgres", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhaseFailed {
+			return fmt.Errorf("phase=%s, want Failed", inst.Status.Phase)
 		}
-		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonInvalidSettings)
+		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonInvalidSettings)
 	}))
 	if got := len(fakeHelm.installCalls("pgproj-staging", "postgres")); got != callsBeforeInvalid {
 		t.Fatalf("Helm was called during InvalidSettings (before=%d, after=%d)", callsBeforeInvalid, got)
 	}
 
-	// Deleting the Service uninstalls its ServiceInstance's Helm release cleanly.
-	if err := k8s.Delete(ctx, pgSvc); err != nil {
+	// Deleting the Component uninstalls its Instance's Helm release cleanly.
+	if err := k8s.Delete(ctx, pgComp); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() error {
 		if fakeHelm.uninstallCount("pgproj-staging", "postgres") == 0 {
 			return errors.New("waiting for Helm uninstall on postgres deletion")
 		}
-		return gone(pgSvc)()
+		return gone(pgComp)()
 	})
 }
 
@@ -1060,12 +1060,12 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		},
 		"additionalProperties": false
 	}`)
-	refV1 := pushServicePlugin(t, "plugins/migdb:1.0.0", &oci.Manifest{
+	refV1 := pushComponentPlugin(t, "plugins/migdb:1.0.0", &oci.Manifest{
 		Name:             "migdb",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
 		Backend:          &oci.BackendManifest{Port: 8080},
-		ServiceTypes: []oci.ServiceTypeManifest{
+		ComponentTypes: []oci.ComponentTypeManifest{
 			{ID: "db", DisplayName: "DB", SchemaVersion: 1, SettingsSchema: schemaV1},
 		},
 	}, []string{"db"}, true)
@@ -1104,10 +1104,10 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 			return
 		}
 		var req struct {
-			ServiceType  string `json:"serviceType"`
-			FromVersion  int32  `json:"fromVersion"`
-			ToVersion    int32  `json:"toVersion"`
-			SettingsJSON string `json:"settingsJson"`
+			ComponentType string `json:"componentType"`
+			FromVersion   int32  `json:"fromVersion"`
+			ToVersion     int32  `json:"toVersion"`
+			SettingsJSON  string `json:"settingsJson"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1138,20 +1138,20 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 	}))
 	defer cleanupBackend()
 
-	svc := &v1alpha1.Service{
+	comp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "migproj", Name: "main-db"},
-		Spec: v1alpha1.ServiceSpec{
+		Spec: v1alpha1.ComponentSpec{
 			Plugin:        "migdb",
-			ServiceType:   "db",
+			ComponentType: "db",
 			SchemaVersion: 1,
 			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"storage":"25Gi","tier":"small"}`)},
 		},
 	}
-	create(t, svc)
+	create(t, comp)
 
-	eventually(t, instanceStatus("migproj-prod", "main-db", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhaseRunning || si.Status.HelmRelease == nil {
-			return fmt.Errorf("phase=%s helm=%+v", si.Status.Phase, si.Status.HelmRelease)
+	eventually(t, instanceStatus("migproj-prod", "main-db", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhaseRunning || inst.Status.HelmRelease == nil {
+			return fmt.Errorf("phase=%s helm=%+v", inst.Status.Phase, inst.Status.HelmRelease)
 		}
 		return nil
 	}))
@@ -1169,12 +1169,12 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		},
 		"additionalProperties": false
 	}`)
-	refV2 := pushServicePlugin(t, "plugins/migdb:2.0.0", &oci.Manifest{
+	refV2 := pushComponentPlugin(t, "plugins/migdb:2.0.0", &oci.Manifest{
 		Name:             "migdb",
 		Version:          "2.0.0",
 		PluginAPIVersion: "1.0",
 		Backend:          &oci.BackendManifest{Port: 8080},
-		ServiceTypes: []oci.ServiceTypeManifest{
+		ComponentTypes: []oci.ComponentTypeManifest{
 			{ID: "db", DisplayName: "DB", SchemaVersion: 2, SettingsSchema: schemaV2},
 		},
 	}, []string{"db"}, true)
@@ -1187,14 +1187,14 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify Service automatically migrated v1 -> v2, stored pre-migration backup, and instance redeployed with v2 settings.
+	// Verify Component automatically migrated v1 -> v2, stored pre-migration backup, and instance redeployed with v2 settings.
 	eventually(t, func() error {
-		var cur v1alpha1.Service
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(svc), &cur); err != nil {
+		var cur v1alpha1.Component
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(comp), &cur); err != nil {
 			return err
 		}
 		if cur.Spec.SchemaVersion != 2 {
-			return fmt.Errorf("service schemaVersion = %d, want 2 (conditions=%+v)", cur.Spec.SchemaVersion, cur.Status.Conditions)
+			return fmt.Errorf("component schemaVersion = %d, want 2 (conditions=%+v)", cur.Spec.SchemaVersion, cur.Status.Conditions)
 		}
 		backup := cur.Annotations[v1alpha1.AnnotationPreMigrationBackup]
 		if !strings.Contains(backup, `"storage"`) {
@@ -1223,21 +1223,21 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		return nil
 	})
 
-	// Verify PluginNotInScope when a Service in an out-of-scope project references migdb.
+	// Verify PluginNotInScope when a Component in an out-of-scope project references migdb.
 	newProject(t, "otherproj", "prod")
-	outSvc := &v1alpha1.Service{
+	outComp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "otherproj", Name: "blocked-db"},
-		Spec: v1alpha1.ServiceSpec{
-			Plugin:      "migdb",
-			ServiceType: "db",
-			Settings:    &apiextensionsv1.JSON{Raw: []byte(`{"storageSize":"10Gi","tier":"starter","backupEnabled":true}`)},
+		Spec: v1alpha1.ComponentSpec{
+			Plugin:        "migdb",
+			ComponentType: "db",
+			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"storageSize":"10Gi","tier":"starter","backupEnabled":true}`)},
 		},
 	}
-	create(t, outSvc)
-	eventually(t, instanceStatus("otherproj-prod", "blocked-db", func(si *v1alpha1.ServiceInstance) error {
-		if si.Status.Phase != v1alpha1.PhaseFailed {
-			return fmt.Errorf("phase=%s, want Failed", si.Status.Phase)
+	create(t, outComp)
+	eventually(t, instanceStatus("otherproj-prod", "blocked-db", func(inst *v1alpha1.Instance) error {
+		if inst.Status.Phase != v1alpha1.PhaseFailed {
+			return fmt.Errorf("phase=%s, want Failed", inst.Status.Phase)
 		}
-		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPluginNotInScope)
+		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPluginNotInScope)
 	}))
 }

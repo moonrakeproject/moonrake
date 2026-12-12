@@ -4,16 +4,18 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: services.moonrake.io
+  name: components.moonrake.io
 spec:
   group: moonrake.io
   names:
     categories:
     - moonrake
-    kind: Service
-    listKind: ServiceList
-    plural: services
-    singular: service
+    kind: Component
+    listKind: ComponentList
+    plural: components
+    shortNames:
+    - comp
+    singular: component
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -30,9 +32,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Service is an app defined once per Project, in the Project's namespace. It
-          gets one ServiceInstance with the same name in every Environment of the
-          project.
+          Component is a workload defined once per Project, in the Project's namespace.
+          It gets one Instance with the same name in every Environment of the project.
         properties:
           apiVersion:
             description: |-
@@ -52,8 +53,16 @@ spec:
           metadata:
             type: object
           spec:
-            description: ServiceSpec is the desired state of a Service.
+            description: ComponentSpec is the desired state of a Component.
             properties:
+              componentType:
+                description: |-
+                  ComponentType identifies the component type contributed by Plugin.
+                  Required when plugin is set; mutually exclusive with source and port.
+                maxLength: 128
+                minLength: 1
+                pattern: ^[A-Za-z0-9][A-Za-z0-9_-]*$
+                type: string
               displayName:
                 description: DisplayName is the label shown in the UI. Defaults to
                   metadata.name.
@@ -76,9 +85,29 @@ spec:
                       maxLength: 32768
                       type: string
                     valueFrom:
-                      description: ValueFrom reads the value from another Service
+                      description: ValueFrom reads the value from another Component
                         or a Secret.
                       properties:
+                        componentRef:
+                          description: |-
+                            ComponentRef reads an output of another Component's instance in the same
+                            Environment.
+                          properties:
+                            name:
+                              description: Name of the Component.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            output:
+                              description: Output to read.
+                              maxLength: 128
+                              minLength: 1
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                              type: string
+                          required:
+                          - name
+                          - output
+                          type: object
                         secretRef:
                           description: SecretRef reads a key of a Secret in the Environment's
                             namespace.
@@ -97,30 +126,11 @@ spec:
                           - key
                           - name
                           type: object
-                        serviceRef:
-                          description: |-
-                            ServiceRef reads an output of another Service's instance in the same
-                            Environment.
-                          properties:
-                            name:
-                              description: Name of the Service.
-                              maxLength: 63
-                              minLength: 1
-                              type: string
-                            output:
-                              description: Output to read.
-                              maxLength: 128
-                              minLength: 1
-                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
-                              type: string
-                          required:
-                          - name
-                          - output
-                          type: object
                       type: object
                       x-kubernetes-validations:
-                      - message: exactly one of serviceRef or secretRef must be set
-                        rule: has(self.serviceRef) != has(self.secretRef)
+                      - message: exactly one of componentRef or secretRef must be
+                          set
+                        rule: has(self.componentRef) != has(self.secretRef)
                   required:
                   - name
                   type: object
@@ -142,7 +152,7 @@ spec:
                     pattern: ^/
                     type: string
                   port:
-                    description: Port to probe. Defaults to the Service's port.
+                    description: Port to probe. Defaults to the Component's port.
                     format: int32
                     maximum: 65535
                     minimum: 1
@@ -152,16 +162,16 @@ spec:
                 type: object
               plugin:
                 description: |-
-                  Plugin names the installed Plugin that provides this Service's type.
-                  Required when serviceType is set; mutually exclusive with source and port.
+                  Plugin names the installed Plugin that provides this Component's type.
+                  Required when componentType is set; mutually exclusive with source and port.
                 maxLength: 47
                 minLength: 1
                 pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
                 type: string
               port:
                 description: |-
-                  Port the container listens on for legacy app Services.
-                  Mutually exclusive with plugin and serviceType.
+                  Port the container listens on for legacy app Components.
+                  Mutually exclusive with plugin and componentType.
                 format: int32
                 maximum: 65535
                 minimum: 1
@@ -196,23 +206,15 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
-              serviceType:
-                description: |-
-                  ServiceType identifies the service type contributed by Plugin.
-                  Required when plugin is set; mutually exclusive with source and port.
-                maxLength: 128
-                minLength: 1
-                pattern: ^[A-Za-z0-9][A-Za-z0-9_-]*$
-                type: string
               settings:
                 description: |-
-                  Settings holds the plugin service type configuration validated against
+                  Settings holds the plugin component type configuration validated against
                   the plugin's JSON Schema 2020-12 definition.
                 x-kubernetes-preserve-unknown-fields: true
               source:
                 description: |-
-                  Source is where the Service's image comes from for legacy app Services.
-                  Mutually exclusive with plugin and serviceType.
+                  Source is where the Component's image comes from for legacy app Components.
+                  Mutually exclusive with plugin and componentType.
                 properties:
                   config:
                     description: Config for the source type.
@@ -249,7 +251,7 @@ spec:
                       repo:
                         description: |-
                           Repo is the GitHub repository as owner/name. Webhooks from this repo
-                          belong to the Service.
+                          belong to the Component.
                         maxLength: 140
                         pattern: ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$
                         type: string
@@ -287,7 +289,7 @@ spec:
                             x-kubernetes-list-type: set
                           secretRef:
                             description: |-
-                              SecretRef is the webhook secret, a key of a Secret in the Service's
+                              SecretRef is the webhook secret, a key of a Secret in the Component's
                               namespace.
                             properties:
                               key:
@@ -328,15 +330,16 @@ spec:
                 type: object
             type: object
             x-kubernetes-validations:
-            - message: either plugin and serviceType or source and port must be set
-              rule: (has(self.plugin) && has(self.serviceType)) || (has(self.source)
+            - message: either plugin and componentType or source and port must be
+                set
+              rule: (has(self.plugin) && has(self.componentType)) || (has(self.source)
                 && has(self.port) && self.port >= 1)
-            - message: plugin and serviceType must be set together and cannot be combined
-                with source or port
-              rule: (!has(self.plugin) && !has(self.serviceType)) || (has(self.plugin)
-                && has(self.serviceType) && !has(self.source) && !has(self.port))
+            - message: plugin and componentType must be set together and cannot be
+                combined with source or port
+              rule: (!has(self.plugin) && !has(self.componentType)) || (has(self.plugin)
+                && has(self.componentType) && !has(self.source) && !has(self.port))
           status:
-            description: ServiceStatus is the observed state of a Service.
+            description: ComponentStatus is the observed state of a Component.
             properties:
               conditions:
                 description: 'Conditions: Ready; reason ProjectNotFound when the Project
@@ -402,7 +405,7 @@ spec:
               instances:
                 description: |-
                   Instances lists the names of the Environments that hold an instance of
-                  this Service.
+                  this Component.
                 items:
                   type: string
                 type: array

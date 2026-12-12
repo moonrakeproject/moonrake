@@ -234,7 +234,7 @@ func (r *PluginReconciler) reconcileActionClusterRoles(
 		if role == "" {
 			role = v1alpha1.PluginActionRoleAdmin
 		}
-		res := fmt.Sprintf("serviceinstances/plugin.%s.%s", plugin.Name, a.ID)
+		res := fmt.Sprintf("instances/plugin.%s.%s", plugin.Name, a.ID)
 		byRole[role] = append(byRole[role], res)
 	}
 

@@ -5,23 +5,23 @@ CRD schema. Newest last.
 
 Where Milestone 1 differs from the plan:
 
-- **Schema additions**: `ServiceInstance.status.image` (12) and
-  `status.lastResolvedRequest` (2); short name `si` (15).
+- **Schema additions**: `Instance.status.image` (12) and
+  `status.lastResolvedRequest` (2); short names `comp` and `inst` (15).
 - **Schema restrictions**: Project and Environment variables accept plain
   values only (3); names are DNS-1035 labels and Project names at most 61
   characters (4); `image` has no tag (5).
 - **Domains** use Gateway API HTTPRoutes instead of Ingress, and the
   `--ingress-class` and `--cluster-issuer` flags became `--gateway` (17).
-- **Secrets** referenced by Services live in the Project's namespace; shared
+- **Secrets** referenced by Components live in the Project's namespace; shared
   registry Secrets live in the operator's namespace (1).
-- **Namespaced model**: Environments and Services live in their Project's
+- **Namespaced model**: Environments and Components live in their Project's
   namespace with short names, instead of being cluster-scoped with
   `<project>-` prefixes and `spec.project` (4, 21).
 - **Access** is Kubernetes RBAC with four Moonrake ClusterRoles (23).
 
-## 1. Where the Secrets a Service uses live
+## 1. Where the Secrets a Component uses live
 
-A Service lives in its Project's namespace, and so do the Secrets it names:
+A Component lives in its Project's namespace, and so do the Secrets it names:
 
 - **Webhook secret**: `trigger.config.secretRef`, in the Project's namespace.
 - **Pull secret**: `source.config.pullSecret` names a
@@ -43,7 +43,7 @@ copied pull secret, so prefer read-only pull tokens.
 ## 2. Webhook requests are stored as an annotation, not in memory
 
 The receiver patches `moonrake.io/resolve-requested: <X-GitHub-Delivery>` onto
-every tracking ServiceInstance of the matching Services. The controller
+every tracking Instance of the matching Components. The controller
 resolves the tag again only when the annotation differs from
 `status.lastResolvedRequest`, then records it there.
 
@@ -57,12 +57,12 @@ The plan merges Project and Environment variables into one Secret per
 Environment. A Secret can hold values but not references, so `valueFrom` is
 rejected on `Project.spec.variables` and `Environment.spec.variables` at apply
 time. They reuse the `EnvVar` type so the restriction can be lifted later
-without a schema break. `valueFrom` is available on Service and ServiceInstance
+without a schema break. `valueFrom` is available on Component and Instance
 `env`.
 
 ## 4. Names and namespaces
 
-Project, Environment and Service names must match
+Project, Environment and Component names must match
 `^[a-z]([-a-z0-9]*[a-z0-9])?$`, because they become namespace and core Service
 names, which must start with a letter.
 
@@ -73,7 +73,7 @@ names, which must start with a letter.
   `<project>-<environment>`. The project and environment names together must
   fit in 63 characters; a ValidatingAdmissionPolicy enforces it, since CRD
   validation cannot see the namespace.
-- A Service lives in its Project's namespace and its instances are named
+- A Component lives in its Project's namespace and its instances are named
   after it, so names are short: `web`, not `shop-web`.
 
 Two Projects can still want the same namespace: project `acme-prod` and
@@ -89,9 +89,9 @@ example `ghcr.io/acme/api` or `docker.io/library/redis`. The tag lives in
 
 ## 6. Defaults
 
-`Service.spec.replicas` defaults to 1 and `trigger.config.events` to
-`[registry_package]`. ServiceInstance overrides have no defaults, so an unset
-field always means "use the Service's value".
+`Component.spec.replicas` defaults to 1 and `trigger.config.events` to
+`[registry_package]`. Instance overrides have no defaults, so an unset
+field always means "use the Component's value".
 
 ## 7. `source.config` is one typed struct
 
@@ -106,8 +106,8 @@ the kustomize overlays are left out because Phase 5 ships a Helm chart. Tests
 use the standard `testing` package with envtest instead of Ginkgo.
 
 All resources are in the `moonrake` category, so `kubectl get moonrake -A` lists them.
-Because the Go kind `Service` clashes with core Services, use
-`kubectl get services.moonrake.io`.
+Renaming Moonrake's domain kinds to `Component` and `Instance` also avoids clashing
+with Kubernetes core `Service`.
 
 ## 9. How the operator writes
 
@@ -120,7 +120,7 @@ Because the Go kind `Service` clashes with core Services, use
   stops setting are removed. Generated apply configurations are not used
   because controller-gen's `applyconfiguration` generator fails on Windows
   paths; this can be revisited.
-- **Project, Environment and Service metadata** (finalizers, owner references
+- **Project, Environment and Component metadata** (finalizers, owner references
   to the Project) is changed with a merge patch with optimistic locking. Server-side apply is
   avoided here because applying to an object that was just deleted would try
   to create it.
@@ -138,7 +138,7 @@ Because the Go kind `Service` clashes with core Services, use
 - A namespace that exists without matching ownership is never modified or
   deleted; the Project or Environment reports `NamespaceConflict`.
 - Deleting a Project deletes its namespace, which deletes its Environments and
-  Services, and then any Environment namespace still labelled with the
+  Components, and then any Environment namespace still labelled with the
   Project, before the Project goes away.
 
 ## 11. Secret cache
@@ -148,15 +148,15 @@ The operator caches only Secrets labelled
 and webhook secrets, are read directly from the API server when needed, so
 the operator does not hold every Secret in the cluster in memory.
 
-## 12. `status.image` on ServiceInstance (schema addition)
+## 12. `status.image` on Instance (schema addition)
 
 `status.image` holds the full reference the instance runs:
 `image:tag@digest` for track releases and `image@digest` for pin releases. The
-Deployment uses it as is. It lets the controller see that a Service's image or
+Deployment uses it as is. It lets the controller see that a Component's image or
 tag changed, which `status.digest` alone cannot show.
 
 A tracking instance resolves its tag again when `status.image` no longer
-matches the Service's image and tag, when the instance's generation changed,
+matches the Component's image and tag, when the instance's generation changed,
 when `moonrake.io/resolve-requested` differs from `status.lastResolvedRequest`,
 or when the last attempt failed. There is no polling.
 
@@ -171,22 +171,22 @@ or when the last attempt failed. There is no polling.
   phase `Pending`, reason `PullSecretNotFound`, `PullSecretInvalid` or
   `PullSecretNotAllowed`; retried every 30 seconds, since user Secrets are not
   watched.
-- **serviceRef output missing**: phase `Pending`, reason `DependencyNotReady`;
+- **componentRef output missing**: phase `Pending`, reason `DependencyNotReady`;
   nothing is deployed until it resolves. The `url` output is empty without
-  domains, so a serviceRef to it waits until the other instance has one.
+  domains, so a componentRef to it waits until the other instance has one.
 - **Rollout exceeds its progress deadline**: phase `Failed`, reason
   `RolloutFailed`.
 
 ## 14. Deployment details
 
 - Project and Environment variables reach pods through `envFrom` on the
-  `moonrake-environment-variables` Secret. Service and instance `env` are set as
+  `moonrake-environment-variables` Secret. Component and instance `env` are set as
   `env`, which Kubernetes gives precedence, so the merge order is Project,
-  Environment, Service, instance.
+  Environment, Component, instance.
 - The pod template carries `moonrake.io/variables-hash`, a hash of that Secret, so
   changing a Project or Environment variable rolls the pods.
 - Resources are applied as both requests and limits. Instance overrides merge
-  over Service defaults field by field.
+  over Component defaults field by field.
 - A health check sets an HTTP readiness probe (every 5s) and liveness probe
   (every 10s, 6 failures).
 - The pull secret is copied into the Environment namespace as
@@ -195,34 +195,34 @@ or when the last attempt failed. There is no polling.
   `http://<host>:<port>`, and `url` is the first domain, `https` when the
   Gateway listener serving it is HTTPS (see 17).
 
-## 15. Service instances
+## 15. Component instances
 
-The Service controller creates instances only in Environments whose phase is
+The Component controller creates instances only in Environments whose phase is
 `Active`, with `release: {type: track}` and no tag, so they follow the
-Service's tag. Instances carry the `moonrake.io/project`, `moonrake.io/environment`
-and `moonrake.io/service` labels; the ServiceInstance controller keeps them in
-sync, including on instances created by hand. Deleting a Service deletes its
+Component's tag. Instances carry the `moonrake.io/project`, `moonrake.io/environment`
+and `moonrake.io/component` labels; the Instance controller keeps them in
+sync, including on instances created by hand. Deleting a Component deletes its
 instances through the `moonrake.io/instances` finalizer (21). Existing instances
 are never changed. A deleted instance is recreated, because every Environment
 of the project gets one.
 
-ServiceInstance has the short name `si` (`kubectl get si -A`).
+Component has the short name `comp` and Instance has the short name `inst` (`kubectl get inst -A`).
 
 ## 16. Webhook receiver
 
 - Served by the operator binary on `--webhook-bind-address` (default `:9000`)
   at `/hooks/github`, on every replica, not only the leader. It only writes
   idempotent annotations, so replicas can share traffic.
-- The repository in the unverified body only selects which Services' secrets
-  to try; each Service's secret is read from its own Project's namespace, and
+- The repository in the unverified body only selects which Components' secrets
+  to try; each Component's secret is read from its own Project's namespace, and
   only that Project's instances are requested (by labels, so two Projects
-  with a Service of the same name never affect each other). A request is accepted if any matching Service's secret signed it,
-  and only those Services deploy. Requests that no secret verifies, including
-  ones for unknown repositories, get 401; matching Services get an
+  with a Component of the same name never affect each other). A request is accepted if any matching Component's secret signed it,
+  and only those Components deploy. Requests that no secret verifies, including
+  ones for unknown repositories, get 401; matching Components get an
   `InvalidSignature` Warning Event (events.k8s.io).
 - Deploy events: `registry_package` with action `published`, and
   `workflow_run` with action `completed` and conclusion `success`, each only
-  if listed in the Service's `trigger.config.events`. Other verified events
+  if listed in the Component's `trigger.config.events`. Other verified events
   get 202 "ignored"; `ping` gets 200.
 - The annotations are written before responding (well under a second). A
   write failure returns 500 so the delivery shows as failed on GitHub and can
@@ -234,7 +234,7 @@ ServiceInstance has the short name `si` (`kubectl get si -A`).
 
 ## 17. Domains use the Gateway API, not Ingress
 
-Domains are served through a Gateway API `HTTPRoute` per ServiceInstance
+Domains are served through a Gateway API `HTTPRoute` per Instance
 instead of an Ingress, so Moonrake works with any conformant implementation
 (Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik and others)
 without implementation-specific annotations. This replaces the plan's
@@ -321,22 +321,22 @@ cluster-scoped one, or across namespaces, so:
 
 - **Environment to its namespace and variables Secret**: labels plus the
   `moonrake.io/owner-uid` annotation; the Secret dies with the namespace.
-- **Service to its ServiceInstances**: labels plus the `moonrake.io/instances`
-  finalizer, which deletes the instances before the Service goes.
-- **Project to its namespace, Environments and Services**: owner references,
+- **Component to its Instances**: labels plus the `moonrake.io/instances`
+  finalizer, which deletes the instances before the Component goes.
+- **Project to its namespace, Environments and Components**: owner references,
   which are allowed (cluster-scoped owner).
 
 Lookups go through namespace labels, not names: an instance finds its
-Environment and Service from its namespace's labels.
+Environment and Component from its namespace's labels.
 
 ## 22. Admission policies
 
 Rules CRD validation cannot express ship as ValidatingAdmissionPolicies
 (Kubernetes 1.30+):
 
-- Environments and Services may only be created in a Moonrake project namespace.
+- Environments and Components may only be created in a Moonrake project namespace.
 - `<project>-<environment>` must fit in 63 characters.
-- ServiceInstances may only be created in a Moonrake environment namespace.
+- Instances may only be created in a Moonrake environment namespace.
 - Only the operator's ServiceAccount may set or change the `moonrake.io/project`
   and `moonrake.io/environment` labels or the owner UID annotation on namespaces,
   so nobody can make an arbitrary namespace look like a Moonrake one. This one is
@@ -349,10 +349,10 @@ ClusterRoles, each including the one before:
 
 - `moonrake-viewer`: read Moonrake resources, pods, logs and events.
 - `moonrake-deployer`: plus deploy, promote and scale, through the virtual
-  subresources `serviceinstances/deploy` and `serviceinstances/scale` (verb
+  subresources `instances/deploy` and `instances/scale` (verb
   `update`). Kubernetes does not serve them, but RBAC can grant them, which
   separates deploying from editing.
-- `moonrake-editor`: plus edit Environments, Services, instances, the Project and
+- `moonrake-editor`: plus edit Environments, Components, instances, the Project and
   Secrets.
 - `moonrake-admin`: plus create and delete Projects and manage RoleBindings.
 
@@ -457,9 +457,9 @@ The operator provisions plugin RBAC without holding the `escalate` verb:
 
 - **Plugin action roles:** The four built-in ClusterRoles (`viewer`, `deployer`,
   `editor`, `admin`) become Kubernetes Aggregated ClusterRoles. Each plugin action
-  maps to virtual subresource `serviceinstances/plugin.<plugin>.<action>` with
+  maps to virtual subresource `instances/plugin.<plugin>.<action>` with
   verb `execute` (disjoint from `update` used by `deploy` and `scale`). The
-  operator holds `serviceinstances/*` (`execute`) and creates per-plugin
+  operator holds `instances/*` (`execute`) and creates per-plugin
   aggregated ClusterRoles automatically removed on uninstall.
 - **Plugin backend K8s access:** Most plugins need zero K8s RBAC because the
   platform attaches resolved node variables to every ConnectRPC call. When a
@@ -478,7 +478,7 @@ The operator provisions plugin RBAC without holding the `escalate` verb:
 ## 30. OCI 1.1 plugin packaging and API versioning
 
 Plugins ship as pinned OCI 1.1 artifacts (manifest config, ESM UI bundle, backend
-Helm chart, and one Helm chart per service type).
+Helm chart, and one Helm chart per component type).
 
 - The operator rejects `:latest`, resolves tags to immutable digests, and caches
   unpacked layers on local disk by digest. `Plugin` CRs hold only references,
@@ -511,28 +511,28 @@ The core runs arbitrary workloads only. Everything else—including the built-in
 (`moonrake-plugin-app`, pre-installed by default). Core owns `Settings`, `Logs`,
 and `Events` tabs on every node so they work even if a plugin fails.
 
-- `Service` and `ServiceInstance` evolve in-place in `v1alpha1` to generic
-  `plugin`, `serviceType`, `schemaVersion`, and `settings` fields. A plugin can
-  define zero, one, or multiple service types.
-- The operator embeds `helm.sh/helm/v3` to deploy each service type's Helm chart
+- `Component` and `Instance` evolve in-place in `v1alpha1` to generic
+  `plugin`, `componentType`, `schemaVersion`, and `settings` fields. A plugin can
+  define zero, one, or multiple component types.
+- The operator embeds `helm.sh/helm/v3` to deploy each component type's Helm chart
   into `<project>-<environment>`, stamping discovery labels via a post-renderer
   and passing core image digest resolution, pull secrets, GitHub webhook triggers,
   and Gateway `HTTPRoute` config as standard values.
-- Non-sensitive outputs live in `ServiceInstance.status.outputs`. Sensitive
-  outputs live in `<instance>-outputs` Secret (`status.outputs` records
-  `sensitive: true` only). Canvas edges derive from both `env[].valueFrom.serviceRef`
-  and `${{ service.OUTPUT }}` settings fields, resolving sensitive refs via
+- Non-sensitive outputs live in `Instance.status.componentOutputs`. Sensitive
+  outputs live in `<instance>-outputs` Secret (`status.componentOutputs` records
+  `sensitive: true` only). Canvas edges derive from both `env[].valueFrom.componentRef`
+  and `${{ component.OUTPUT }}` settings fields, resolving sensitive refs via
   `secretKeyRef`.
 
 ## 33. Schema-driven settings and isolated RPC migrations
 
-Each service type declares its settings once with Zod (`defineSettings`), compiled
+Each component type declares its settings once with Zod (`defineSettings`), compiled
 to JSON Schema 2020-12 with UI and scope metadata used uniformly by the UI form,
 backend API, CLI, and operator.
 
 - `moonrake migrate` diffs current schemas against committed `.moonrake/snapshots/`,
   prompts interactively on ambiguous changes (such as rename vs. replace), and
-  generates plain TypeScript migrations under `src/migrations/<serviceType>/`
+  generates plain TypeScript migrations under `src/migrations/<componentType>/`
   registered on the plugin's ConnectRPC server.
 - `moonrake build` stays non-interactive for CI and fails if any schema changed
   without a matching migration.
@@ -552,7 +552,7 @@ viewers, file browsers, and tree views.
 - The web app exposes `react`, `@moonrake/ui`, and `@moonrake/plugin` via an ESM
   Import Map and loads plugin panel bundles from the backend's immutable digest
   cache inside an `ErrorBoundary` and `Suspense`.
-- Users can hide panels and service types they do not need. These display
+- Users can hide panels and component types they do not need. These display
   preferences live per-user in browser `localStorage`, separate from RBAC.
 
 ## 35. Unified CLI and local dev loop
@@ -571,8 +571,8 @@ with Vite HMR and Zod schemas.
 
 ## 36. Safe plugin removal
 
-Removing a plugin first builds a `Project -> Environment -> Service` dependency
-tree across all service types contributed by that plugin.
+Removing a plugin first builds a `Project -> Environment -> Component` dependency
+tree across all component types contributed by that plugin.
 
 - Both the backend API and the operator's `Plugin` removal finalizer block
   deletion while dependents exist unless explicitly forced (`?force=true` or

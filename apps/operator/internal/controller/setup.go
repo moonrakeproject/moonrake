@@ -37,7 +37,7 @@ func CacheOptions() cache.Options {
 
 // Options configure the reconcilers.
 type Options struct {
-	// OperatorNamespace holds shared registry Secrets, which Services use
+	// OperatorNamespace holds shared registry Secrets, which Components use
 	// with pullSecret scope Cluster.
 	OperatorNamespace string
 	// UIServiceAccount is the UI backend's ServiceAccount. When set, the
@@ -113,7 +113,7 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 	if err := (&EnvironmentReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("environment controller: %w", err)
 	}
-	if err := (&ServiceReconciler{
+	if err := (&ComponentReconciler{
 		Client:            mgr.GetClient(),
 		APIReader:         mgr.GetAPIReader(),
 		Puller:            puller,
@@ -121,7 +121,7 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		OperatorNamespace: opts.OperatorNamespace,
 		MigrateHTTPClient: opts.MigrateHTTPClient,
 	}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("service controller: %w", err)
+		return fmt.Errorf("component controller: %w", err)
 	}
 	access := &AccessReconciler{
 		Client:           mgr.GetClient(),
@@ -137,7 +137,7 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 	if err != nil && !meta.IsNoMatchError(err) {
 		return fmt.Errorf("discover gateway api: %w", err)
 	}
-	instances := &ServiceInstanceReconciler{
+	instances := &InstanceReconciler{
 		Client:     mgr.GetClient(),
 		APIReader:  mgr.GetAPIReader(),
 		Resolver:   resolver,
@@ -148,7 +148,7 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		gatewayAPI: err == nil,
 	}
 	if err := instances.SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("service instance controller: %w", err)
+		return fmt.Errorf("instance controller: %w", err)
 	}
 
 	plugins := &PluginReconciler{

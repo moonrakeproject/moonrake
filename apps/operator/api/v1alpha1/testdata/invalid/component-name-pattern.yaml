@@ -1,8 +1,8 @@
-# error: name must be at most 63 characters
+# error: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
-  name: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+  name: api-
   namespace: acme
 spec:
   source:

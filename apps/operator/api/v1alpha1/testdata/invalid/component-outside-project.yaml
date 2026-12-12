@@ -1,12 +1,12 @@
-# error: Unsupported value: "gitlab"
+# error: must be created in a Moonrake project namespace
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
-  name: gitlab
-  namespace: acme
+  name: api
+  namespace: default
 spec:
   source:
-    type: gitlab
+    type: github
     config:
       repo: acme/api
       image: ghcr.io/acme/api

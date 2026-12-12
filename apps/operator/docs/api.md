@@ -8,13 +8,13 @@ object is applied.
 
 - [Project](#project)
 - [Environment](#environment)
-- [Service](#service)
-- [ServiceInstance](#serviceinstance)
+- [Component](#component)
+- [Instance](#instance)
 - [Plugin](#plugin)
 
 ## Project
 
-Project groups Environments and Services. It owns a namespace with the same name, where its Environments and Services live.
+Project groups Environments and Components. It owns a namespace with the same name, where its Environments and Components live.
 
 Cluster-scoped. Plural `projects`.
 
@@ -29,16 +29,16 @@ Rules:
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `spec.displayName` | string | DisplayName is the label shown in the UI. Defaults to metadata.name. | max length 63 |
-| `spec.variables` | []object | Variables are injected into every Service in every Environment of the project. Only plain values are supported. | max items 256; `self.all(v, has(v.value))`: project variables support only value; use valueFrom in Service or ServiceInstance env |
+| `spec.variables` | []object | Variables are injected into every Component in every Environment of the project. Only plain values are supported. | max items 256; `self.all(v, has(v.value))`: project variables support only value; use valueFrom in Component or Instance env |
 | `spec.variables[].name` | string | Name of the variable. | required; max length 256; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].value` | string | Value is a plain value. | max length 32768 |
-| `spec.variables[].valueFrom` | object | ValueFrom reads the value from another Service or a Secret. | `has(self.serviceRef) != has(self.secretRef)`: exactly one of serviceRef or secretRef must be set |
+| `spec.variables[].valueFrom` | object | ValueFrom reads the value from another Component or a Secret. | `has(self.componentRef) != has(self.secretRef)`: exactly one of componentRef or secretRef must be set |
+| `spec.variables[].valueFrom.componentRef` | object | ComponentRef reads an output of another Component's instance in the same Environment. |  |
+| `spec.variables[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
+| `spec.variables[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
 | `spec.variables[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.variables[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
-| `spec.variables[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
-| `spec.variables[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.variables[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 
 ### status
 
@@ -46,13 +46,13 @@ Rules:
 |---|---|---|---|
 | `status.conditions` | []object | Conditions: Ready, true once the namespace exists and status.environments is current; reasons NamespaceConflict, NamespaceTerminating, Terminating. |  |
 | `status.environments` | []string | Environments lists the names of the Environments of this project. |  |
-| `status.namespace` | string | Namespace holding this Project's Environments and Services. |  |
+| `status.namespace` | string | Namespace holding this Project's Environments and Components. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.phase` | string | Phase is Pending until the namespace exists, Active after, and Terminating while the Project's namespaces are deleted. | one of `Pending`, `Active`, `Terminating` |
 
 ## Environment
 
-Environment is one copy of a Project, such as staging or production. It lives in the Project's namespace and gets the namespace <project>-<environment> for its ServiceInstances.
+Environment is one copy of a Project, such as staging or production. It lives in the Project's namespace and gets the namespace <project>-<environment> for its Instances.
 
 Namespaced. Plural `environments`.
 
@@ -66,31 +66,31 @@ Rules:
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `spec.displayName` | string | DisplayName is the label shown in the UI. Defaults to metadata.name. | max length 63 |
-| `spec.variables` | []object | Variables are injected into every Service in this Environment and override Project variables with the same name. Only plain values are supported. | max items 256; `self.all(v, has(v.value))`: environment variables support only value; use valueFrom in Service or ServiceInstance env |
+| `spec.variables` | []object | Variables are injected into every Component in this Environment and override Project variables with the same name. Only plain values are supported. | max items 256; `self.all(v, has(v.value))`: environment variables support only value; use valueFrom in Component or Instance env |
 | `spec.variables[].name` | string | Name of the variable. | required; max length 256; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].value` | string | Value is a plain value. | max length 32768 |
-| `spec.variables[].valueFrom` | object | ValueFrom reads the value from another Service or a Secret. | `has(self.serviceRef) != has(self.secretRef)`: exactly one of serviceRef or secretRef must be set |
+| `spec.variables[].valueFrom` | object | ValueFrom reads the value from another Component or a Secret. | `has(self.componentRef) != has(self.secretRef)`: exactly one of componentRef or secretRef must be set |
+| `spec.variables[].valueFrom.componentRef` | object | ComponentRef reads an output of another Component's instance in the same Environment. |  |
+| `spec.variables[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
+| `spec.variables[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
 | `spec.variables[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.variables[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
-| `spec.variables[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
-| `spec.variables[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.variables[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 
 ### status
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `status.conditions` | []object | Conditions: Ready, true once the namespace and variables Secret are in place; reasons ProjectNotFound, NamespaceConflict, NamespaceTerminating, Terminating. |  |
-| `status.namespace` | string | Namespace holding this Environment's ServiceInstances. |  |
+| `status.namespace` | string | Namespace holding this Environment's Instances. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.phase` | string | Phase is Pending until the namespace exists, Active after, and Terminating while the namespace is deleted. | one of `Pending`, `Active`, `Terminating` |
 
-## Service
+## Component
 
-Service is an app defined once per Project, in the Project's namespace. It gets one ServiceInstance with the same name in every Environment of the project.
+Component is a workload defined once per Project, in the Project's namespace. It gets one Instance with the same name in every Environment of the project.
 
-Namespaced. Plural `services`.
+Namespaced. Plural `components`, short name `comp`.
 
 Rules:
 
@@ -101,41 +101,41 @@ Rules:
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
+| `spec.componentType` | string | ComponentType identifies the component type contributed by Plugin. Required when plugin is set; mutually exclusive with source and port. | min length 1; max length 128; pattern `^[A-Za-z0-9][A-Za-z0-9_-]*$` |
 | `spec.displayName` | string | DisplayName is the label shown in the UI. Defaults to metadata.name. | max length 63 |
 | `spec.env` | []object | Env are the default variables of every instance. | max items 256 |
 | `spec.env[].name` | string | Name of the variable. | required; max length 256; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.env[].value` | string | Value is a plain value. | max length 32768 |
-| `spec.env[].valueFrom` | object | ValueFrom reads the value from another Service or a Secret. | `has(self.serviceRef) != has(self.secretRef)`: exactly one of serviceRef or secretRef must be set |
+| `spec.env[].valueFrom` | object | ValueFrom reads the value from another Component or a Secret. | `has(self.componentRef) != has(self.secretRef)`: exactly one of componentRef or secretRef must be set |
+| `spec.env[].valueFrom.componentRef` | object | ComponentRef reads an output of another Component's instance in the same Environment. |  |
+| `spec.env[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
+| `spec.env[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.env[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
 | `spec.env[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
-| `spec.env[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
-| `spec.env[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.env[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.healthCheck` | object | HealthCheck configures HTTP probes. Without it, no probes are set. |  |
 | `spec.healthCheck.path` | string | Path to probe. | required; max length 1024; pattern `^/` |
-| `spec.healthCheck.port` | integer | Port to probe. Defaults to the Service's port. | min 1; max 65535 |
-| `spec.plugin` | string | Plugin names the installed Plugin that provides this Service's type. Required when serviceType is set; mutually exclusive with source and port. | min length 1; max length 47; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
-| `spec.port` | integer | Port the container listens on for legacy app Services. Mutually exclusive with plugin and serviceType. | min 1; max 65535 |
+| `spec.healthCheck.port` | integer | Port to probe. Defaults to the Component's port. | min 1; max 65535 |
+| `spec.plugin` | string | Plugin names the installed Plugin that provides this Component's type. Required when componentType is set; mutually exclusive with source and port. | min length 1; max length 47; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
+| `spec.port` | integer | Port the container listens on for legacy app Components. Mutually exclusive with plugin and componentType. | min 1; max 65535 |
 | `spec.replicas` | integer | Replicas is the default replica count of every instance. | default `1`; min 0 |
 | `spec.resources` | object | Resources are the default resources of every instance. |  |
 | `spec.resources.cpu` | quantity | CPU per replica, e.g. 250m. |  |
 | `spec.resources.memory` | quantity | Memory per replica, e.g. 256Mi. |  |
 | `spec.schemaVersion` | integer | SchemaVersion is the settings schema version that spec.settings conforms to. | min 1 |
-| `spec.serviceType` | string | ServiceType identifies the service type contributed by Plugin. Required when plugin is set; mutually exclusive with source and port. | min length 1; max length 128; pattern `^[A-Za-z0-9][A-Za-z0-9_-]*$` |
-| `spec.settings` |  | Settings holds the plugin service type configuration validated against the plugin's JSON Schema 2020-12 definition. |  |
-| `spec.source` | object | Source is where the Service's image comes from for legacy app Services. Mutually exclusive with plugin and serviceType. |  |
+| `spec.settings` |  | Settings holds the plugin component type configuration validated against the plugin's JSON Schema 2020-12 definition. |  |
+| `spec.source` | object | Source is where the Component's image comes from for legacy app Components. Mutually exclusive with plugin and componentType. |  |
 | `spec.source.config` | object | Config for the source type. | required |
 | `spec.source.config.image` | string | Image is the image repository without tag or digest, including the registry host, e.g. ghcr.io/acme/api. | required; max length 255; pattern `^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$` |
 | `spec.source.config.pullSecret` | object | PullSecret is the registry credential used to resolve tags and pull the image. The operator copies it into each Environment's namespace. |  |
 | `spec.source.config.pullSecret.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.source.config.pullSecret.scope` | string | Scope is Project for a Secret in the Project's namespace or Cluster for a shared Secret in the operator's namespace. | default `"Project"`; one of `Project`, `Cluster` |
-| `spec.source.config.repo` | string | Repo is the GitHub repository as owner/name. Webhooks from this repo belong to the Service. | required; max length 140; pattern `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$` |
+| `spec.source.config.repo` | string | Repo is the GitHub repository as owner/name. Webhooks from this repo belong to the Component. | required; max length 140; pattern `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$` |
 | `spec.source.config.tag` | string | Tag is the default tag instances track. | default `"latest"`; max length 128; pattern `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` |
 | `spec.source.trigger` | object | Trigger redeploys tracking instances when a new image is ready. Without a trigger, instances deploy only when created or changed. |  |
 | `spec.source.trigger.config` | object | Config for the trigger type. | required |
 | `spec.source.trigger.config.events` | []string | Events that trigger a deploy. | default `["registry_package"]`; min items 1; each item: one of `registry_package`, `workflow_run` |
-| `spec.source.trigger.config.secretRef` | object | SecretRef is the webhook secret, a key of a Secret in the Service's namespace. | required |
+| `spec.source.trigger.config.secretRef` | object | SecretRef is the webhook secret, a key of a Secret in the Component's namespace. | required |
 | `spec.source.trigger.config.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.source.trigger.config.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.source.trigger.type` | string | Type of trigger. Only githubWebhook is supported in v1alpha1. | required; one of `githubWebhook` |
@@ -146,51 +146,52 @@ Rules:
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `status.conditions` | []object | Conditions: Ready; reason ProjectNotFound when the Project is missing. |  |
-| `status.instances` | []string | Instances lists the names of the Environments that hold an instance of this Service. |  |
+| `status.instances` | []string | Instances lists the names of the Environments that hold an instance of this Component. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 
-## ServiceInstance
+## Instance
 
-ServiceInstance is a Service running in one Environment. It lives in the Environment's namespace and holds what differs there.
+Instance is a Component running in one Environment. It lives in the Environment's namespace and holds what differs there.
 
-Namespaced. Plural `serviceinstances`, short name `si`.
+Namespaced. Plural `instances`, short name `inst`.
 
 Rules:
 
-- `self.metadata.name == self.spec.service`: name must equal spec.service
+- `self.metadata.name == self.spec.component`: name must equal spec.component
 
 ### spec
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
+| `spec.component` | string | Component is the name of the Component this is an instance of. It must equal metadata.name. | required; min length 1; max length 63; immutable |
 | `spec.domains` | []string | Domains served by this instance through an HTTPRoute on the operator's Gateway. | max items 10; each item: max length 253; pattern `^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |
-| `spec.env` | []object | Env overrides Service variables with the same name. | max items 256 |
+| `spec.env` | []object | Env overrides Component variables with the same name. | max items 256 |
 | `spec.env[].name` | string | Name of the variable. | required; max length 256; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.env[].value` | string | Value is a plain value. | max length 32768 |
-| `spec.env[].valueFrom` | object | ValueFrom reads the value from another Service or a Secret. | `has(self.serviceRef) != has(self.secretRef)`: exactly one of serviceRef or secretRef must be set |
+| `spec.env[].valueFrom` | object | ValueFrom reads the value from another Component or a Secret. | `has(self.componentRef) != has(self.secretRef)`: exactly one of componentRef or secretRef must be set |
+| `spec.env[].valueFrom.componentRef` | object | ComponentRef reads an output of another Component's instance in the same Environment. |  |
+| `spec.env[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
+| `spec.env[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.env[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
 | `spec.env[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
-| `spec.env[].valueFrom.serviceRef` | object | ServiceRef reads an output of another Service's instance in the same Environment. |  |
-| `spec.env[].valueFrom.serviceRef.name` | string | Name of the Service. | required; min length 1; max length 63 |
-| `spec.env[].valueFrom.serviceRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
-| `spec.release` | object | Release says which image version to run for legacy app Services. Optional for plugin-backed Services. | `self.type != 'track' \|\| !has(self.config) \|\| !has(self.config.digest)`: digest is not allowed when release type is track; `self.type != 'pin' \|\| (has(self.config) && has(self.config.digest))`: digest is required when release type is pin; `self.type != 'pin' \|\| !has(self.config) \|\| !has(self.config.tag)`: tag is not allowed when release type is pin |
+| `spec.release` | object | Release says which image version to run for legacy app Components. Optional for plugin-backed Components. | `self.type != 'track' \|\| !has(self.config) \|\| !has(self.config.digest)`: digest is not allowed when release type is track; `self.type != 'pin' \|\| (has(self.config) && has(self.config.digest))`: digest is required when release type is pin; `self.type != 'pin' \|\| !has(self.config) \|\| !has(self.config.tag)`: tag is not allowed when release type is pin |
 | `spec.release.config` | object | Config holds the tag to track or the digest to pin. |  |
 | `spec.release.config.digest` | string | Digest to run, e.g. sha256:4f1c.... | pattern `^sha256:[a-f0-9]{64}$` |
-| `spec.release.config.tag` | string | Tag to track. Defaults to the Service's tag. | max length 128; pattern `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` |
+| `spec.release.config.tag` | string | Tag to track. Defaults to the Component's tag. | max length 128; pattern `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` |
 | `spec.release.type` | string | Type is track, to follow a tag and redeploy on webhooks, or pin, to run one exact digest. | required; one of `track`, `pin` |
-| `spec.replicas` | integer | Replicas overrides the Service's replicas. | min 0 |
-| `spec.resources` | object | Resources overrides the Service's resources. |  |
+| `spec.replicas` | integer | Replicas overrides the Component's replicas. | min 0 |
+| `spec.resources` | object | Resources overrides the Component's resources. |  |
 | `spec.resources.cpu` | quantity | CPU per replica, e.g. 250m. |  |
 | `spec.resources.memory` | quantity | Memory per replica, e.g. 256Mi. |  |
 | `spec.schemaVersion` | integer | SchemaVersion is the settings schema version that spec.settings conforms to. | min 1 |
-| `spec.service` | string | Service is the name of the Service this is an instance of. It must equal metadata.name. | required; min length 1; max length 63; immutable |
-| `spec.settings` |  | Settings holds per-environment JSON overrides deep-merged over the parent Service's settings. |  |
+| `spec.settings` |  | Settings holds per-environment JSON overrides deep-merged over the parent Component's settings. |  |
 
 ### status
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
+| `status.componentOutputs` | object | ComponentOutputs holds declared outputs for plugin-backed Instances. Sensitive outputs are marked Sensitive=true with an empty Value and stored in the <instance>-outputs Secret. |  |
 | `status.conditions` | []object | Conditions: SourceReady (the image resolved), Available (the Deployment runs every replica of the current image) and Ready (both, plus dependencies and domains). See the README for reasons. |  |
 | `status.digest` | string | Digest is the exact image running. |  |
 | `status.helmRelease` | object | HelmRelease records the deployed Helm release for plugin-backed instances. |  |
@@ -205,16 +206,15 @@ Rules:
 | `status.outputs` | object | Outputs holds legacy app outputs (host, port, internalUrl, url). |  |
 | `status.outputs.host` | string | Host is the in-cluster DNS name. |  |
 | `status.outputs.internalUrl` | string | InternalURL is http://host:port. |  |
-| `status.outputs.port` | integer | Port is the Service's port. |  |
+| `status.outputs.port` | integer | Port is the Component's port. |  |
 | `status.outputs.url` | string | URL is the public URL of the first domain, if any. It uses https when the Gateway listener serving that domain is HTTPS. |  |
 | `status.phase` | string | Phase summarises the conditions: Pending while waiting on something, Deploying while rolling out, Running once available, Failed when it cannot proceed without a change. | one of `Pending`, `Deploying`, `Running`, `Failed` |
 | `status.readyReplicas` | integer | ReadyReplicas is the number of ready pods. |  |
-| `status.serviceOutputs` | object | ServiceOutputs holds declared outputs for plugin-backed ServiceInstances. Sensitive outputs are marked Sensitive=true with an empty Value and stored in the <instance>-outputs Secret. |  |
 | `status.url` | string | URL is the public URL, if any. |  |
 
 ## Plugin
 
-Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its own namespace moonrake-plugin-<name> and extends Moonrake with service types, UI panels, and ConnectRPC actions.
+Plugin installs a Moonrake plugin from an OCI 1.1 artifact. It runs in its own namespace moonrake-plugin-<name> and extends Moonrake with component types, UI panels, and ConnectRPC actions.
 
 Cluster-scoped. Plural `plugins`.
 
@@ -245,14 +245,24 @@ Rules:
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `status.actions` | []object | Actions summarises the actions exposed by this plugin. |  |
+| `status.actions[].componentTypes` | []string | ComponentTypes lists the component type IDs this action applies to. |  |
 | `status.actions[].description` | string | Description explains what the action does. |  |
 | `status.actions[].displayName` | string | DisplayName is the label shown in the UI. |  |
 | `status.actions[].id` | string | ID is the unique identifier of the action within the plugin. | required |
 | `status.actions[].mutating` | boolean | Mutating indicates whether this action changes workload or external state. |  |
 | `status.actions[].role` | string | Role is the minimum built-in role that inherits this action. | one of `viewer`, `deployer`, `editor`, `admin` |
-| `status.actions[].serviceTypes` | []string | ServiceTypes lists the service type IDs this action applies to. |  |
 | `status.actions[].streaming` | boolean | Streaming indicates whether this action uses server-streaming responses. |  |
 | `status.backendEndpoint` | string | BackendEndpoint is the in-cluster URL of the plugin's ConnectRPC backend, if it deploys one. |  |
+| `status.componentTypes` | []object | ComponentTypes summarises the component types contributed by this plugin. |  |
+| `status.componentTypes[].description` | string | Description summarises what this component type runs. |  |
+| `status.componentTypes[].displayName` | string | DisplayName is the label shown in the UI. |  |
+| `status.componentTypes[].icon` | string | Icon is the icon identifier shown in the UI. |  |
+| `status.componentTypes[].id` | string | ID is the unique identifier of the component type within the plugin. | required |
+| `status.componentTypes[].outputs` | []object | Outputs lists the outputs instances of this component type publish. |  |
+| `status.componentTypes[].outputs[].description` | string | Description explains what the output contains. |  |
+| `status.componentTypes[].outputs[].name` | string | Name of the output key. | required |
+| `status.componentTypes[].outputs[].sensitive` | boolean | Sensitive marks outputs stored in a Secret rather than status.outputs. |  |
+| `status.componentTypes[].schemaVersion` | integer | SchemaVersion is the current settings schema version for this component type. | min 1 |
 | `status.conditions` | []object | Conditions report detailed readiness and reconciliation state. |  |
 | `status.declaredPermissions` | []object | DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested by the plugin manifest. |  |
 | `status.declaredPermissions[].apiGroups` | []string | APIGroups lists the API groups containing the resources. Use "" for the core API group. | required; min items 1; max items 16; each item: max length 253 |
@@ -261,23 +271,13 @@ Rules:
 | `status.declaredPermissions[].verbs` | []string | Verbs lists the Kubernetes API verbs granted on the resources. | required; min items 1; max items 16; each item: min length 1; max length 32 |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.panels` | []object | Panels summarises the UI panels contributed by this plugin. |  |
+| `status.panels[].componentTypes` | []string | ComponentTypes lists the component type IDs this panel applies to. |  |
 | `status.panels[].entrypoint` | string | Entrypoint is the relative ESM module path inside the plugin UI bundle. |  |
 | `status.panels[].icon` | string | Icon is the icon identifier shown in the UI. |  |
 | `status.panels[].id` | string | ID is the unique identifier of the panel within the plugin. | required |
 | `status.panels[].requiredAction` | string | RequiredAction is the plugin action ID required to view or use this panel. |  |
-| `status.panels[].serviceTypes` | []string | ServiceTypes lists the service type IDs this panel applies to. |  |
 | `status.panels[].title` | string | Title is the tab label shown in the UI. |  |
 | `status.phase` | string | Phase summarises the plugin's lifecycle state. | one of `Pending`, `PendingApproval`, `Incompatible`, `Installing`, `Ready`, `Degraded`, `Removing`, `Failed` |
 | `status.pluginApiVersion` | string | PluginAPIVersion is the @moonrake/plugin API version the plugin targets. |  |
 | `status.resolvedDigest` | string | ResolvedDigest is the immutable OCI digest resolved from spec.ref. |  |
-| `status.serviceTypes` | []object | ServiceTypes summarises the service types contributed by this plugin. |  |
-| `status.serviceTypes[].description` | string | Description summarises what this service type runs. |  |
-| `status.serviceTypes[].displayName` | string | DisplayName is the label shown in the UI. |  |
-| `status.serviceTypes[].icon` | string | Icon is the icon identifier shown in the UI. |  |
-| `status.serviceTypes[].id` | string | ID is the unique identifier of the service type within the plugin. | required |
-| `status.serviceTypes[].outputs` | []object | Outputs lists the outputs instances of this service type publish. |  |
-| `status.serviceTypes[].outputs[].description` | string | Description explains what the output contains. |  |
-| `status.serviceTypes[].outputs[].name` | string | Name of the output key. | required |
-| `status.serviceTypes[].outputs[].sensitive` | boolean | Sensitive marks outputs stored in a Secret rather than status.outputs. |  |
-| `status.serviceTypes[].schemaVersion` | integer | SchemaVersion is the current settings schema version for this service type. | min 1 |
 | `status.version` | string | Version is the semantic version reported by the plugin manifest. |  |

@@ -50,13 +50,13 @@ kubectl apply -f config/samples/podinfo/project.yaml
 kubectl wait --for=jsonpath='{.status.phase}'=Active project/demo --timeout=120s
 kubectl apply -f config/samples/podinfo/app.yaml
 for i in $(seq 1 60); do
-	[ "$(kubectl get si -A --no-headers 2>/dev/null | wc -l)" -ge 4 ] && break
+	[ "$(kubectl get inst -A --no-headers 2>/dev/null | wc -l)" -ge 4 ] && break
 	sleep 2
 done
 for ns in demo-staging demo-production; do
-	kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Running si --all --timeout=300s
+	kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Running inst --all --timeout=300s
 done
-kubectl get moonrake,si -A
+kubectl get moonrake,inst -A
 
 step "Check"
 kubectl -n demo-staging port-forward svc/web 19898:9898 >/dev/null 2>&1 &
@@ -68,9 +68,9 @@ for i in $(seq 1 20); do
 done
 echo "$body" | grep -q '"message": "hello from moonrake"' || { echo "unexpected response: $body"; exit 1; }
 curl -fsS localhost:19898/env | grep -q 'PODINFO_BACKEND_URL=http://api.demo-staging.svc:9898' ||
-	{ echo "serviceRef not resolved"; exit 1; }
+	{ echo "componentRef not resolved"; exit 1; }
 kubectl -n moonrake get httproute moonrake-webhook >/dev/null
-echo "web responds with the project variable and the api serviceRef"
+echo "web responds with the project variable and the api componentRef"
 
 if [ "${CLEANUP:-0}" = 1 ]; then
 	step "Cleanup"

@@ -35,10 +35,10 @@ type DigestResolver interface {
 	Digest(ctx context.Context, image, tag string, pullSecret *corev1.Secret) (string, error)
 }
 
-// ServiceInstanceReconciler resolves an instance's image and runs it as a
+// InstanceReconciler resolves an instance's image and runs it as a
 // Deployment, an internal Service and, with domains, an HTTPRoute — or deploys
-// a Helm release for plugin-backed Services.
-type ServiceInstanceReconciler struct {
+// a Helm release for plugin-backed Components.
+type InstanceReconciler struct {
 	client.Client
 	// APIReader reads user Secrets, which are not cached.
 	APIReader client.Reader
@@ -51,9 +51,9 @@ type ServiceInstanceReconciler struct {
 	gatewayAPI bool
 }
 
-// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=moonrake.io,resources=serviceinstances/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=instances,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=instances/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=moonrake.io,resources=instances/finalizers,verbs=update
 // +kubebuilder:rbac:groups=moonrake.io,resources=plugins,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch
@@ -61,34 +61,34 @@ type ServiceInstanceReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
 
 // Reconcile resolves the release, deploys it and reports status.
-func (r *ServiceInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var si v1alpha1.ServiceInstance
-	if err := r.Get(ctx, req.NamespacedName, &si); err != nil {
+func (r *InstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var inst v1alpha1.Instance
+	if err := r.Get(ctx, req.NamespacedName, &inst); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !si.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, &si)
+	if !inst.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, &inst)
 	}
 
-	st := &instanceStatus{ServiceInstanceStatus: si.Status.DeepCopy(), generation: si.Generation}
-	st.ObservedGeneration = si.Generation
-	result, err := r.reconcile(ctx, &si, st)
-	return result, errors.Join(err, applyStatus(ctx, r, &si, st.ServiceInstanceStatus))
+	st := &instanceStatus{InstanceStatus: inst.Status.DeepCopy(), generation: inst.Generation}
+	st.ObservedGeneration = inst.Generation
+	result, err := r.reconcile(ctx, &inst, st)
+	return result, errors.Join(err, applyStatus(ctx, r, &inst, st.InstanceStatus))
 }
 
-func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.ServiceInstance, st *instanceStatus) (ctrl.Result, error) {
+func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Instance, st *instanceStatus) (ctrl.Result, error) {
 	// The namespace's labels say which Project and Environment it belongs to.
 	var ns corev1.Namespace
-	if err := r.Get(ctx, client.ObjectKey{Name: si.Namespace}, &ns); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Name: inst.Namespace}, &ns); err != nil {
 		return ctrl.Result{}, err
 	}
 	key, ok := environmentForNamespace(&ns)
 	if !ok {
-		st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("namespace %q is not a Moonrake environment namespace", si.Namespace))
+		st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("namespace %q is not a Moonrake environment namespace", inst.Namespace))
 		return ctrl.Result{}, nil
 	}
 	project := key.Namespace
-	if err := r.ensureLabels(ctx, si, instanceLabels(project, key.Name, si.Spec.Service)); err != nil {
+	if err := r.ensureLabels(ctx, inst, instanceLabels(project, key.Name, inst.Spec.Component)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -100,26 +100,26 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 		}
 		return ctrl.Result{}, err
 	}
-	var svc v1alpha1.Service
-	if err := r.Get(ctx, client.ObjectKey{Namespace: project, Name: si.Spec.Service}, &svc); err != nil {
+	var comp v1alpha1.Component
+	if err := r.Get(ctx, client.ObjectKey{Namespace: project, Name: inst.Spec.Component}, &comp); err != nil {
 		if apierrors.IsNotFound(err) {
-			st.wait(v1alpha1.ReasonServiceNotFound, fmt.Sprintf("service %q does not exist in project %q", si.Spec.Service, project))
+			st.wait(v1alpha1.ReasonComponentNotFound, fmt.Sprintf("component %q does not exist in project %q", inst.Spec.Component, project))
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
 
-	if svc.Spec.Plugin != "" {
-		wantLabels := instanceLabels(project, key.Name, si.Spec.Service)
-		wantLabels[v1alpha1.LabelPlugin] = svc.Spec.Plugin
-		if err := r.ensureLabels(ctx, si, wantLabels); err != nil {
+	if comp.Spec.Plugin != "" {
+		wantLabels := instanceLabels(project, key.Name, inst.Spec.Component)
+		wantLabels[v1alpha1.LabelPlugin] = comp.Spec.Plugin
+		if err := r.ensureLabels(ctx, inst, wantLabels); err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.reconcilePlugin(ctx, si, &svc, &env, st)
+		return r.reconcilePlugin(ctx, inst, &comp, &env, st)
 	}
 
 	// 1. Resolve the release.
-	pullSecret, reason, message, err := r.pullSecret(ctx, &svc)
+	pullSecret, reason, message, err := r.pullSecret(ctx, &comp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -128,7 +128,7 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 		st.wait(reason, "waiting for a usable pull secret")
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
-	r.resolve(ctx, si, &svc, pullSecret, st)
+	r.resolve(ctx, inst, &comp, pullSecret, st)
 	if st.Image == "" {
 		// Nothing has ever resolved, so there is nothing to deploy.
 		msg := "no image has been resolved yet"
@@ -140,7 +140,7 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 	}
 
 	// 2. Resolve env.
-	envVars, waiting, err := r.containerEnv(ctx, si, &svc)
+	envVars, waiting, err := r.containerEnv(ctx, inst, &comp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -151,18 +151,18 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 
 	// 3. Deploy.
 	w := workload{
-		instance:    si,
-		service:     &svc,
+		instance:    inst,
+		component:   &comp,
 		environment: env.Name,
 		image:       st.Image,
 		env:         envVars,
 	}
-	if w.variablesHash, err = r.variablesHash(ctx, si.Namespace); err != nil {
+	if w.variablesHash, err = r.variablesHash(ctx, inst.Namespace); err != nil {
 		return ctrl.Result{}, err
 	}
 	if pullSecret != nil {
-		w.pullSecret = si.Name + "-pull"
-		copied := corev1ac.Secret(w.pullSecret, si.Namespace).
+		w.pullSecret = inst.Name + "-pull"
+		copied := corev1ac.Secret(w.pullSecret, inst.Namespace).
 			WithLabels(w.labels()).
 			WithOwnerReferences(w.owner()).
 			WithType(corev1.SecretTypeDockerConfigJson).
@@ -181,7 +181,7 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if st.Image != si.Status.Image || st.LastDeployedAt == nil {
+	if st.Image != inst.Status.Image || st.LastDeployedAt == nil {
 		now := metav1.Now()
 		st.LastDeployedAt = &now
 	}
@@ -190,11 +190,11 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 	st.Outputs = w.outputs()
 	st.URL = w.url()
 	var deploy appsv1.Deployment
-	if err := r.Get(ctx, client.ObjectKey{Namespace: si.Namespace, Name: si.Name}, &deploy); client.IgnoreNotFound(err) != nil {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: inst.Name}, &deploy); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, err
 	}
 	st.ReadyReplicas = deploy.Status.ReadyReplicas
-	available, reason, message := availability(&deploy, w.replicas(), st.Image != si.Status.Image)
+	available, reason, message := availability(&deploy, w.replicas(), st.Image != inst.Status.Image)
 	st.available(available, reason, message)
 	if routeReason != "" {
 		st.unrouted(routeReason, routeMessage)
@@ -208,36 +208,36 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 }
 
 // ensureLabels keeps the labels that link an instance to its Project,
-// Environment and Service, including on instances created by hand.
-func (r *ServiceInstanceReconciler) ensureLabels(ctx context.Context, si *v1alpha1.ServiceInstance, want map[string]string) error {
-	base := si.DeepCopy()
+// Environment and Component, including on instances created by hand.
+func (r *InstanceReconciler) ensureLabels(ctx context.Context, inst *v1alpha1.Instance, want map[string]string) error {
+	base := inst.DeepCopy()
 	changed := false
 	for k, v := range want {
-		if si.Labels[k] != v {
-			if si.Labels == nil {
-				si.Labels = map[string]string{}
+		if inst.Labels[k] != v {
+			if inst.Labels == nil {
+				inst.Labels = map[string]string{}
 			}
-			si.Labels[k] = v
+			inst.Labels[k] = v
 			changed = true
 		}
 	}
 	if !changed {
 		return nil
 	}
-	return r.Patch(ctx, si, client.MergeFrom(base))
+	return r.Patch(ctx, inst, client.MergeFrom(base))
 }
 
-// pullSecret reads the Service's pull secret: from the Project's namespace,
+// pullSecret reads the Component's pull secret: from the Project's namespace,
 // or for scope Cluster from the operator's namespace if the Secret allows the
 // Project. It returns a reason and message when the Secret cannot be used.
-func (r *ServiceInstanceReconciler) pullSecret(ctx context.Context, svc *v1alpha1.Service) (
+func (r *InstanceReconciler) pullSecret(ctx context.Context, comp *v1alpha1.Component) (
 	secret *corev1.Secret, reason, message string, err error,
 ) {
-	ref := svc.Spec.Source.Config.PullSecret
+	ref := comp.Spec.Source.Config.PullSecret
 	if ref == nil {
 		return nil, "", "", nil
 	}
-	namespace := svc.Namespace
+	namespace := comp.Namespace
 	if ref.Scope == v1alpha1.RegistryCluster {
 		namespace = r.OperatorNamespace
 	}
@@ -253,10 +253,10 @@ func (r *ServiceInstanceReconciler) pullSecret(ctx context.Context, svc *v1alpha
 		return nil, v1alpha1.ReasonPullSecretInvalid,
 			fmt.Sprintf("secret %s/%s has type %q, want %q", namespace, ref.Name, s.Type, corev1.SecretTypeDockerConfigJson), nil
 	}
-	if ref.Scope == v1alpha1.RegistryCluster && !allowsProject(&s, svc.Namespace) {
+	if ref.Scope == v1alpha1.RegistryCluster && !allowsProject(&s, comp.Namespace) {
 		return nil, v1alpha1.ReasonPullSecretNotAllowed,
 			fmt.Sprintf("shared secret %s/%s does not allow project %q (annotation %s)",
-				namespace, ref.Name, svc.Namespace, v1alpha1.AnnotationAllowedProjects), nil
+				namespace, ref.Name, comp.Namespace, v1alpha1.AnnotationAllowedProjects), nil
 	}
 	return &s, "", "", nil
 }
@@ -279,11 +279,11 @@ func allowsProject(s *corev1.Secret, project string) bool {
 // resolve sets st.Digest and st.Image. Pinned instances use their digest.
 // Tracking instances resolve their tag when the image or tag changed, the
 // instance changed, a webhook asked for it, or the last attempt failed.
-func (r *ServiceInstanceReconciler) resolve(ctx context.Context, si *v1alpha1.ServiceInstance, svc *v1alpha1.Service,
+func (r *InstanceReconciler) resolve(ctx context.Context, inst *v1alpha1.Instance, comp *v1alpha1.Component,
 	pullSecret *corev1.Secret, st *instanceStatus,
 ) {
-	image := svc.Spec.Source.Config.Image
-	release := si.Spec.Release
+	image := comp.Spec.Source.Config.Image
+	release := inst.Spec.Release
 	if release.Type == v1alpha1.ReleasePin && release.Config != nil {
 		st.Digest = release.Config.Digest
 		st.Image = image + "@" + release.Config.Digest
@@ -291,15 +291,15 @@ func (r *ServiceInstanceReconciler) resolve(ctx context.Context, si *v1alpha1.Se
 		return
 	}
 
-	tag := svc.Spec.Source.Config.Tag
+	tag := comp.Spec.Source.Config.Tag
 	if release.Config != nil && release.Config.Tag != "" {
 		tag = release.Config.Tag
 	}
-	requested := si.Annotations[v1alpha1.AnnotationResolveRequested]
-	upToDate := strings.HasPrefix(si.Status.Image, image+":"+tag+"@") &&
-		si.Status.ObservedGeneration == si.Generation &&
-		si.Status.LastResolvedRequest == requested &&
-		meta.IsStatusConditionTrue(si.Status.Conditions, v1alpha1.ConditionSourceReady)
+	requested := inst.Annotations[v1alpha1.AnnotationResolveRequested]
+	upToDate := strings.HasPrefix(inst.Status.Image, image+":"+tag+"@") &&
+		inst.Status.ObservedGeneration == inst.Generation &&
+		inst.Status.LastResolvedRequest == requested &&
+		meta.IsStatusConditionTrue(inst.Status.Conditions, v1alpha1.ConditionSourceReady)
 	if upToDate {
 		return
 	}
@@ -315,24 +315,24 @@ func (r *ServiceInstanceReconciler) resolve(ctx context.Context, si *v1alpha1.Se
 	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("%s:%s resolved to %s", image, tag, digest))
 }
 
-// containerEnv resolves the merged env. waiting is set when a serviceRef or
-// ${{ <service>.<OUTPUT> }} reference points at an output that does not exist
+// containerEnv resolves the merged env. waiting is set when a componentRef or
+// ${{ <component>.<OUTPUT> }} reference points at an output that does not exist
 // yet. Sensitive outputs are emitted as secretKeyRef pointing at
-// <targetService>-outputs so secret values are never inlined in Pod specs.
-func (r *ServiceInstanceReconciler) containerEnv(ctx context.Context, si *v1alpha1.ServiceInstance, svc *v1alpha1.Service) (
+// <targetComponent>-outputs so secret values are never inlined in Pod specs.
+func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.Instance, comp *v1alpha1.Component) (
 	vars []*corev1ac.EnvVarApplyConfiguration, waiting string, err error,
 ) {
-	for _, v := range mergeEnv(svc.Spec.Env, si.Spec.Env) {
+	for _, v := range mergeEnv(comp.Spec.Env, inst.Spec.Env) {
 		ev := corev1ac.EnvVar().WithName(v.Name)
 		switch {
 		case v.Value != nil:
 			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
-				out, err := r.lookupServiceOutput(ctx, si.Namespace, m[1], m[2])
+				out, err := r.lookupComponentOutput(ctx, inst.Namespace, m[1], m[2])
 				if err != nil {
 					return nil, "", err
 				}
 				if !out.found {
-					return nil, fmt.Sprintf("waiting for output %s of service %q for %s", m[2], m[1], v.Name), nil
+					return nil, fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
 				}
 				if out.sensitive {
 					ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
@@ -341,7 +341,7 @@ func (r *ServiceInstanceReconciler) containerEnv(ctx context.Context, si *v1alph
 					ev.WithValue(out.value)
 				}
 			} else {
-				resolved, waitMsg, err := r.resolveStringRefs(ctx, si.Namespace, *v.Value)
+				resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
 				if err != nil {
 					return nil, "", err
 				}
@@ -353,14 +353,14 @@ func (r *ServiceInstanceReconciler) containerEnv(ctx context.Context, si *v1alph
 		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
 			ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
 				corev1ac.SecretKeySelector().WithName(v.ValueFrom.SecretRef.Name).WithKey(v.ValueFrom.SecretRef.Key)))
-		case v.ValueFrom != nil && v.ValueFrom.ServiceRef != nil:
-			ref := v.ValueFrom.ServiceRef
-			out, err := r.lookupServiceOutput(ctx, si.Namespace, ref.Name, string(ref.Output))
+		case v.ValueFrom != nil && v.ValueFrom.ComponentRef != nil:
+			ref := v.ValueFrom.ComponentRef
+			out, err := r.lookupComponentOutput(ctx, inst.Namespace, ref.Name, string(ref.Output))
 			if err != nil {
 				return nil, "", err
 			}
 			if !out.found {
-				return nil, fmt.Sprintf("waiting for output %s of service %q for %s", ref.Output, ref.Name, v.Name), nil
+				return nil, fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
 			}
 			if out.sensitive {
 				ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
@@ -378,7 +378,7 @@ func (r *ServiceInstanceReconciler) containerEnv(ctx context.Context, si *v1alph
 
 // variablesHash hashes the Environment's variables Secret, so pods roll
 // when variables change.
-func (r *ServiceInstanceReconciler) variablesHash(ctx context.Context, namespace string) (string, error) {
+func (r *InstanceReconciler) variablesHash(ctx context.Context, namespace string) (string, error) {
 	var s corev1.Secret
 	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: v1alpha1.EnvironmentVariablesSecret}, &s)
 	if apierrors.IsNotFound(err) {
@@ -390,24 +390,24 @@ func (r *ServiceInstanceReconciler) variablesHash(ctx context.Context, namespace
 	return hashData(s.Data), nil
 }
 
-func (r *ServiceInstanceReconciler) apply(ctx context.Context, obj runtime.ApplyConfiguration) error {
+func (r *InstanceReconciler) apply(ctx context.Context, obj runtime.ApplyConfiguration) error {
 	return r.Apply(ctx, obj, client.FieldOwner(v1alpha1.FieldManager), client.ForceOwnership)
 }
 
 // route serves the instance's domains through an HTTPRoute on the operator's
 // Gateway, or removes the route when there are no domains. It sets w.scheme
 // and returns a reason and message when the domains cannot be served.
-func (r *ServiceInstanceReconciler) route(ctx context.Context, w *workload) (reason, message string, err error) {
-	si := w.instance
-	if len(si.Spec.Domains) == 0 {
+func (r *InstanceReconciler) route(ctx context.Context, w *workload) (reason, message string, err error) {
+	inst := w.instance
+	if len(inst.Spec.Domains) == 0 {
 		if !r.gatewayAPI {
 			return "", "", nil
 		}
 		var route gatewayv1.HTTPRoute
-		if err := r.Get(ctx, client.ObjectKeyFromObject(si), &route); err != nil {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(inst), &route); err != nil {
 			return "", "", client.IgnoreNotFound(err)
 		}
-		if !metav1.IsControlledBy(&route, si) {
+		if !metav1.IsControlledBy(&route, inst) {
 			return "", "", nil
 		}
 		return "", "", client.IgnoreNotFound(r.Delete(ctx, &route))
@@ -427,7 +427,7 @@ func (r *ServiceInstanceReconciler) route(ctx context.Context, w *workload) (rea
 	}
 	gatewayFound := err == nil
 	if gatewayFound {
-		w.scheme = schemeFor(&gw, r.Gateway.Listener, si.Spec.Domains[0])
+		w.scheme = schemeFor(&gw, r.Gateway.Listener, inst.Spec.Domains[0])
 	}
 	if err := r.apply(ctx, w.httpRoute(r.Gateway)); err != nil {
 		return "", "", fmt.Errorf("apply httproute: %w", err)
@@ -437,7 +437,7 @@ func (r *ServiceInstanceReconciler) route(ctx context.Context, w *workload) (rea
 	}
 
 	var route gatewayv1.HTTPRoute
-	if err := r.Get(ctx, client.ObjectKeyFromObject(si), &route); client.IgnoreNotFound(err) != nil {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(inst), &route); client.IgnoreNotFound(err) != nil {
 		return "", "", err
 	}
 	if msg := routeRejection(&route, r.Gateway); msg != "" {
@@ -465,9 +465,9 @@ func availability(d *appsv1.Deployment, replicas int32, imageChanged bool) (bool
 }
 
 // SetupWithManager registers the reconciler.
-func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.ServiceInstance{}).
+		For(&v1alpha1.Instance{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{})
@@ -479,23 +479,23 @@ func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 					if obj.GetNamespace() != r.Gateway.Namespace || obj.GetName() != r.Gateway.Name {
 						return nil
 					}
-					var list v1alpha1.ServiceInstanceList
+					var list v1alpha1.InstanceList
 					if err := r.List(ctx, &list); err != nil {
 						ctrl.LoggerFrom(ctx).Error(err, "list instances")
 						return nil
 					}
-					return requests(slices.DeleteFunc(list.Items, func(si v1alpha1.ServiceInstance) bool {
-						return len(si.Spec.Domains) == 0
+					return requests(slices.DeleteFunc(list.Items, func(inst v1alpha1.Instance) bool {
+						return len(inst.Spec.Domains) == 0
 					}))
 				}))
 	}
 	return b.
-		// Service changes reach all its instances.
-		Watches(&v1alpha1.Service{}, handler.EnqueueRequestsFromMapFunc(
+		// Component changes reach all its instances.
+		Watches(&v1alpha1.Component{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				instances, err := InstancesOf(ctx, r, obj.GetNamespace(), obj.GetName())
 				if err != nil {
-					ctrl.LoggerFrom(ctx).Error(err, "list instances", "project", obj.GetNamespace(), "service", obj.GetName())
+					ctrl.LoggerFrom(ctx).Error(err, "list instances", "project", obj.GetNamespace(), "component", obj.GetName())
 					return nil
 				}
 				return requests(instances)
@@ -513,9 +513,9 @@ func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				}
 				return r.namespaceInstances(ctx, obj.GetName())
 			})).
-		// Outputs of one instance feed serviceRefs of the others in its
+		// Outputs of one instance feed componentRefs of the others in its
 		// namespace, and variables changes roll every instance.
-		Watches(&v1alpha1.ServiceInstance{}, handler.EnqueueRequestsFromMapFunc(
+		Watches(&v1alpha1.Instance{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return r.namespaceInstances(ctx, obj.GetNamespace())
 			})).
@@ -534,8 +534,8 @@ func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *ServiceInstanceReconciler) namespaceInstances(ctx context.Context, namespace string) []reconcile.Request {
-	var list v1alpha1.ServiceInstanceList
+func (r *InstanceReconciler) namespaceInstances(ctx context.Context, namespace string) []reconcile.Request {
+	var list v1alpha1.InstanceList
 	if err := r.List(ctx, &list, client.InNamespace(namespace)); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "list instances", "namespace", namespace)
 		return nil
@@ -543,10 +543,10 @@ func (r *ServiceInstanceReconciler) namespaceInstances(ctx context.Context, name
 	return requests(list.Items)
 }
 
-func requests(instances []v1alpha1.ServiceInstance) []reconcile.Request {
+func requests(instances []v1alpha1.Instance) []reconcile.Request {
 	reqs := make([]reconcile.Request, 0, len(instances))
-	for _, si := range instances {
-		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&si)})
+	for _, inst := range instances {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&inst)})
 	}
 	return reqs
 }

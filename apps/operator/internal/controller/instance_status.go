@@ -7,11 +7,11 @@ import (
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
 
-// instanceStatus sets a ServiceInstance's conditions and derives its phase
+// instanceStatus sets an Instance's conditions and derives its phase
 // from them: Pending while waiting on something, Deploying while rolling out,
 // Running once available, Failed when it cannot proceed without a change.
 type instanceStatus struct {
-	*v1alpha1.ServiceInstanceStatus
+	*v1alpha1.InstanceStatus
 	generation int64
 }
 

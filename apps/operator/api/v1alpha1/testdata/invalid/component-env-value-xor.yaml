@@ -1,8 +1,8 @@
-# error: exactly one of serviceRef or secretRef must be set
+# error: exactly one of value or valueFrom must be set
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
-  name: envsrc
+  name: envboth
   namespace: acme
 spec:
   source:
@@ -13,6 +13,6 @@ spec:
   port: 8080
   env:
     - name: A
+      value: x
       valueFrom:
-        serviceRef: { name: redis, output: host }
         secretRef: { name: s, key: k }

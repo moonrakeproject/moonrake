@@ -1,4 +1,4 @@
-# error: environment variables support only value; use valueFrom in Service or ServiceInstance env
+# error: environment variables support only value; use valueFrom in Component or Instance env
 apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
@@ -8,4 +8,4 @@ spec:
   variables:
     - name: CACHE_URL
       valueFrom:
-        serviceRef: { name: redis, output: url }
+        componentRef: { name: redis, output: url }

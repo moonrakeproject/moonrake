@@ -5,14 +5,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// SourceType is where a Service's code and image come from.
+// SourceType is where a Component's code and image come from.
 // +kubebuilder:validation:Enum=github
 type SourceType string
 
 // SourceGitHub is a GitHub repo whose Actions workflow pushes the image.
 const SourceGitHub SourceType = "github"
 
-// Source describes where a Service's image comes from.
+// Source describes where a Component's image comes from.
 type Source struct {
 	// Type of source. Only github is supported in v1alpha1.
 	// +required
@@ -32,7 +32,7 @@ type Source struct {
 // Actions workflow pushes.
 type SourceConfig struct {
 	// Repo is the GitHub repository as owner/name. Webhooks from this repo
-	// belong to the Service.
+	// belong to the Component.
 	// +required
 	// +kubebuilder:validation:MaxLength=140
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`
@@ -123,7 +123,7 @@ type TriggerConfig struct {
 	// +kubebuilder:validation:MinItems=1
 	Events []WebhookEvent `json:"events,omitempty"`
 
-	// SecretRef is the webhook secret, a key of a Secret in the Service's
+	// SecretRef is the webhook secret, a key of a Secret in the Component's
 	// namespace.
 	// +required
 	SecretRef SecretKeyRef `json:"secretRef"`
@@ -137,55 +137,55 @@ type HealthCheck struct {
 	// +kubebuilder:validation:Pattern=`^/`
 	Path string `json:"path"`
 
-	// Port to probe. Defaults to the Service's port.
+	// Port to probe. Defaults to the Component's port.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port *int32 `json:"port,omitempty"`
 }
 
-// ServiceSpec is the desired state of a Service.
-// +kubebuilder:validation:XValidation:rule="(has(self.plugin) && has(self.serviceType)) || (has(self.source) && has(self.port) && self.port >= 1)",message="either plugin and serviceType or source and port must be set"
-// +kubebuilder:validation:XValidation:rule="(!has(self.plugin) && !has(self.serviceType)) || (has(self.plugin) && has(self.serviceType) && !has(self.source) && !has(self.port))",message="plugin and serviceType must be set together and cannot be combined with source or port"
-type ServiceSpec struct {
+// ComponentSpec is the desired state of a Component.
+// +kubebuilder:validation:XValidation:rule="(has(self.plugin) && has(self.componentType)) || (has(self.source) && has(self.port) && self.port >= 1)",message="either plugin and componentType or source and port must be set"
+// +kubebuilder:validation:XValidation:rule="(!has(self.plugin) && !has(self.componentType)) || (has(self.plugin) && has(self.componentType) && !has(self.source) && !has(self.port))",message="plugin and componentType must be set together and cannot be combined with source or port"
+type ComponentSpec struct {
 	// DisplayName is the label shown in the UI. Defaults to metadata.name.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	DisplayName string `json:"displayName,omitempty"`
 
-	// Plugin names the installed Plugin that provides this Service's type.
-	// Required when serviceType is set; mutually exclusive with source and port.
+	// Plugin names the installed Plugin that provides this Component's type.
+	// Required when componentType is set; mutually exclusive with source and port.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=47
 	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
 	Plugin string `json:"plugin,omitempty"`
 
-	// ServiceType identifies the service type contributed by Plugin.
+	// ComponentType identifies the component type contributed by Plugin.
 	// Required when plugin is set; mutually exclusive with source and port.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9_-]*$`
-	ServiceType string `json:"serviceType,omitempty"`
+	ComponentType string `json:"componentType,omitempty"`
 
 	// SchemaVersion is the settings schema version that spec.settings conforms to.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	SchemaVersion int32 `json:"schemaVersion,omitempty"`
 
-	// Settings holds the plugin service type configuration validated against
+	// Settings holds the plugin component type configuration validated against
 	// the plugin's JSON Schema 2020-12 definition.
 	// +optional
 	Settings *apiextensionsv1.JSON `json:"settings,omitempty"`
 
-	// Source is where the Service's image comes from for legacy app Services.
-	// Mutually exclusive with plugin and serviceType.
+	// Source is where the Component's image comes from for legacy app Components.
+	// Mutually exclusive with plugin and componentType.
 	// +optional
 	Source Source `json:"source,omitempty,omitzero"`
 
-	// Port the container listens on for legacy app Services.
-	// Mutually exclusive with plugin and serviceType.
+	// Port the container listens on for legacy app Components.
+	// Mutually exclusive with plugin and componentType.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
@@ -213,10 +213,10 @@ type ServiceSpec struct {
 	Env []EnvVar `json:"env,omitempty"`
 }
 
-// ServiceStatus is the observed state of a Service.
-type ServiceStatus struct {
+// ComponentStatus is the observed state of a Component.
+type ComponentStatus struct {
 	// Instances lists the names of the Environments that hold an instance of
-	// this Service.
+	// this Component.
 	// +optional
 	// +listType=set
 	Instances []string `json:"instances,omitempty"`
@@ -232,36 +232,35 @@ type ServiceStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// Service is an app defined once per Project, in the Project's namespace. It
-// gets one ServiceInstance with the same name in every Environment of the
-// project.
+// Component is a workload defined once per Project, in the Project's namespace.
+// It gets one Instance with the same name in every Environment of the project.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Namespaced,categories=moonrake
+// +kubebuilder:resource:scope=Namespaced,categories=moonrake,shortName=comp
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.source.config.image`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="name must be at most 63 characters"
-type Service struct {
+type Component struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	// +required
-	Spec ServiceSpec `json:"spec"`
+	Spec ComponentSpec `json:"spec"`
 
 	// +optional
-	Status ServiceStatus `json:"status,omitempty"`
+	Status ComponentStatus `json:"status,omitempty"`
 }
 
-// ServiceList contains a list of Service.
+// ComponentList contains a list of Component.
 // +kubebuilder:object:root=true
-type ServiceList struct {
+type ComponentList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []Service `json:"items"`
+	Items           []Component `json:"items"`
 }
 
 func init() {
-	register(&Service{}, &ServiceList{})
+	register(&Component{}, &ComponentList{})
 }

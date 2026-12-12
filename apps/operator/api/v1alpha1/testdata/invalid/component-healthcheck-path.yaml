@@ -1,8 +1,8 @@
-# error: spec.port: Invalid value
+# error: spec.healthCheck.path: Invalid value
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
-  name: noport
+  name: health
   namespace: acme
 spec:
   source:
@@ -10,4 +10,6 @@ spec:
     config:
       repo: acme/api
       image: ghcr.io/acme/api
-  port: 0
+  port: 8080
+  healthCheck:
+    path: healthz

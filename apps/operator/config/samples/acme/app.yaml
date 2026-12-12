@@ -1,5 +1,5 @@
-# Environments and Services live in the Project's namespace. Each Environment
-# gets the namespace acme-<environment> for its ServiceInstances.
+# Environments and Components live in the Project's namespace. Each Environment
+# gets the namespace acme-<environment> for its Instances.
 apiVersion: moonrake.io/v1alpha1
 kind: Environment
 metadata:
@@ -20,7 +20,7 @@ spec:
       value: warn
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: api
   namespace: acme
@@ -48,30 +48,30 @@ spec:
   env:
     - name: CACHE_URL
       valueFrom:
-        serviceRef: { name: redis, output: internalUrl }
+        componentRef: { name: redis, output: internalUrl }
     - name: DATABASE_PASSWORD
       valueFrom:
         secretRef: { name: database, key: password }
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: api
   namespace: acme-staging
 spec:
-  service: api
+  component: api
   release:
     type: track
     config:
       tag: main
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: api
   namespace: acme-production
 spec:
-  service: api
+  component: api
   release:
     type: pin
     config:
