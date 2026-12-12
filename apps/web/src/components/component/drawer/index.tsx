@@ -1,26 +1,25 @@
 import {
   Button,
+  CopyButton,
   DangerZone,
   ErrorState,
   Field,
   FieldLabel,
   Input,
+  MonoChip,
   SchemaForm,
   ScrollArea,
+  SectionCard,
+  SectionCardContent,
+  SectionCardFooter,
+  SectionCardHeader,
+  Select,
   Separator,
   Spinner,
-  StatusBadge,
+  Textarea,
   schemaForm,
 } from "@moonrake/ui";
-import {
-  ArrowUpRight,
-  Check,
-  CircleNotch,
-  Copy,
-  Eye,
-  Plus,
-  Trash,
-} from "@phosphor-icons/react";
+import { ArrowUpRight, Eye, Plus, Trash } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -407,7 +406,7 @@ function CreateComponentDrawer({
                         onClick={() => selectType(opt.key)}
                         data-testid={`component-type-option-${opt.plugin.name}-${opt.componentType.id}`}
                         className={cn(
-                          "flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors cursor-pointer",
+                          "flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                           isSelected
                             ? "border-primary bg-primary/[0.06]"
                             : "border-border hover:border-border-strong hover:bg-muted/40",
@@ -419,9 +418,9 @@ function CreateComponentDrawer({
                             {opt.componentType.displayName ||
                               opt.componentType.id}
                           </span>
-                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          <MonoChip tone="muted" className="shrink-0 text-[10px]">
                             {opt.plugin.name}
-                          </span>
+                          </MonoChip>
                         </div>
                         {opt.componentType.description && (
                           <span className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
@@ -437,8 +436,9 @@ function CreateComponentDrawer({
             )}
 
             <Field>
-              <FieldLabel className="text-xs">Name (slug)</FieldLabel>
+              <FieldLabel>Name (slug)</FieldLabel>
               <Input
+                inputSize="sm"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={
@@ -446,13 +446,15 @@ function CreateComponentDrawer({
                     ? selectedPluginOption.componentType.id
                     : "api"
                 }
+                className="font-mono"
                 autoFocus
                 data-testid="component-name-input"
               />
             </Field>
             <Field>
-              <FieldLabel className="text-xs">Display name</FieldLabel>
+              <FieldLabel>Display name</FieldLabel>
               <Input
+                inputSize="sm"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Optional display name"
@@ -472,6 +474,7 @@ function CreateComponentDrawer({
                   </div>
                 ) : schemaQuery.isError ? (
                   <ErrorState
+                    compact
                     title="Failed to load schema"
                     message={
                       schemaQuery.error instanceof Error
@@ -506,8 +509,9 @@ function CreateComponentDrawer({
             ) : (
               <>
                 <Field>
-                  <FieldLabel className="text-xs">GitHub repository</FieldLabel>
+                  <FieldLabel>GitHub repository</FieldLabel>
                   <Input
+                    inputSize="sm"
                     value={repo}
                     onChange={(e) => setRepo(e.target.value)}
                     placeholder="owner/repo"
@@ -517,10 +521,9 @@ function CreateComponentDrawer({
                 </Field>
                 <div className="grid grid-cols-3 gap-3">
                   <Field className="col-span-2">
-                    <FieldLabel className="text-xs">
-                      Container image (no tag)
-                    </FieldLabel>
+                    <FieldLabel>Container image (no tag)</FieldLabel>
                     <Input
+                      inputSize="sm"
                       value={image}
                       onChange={(e) => setImage(e.target.value)}
                       placeholder="ghcr.io/owner/app"
@@ -529,8 +532,9 @@ function CreateComponentDrawer({
                     />
                   </Field>
                   <Field>
-                    <FieldLabel className="text-xs">Tag</FieldLabel>
+                    <FieldLabel>Tag</FieldLabel>
                     <Input
+                      inputSize="sm"
                       value={tag}
                       onChange={(e) => setTag(e.target.value)}
                       placeholder="latest"
@@ -547,26 +551,31 @@ function CreateComponentDrawer({
                 <Separator />
                 <div className="grid grid-cols-3 gap-3">
                   <Field>
-                    <FieldLabel className="text-xs">Port</FieldLabel>
+                    <FieldLabel>Port</FieldLabel>
                     <Input
+                      inputSize="sm"
                       type="number"
                       value={port}
                       onChange={(e) => setPort(e.target.value)}
+                      className="font-mono"
                       data-testid="component-port-input"
                     />
                   </Field>
                   <Field>
-                    <FieldLabel className="text-xs">Replicas</FieldLabel>
+                    <FieldLabel>Replicas</FieldLabel>
                     <Input
+                      inputSize="sm"
                       type="number"
                       min={0}
                       value={replicas}
                       onChange={(e) => setReplicas(e.target.value)}
+                      className="font-mono"
                     />
                   </Field>
                   <Field>
-                    <FieldLabel className="text-xs">Health path</FieldLabel>
+                    <FieldLabel>Health path</FieldLabel>
                     <Input
+                      inputSize="sm"
                       value={healthPath}
                       onChange={(e) => setHealthPath(e.target.value)}
                       placeholder="/healthz"
@@ -603,7 +612,7 @@ function CreateComponentDrawer({
       tabs={tabs}
       onClose={onClose}
       footer={
-        <div className="flex justify-end gap-2 border-t border-border/70 px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
           <Button variant="ghost" size="sm" onPress={onClose}>
             Cancel
           </Button>
@@ -614,9 +623,7 @@ function CreateComponentDrawer({
             isDisabled={disableSubmit}
             data-testid="component-create-submit"
           >
-            {createComponent.isPending && (
-              <CircleNotch className="animate-spin" />
-            )}
+            {createComponent.isPending && <Spinner className="size-3.5" />}
             Create component
           </Button>
         </div>
@@ -778,17 +785,22 @@ function InspectComponentDrawer({
       <span
         className={cn(
           "size-1.5 shrink-0 rounded-full",
-          phase === "Running" && "bg-emerald-600 dark:bg-emerald-400",
-          phase === "Failed" && "bg-rose-600 dark:bg-rose-400",
+          phase === "Running" && "bg-severity-success",
+          phase === "Failed" && "bg-severity-critical",
           (phase === "Pending" || phase === "Deploying") &&
-            "bg-sky-600 dark:bg-sky-400 animate-pulse",
+            "bg-severity-info animate-pulse",
+          phase !== "Running" &&
+            phase !== "Failed" &&
+            phase !== "Pending" &&
+            phase !== "Deploying" &&
+            "bg-muted-foreground/60",
         )}
       />
       <span className="font-medium text-foreground/90">{phase}</span>
       {!pluginBacked && (
         <>
           <span className="text-muted-foreground/35">&middot;</span>
-          <span className="tabular-nums">
+          <span className="font-mono tabular-nums">
             {readyCount}/{desiredCount}
           </span>
         </>
@@ -798,7 +810,7 @@ function InspectComponentDrawer({
           <span className="hidden sm:inline text-muted-foreground/35">
             &middot;
           </span>
-          <span className="hidden sm:inline">
+          <span className="hidden sm:inline font-mono tabular-nums">
             {timeAgo(instance.status.lastDeployedAt)}
           </span>
         </>
@@ -899,6 +911,7 @@ function InspectComponentDrawer({
           content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <SettingsTab
+                key={component.name}
                 project={project}
                 env={env}
                 component={component}
@@ -973,17 +986,19 @@ function InspectComponentDrawer({
         />
       }
       headerMeta={
-        <span className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
           {envDisplay && (
             <>
-              <span className="text-muted-foreground/35 select-none">/</span>
-              <span>{envDisplay}</span>
+              <span className="shrink-0 text-muted-foreground/35 select-none">
+                /
+              </span>
+              <span className="truncate">{envDisplay}</span>
             </>
           )}
           {pluginBacked && component?.spec.componentType && (
-            <StatusBadge tone="neutral" size="sm">
+            <MonoChip className="shrink-0">
               {component.spec.componentType}
-            </StatusBadge>
+            </MonoChip>
           )}
         </span>
       }
@@ -1004,47 +1019,6 @@ function InspectComponentDrawer({
       onTabChange={setActiveTab}
       onClose={onClose}
     />
-  );
-}
-
-// ─── Copy Button ────────────────────────────────────────────────────
-
-function CopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  const handleCopy = async () => {
-    if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error(`Failed to copy ${label}`);
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      aria-label={copied ? `Copied ${label}` : `Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
-      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/50 hover:bg-muted hover:text-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring/50"
-    >
-      {copied ? (
-        <Check className="size-3 text-emerald-500" weight="regular" />
-      ) : (
-        <Copy className="size-3" weight="regular" />
-      )}
-    </button>
   );
 }
 
@@ -1087,19 +1061,19 @@ function OverviewTab({
   return (
     <div className="flex flex-col h-full">
       {readyCond && readyCond.status !== "True" && readyCond.message && (
-        <p className="border-b border-black/[0.07] px-5 py-2 text-xs text-muted-foreground shrink-0 dark:border-white/[0.07]">
+        <p className="border-b border-border px-5 py-2 text-xs text-muted-foreground shrink-0">
           {readyCond.message}
         </p>
       )}
 
       {/* Single compact inline metadata bar — zero boilerplate labels or empty grid cells */}
-      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-b border-black/[0.06] px-5 py-2.5 text-[12px] shrink-0 dark:border-white/[0.06]">
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-b border-border px-5 py-2.5 text-[12px] shrink-0">
         {instance?.status.url && host && (
           <a
             href={instance.status.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary transition-colors"
+            className="inline-flex items-center gap-1 font-mono font-medium text-foreground hover:text-primary transition-colors"
           >
             <span>{host}</span>
             <ArrowUpRight className="size-3 text-muted-foreground/65" weight="regular" />
@@ -1118,7 +1092,11 @@ function OverviewTab({
             >
               {imageRepo}
             </span>
-            <CopyButton value={runningImage} label="image reference" />
+            <CopyButton
+              value={runningImage}
+              title="Copy image reference"
+              className="size-5"
+            />
           </span>
         )}
 
@@ -1154,6 +1132,47 @@ function OverviewTab({
 
 // ─── Legacy App Settings Tab ────────────────────────────────────────
 
+function pullSecretEquals(
+  a?: api.PullSecretRef,
+  b?: api.PullSecretRef,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.name === b.name && (a.scope ?? "Project") === (b.scope ?? "Project")
+  );
+}
+
+function envVarsEqual(
+  a: readonly api.EnvVar[],
+  b: readonly api.EnvVar[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (!left || !right) return false;
+    if (left.name !== right.name || left.value !== right.value) return false;
+    const lc = left.valueFrom?.componentRef;
+    const rc = right.valueFrom?.componentRef;
+    if (
+      Boolean(lc) !== Boolean(rc) ||
+      (lc && rc && (lc.name !== rc.name || lc.output !== rc.output))
+    ) {
+      return false;
+    }
+    const ls = left.valueFrom?.secretRef;
+    const rs = right.valueFrom?.secretRef;
+    if (
+      Boolean(ls) !== Boolean(rs) ||
+      (ls && rs && (ls.name !== rs.name || ls.key !== rs.key))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function SettingsTab({
   project,
   env,
@@ -1177,24 +1196,57 @@ function SettingsTab({
 
   const sourceConfig = component.spec.source?.config;
 
+  const serverDisplayName = component.spec.displayName ?? "";
+  const serverRepo = sourceConfig?.repo ?? "";
+  const serverImage = sourceConfig?.image ?? "";
+  const serverTag = sourceConfig?.tag ?? "latest";
+  const serverPullSecret = sourceConfig?.pullSecret;
+  const serverPort = String(component.spec.port ?? 8080);
+  const serverReplicas = String(component.spec.replicas ?? 1);
+  const serverHealthPath = component.spec.healthCheck?.path ?? "";
+  const serverCpu = component.spec.resources?.cpu ?? "";
+  const serverMemory = component.spec.resources?.memory ?? "";
+  const serverEnv = component.spec.env ?? [];
+
   // Component default fields
-  const [displayName, setDisplayName] = useState(
-    component.spec.displayName ?? "",
-  );
-  const [repo, setRepo] = useState(sourceConfig?.repo ?? "");
-  const [image, setImage] = useState(sourceConfig?.image ?? "");
-  const [tag, setTag] = useState(sourceConfig?.tag ?? "latest");
-  const [pullSecret, setPullSecret] = useState(sourceConfig?.pullSecret);
-  const [port, setPort] = useState(String(component.spec.port ?? 8080));
-  const [replicas, setReplicas] = useState(
-    String(component.spec.replicas ?? 1),
-  );
-  const [healthPath, setHealthPath] = useState(
-    component.spec.healthCheck?.path ?? "",
-  );
-  const [cpu, setCpu] = useState(component.spec.resources?.cpu ?? "");
-  const [memory, setMemory] = useState(component.spec.resources?.memory ?? "");
-  const [compEnv, setCompEnv] = useState<api.EnvVar[]>(component.spec.env ?? []);
+  const [displayName, setDisplayName] = useState(serverDisplayName);
+  const [repo, setRepo] = useState(serverRepo);
+  const [image, setImage] = useState(serverImage);
+  const [tag, setTag] = useState(serverTag);
+  const [pullSecret, setPullSecret] = useState(serverPullSecret);
+  const [port, setPort] = useState(serverPort);
+  const [replicas, setReplicas] = useState(serverReplicas);
+  const [healthPath, setHealthPath] = useState(serverHealthPath);
+  const [cpu, setCpu] = useState(serverCpu);
+  const [memory, setMemory] = useState(serverMemory);
+  const [compEnv, setCompEnv] = useState<api.EnvVar[]>(serverEnv);
+
+  const isDirty =
+    displayName.trim() !== serverDisplayName.trim() ||
+    repo.trim() !== serverRepo.trim() ||
+    image.trim() !== serverImage.trim() ||
+    (tag.trim() || "latest") !== (serverTag.trim() || "latest") ||
+    !pullSecretEquals(pullSecret, serverPullSecret) ||
+    port.trim() !== serverPort ||
+    replicas.trim() !== serverReplicas ||
+    healthPath.trim() !== serverHealthPath.trim() ||
+    cpu.trim() !== serverCpu.trim() ||
+    memory.trim() !== serverMemory.trim() ||
+    !envVarsEqual(compEnv, serverEnv);
+
+  const resetComponent = () => {
+    setDisplayName(serverDisplayName);
+    setRepo(serverRepo);
+    setImage(serverImage);
+    setTag(serverTag);
+    setPullSecret(serverPullSecret);
+    setPort(serverPort);
+    setReplicas(serverReplicas);
+    setHealthPath(serverHealthPath);
+    setCpu(serverCpu);
+    setMemory(serverMemory);
+    setCompEnv(serverEnv);
+  };
 
   const saveComponent = async () => {
     const parsedPort = Number.parseInt(port, 10);
@@ -1240,205 +1292,226 @@ function SettingsTab({
 
   return (
     <ScrollArea className="h-full -mr-5">
-      <div className="divide-y divide-border/70 pr-5 pb-6">
-        <div className="flex items-center justify-between gap-3 pb-4">
-          <div>
-            <h3 className="text-[13.5px] font-medium">
-              Component configuration
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Defaults shared across environments.
-            </p>
-          </div>
-          {canEditComponent && (
-            <Button
-              size="sm"
-              className="h-7.5 px-3 text-xs shrink-0"
-              isDisabled={updateComponent.isPending}
-              onPress={saveComponent}
-              data-testid="component-settings-save"
-            >
-              {updateComponent.isPending && (
-                <CircleNotch className="animate-spin" />
-              )}
-              Save changes
-            </Button>
-          )}
-        </div>
-
-        {/* Source & Container */}
-        <div className="py-4 space-y-3">
-          <p className="text-xs font-medium text-foreground/80">Source</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">
-                Display name
-              </FieldLabel>
-              <Input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 text-xs"
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">
-                GitHub repository
-              </FieldLabel>
-              <Input
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-              />
-            </Field>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <Field
-              className={registries.length > 0 ? "sm:col-span-6" : "sm:col-span-9"}
-            >
-              <FieldLabel className="text-xs text-muted-foreground">
-                Container image
-              </FieldLabel>
-              <Input
-                value={image}
-                onChange={(e) => setImage(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-              />
-            </Field>
-            <Field
-              className={registries.length > 0 ? "sm:col-span-2" : "sm:col-span-3"}
-            >
-              <FieldLabel className="text-xs text-muted-foreground">
-                Default tag
-              </FieldLabel>
-              <Input
-                value={tag}
-                onChange={(e) => setTag(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-              />
-            </Field>
-            <PullSecretSelect
-              project={project}
-              value={pullSecret}
-              onChange={setPullSecret}
-              compact
-              disabled={!canEditComponent}
-              className="sm:col-span-4"
-            />
-          </div>
-        </div>
-
-        {/* Runtime & Scaling */}
-        <div className="py-4 space-y-3">
-          <p className="text-xs font-medium text-foreground/80">
-            Runtime &amp; scaling
-          </p>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">Port</FieldLabel>
-              <Input
-                type="number"
-                value={port}
-                onChange={(e) => setPort(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">
-                Replicas
-              </FieldLabel>
-              <Input
-                type="number"
-                min={0}
-                value={replicas}
-                onChange={(e) => setReplicas(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">
-                Health path
-              </FieldLabel>
-              <Input
-                value={healthPath}
-                onChange={(e) => setHealthPath(e.target.value)}
-                disabled={!canEditComponent}
-                placeholder="/healthz"
-                className="h-8 font-mono text-xs"
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">CPU</FieldLabel>
-              <Input
-                value={cpu}
-                onChange={(e) => setCpu(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-                placeholder="250m"
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="text-xs text-muted-foreground">
-                Memory
-              </FieldLabel>
-              <Input
-                value={memory}
-                onChange={(e) => setMemory(e.target.value)}
-                disabled={!canEditComponent}
-                className="h-8 font-mono text-xs"
-                placeholder="256Mi"
-              />
-            </Field>
-          </div>
-        </div>
-
-        {/* Environment Variables */}
-        <div className="py-4">
-          <EnvVarEditor
-            vars={compEnv}
-            onChange={setCompEnv}
-            otherComponents={otherComponents}
-            readOnly={!canEditComponent}
+      <div className="space-y-4 pr-5 pb-6">
+        <SectionCard>
+          <SectionCardHeader
+            title="Component configuration"
+            description="Project-wide defaults shared across environments."
           />
-        </div>
+
+          <SectionCardContent className="divide-y divide-border/70 p-0">
+            {/* Source & Container */}
+            <div className="space-y-3 p-5">
+              <p className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
+                Source
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field>
+                  <FieldLabel>Display name</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    disabled={!canEditComponent}
+                    placeholder={component.name}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>GitHub repository</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={repo}
+                    onChange={(e) => setRepo(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                  />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <Field
+                  className={
+                    registries.length > 0 ? "sm:col-span-6" : "sm:col-span-9"
+                  }
+                >
+                  <FieldLabel>Container image</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={image}
+                    onChange={(e) => setImage(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field
+                  className={
+                    registries.length > 0 ? "sm:col-span-2" : "sm:col-span-3"
+                  }
+                >
+                  <FieldLabel>Default tag</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={tag}
+                    onChange={(e) => setTag(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                  />
+                </Field>
+                <PullSecretSelect
+                  project={project}
+                  value={pullSecret}
+                  onChange={setPullSecret}
+                  compact
+                  disabled={!canEditComponent}
+                  className="sm:col-span-4"
+                />
+              </div>
+            </div>
+
+            {/* Runtime & Scaling */}
+            <div className="space-y-3 p-5">
+              <p className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
+                Runtime &amp; scaling
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <Field>
+                  <FieldLabel>Port</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    type="number"
+                    value={port}
+                    onChange={(e) => setPort(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Replicas</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    type="number"
+                    min={0}
+                    value={replicas}
+                    onChange={(e) => setReplicas(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Health path</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={healthPath}
+                    onChange={(e) => setHealthPath(e.target.value)}
+                    disabled={!canEditComponent}
+                    placeholder="/healthz"
+                    className="font-mono"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>CPU</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={cpu}
+                    onChange={(e) => setCpu(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                    placeholder="250m"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Memory</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    value={memory}
+                    onChange={(e) => setMemory(e.target.value)}
+                    disabled={!canEditComponent}
+                    className="font-mono"
+                    placeholder="256Mi"
+                  />
+                </Field>
+              </div>
+            </div>
+
+            {/* Environment Variables */}
+            <div className="p-5">
+              <EnvVarEditor
+                vars={compEnv}
+                onChange={setCompEnv}
+                otherComponents={otherComponents}
+                readOnly={!canEditComponent}
+              />
+            </div>
+          </SectionCardContent>
+
+          {canEditComponent && (
+            <SectionCardFooter>
+              <div className="text-xs text-muted-foreground">
+                {isDirty ? (
+                  <span className="inline-flex items-center gap-1.5 text-foreground/85">
+                    <span className="size-1.5 rounded-full bg-primary" />
+                    Unsaved changes
+                  </span>
+                ) : (
+                  <span>Up to date</span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {isDirty && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    isDisabled={updateComponent.isPending}
+                    onPress={resetComponent}
+                  >
+                    Discard
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant={isDirty ? "default" : "outline"}
+                  isDisabled={updateComponent.isPending}
+                  onPress={saveComponent}
+                  data-testid="component-settings-save"
+                >
+                  {updateComponent.isPending && (
+                    <Spinner className="size-3.5" />
+                  )}
+                  Save changes
+                </Button>
+              </div>
+            </SectionCardFooter>
+          )}
+        </SectionCard>
 
         {instance && (
-          <div className="py-4">
-            <InstanceOverridesSection
-              key={`${env}-${instance.name}-${instance.status.observedGeneration ?? 0}`}
-              project={project}
-              env={env}
-              component={component}
-              instance={instance}
-            />
-          </div>
+          <InstanceOverridesSection
+            key={`${env}-${instance.name}-${instance.status.observedGeneration ?? 0}`}
+            project={project}
+            env={env}
+            component={component}
+            instance={instance}
+          />
         )}
 
         {can("components.delete") && (
-          <div className="pt-4">
-            <DangerZone
-              title="Delete component"
-              description="Removes this Component and its Instances across all environments."
-              action="Delete component"
-              disabled={deleteComponent.isPending}
-              onAction={async () => {
-                await deleteComponent.mutateAsync({
-                  project,
-                  component: component.name,
-                });
-                onDeleted();
-              }}
-              confirmTitle="Delete component?"
-              confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
-              confirmInput={component.name}
-            />
-          </div>
+          <DangerZone
+            title="Delete component"
+            description="Removes this Component and its Instances across all environments."
+            action="Delete component"
+            disabled={deleteComponent.isPending}
+            onAction={async () => {
+              await deleteComponent.mutateAsync({
+                project,
+                component: component.name,
+              });
+              onDeleted();
+            }}
+            confirmTitle="Delete component?"
+            confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
+            confirmInput={component.name}
+          />
         )}
       </div>
     </ScrollArea>
@@ -1461,21 +1534,38 @@ function InstanceOverridesSection({
   const canDeploy = can("instances.deploy");
   const canScale = can("instances.scale");
   const canUpdate = can("instances.update");
-  const [domainsText, setDomainsText] = useState(
-    (instance.spec.domains ?? []).join("\n"),
-  );
-  const [overrideReplicas, setOverrideReplicas] = useState(
-    instance.spec.replicas !== undefined ? String(instance.spec.replicas) : "",
-  );
-  const [releaseType, setReleaseType] = useState<api.ReleaseType>(
-    instance.spec.release?.type ?? "track",
-  );
-  const [releaseTag, setReleaseTag] = useState(
-    instance.spec.release?.config?.tag ?? "",
-  );
-  const [releaseDigest, setReleaseDigest] = useState(
-    instance.spec.release?.config?.digest ?? "",
-  );
+
+  const serverDomainsText = (instance.spec.domains ?? []).join("\n");
+  const serverReplicas =
+    instance.spec.replicas !== undefined ? String(instance.spec.replicas) : "";
+  const serverReleaseType: api.ReleaseType =
+    instance.spec.release?.type ?? "track";
+  const serverReleaseTag = instance.spec.release?.config?.tag ?? "";
+  const serverReleaseDigest = instance.spec.release?.config?.digest ?? "";
+
+  const [domainsText, setDomainsText] = useState(serverDomainsText);
+  const [overrideReplicas, setOverrideReplicas] = useState(serverReplicas);
+  const [releaseType, setReleaseType] =
+    useState<api.ReleaseType>(serverReleaseType);
+  const [releaseTag, setReleaseTag] = useState(serverReleaseTag);
+  const [releaseDigest, setReleaseDigest] = useState(serverReleaseDigest);
+
+  const isDirty =
+    domainsText.trim() !== serverDomainsText.trim() ||
+    overrideReplicas.trim() !== serverReplicas ||
+    releaseType !== serverReleaseType ||
+    (releaseType === "track" &&
+      releaseTag.trim() !== serverReleaseTag.trim()) ||
+    (releaseType === "pin" &&
+      releaseDigest.trim() !== serverReleaseDigest.trim());
+
+  const resetInstance = () => {
+    setDomainsText(serverDomainsText);
+    setOverrideReplicas(serverReplicas);
+    setReleaseType(serverReleaseType);
+    setReleaseTag(serverReleaseTag);
+    setReleaseDigest(serverReleaseDigest);
+  };
 
   const saveInstance = async () => {
     const domains = domainsText
@@ -1505,7 +1595,9 @@ function InstanceOverridesSection({
         release: canDeploy ? release : undefined,
         domains: canUpdate ? domains : undefined,
         replicas:
-          canScale && parsedReplicas !== undefined && !Number.isNaN(parsedReplicas)
+          canScale &&
+          parsedReplicas !== undefined &&
+          !Number.isNaN(parsedReplicas)
             ? parsedReplicas
             : undefined,
         clearReplicas: canScale && trimmedReplicas === "",
@@ -1520,85 +1612,118 @@ function InstanceOverridesSection({
     }
   };
 
+  const canSaveAny = canDeploy || canScale || canUpdate;
+
   return (
-    <div className="space-y-3">
-      <h3 className="text-sm font-semibold">Environment overrides ({env})</h3>
-      <div className="grid grid-cols-3 gap-3">
+    <SectionCard>
+      <SectionCardHeader
+        title={`Environment overrides (${env})`}
+        description="Override release strategy, replicas, or custom domains for this environment."
+      />
+      <SectionCardContent className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field>
+            <FieldLabel>Release mode</FieldLabel>
+            <Select
+              selectSize="sm"
+              value={releaseType}
+              onChange={(e) =>
+                setReleaseType(e.target.value === "pin" ? "pin" : "track")
+              }
+              disabled={!canDeploy}
+            >
+              <option value="track">Track tag</option>
+              <option value="pin">Pin digest</option>
+            </Select>
+          </Field>
+          {releaseType === "track" ? (
+            <Field className="sm:col-span-2">
+              <FieldLabel>Tag override (optional)</FieldLabel>
+              <Input
+                inputSize="sm"
+                value={releaseTag}
+                onChange={(e) => setReleaseTag(e.target.value)}
+                disabled={!canDeploy}
+                placeholder="Inherits Component tag"
+                className="font-mono"
+              />
+            </Field>
+          ) : (
+            <Field className="sm:col-span-2">
+              <FieldLabel>Pinned digest</FieldLabel>
+              <Input
+                inputSize="sm"
+                value={releaseDigest}
+                onChange={(e) => setReleaseDigest(e.target.value)}
+                disabled={!canDeploy}
+                placeholder="sha256:..."
+                className="font-mono"
+              />
+            </Field>
+          )}
+        </div>
         <Field>
-          <FieldLabel className="text-xs">Release mode</FieldLabel>
-          <select
-            value={releaseType}
-            onChange={(e) =>
-              setReleaseType(e.target.value === "pin" ? "pin" : "track")
-            }
-            disabled={!canDeploy}
-            className="h-9 w-full rounded-md border bg-background px-3 text-sm disabled:opacity-50"
-          >
-            <option value="track">Track tag</option>
-            <option value="pin">Pin digest</option>
-          </select>
+          <FieldLabel>Replicas override (leave blank to inherit)</FieldLabel>
+          <Input
+            inputSize="sm"
+            type="number"
+            min={0}
+            value={overrideReplicas}
+            onChange={(e) => setOverrideReplicas(e.target.value)}
+            disabled={!canScale}
+            placeholder={String(component.spec.replicas ?? 1)}
+            className="font-mono"
+          />
         </Field>
-        {releaseType === "track" ? (
-          <Field className="col-span-2">
-            <FieldLabel className="text-xs">Tag override (optional)</FieldLabel>
-            <Input
-              value={releaseTag}
-              onChange={(e) => setReleaseTag(e.target.value)}
-              disabled={!canDeploy}
-              placeholder="Inherits Component tag"
-              className="font-mono"
-            />
-          </Field>
-        ) : (
-          <Field className="col-span-2">
-            <FieldLabel className="text-xs">Pinned digest</FieldLabel>
-            <Input
-              value={releaseDigest}
-              onChange={(e) => setReleaseDigest(e.target.value)}
-              disabled={!canDeploy}
-              placeholder="sha256:..."
-              className="font-mono"
-            />
-          </Field>
-        )}
-      </div>
-      <Field>
-        <FieldLabel className="text-xs">
-          Replicas override (leave blank to inherit)
-        </FieldLabel>
-        <Input
-          type="number"
-          min={0}
-          value={overrideReplicas}
-          onChange={(e) => setOverrideReplicas(e.target.value)}
-          disabled={!canScale}
-          placeholder={String(component.spec.replicas ?? 1)}
-        />
-      </Field>
-      <Field>
-        <FieldLabel className="text-xs">Domains (one per line)</FieldLabel>
-        <textarea
-          value={domainsText}
-          onChange={(e) => setDomainsText(e.target.value)}
-          disabled={!canUpdate}
-          rows={3}
-          placeholder="api.example.com"
-          className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs disabled:opacity-50"
-        />
-      </Field>
-      {(canDeploy || canScale || canUpdate) && (
-        <Button
-          size="sm"
-          variant="outline"
-          isDisabled={updateInstance.isPending}
-          onPress={saveInstance}
-          data-testid="instance-settings-save"
-        >
-          {updateInstance.isPending && <CircleNotch className="animate-spin" />}
-          Save environment overrides
-        </Button>
+        <Field>
+          <FieldLabel>Domains (one per line)</FieldLabel>
+          <Textarea
+            value={domainsText}
+            onChange={(e) => setDomainsText(e.target.value)}
+            disabled={!canUpdate}
+            rows={3}
+            placeholder="api.example.com"
+            className="font-mono text-xs"
+          />
+        </Field>
+      </SectionCardContent>
+      {canSaveAny && (
+        <SectionCardFooter>
+          <div className="text-xs text-muted-foreground">
+            {isDirty ? (
+              <span className="inline-flex items-center gap-1.5 text-foreground/85">
+                <span className="size-1.5 rounded-full bg-primary" />
+                Unsaved changes
+              </span>
+            ) : (
+              <span>Up to date</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {isDirty && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                isDisabled={updateInstance.isPending}
+                onPress={resetInstance}
+              >
+                Discard
+              </Button>
+            )}
+            <Button
+              size="sm"
+              isDisabled={!isDirty || updateInstance.isPending}
+              onPress={saveInstance}
+              data-testid="instance-settings-save"
+            >
+              {updateInstance.isPending && <Spinner className="size-3.5" />}
+              Save environment overrides
+            </Button>
+          </div>
+        </SectionCardFooter>
       )}
-    </div>
+    </SectionCard>
   );
 }
 
@@ -1668,11 +1793,11 @@ function EnvVarEditor({
 
   return (
     <div className="space-y-2.5">
-      <p className="text-xs font-medium text-foreground/80">
+      <p className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
         Environment variables
       </p>
       {vars.length > 0 && (
-        <div className="divide-y divide-border/70 rounded-md border border-border/80 text-xs">
+        <div className="divide-y divide-border/70 rounded-md border border-border text-xs">
           {vars.map((v) => (
             <div
               key={v.name}
@@ -1685,15 +1810,15 @@ function EnvVarEditor({
                 {v.value !== undefined ? (
                   <span className="text-muted-foreground">{v.value}</span>
                 ) : v.valueFrom?.componentRef ? (
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground/85">
+                  <MonoChip>
                     {v.valueFrom.componentRef.name}.
                     {v.valueFrom.componentRef.output}
-                  </span>
+                  </MonoChip>
                 ) : v.valueFrom?.secretRef ? (
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                  <MonoChip tone="muted">
                     secret:{v.valueFrom.secretRef.name}/
                     {v.valueFrom.secretRef.key}
-                  </span>
+                  </MonoChip>
                 ) : (
                   ""
                 )}
@@ -1702,7 +1827,7 @@ function EnvVarEditor({
                 <button
                   type="button"
                   aria-label={`Remove ${v.name}`}
-                  className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-destructive transition-colors"
+                  className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-destructive transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                   onClick={() => onChange(vars.filter((x) => x.name !== v.name))}
                 >
                   <Trash className="size-3.5" weight="regular" />
@@ -1717,14 +1842,16 @@ function EnvVarEditor({
         <div className="grid grid-cols-12 gap-2">
           <Input
             ref={keyInputRef}
-            className="col-span-4 h-8 font-mono text-xs"
+            inputSize="sm"
+            className="col-span-4 font-mono"
             placeholder="KEY"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={handleEnter}
           />
-          <select
-            className="col-span-3 h-8 cursor-pointer rounded-md border bg-background px-2 text-xs"
+          <Select
+            selectSize="sm"
+            wrapperClassName="col-span-3"
             value={kind}
             onChange={(e) => {
               const v = e.target.value;
@@ -1738,11 +1865,12 @@ function EnvVarEditor({
               <option value="componentRef">Component ref</option>
             )}
             <option value="secretRef">Secret ref</option>
-          </select>
+          </Select>
 
           {kind === "value" && (
             <Input
-              className="col-span-4 h-8 font-mono text-xs"
+              inputSize="sm"
+              className="col-span-4 font-mono"
               placeholder="value"
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
@@ -1751,8 +1879,9 @@ function EnvVarEditor({
           )}
           {kind === "componentRef" && (
             <div className="col-span-4 flex gap-1">
-              <select
-                className="h-8 flex-1 cursor-pointer rounded-md border bg-background px-1.5 text-xs"
+              <Select
+                selectSize="sm"
+                wrapperClassName="flex-1"
                 value={refComponent}
                 onChange={(e) => setRefComponent(e.target.value)}
               >
@@ -1761,9 +1890,10 @@ function EnvVarEditor({
                     {c.name}
                   </option>
                 ))}
-              </select>
-              <select
-                className="h-8 cursor-pointer rounded-md border bg-background px-1.5 text-xs"
+              </Select>
+              <Select
+                selectSize="sm"
+                wrapperClassName="w-auto min-w-24"
                 value={refOutput}
                 onChange={(e) => {
                   const v = e.target.value;
@@ -1781,20 +1911,22 @@ function EnvVarEditor({
                 <option value="host">host</option>
                 <option value="port">port</option>
                 <option value="url">url</option>
-              </select>
+              </Select>
             </div>
           )}
           {kind === "secretRef" && (
             <div className="col-span-4 flex gap-1">
               <Input
-                className="h-8 font-mono text-xs"
+                inputSize="sm"
+                className="font-mono"
                 placeholder="secret"
                 value={secretName}
                 onChange={(e) => setSecretName(e.target.value)}
                 onKeyDown={handleEnter}
               />
               <Input
-                className="h-8 font-mono text-xs"
+                inputSize="sm"
+                className="font-mono"
                 placeholder="key"
                 value={secretKey}
                 onChange={(e) => setSecretKey(e.target.value)}
@@ -1807,7 +1939,7 @@ function EnvVarEditor({
             size="icon-sm"
             variant="outline"
             aria-label="Add environment variable"
-            className="col-span-1 h-8 w-full"
+            className="col-span-1 w-full"
             onPress={addVar}
           >
             <Plus className="size-3.5" weight="regular" />

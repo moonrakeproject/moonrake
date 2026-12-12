@@ -1,5 +1,6 @@
 import {
   Button,
+  CopyButton,
   DangerZone,
   ErrorState,
   Field,
@@ -7,14 +8,19 @@ import {
   Input,
   type JsonSchemaObject,
   JsonViewer,
+  MonoChip,
   SchemaForm,
   ScrollArea,
+  SectionCard,
+  SectionCardContent,
+  SectionCardHeader,
+  Select,
   Spinner,
   StatusBadge,
 } from "@moonrake/ui";
-import { Check, CircleNotch, Copy, LockSimple } from "@phosphor-icons/react";
+import { LockSimple } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -27,6 +33,31 @@ export interface SiblingComponentOutputRef {
 }
 
 const LEGACY_APP_OUTPUTS = ["internalUrl", "host", "port", "url"] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
+    const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
+    if (keysA.length !== keysB.length) return false;
+    for (const key of keysA) {
+      if (!Object.hasOwn(b, key) || !deepEqual(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 export function collectSiblingOutputs(
   otherComponents: readonly api.Component[],
@@ -73,7 +104,9 @@ export function collectSiblingOutputs(
   return refs;
 }
 
-function getVarRefFields(schema: JsonSchemaObject): { key: string; label: string }[] {
+function getVarRefFields(
+  schema: JsonSchemaObject,
+): { key: string; label: string }[] {
   const props = schema.properties ?? {};
   const fields: { key: string; label: string }[] = [];
   for (const [key, prop] of Object.entries(props)) {
@@ -114,31 +147,34 @@ export function VarRefInsertBar({
     if (!activeField) return;
     const current = values[activeField];
     const nextValue =
-      typeof current === "string" && current.length > 0 && !current.includes(expression)
+      typeof current === "string" &&
+      current.length > 0 &&
+      !current.includes(expression)
         ? `${current}${expression}`
         : expression;
     onChange({ ...values, [activeField]: nextValue });
   };
 
   return (
-    <div className="rounded-lg border border-border/80 bg-muted/30 p-3 space-y-2">
+    <div className="space-y-2 rounded-[8px] border border-border bg-surface/70 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-muted-foreground">
-          Insert sibling component output reference
+        <span className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+          Insert sibling output reference
         </span>
         {varRefFields.length > 1 && (
-          <select
+          <Select
+            selectSize="xs"
+            wrapperClassName="w-auto min-w-32"
             aria-label="Target field for variable reference"
             value={activeField}
             onChange={(e) => setSelectedField(e.target.value)}
-            className="h-6.5 rounded border border-border bg-background px-2 text-[11px] text-foreground"
           >
             {varRefFields.map((field) => (
               <option key={field.key} value={field.key}>
                 {field.label}
               </option>
             ))}
-          </select>
+          </Select>
         )}
       </div>
       <div className="flex flex-wrap gap-1.5">
@@ -148,53 +184,19 @@ export function VarRefInsertBar({
             type="button"
             onClick={() => insertExpression(ref.expression)}
             title={`Insert ${ref.expression} into ${activeField}`}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground/90 hover:border-primary/50 hover:text-primary transition-colors"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-foreground/90 transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
-            {ref.sensitive && <LockSimple className="size-2.5 text-amber-500" />}
+            {ref.sensitive && (
+              <LockSimple
+                className="size-2.5 text-severity-warning-text"
+                weight="regular"
+              />
+            )}
             <span>{ref.expression}</span>
           </button>
         ))}
       </div>
     </div>
-  );
-}
-
-function SmallCopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  const handleCopy = async () => {
-    if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error(`Failed to copy ${label}`);
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      aria-label={copied ? `Copied ${label}` : `Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
-      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/60 hover:bg-muted hover:text-foreground transition-colors"
-    >
-      {copied ? (
-        <Check className="size-3 text-emerald-500" weight="regular" />
-      ) : (
-        <Copy className="size-3" weight="regular" />
-      )}
-    </button>
   );
 }
 
@@ -237,67 +239,86 @@ export function PluginComponentOutputsSection({
   if (rows.length === 0) return null;
 
   return (
-    <div className="space-y-2.5" data-testid="component-outputs-section">
-      <div>
-        <h3 className="text-[13px] font-medium">Component outputs</h3>
-        <p className="text-xs text-muted-foreground">
-          Reference these values in other components using{" "}
-          <code className="font-mono text-[11px]">{`\${{ ${componentName}.OUTPUT }}`}</code>.
-        </p>
-      </div>
-      <div className="divide-y divide-border/70 rounded-md border border-border/80 text-xs">
-        {rows.map((row) => {
-          const refExpr = `\${{ ${componentName}.${row.name} }}`;
-          return (
-            <div
-              key={row.name}
-              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono font-medium text-foreground">
-                    {row.name}
-                  </span>
-                  {row.sensitive && (
-                    <StatusBadge tone="warning" size="sm">
-                      <LockSimple className="size-2.5" />
-                      Sensitive
-                    </StatusBadge>
+    <SectionCard data-testid="component-outputs-section">
+      <SectionCardHeader
+        title="Component outputs"
+        description={
+          <>
+            Reference these values in other components using{" "}
+            <code className="font-mono text-[11px] text-foreground/85">{`\${{ ${componentName}.OUTPUT }}`}</code>
+            .
+          </>
+        }
+      />
+      <SectionCardContent className="p-0">
+        <div className="divide-y divide-border/70 text-xs">
+          {rows.map((row) => {
+            const refExpr = `\${{ ${componentName}.${row.name} }}`;
+            return (
+              <div
+                key={row.name}
+                className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-medium text-foreground">
+                      {row.name}
+                    </span>
+                    {row.sensitive && (
+                      <StatusBadge tone="warning" size="sm">
+                        <LockSimple className="size-2.5" weight="regular" />
+                        Sensitive
+                      </StatusBadge>
+                    )}
+                  </div>
+                  {row.description && (
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      {row.description}
+                    </p>
                   )}
                 </div>
-                {row.description && (
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {row.description}
-                  </p>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {row.sensitive ? (
-                  <span
-                    className="font-mono text-[11.5px] tracking-wider text-muted-foreground select-none"
-                    data-testid={`component-output-masked-${row.name}`}
-                  >
-                    ••••••••
-                  </span>
-                ) : row.value ? (
-                  <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-foreground/90">
-                    <span className="max-w-52 truncate" title={row.value}>
-                      {row.value}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {row.sensitive ? (
+                    <span
+                      className="mr-1 font-mono text-[11.5px] tracking-wider text-muted-foreground select-none"
+                      data-testid={`component-output-masked-${row.name}`}
+                    >
+                      ••••••••
                     </span>
-                    <SmallCopyButton value={row.value} label={row.name} />
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-muted-foreground">
-                    Pending
-                  </span>
-                )}
-                <SmallCopyButton value={refExpr} label={`reference ${refExpr}`} />
+                  ) : row.value ? (
+                    <>
+                      <span
+                        className="max-w-48 truncate font-mono text-[11.5px] text-foreground/90"
+                        title={row.value}
+                      >
+                        {row.value}
+                      </span>
+                      <CopyButton
+                        value={row.value}
+                        label="Value"
+                        variant="outline"
+                        title={`Copy ${row.name} value`}
+                      />
+                    </>
+                  ) : (
+                    <span className="mr-1 text-[11px] text-muted-foreground">
+                      Pending
+                    </span>
+                  )}
+                  <CopyButton
+                    value={refExpr}
+                    label="${{ ref }}"
+                    variant="ghost"
+                    title={`Copy reference ${refExpr}`}
+                    className="font-mono"
+                  />
+                </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+            );
+          })}
+        </div>
+      </SectionCardContent>
+    </SectionCard>
   );
 }
 
@@ -337,15 +358,32 @@ export function PluginSettingsTab({
   const canEditComponent = can("components.update");
   const canEditInstance = can("instances.update");
 
-  const [displayName, setDisplayName] = useState(
-    component.spec.displayName ?? "",
-  );
+  const serverDisplayName = component.spec.displayName ?? "";
+  const serverComponentSettings = component.spec.settings ?? {};
+  const serverInstanceSettings = instance?.spec.settings ?? {};
+
+  const [displayName, setDisplayName] = useState(serverDisplayName);
   const [componentSettings, setComponentSettings] = useState<
     Record<string, unknown>
-  >(() => component.spec.settings ?? {});
+  >(() => serverComponentSettings);
   const [instanceSettings, setInstanceSettings] = useState<
     Record<string, unknown>
-  >(() => instance?.spec.settings ?? {});
+  >(() => serverInstanceSettings);
+
+  const isDisplayNameDirty = displayName.trim() !== serverDisplayName.trim();
+  const isComponentDirty =
+    isDisplayNameDirty ||
+    !deepEqual(componentSettings, serverComponentSettings);
+  const isInstanceDirty = !deepEqual(instanceSettings, serverInstanceSettings);
+
+  const resetComponentDefaults = () => {
+    setDisplayName(serverDisplayName);
+    setComponentSettings(serverComponentSettings);
+  };
+
+  const resetInstanceOverrides = () => {
+    setInstanceSettings(serverInstanceSettings);
+  };
 
   const handleSaveComponentDefaults = async (
     values: Record<string, unknown>,
@@ -406,175 +444,173 @@ export function PluginSettingsTab({
     }
   };
 
+  const hasOutputs =
+    Boolean(componentTypeSummary?.outputs?.length) ||
+    Boolean(
+      instance?.status.componentOutputs &&
+        Object.keys(instance.status.componentOutputs).length > 0,
+    );
+
   return (
     <ScrollArea className="h-full -mr-5">
-      <div className="divide-y divide-border/70 pr-5 pb-6">
+      <div className="space-y-4 pr-5 pb-6">
         {/* Component metadata & project-wide schema defaults */}
-        <div className="space-y-4 pb-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-[13.5px] font-medium">
-                Component configuration
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                Project-wide defaults shared across environments.
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <StatusBadge tone="neutral" size="sm">
+        <SectionCard>
+          <SectionCardHeader
+            title="Component configuration"
+            description="Project-wide defaults shared across environments."
+            action={
+              <MonoChip>
                 {pluginName}/{componentTypeId}
-              </StatusBadge>
-            </div>
-          </div>
-
-          <Field>
-            <FieldLabel className="text-xs text-muted-foreground">
-              Display name
-            </FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                disabled={!canEditComponent}
-                placeholder={component.name}
-                className="h-8 text-xs"
-              />
-              {schemaQuery.isError && canEditComponent && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  isDisabled={updateComponent.isPending}
-                  onPress={handleSaveDisplayNameOnly}
-                >
-                  {updateComponent.isPending && (
-                    <CircleNotch className="animate-spin" />
-                  )}
-                  Save name
-                </Button>
-              )}
-            </div>
-          </Field>
-
-          {schemaQuery.isPending ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-              <Spinner className="size-3.5" />
-              <span>Loading settings schema...</span>
-            </div>
-          ) : schemaQuery.isError ? (
-            <div className="space-y-3">
-              <ErrorState
-                title="Settings schema unavailable"
-                message={
-                  schemaQuery.error instanceof Error
-                    ? schemaQuery.error.message
-                    : "Unable to load schema from plugin."
-                }
-                onRetry={() => void schemaQuery.refetch()}
-              />
-              {component.spec.settings && (
-                <JsonViewer
-                  value={component.spec.settings}
-                  rootName="settings"
+              </MonoChip>
+            }
+          />
+          <SectionCardContent className="space-y-4">
+            <Field>
+              <FieldLabel>Display name</FieldLabel>
+              <div className="flex items-center gap-2">
+                <Input
+                  inputSize="sm"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  disabled={!canEditComponent}
+                  placeholder={component.name}
                 />
-              )}
-            </div>
-          ) : schemaQuery.data ? (
-            <div className="space-y-3">
-              <VarRefInsertBar
-                schema={schemaQuery.data}
-                siblingOutputs={siblingOutputs}
-                values={componentSettings}
-                onChange={setComponentSettings}
-                disabled={!canEditComponent}
-              />
-              <SchemaForm
-                schema={schemaQuery.data}
-                values={componentSettings}
-                onChange={setComponentSettings}
-                onSubmit={
-                  canEditComponent ? handleSaveComponentDefaults : undefined
-                }
-                scope="component"
-                mode="edit"
-                disabled={!canEditComponent}
-                isSubmitting={updateComponent.isPending}
-                submitLabel="Save changes"
-                showSubmit={canEditComponent}
-              />
-            </div>
-          ) : null}
-        </div>
+                {schemaQuery.isError && canEditComponent && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    isDisabled={
+                      !isDisplayNameDirty || updateComponent.isPending
+                    }
+                    onPress={handleSaveDisplayNameOnly}
+                  >
+                    {updateComponent.isPending && (
+                      <Spinner className="size-3.5" />
+                    )}
+                    Save name
+                  </Button>
+                )}
+              </div>
+            </Field>
+
+            {schemaQuery.isPending ? (
+              <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+                <Spinner className="size-3.5" />
+                <span>Loading settings schema...</span>
+              </div>
+            ) : schemaQuery.isError ? (
+              <div className="space-y-3">
+                <ErrorState
+                  compact
+                  title="Settings schema unavailable"
+                  message={
+                    schemaQuery.error instanceof Error
+                      ? schemaQuery.error.message
+                      : "Unable to load schema from plugin."
+                  }
+                  onRetry={() => void schemaQuery.refetch()}
+                />
+                {component.spec.settings && (
+                  <JsonViewer
+                    value={component.spec.settings}
+                    rootName="settings"
+                  />
+                )}
+              </div>
+            ) : schemaQuery.data ? (
+              <div className="space-y-4">
+                <VarRefInsertBar
+                  schema={schemaQuery.data}
+                  siblingOutputs={siblingOutputs}
+                  values={componentSettings}
+                  onChange={setComponentSettings}
+                  disabled={!canEditComponent}
+                />
+                <SchemaForm
+                  schema={schemaQuery.data}
+                  values={componentSettings}
+                  onChange={setComponentSettings}
+                  onSubmit={
+                    canEditComponent ? handleSaveComponentDefaults : undefined
+                  }
+                  scope="component"
+                  mode="edit"
+                  disabled={!canEditComponent}
+                  isSubmitting={updateComponent.isPending}
+                  submitLabel="Save changes"
+                  showSubmit={canEditComponent}
+                  dirty={isComponentDirty}
+                  onReset={resetComponentDefaults}
+                />
+              </div>
+            ) : null}
+          </SectionCardContent>
+        </SectionCard>
 
         {/* Per-environment overrides */}
         {instance && schemaQuery.data && (
-          <div className="space-y-4 py-5">
-            <div>
-              <h3 className="text-[13.5px] font-medium">
-                Environment overrides ({env})
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                Override individual settings for this environment only.
-              </p>
-            </div>
-            <VarRefInsertBar
-              schema={schemaQuery.data}
-              siblingOutputs={siblingOutputs}
-              values={instanceSettings}
-              onChange={setInstanceSettings}
-              disabled={!canEditInstance}
+          <SectionCard>
+            <SectionCardHeader
+              title={`Environment overrides (${env})`}
+              description="Override individual settings for this environment only."
             />
-            <SchemaForm
-              schema={schemaQuery.data}
-              values={instanceSettings}
-              baseValues={component.spec.settings ?? {}}
-              onChange={setInstanceSettings}
-              onSubmit={
-                canEditInstance ? handleSaveInstanceOverrides : undefined
-              }
-              scope="environment"
-              mode="edit"
-              disabled={!canEditInstance}
-              isSubmitting={updateInstance.isPending}
-              submitLabel="Save environment overrides"
-              showSubmit={canEditInstance}
-            />
-          </div>
+            <SectionCardContent className="space-y-4">
+              <VarRefInsertBar
+                schema={schemaQuery.data}
+                siblingOutputs={siblingOutputs}
+                values={instanceSettings}
+                onChange={setInstanceSettings}
+                disabled={!canEditInstance}
+              />
+              <SchemaForm
+                schema={schemaQuery.data}
+                values={instanceSettings}
+                baseValues={component.spec.settings ?? {}}
+                onChange={setInstanceSettings}
+                onSubmit={
+                  canEditInstance ? handleSaveInstanceOverrides : undefined
+                }
+                scope="environment"
+                mode="edit"
+                disabled={!canEditInstance}
+                isSubmitting={updateInstance.isPending}
+                submitLabel="Save environment overrides"
+                showSubmit={canEditInstance}
+                dirty={isInstanceDirty}
+                onReset={resetInstanceOverrides}
+              />
+            </SectionCardContent>
+          </SectionCard>
         )}
 
         {/* Component outputs */}
-        {(Boolean(componentTypeSummary?.outputs?.length) ||
-          Boolean(
-            instance?.status.componentOutputs &&
-              Object.keys(instance.status.componentOutputs).length > 0,
-          )) && (
-          <div className="py-5">
-            <PluginComponentOutputsSection
-              componentName={component.name}
-              declaredOutputs={componentTypeSummary?.outputs}
-              observedOutputs={instance?.status.componentOutputs}
-            />
-          </div>
+        {hasOutputs && (
+          <PluginComponentOutputsSection
+            componentName={component.name}
+            declaredOutputs={componentTypeSummary?.outputs}
+            observedOutputs={instance?.status.componentOutputs}
+          />
         )}
 
+        {/* Danger zone */}
         {can("components.delete") && (
-          <div className="pt-4">
-            <DangerZone
-              title="Delete component"
-              description="Removes this Component and its Instances across all environments."
-              action="Delete component"
-              disabled={deleteComponent.isPending}
-              onAction={async () => {
-                await deleteComponent.mutateAsync({
-                  project,
-                  component: component.name,
-                });
-                onDeleted();
-              }}
-              confirmTitle="Delete component?"
-              confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
-              confirmInput={component.name}
-            />
-          </div>
+          <DangerZone
+            title="Delete component"
+            description="Removes this Component and its Instances across all environments."
+            action="Delete component"
+            disabled={deleteComponent.isPending}
+            onAction={async () => {
+              await deleteComponent.mutateAsync({
+                project,
+                component: component.name,
+              });
+              onDeleted();
+            }}
+            confirmTitle="Delete component?"
+            confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
+            confirmInput={component.name}
+          />
         )}
       </div>
     </ScrollArea>

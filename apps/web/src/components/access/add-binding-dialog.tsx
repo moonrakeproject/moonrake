@@ -10,14 +10,15 @@ import {
   FieldError,
   FieldLabel,
   Input,
+  SegmentedControl,
+  Select,
   Spinner,
 } from "@moonrake/ui";
+import { Plus, Trash } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
-import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
-import { cn } from "@/lib/utils";
 import { BUILTIN_ROLES, isBuiltinRole, isSubjectKind } from "./roles";
 
 export interface AddBindingDialogArgs {
@@ -126,7 +127,9 @@ function AddBindingForm({
   };
 
   const removeSubjectRow = (id: number) => {
-    setSubjects((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
+    setSubjects((prev) =>
+      prev.length > 1 ? prev.filter((r) => r.id !== id) : prev,
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -146,7 +149,9 @@ function AddBindingForm({
       const cleanPlugin = plugin.trim();
       const cleanAction = action.trim();
       if (!cleanPlugin || !cleanAction) {
-        setValidationError("Both plugin and action are required for an action grant.");
+        setValidationError(
+          "Both plugin and action are required for an action grant.",
+        );
         return;
       }
       try {
@@ -219,40 +224,27 @@ function AddBindingForm({
         {allowActionGrant && (
           <Field>
             <FieldLabel className="text-xs">Grant type</FieldLabel>
-            <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-muted/40 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setGrantMode("role");
-                  setValidationError(null);
-                }}
-                data-testid="binding-grant-role"
-                className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
-                  grantMode === "role"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Built-in role
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setGrantMode("action");
-                  setValidationError(null);
-                }}
-                data-testid="binding-grant-action"
-                className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
-                  grantMode === "action"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Single action
-              </button>
-            </div>
+            <SegmentedControl
+              aria-label="Grant type"
+              value={grantMode}
+              disabled={isPending}
+              onChange={(nextMode) => {
+                setGrantMode(nextMode);
+                setValidationError(null);
+              }}
+              options={[
+                {
+                  value: "role",
+                  label: "Built-in role",
+                  testId: "binding-grant-role",
+                },
+                {
+                  value: "action",
+                  label: "Single action",
+                  testId: "binding-grant-action",
+                },
+              ]}
+            />
           </Field>
         )}
 
@@ -261,23 +253,24 @@ function AddBindingForm({
             <FieldLabel htmlFor="binding-role" className="text-xs">
               Role
             </FieldLabel>
-            <select
+            <Select
               id="binding-role"
+              selectSize="sm"
               value={roleName}
+              disabled={isPending}
               onChange={(e) => {
                 if (isBuiltinRole(e.target.value)) {
                   setRoleName(e.target.value);
                 }
               }}
               data-testid="binding-role-select"
-              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
             >
               {BUILTIN_ROLES.map((role) => (
                 <option key={role.name} value={role.name}>
                   {role.label} ({role.name})
                 </option>
               ))}
-            </select>
+            </Select>
             {selectedRoleMeta && (
               <FieldDescription className="text-xs">
                 {selectedRoleMeta.description}
@@ -292,6 +285,7 @@ function AddBindingForm({
               </FieldLabel>
               <Input
                 id="binding-plugin"
+                inputSize="sm"
                 value={plugin}
                 onChange={(e) => {
                   setPlugin(e.target.value);
@@ -299,6 +293,7 @@ function AddBindingForm({
                 }}
                 placeholder="postgres"
                 className="font-mono text-xs"
+                disabled={isPending}
                 data-testid="binding-plugin-input"
               />
             </Field>
@@ -308,6 +303,7 @@ function AddBindingForm({
               </FieldLabel>
               <Input
                 id="binding-action"
+                inputSize="sm"
                 value={action}
                 onChange={(e) => {
                   setAction(e.target.value);
@@ -315,6 +311,7 @@ function AddBindingForm({
                 }}
                 placeholder="backup"
                 className="font-mono text-xs"
+                disabled={isPending}
                 data-testid="binding-action-input"
               />
             </Field>
@@ -324,34 +321,41 @@ function AddBindingForm({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <FieldLabel className="text-xs">Subjects</FieldLabel>
-            <button
+            <Button
               type="button"
-              onClick={addSubjectRow}
-              className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+              size="xs"
+              variant="ghost"
+              isDisabled={isPending}
+              onPress={addSubjectRow}
+              className="text-muted-foreground hover:text-foreground"
             >
-              <PlusIcon className="size-3" />
+              <Plus weight="regular" className="size-3" />
               Add subject
-            </button>
+            </Button>
           </div>
           <div className="space-y-2">
             {subjects.map((subject, idx) => (
               <div key={subject.id} className="flex items-center gap-2">
-                <select
+                <Select
                   aria-label={`Subject ${idx + 1} kind`}
+                  selectSize="sm"
+                  wrapperClassName="w-24 shrink-0"
+                  className="text-xs"
                   value={subject.kind}
+                  disabled={isPending}
                   onChange={(e) => {
                     if (isSubjectKind(e.target.value)) {
                       updateSubject(subject.id, { kind: e.target.value });
                     }
                   }}
                   data-testid={`binding-subject-kind-${idx}`}
-                  className="h-8 w-24 shrink-0 rounded-lg border border-input bg-transparent px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
                 >
                   <option value="User">User</option>
                   <option value="Group">Group</option>
-                </select>
+                </Select>
                 <Input
                   aria-label={`Subject ${idx + 1} name`}
+                  inputSize="sm"
                   value={subject.name}
                   onChange={(e) =>
                     updateSubject(subject.id, { name: e.target.value })
@@ -362,6 +366,7 @@ function AddBindingForm({
                       : "oidc:alice@example.com"
                   }
                   autoFocus={idx === 0}
+                  disabled={isPending}
                   className="font-mono text-xs"
                   data-testid={`binding-subject-name-${idx}`}
                 />
@@ -371,10 +376,11 @@ function AddBindingForm({
                     size="icon-sm"
                     variant="ghost"
                     aria-label="Remove subject"
+                    isDisabled={isPending}
                     className="shrink-0 text-muted-foreground hover:text-destructive"
                     onPress={() => removeSubjectRow(subject.id)}
                   >
-                    <Trash2Icon className="size-3.5" />
+                    <Trash weight="regular" className="size-3.5" />
                   </Button>
                 )}
               </div>
@@ -388,9 +394,11 @@ function AddBindingForm({
           </FieldLabel>
           <Input
             id="binding-name"
+            inputSize="sm"
             value={bindingName}
             onChange={(e) => setBindingName(e.target.value)}
             placeholder="Auto-generated if left blank"
+            disabled={isPending}
             className="font-mono text-xs"
             data-testid="binding-name-input"
           />

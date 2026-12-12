@@ -1,9 +1,3 @@
-import { useMutation } from "@tanstack/react-query";
-import { LoaderIcon } from "lucide-react";
-import { useEffect } from "react";
-import { useForm, useWatch } from "react-hook-form";
-import { useNavigate } from "react-router";
-import { toast } from "sonner";
 import {
   Button,
   Dialog,
@@ -15,7 +9,13 @@ import {
   FieldError,
   FieldLabel,
   Input,
+  Spinner,
 } from "@moonrake/ui";
+import { useMutation } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useForm, useWatch } from "react-hook-form";
+import { useNavigate } from "react-router";
+import { toast } from "sonner";
 import * as api from "@/lib/api";
 
 interface FormValues {
@@ -81,15 +81,15 @@ export function CreateProjectDialog({
   };
 
   return (
-    <Dialog isOpen={open} onOpenChange={onOpenChange}>
-      <form onSubmit={handleSubmit(onSubmit)}>
+    <Dialog isOpen={open} onOpenChange={onOpenChange} className="sm:max-w-md">
+      <form onSubmit={handleSubmit(onSubmit)} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>Create a project</DialogTitle>
           <DialogDescription>
             Projects group your environments and components in Kubernetes.
           </DialogDescription>
         </DialogHeader>
-        <div className="py-4 space-y-4">
+        <div className="space-y-4">
           <Field data-invalid={showError("displayName")}>
             <FieldLabel htmlFor="displayName">Project name</FieldLabel>
             <Input
@@ -98,6 +98,7 @@ export function CreateProjectDialog({
                 maxLength: { value: 63, message: "At most 63 characters" },
               })}
               id="displayName"
+              inputSize="sm"
               placeholder="My Project"
               autoFocus
               data-testid="project-name-input"
@@ -120,6 +121,8 @@ export function CreateProjectDialog({
                 },
               })}
               id="name"
+              inputSize="sm"
+              className="font-mono"
               placeholder="my-project"
               data-testid="project-slug-input"
               aria-invalid={showError("name")}
@@ -129,14 +132,24 @@ export function CreateProjectDialog({
         </div>
         <DialogFooter>
           <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onPress={() => onOpenChange(false)}
+            isDisabled={createProject.isPending}
+          >
+            Cancel
+          </Button>
+          <Button
             type="submit"
-            className="w-full"
+            size="sm"
             isDisabled={createProject.isPending}
             data-testid="project-create-submit"
           >
             {createProject.isPending ? (
               <>
-                <LoaderIcon className="animate-spin" /> Creating...
+                <Spinner className="size-3.5" />
+                Creating...
               </>
             ) : (
               "Create project"

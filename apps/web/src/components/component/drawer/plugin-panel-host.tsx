@@ -6,7 +6,7 @@ import {
   type PluginStreamEvent,
   type StreamActionBridgeArgs,
 } from "@moonrake/plugin/react";
-import { ErrorState, Spinner } from "@moonrake/ui";
+import { ErrorState, Skeleton } from "@moonrake/ui";
 import {
   Component,
   type ComponentType,
@@ -204,6 +204,38 @@ function createStreamIterable(
   };
 }
 
+function PluginPanelSkeleton({ title }: { title: string }) {
+  return (
+    <div
+      role="status"
+      aria-label={`Loading ${title}`}
+      className="flex h-full flex-col gap-4 p-5"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div className="space-y-1.5">
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-3 w-56" />
+        </div>
+        <Skeleton className="h-8 w-24 rounded-md" />
+      </div>
+      <div className="rounded-[10px] border border-border bg-card p-4 space-y-3">
+        <Skeleton className="h-3.5 w-28" />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Skeleton className="h-16 rounded-md" />
+          <Skeleton className="h-16 rounded-md" />
+          <Skeleton className="h-16 rounded-md" />
+        </div>
+      </div>
+      <div className="rounded-[10px] border border-border bg-card p-4 space-y-2.5">
+        <Skeleton className="h-3.5 w-32" />
+        <Skeleton className="h-3 w-full" />
+        <Skeleton className="h-3 w-5/6" />
+        <Skeleton className="h-3 w-2/3" />
+      </div>
+    </div>
+  );
+}
+
 // ─── Plugin Panel Error Boundary ────────────────────────────────────
 
 export interface PluginPanelBoundaryProps {
@@ -265,16 +297,18 @@ export class PluginPanelBoundary extends Component<
       const isUnavailable = error instanceof api.PluginUnavailableError;
       return (
         <div className="flex h-full items-center justify-center p-6">
-          <ErrorState
-            title={
-              isUnavailable
-                ? `Plugin "${this.props.pluginName}" is unavailable`
-                : `Failed to render "${this.props.panelTitle}"`
-            }
-            message={error.message}
-            onRetry={this.handleRetry}
-            retryLabel="Reload panel"
-          />
+          <div className="mx-auto w-full max-w-md">
+            <ErrorState
+              title={
+                isUnavailable
+                  ? `Plugin "${this.props.pluginName}" is unavailable`
+                  : `Failed to render "${this.props.panelTitle}"`
+              }
+              message={error.message}
+              onRetry={this.handleRetry}
+              retryLabel="Reload panel"
+            />
+          </div>
         </div>
       );
     }
@@ -476,10 +510,13 @@ export function PluginPanelHost({
   if (pluginDisabled) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <ErrorState
-          title={`Plugin "${plugin.name}" is disabled`}
-          message="Enable this plugin in cluster settings to use its panels."
-        />
+        <div className="mx-auto w-full max-w-md">
+          <ErrorState
+            tone="neutral"
+            title={`Plugin "${plugin.name}" is disabled`}
+            message="Enable this plugin in cluster settings to use its panels."
+          />
+        </div>
       </div>
     );
   }
@@ -487,10 +524,12 @@ export function PluginPanelHost({
   if (pluginDegraded) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <ErrorState
-          title={`Plugin "${plugin.name}" is unavailable`}
-          message={degradedPluginMessage(plugin)}
-        />
+        <div className="mx-auto w-full max-w-md">
+          <ErrorState
+            title={`Plugin "${plugin.name}" is unavailable`}
+            message={degradedPluginMessage(plugin)}
+          />
+        </div>
       </div>
     );
   }
@@ -498,12 +537,14 @@ export function PluginPanelHost({
   if (unavailableError) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <ErrorState
-          title={`Plugin "${plugin.name}" is unavailable`}
-          message={unavailableError.message}
-          onRetry={handleRetry}
-          retryLabel="Retry"
-        />
+        <div className="mx-auto w-full max-w-md">
+          <ErrorState
+            title={`Plugin "${plugin.name}" is unavailable`}
+            message={unavailableError.message}
+            onRetry={handleRetry}
+            retryLabel="Retry"
+          />
+        </div>
       </div>
     );
   }
@@ -511,23 +552,20 @@ export function PluginPanelHost({
   if (loadError) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <ErrorState
-          title={`Failed to load "${panel.title}"`}
-          message={loadError.message}
-          onRetry={handleRetry}
-          retryLabel="Retry"
-        />
+        <div className="mx-auto w-full max-w-md">
+          <ErrorState
+            title={`Failed to load "${panel.title}"`}
+            message={loadError.message}
+            onRetry={handleRetry}
+            retryLabel="Retry"
+          />
+        </div>
       </div>
     );
   }
 
   if (!loadedPanel) {
-    return (
-      <div className="flex h-full items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
-        <Spinner className="size-3.5" />
-        <span>Loading {panel.title}...</span>
-      </div>
-    );
+    return <PluginPanelSkeleton title={panel.title} />;
   }
 
   const PanelComponent = loadedPanel;
@@ -540,14 +578,7 @@ export function PluginPanelHost({
       resetKey={resetKey}
       onReset={handleRetry}
     >
-      <Suspense
-        fallback={
-          <div className="flex h-full items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
-            <Spinner className="size-3.5" />
-            <span>Loading {panel.title}...</span>
-          </div>
-        }
-      >
+      <Suspense fallback={<PluginPanelSkeleton title={panel.title} />}>
         <PluginPanelHostProvider bridge={bridge}>
           <div
             className="h-full min-h-0 overflow-auto p-5"

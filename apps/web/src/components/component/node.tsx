@@ -1,9 +1,13 @@
 import { Handle, type NodeProps, Position } from "@xyflow/react";
 import {
+  Broadcast,
   Cube,
   Database,
   GlobeSimple,
+  HardDrives,
+  Key,
   Lightning,
+  MagnifyingGlass,
   Terminal,
 } from "@phosphor-icons/react";
 import { Spinner } from "@moonrake/ui";
@@ -74,12 +78,35 @@ function formatShortImage(image?: string, repo?: string): string | null {
   return noDigest;
 }
 
-type ComponentRole = "data" | "web" | "worker" | "api" | "generic";
+type ComponentRole =
+  | "data"
+  | "messaging"
+  | "search"
+  | "storage"
+  | "auth"
+  | "web"
+  | "worker"
+  | "api"
+  | "generic";
 
 function inferRole(name?: string, image?: string): ComponentRole {
   const hint = `${name ?? ""} ${image ?? ""}`.toLowerCase();
-  if (/(redis|postgres|mysql|mongo|db|cache|clickhouse|sqlite)/.test(hint)) {
+  if (
+    /(valkey|redis|postgres|mysql|mongo|db|cache|clickhouse|sqlite)/.test(hint)
+  ) {
     return "data";
+  }
+  if (/(nats|kafka|rabbit|broker|pubsub|messaging)/.test(hint)) {
+    return "messaging";
+  }
+  if (/(meilisearch|meili|elastic|opensearch|typesense|search)/.test(hint)) {
+    return "search";
+  }
+  if (/(seaweedfs|seaweed|minio|s3|storage|bucket|object)/.test(hint)) {
+    return "storage";
+  }
+  if (/(keycloak|auth|oidc|sso|identity|iam)/.test(hint)) {
+    return "auth";
   }
   if (/(web|frontend|site|app|docs|marketing|ui)/.test(hint)) {
     return "web";
@@ -107,6 +134,10 @@ export function ComponentIcon({
   const sizeClass = iconSizes[size];
   const role = inferRole(name, image);
   if (role === "data") return <Database className={sizeClass} weight="regular" />;
+  if (role === "messaging") return <Broadcast className={sizeClass} weight="regular" />;
+  if (role === "search") return <MagnifyingGlass className={sizeClass} weight="regular" />;
+  if (role === "storage") return <HardDrives className={sizeClass} weight="regular" />;
+  if (role === "auth") return <Key className={sizeClass} weight="regular" />;
   if (role === "web") return <GlobeSimple className={sizeClass} weight="regular" />;
   if (role === "worker") return <Lightning className={sizeClass} weight="regular" />;
   if (role === "api") return <Terminal className={sizeClass} weight="regular" />;

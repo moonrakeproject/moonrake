@@ -1,6 +1,11 @@
-import { type LogEntry, LogViewer } from "@moonrake/ui";
+import {
+  ErrorState,
+  type LogEntry,
+  LogViewer,
+  StatusBadge,
+} from "@moonrake/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -13,6 +18,7 @@ export function LogsPanel({
   env,
   component,
   live = true,
+  compact = false,
   flush = false,
 }: {
   project: string;
@@ -41,18 +47,61 @@ export function LogsPanel({
     [tail.data],
   );
 
+  const sourceCount = useMemo(() => {
+    const pods = new Set<string>();
+    for (const entry of entries) {
+      if (entry.source) pods.add(entry.source);
+    }
+    return pods.size;
+  }, [entries]);
+
+  const [sourceOverride, setSourceOverride] = useState<boolean | null>(null);
+  const showSource = !compact && (sourceOverride ?? sourceCount > 1);
+
   if (!can("logs.read")) {
     return (
       <div
         className={cn(
-          "flex h-full flex-col items-center justify-center bg-surface text-xs text-muted-foreground",
-          !flush && "rounded-[8px] border border-border",
+          "flex h-full items-center justify-center bg-surface p-6",
+          !flush && "rounded-[10px] border border-border",
         )}
       >
-        You don&apos;t have permission to read logs here.
+        <div className="w-full max-w-md">
+          <ErrorState
+            tone="neutral"
+            compact
+            title="Logs unavailable"
+            message="You don't have permission to read logs in this environment."
+          />
+        </div>
       </div>
     );
   }
+
+  const statusBadge =
+    !compact && live && !tail.isLoading && !tail.isError ? (
+      <StatusBadge tone="success" size="sm" dot pulse>
+        Live
+      </StatusBadge>
+    ) : undefined;
+
+  const toolbar =
+    !compact && sourceCount > 0 ? (
+      <button
+        type="button"
+        onClick={() => setSourceOverride(!showSource)}
+        aria-pressed={showSource}
+        title={showSource ? "Hide pod name prefix" : "Show pod name prefix"}
+        className={cn(
+          "inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border px-2 font-mono text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+          showSource
+            ? "border-border-strong bg-muted text-foreground"
+            : "border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground",
+        )}
+      >
+        Pods
+      </button>
+    ) : undefined;
 
   return (
     <LogViewer
@@ -63,6 +112,10 @@ export function LogsPanel({
       }
       emptyMessage="No pod logs yet."
       flush={flush}
+      filterable={!compact}
+      showSource={showSource}
+      statusBadge={statusBadge}
+      toolbar={toolbar}
       onCopyError={() => toast.error("Failed to copy logs")}
     />
   );

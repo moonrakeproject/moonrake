@@ -1,12 +1,15 @@
-import { Button, EmptyState, ErrorState, Separator } from "@moonrake/ui";
+import { Button, EmptyState, ErrorState } from "@moonrake/ui";
+import { Plus, Shield } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { PlusIcon, ShieldIcon } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { envLabel } from "@/components/project/env-switcher";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { AddBindingDialog } from "./add-binding-dialog";
 import { BindingsTable } from "./bindings-table";
+
+const SURFACE_CLASS =
+  "overflow-hidden rounded-[10px] border border-border bg-card shadow-[0_1px_2px_rgba(14,22,23,0.03)] dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)]";
 
 export interface ProjectAccessPanelArgs {
   project: string;
@@ -46,7 +49,9 @@ export function ProjectAccessPanel({ project }: ProjectAccessPanelArgs) {
     for (const env of envsQuery.data ?? []) {
       names.add(env.name);
     }
-    for (const name of Object.keys(accessQuery.data?.environmentBindings ?? {})) {
+    for (const name of Object.keys(
+      accessQuery.data?.environmentBindings ?? {},
+    )) {
       names.add(name);
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b));
@@ -82,15 +87,24 @@ export function ProjectAccessPanel({ project }: ProjectAccessPanelArgs) {
   const environmentBindings = accessQuery.data?.environmentBindings ?? {};
 
   return (
-    <div className="space-y-8" data-testid="project-access-panel">
+    <div className="space-y-7" data-testid="project-access-panel">
       {/* Project-level bindings */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold">Project bindings</h3>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Bindings at the project level propagate automatically to every
-              environment in <span className="font-mono">{project}</span>.
+      <div className={SURFACE_CLASS}>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <h3 className="text-[13.5px] font-medium tracking-[-0.012em] text-foreground">
+                Project bindings
+              </h3>
+              {!accessQuery.isLoading && (
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {projectBindings.length}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Propagates automatically to every environment in{" "}
+              <span className="font-mono text-foreground">{project}</span>.
             </p>
           </div>
           {canManage && (
@@ -99,13 +113,14 @@ export function ProjectAccessPanel({ project }: ProjectAccessPanelArgs) {
               onPress={() => setDialogTarget({ scope: "project" })}
               data-testid="project-access-add"
             >
-              <PlusIcon className="size-3.5" />
+              <Plus weight="regular" className="size-3.5" />
               Add binding
             </Button>
           )}
         </div>
 
         <BindingsTable
+          embedded
           bindings={projectBindings}
           isLoading={accessQuery.isLoading}
           canManage={canManage}
@@ -113,46 +128,50 @@ export function ProjectAccessPanel({ project }: ProjectAccessPanelArgs) {
           emptyDescription="Add a project binding to grant access across all environments."
           onDelete={handleDeleteProjectBinding}
         />
-      </section>
-
-      <Separator />
+      </div>
 
       {/* Per-environment bindings */}
-      <section className="space-y-4">
-        <div>
-          <h3 className="text-base font-semibold">Environment bindings</h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Inherited bindings come from the project above and cannot be deleted
-            here. Add local bindings to grant access to a single environment.
+      <div className="space-y-3.5">
+        <div className="space-y-0.5">
+          <div className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
+            Environments
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Inherited bindings come from the project above. Add local bindings
+            to grant access to a single environment.
           </p>
         </div>
 
         {!accessQuery.isLoading && envNames.length === 0 ? (
-          <div className="rounded-lg border border-border">
-            <EmptyState
-              compact
-              icon={<ShieldIcon />}
-              title="No environments yet"
-              description="Create an environment to configure environment-specific access bindings."
-            />
-          </div>
+          <EmptyState
+            framed
+            compact
+            icon={<Shield weight="regular" />}
+            title="No environments yet"
+            description="Create an environment to configure environment-specific access bindings."
+          />
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-3.5">
             {envNames.map((envName) => {
               const envObj = envMap.get(envName);
               const label = envObj ? envLabel(envObj) : envName;
               const bindings = environmentBindings[envName] ?? [];
+              const namespace =
+                envObj?.status.namespace ?? `${project}-${envName}`;
+
               return (
                 <div
                   key={envName}
-                  className="space-y-2.5"
+                  className={SURFACE_CLASS}
                   data-testid={`env-access-section-${envName}`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-baseline gap-2">
-                      <h4 className="text-sm font-medium">{label}</h4>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {envObj?.status.namespace ?? `${project}-${envName}`}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                      <h4 className="text-[13.5px] font-medium tracking-[-0.012em] text-foreground">
+                        {label}
+                      </h4>
+                      <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+                        {namespace}
                       </span>
                     </div>
                     {canManage && (
@@ -160,17 +179,21 @@ export function ProjectAccessPanel({ project }: ProjectAccessPanelArgs) {
                         size="xs"
                         variant="outline"
                         onPress={() =>
-                          setDialogTarget({ scope: "environment", env: envName })
+                          setDialogTarget({
+                            scope: "environment",
+                            env: envName,
+                          })
                         }
                         data-testid={`env-access-add-${envName}`}
                       >
-                        <PlusIcon className="size-3" />
+                        <Plus weight="regular" className="size-3" />
                         Add binding
                       </Button>
                     )}
                   </div>
 
                   <BindingsTable
+                    embedded
                     bindings={bindings}
                     isLoading={accessQuery.isLoading}
                     canManage={canManage}
@@ -184,7 +207,7 @@ export function ProjectAccessPanel({ project }: ProjectAccessPanelArgs) {
             })}
           </div>
         )}
-      </section>
+      </div>
 
       <AddBindingDialog
         scope={dialogTarget?.scope ?? "project"}

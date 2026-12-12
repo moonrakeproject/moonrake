@@ -4,6 +4,7 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource/geist-mono/400.css";
 @import "@fontsource/geist-mono/500.css";
+@import "@fontsource/newsreader/500.css";
 @import "@moonrake/ui/tokens.css";
 @import "@moonrake/ui/tailwind.css";
 @source "../node_modules/@moonrake/ui/dist";
@@ -14,12 +15,13 @@
   * {
     @apply border-border;
   }
-  *:focus-visible {
-    outline: none;
-    box-shadow: none;
+  ::selection {
+    background: rgba(229, 98, 62, 0.3);
+    color: inherit;
   }
   body {
     @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv01", "cv02", "cv03", "cv04", "ss01";
   }
   html {
     @apply font-sans;

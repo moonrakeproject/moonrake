@@ -1,5 +1,5 @@
 import { ArrowsInSimple, ArrowsOutSimple, X } from "@phosphor-icons/react";
-import { motion } from "motion/react";
+import { motion, type Transition } from "motion/react";
 import { useEffect, useState } from "react";
 import {
   Tabs,
@@ -101,8 +101,8 @@ export function Overview({
 
 // --- Drawer shell ---
 
-const drawerTransition = {
-  type: "spring" as const,
+const drawerTransition: Transition = {
+  type: "spring",
   stiffness: 400,
   damping: 32,
   mass: 0.8,
@@ -182,7 +182,7 @@ export function ComponentDrawerShell({
 
       <motion.div
         data-testid="component.drawer"
-        className="absolute z-50 flex flex-col bg-card dark:bg-[oklch(0.188_0.0018_197)] shadow-[-16px_-10px_44px_-18px_rgba(14,22,23,0.16)] dark:shadow-[-16px_-10px_44px_-14px_rgba(0,0,0,0.72)] overflow-hidden"
+        className="absolute z-50 flex flex-col bg-card dark:bg-[oklch(0.185_0.0018_34)] shadow-[-16px_-10px_44px_-18px_rgba(14,22,23,0.16)] dark:shadow-[-16px_-10px_44px_-14px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden"
         initial={
           skipEntryAnimation
             ? false
@@ -254,20 +254,24 @@ export function ComponentDrawerShell({
         ) : (
           <>
             <div className="flex h-11 items-center gap-2 px-5 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
                 {icon && (
                   <span className="shrink-0 text-muted-foreground">
                     {icon}
                   </span>
                 )}
                 {typeof name === "string" ? (
-                  <p className="text-[14px] font-semibold tracking-[-0.02em] truncate">
+                  <p className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.02em]">
                     {name}
                   </p>
                 ) : (
-                  name
+                  <div className="min-w-0 truncate">{name}</div>
                 )}
-                {headerMeta}
+                {headerMeta && (
+                  <div className="flex min-w-0 shrink items-center overflow-hidden">
+                    {headerMeta}
+                  </div>
+                )}
               </div>
               <div className="ml-auto flex items-center gap-1.5 shrink-0">
                 {headerActions}
@@ -351,10 +355,10 @@ function ComponentDrawerTabs({
       className="flex flex-col flex-1 min-h-0"
     >
       {tabs.length > 1 && (
-        <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-black/[0.07] px-5 dark:border-white/[0.07]">
+        <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-border px-5">
           <TabsList
             variant="line"
-            className="h-9 gap-5 !w-auto !justify-start border-b-0 overflow-x-auto [&>*]:!flex-none [&>*]:mb-[-1px]"
+            className="h-9 group-data-horizontal/tabs:h-9 w-auto justify-start gap-5 border-b-0 p-0 overflow-x-auto [&>*]:flex-none"
           >
             {tabs.map((tab) => (
               <TabsTrigger
@@ -364,8 +368,9 @@ function ComponentDrawerTabs({
                 data-divider-before={tab.dividerBefore ? "true" : undefined}
                 onHoverStart={tab.onHover}
                 onFocus={tab.onHover}
+                onPress={tab.onActivate ? () => tab.onActivate?.() : undefined}
                 className={cn(
-                  "text-[12.5px] font-medium px-0 text-muted-foreground data-[selected]:text-foreground after:!bg-primary after:!h-[1.5px]",
+                  "h-full px-0 text-[12.5px]",
                   tab.dividerBefore &&
                     "ml-5 before:pointer-events-none before:absolute before:-left-5 before:top-1/2 before:h-3.5 before:w-px before:-translate-y-1/2 before:bg-border/80 before:content-['']",
                 )}

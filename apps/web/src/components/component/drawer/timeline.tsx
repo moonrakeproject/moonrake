@@ -1,21 +1,21 @@
 import {
-  ArrowUpDownIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  CircleDotIcon,
-  DownloadIcon,
-  HardDriveIcon,
-  HeartPulseIcon,
-  LoaderIcon,
-  NetworkIcon,
-  PencilIcon,
-  RefreshCwIcon,
-  RotateCcwIcon,
-  ServerIcon,
-  ServerOffIcon,
-  WifiOffIcon,
-  XIcon,
-} from "lucide-react";
+  ArrowCounterClockwise,
+  ArrowsClockwise,
+  ArrowsDownUp,
+  CaretRight,
+  Check,
+  CloudSlash,
+  DownloadSimple,
+  HardDrive,
+  HardDrives,
+  Heartbeat,
+  Network,
+  PencilSimple,
+  Record as RecordIcon,
+  SpinnerGap,
+  WifiSlash,
+  X,
+} from "@phosphor-icons/react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { type KubeEventCategory, reasonCategory } from "./events";
@@ -110,21 +110,32 @@ function imageTag(image: string): string {
 
 const deploymentStatusIcon: Record<Deployment["status"], React.ReactNode> = {
   rolling_out: (
-    <LoaderIcon className="size-3.5 text-severity-info animate-spin" />
+    <SpinnerGap
+      className="size-3.5 text-severity-info animate-spin"
+      weight="regular"
+    />
   ),
   succeeded: (
-    <CheckIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+    <Check className="size-3.5 text-severity-success-text" weight="bold" />
   ),
-  failed: <XIcon className="size-3.5 text-severity-critical-text" />,
+  failed: <X className="size-3.5 text-severity-critical-text" weight="bold" />,
   rolling_back: (
-    <LoaderIcon className="size-3.5 text-severity-warning-text animate-spin" />
+    <SpinnerGap
+      className="size-3.5 text-severity-warning-text animate-spin"
+      weight="regular"
+    />
   ),
-  rolled_back: <RotateCcwIcon className="size-3.5 text-muted-foreground" />,
+  rolled_back: (
+    <ArrowCounterClockwise
+      className="size-3.5 text-muted-foreground"
+      weight="regular"
+    />
+  ),
 };
 
 const deploymentStatusText: Record<Deployment["status"], string> = {
-  rolling_out: "text-severity-info",
-  succeeded: "text-emerald-600 dark:text-emerald-400",
+  rolling_out: "text-severity-info-text",
+  succeeded: "text-severity-success-text",
   failed: "text-severity-critical-text",
   rolling_back: "text-severity-warning-text",
   rolled_back: "text-muted-foreground",
@@ -141,15 +152,36 @@ const deploymentStatusLabel: Record<Deployment["status"], string> = {
 // --- Action icons ---
 
 const actionIcon: Record<ActionType, React.ReactNode> = {
-  scaled: <ArrowUpDownIcon className="size-3.5 text-muted-foreground" />,
-  config_updated: <PencilIcon className="size-3.5 text-muted-foreground" />,
-  variable_added: <PencilIcon className="size-3.5 text-muted-foreground" />,
-  variable_removed: <PencilIcon className="size-3.5 text-muted-foreground" />,
-  route_added: <NetworkIcon className="size-3.5 text-muted-foreground" />,
-  route_removed: <NetworkIcon className="size-3.5 text-muted-foreground" />,
-  volume_attached: <HardDriveIcon className="size-3.5 text-muted-foreground" />,
-  volume_detached: <HardDriveIcon className="size-3.5 text-muted-foreground" />,
-  restarted: <RefreshCwIcon className="size-3.5 text-muted-foreground" />,
+  scaled: (
+    <ArrowsDownUp className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  config_updated: (
+    <PencilSimple className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  variable_added: (
+    <PencilSimple className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  variable_removed: (
+    <PencilSimple className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  route_added: (
+    <Network className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  route_removed: (
+    <Network className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  volume_attached: (
+    <HardDrive className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  volume_detached: (
+    <HardDrive className="size-3.5 text-muted-foreground" weight="regular" />
+  ),
+  restarted: (
+    <ArrowsClockwise
+      className="size-3.5 text-muted-foreground"
+      weight="regular"
+    />
+  ),
 };
 
 // --- Event icons ---
@@ -160,44 +192,73 @@ const categoryIcon: Record<
 > = {
   container: (w) =>
     w ? (
-      <RefreshCwIcon className="size-3 text-severity-warning-text" />
+      <ArrowsClockwise
+        className="size-3 text-severity-warning-text"
+        weight="regular"
+      />
     ) : (
-      <CheckIcon className="size-3 text-muted-foreground" />
+      <Check className="size-3 text-muted-foreground" weight="regular" />
     ),
   image: (w) =>
     w ? (
-      <DownloadIcon className="size-3 text-severity-warning-text" />
+      <DownloadSimple
+        className="size-3 text-severity-warning-text"
+        weight="regular"
+      />
     ) : (
-      <DownloadIcon className="size-3 text-muted-foreground" />
+      <DownloadSimple
+        className="size-3 text-muted-foreground"
+        weight="regular"
+      />
     ),
-  probe: () => <HeartPulseIcon className="size-3 text-severity-warning-text" />,
+  probe: () => (
+    <Heartbeat className="size-3 text-severity-warning-text" weight="regular" />
+  ),
   scheduling: (w) =>
     w ? (
-      <ServerOffIcon className="size-3 text-severity-warning-text" />
+      <CloudSlash
+        className="size-3 text-severity-warning-text"
+        weight="regular"
+      />
     ) : (
-      <ServerIcon className="size-3 text-muted-foreground" />
+      <HardDrives className="size-3 text-muted-foreground" weight="regular" />
     ),
-  scaling: () => <ArrowUpDownIcon className="size-3 text-muted-foreground" />,
+  scaling: () => (
+    <ArrowsDownUp className="size-3 text-muted-foreground" weight="regular" />
+  ),
   volume: (w) =>
     w ? (
-      <HardDriveIcon className="size-3 text-severity-warning-text" />
+      <HardDrive
+        className="size-3 text-severity-warning-text"
+        weight="regular"
+      />
     ) : (
-      <HardDriveIcon className="size-3 text-muted-foreground" />
+      <HardDrive className="size-3 text-muted-foreground" weight="regular" />
     ),
   node: (w) =>
     w ? (
-      <ServerOffIcon className="size-3 text-severity-critical-text" />
+      <CloudSlash
+        className="size-3 text-severity-critical-text"
+        weight="regular"
+      />
     ) : (
-      <ServerIcon className="size-3 text-muted-foreground" />
+      <HardDrives className="size-3 text-muted-foreground" weight="regular" />
     ),
   network: (w) =>
     w ? (
-      <WifiOffIcon className="size-3 text-severity-warning-text" />
+      <WifiSlash
+        className="size-3 text-severity-warning-text"
+        weight="regular"
+      />
     ) : (
-      <NetworkIcon className="size-3 text-muted-foreground" />
+      <Network className="size-3 text-muted-foreground" weight="regular" />
     ),
-  lifecycle: () => <CircleDotIcon className="size-3 text-muted-foreground" />,
-  unknown: () => <CircleDotIcon className="size-3 text-muted-foreground" />,
+  lifecycle: () => (
+    <RecordIcon className="size-3 text-muted-foreground" weight="regular" />
+  ),
+  unknown: () => (
+    <RecordIcon className="size-3 text-muted-foreground" weight="regular" />
+  ),
 };
 
 function eventIcon(
@@ -223,10 +284,13 @@ function DeploymentEntry({ deployment }: { deployment: Deployment }) {
     <div>
       <button
         type="button"
+        disabled={!hasEvents}
+        aria-expanded={hasEvents ? open : undefined}
         onClick={() => hasEvents && setOpen(!open)}
         className={cn(
-          "w-full text-left py-2 flex items-start gap-2",
-          hasEvents && "cursor-pointer",
+          "-mx-1.5 flex w-[calc(100%+0.75rem)] items-start gap-2 rounded-md px-1.5 py-2 text-left transition-colors outline-none",
+          hasEvents &&
+            "cursor-pointer hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50",
         )}
       >
         <span className="mt-0.5 shrink-0">
@@ -249,19 +313,20 @@ function DeploymentEntry({ deployment }: { deployment: Deployment }) {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {duration && (
-                <span className="text-[10px] text-muted-foreground font-mono">
+                <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
                   {duration}
                 </span>
               )}
-              <span className="text-[10px] text-muted-foreground">
+              <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
                 {timeAgo(deployment.startedAt)}
               </span>
               {hasEvents && (
-                <ChevronRightIcon
+                <CaretRight
                   className={cn(
                     "size-3 text-muted-foreground transition-transform",
                     open && "rotate-90",
                   )}
+                  weight="regular"
                 />
               )}
             </div>
@@ -299,7 +364,7 @@ function DeploymentEntry({ deployment }: { deployment: Deployment }) {
       </button>
 
       {open && hasEvents && (
-        <div className="ml-4 pl-3 border-l border-foreground/[0.06] space-y-0 mb-1">
+        <div className="ml-4 pl-3 border-l border-border space-y-0 mb-1">
           {deployment.events.map((ev) => (
             <KubeEventRow key={ev.id} event={ev} />
           ))}
@@ -317,10 +382,13 @@ function ActionEntry({ action }: { action: Action }) {
     <div>
       <button
         type="button"
+        disabled={!hasEvents}
+        aria-expanded={hasEvents ? open : undefined}
         onClick={() => hasEvents && setOpen(!open)}
         className={cn(
-          "w-full text-left py-2 flex items-start gap-2",
-          hasEvents && "cursor-pointer",
+          "-mx-1.5 flex w-[calc(100%+0.75rem)] items-start gap-2 rounded-md px-1.5 py-2 text-left transition-colors outline-none",
+          hasEvents &&
+            "cursor-pointer hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50",
         )}
       >
         <span className="mt-0.5 shrink-0">{actionIcon[action.type]}</span>
@@ -330,15 +398,16 @@ function ActionEntry({ action }: { action: Action }) {
               {action.message}
             </p>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[10px] text-muted-foreground">
+              <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
                 {timeAgo(action.timestamp)}
               </span>
               {hasEvents && (
-                <ChevronRightIcon
+                <CaretRight
                   className={cn(
                     "size-3 text-muted-foreground transition-transform",
                     open && "rotate-90",
                   )}
+                  weight="regular"
                 />
               )}
             </div>
@@ -352,7 +421,7 @@ function ActionEntry({ action }: { action: Action }) {
       </button>
 
       {open && hasEvents && (
-        <div className="ml-4 pl-3 border-l border-foreground/[0.06] space-y-0 mb-1">
+        <div className="ml-4 pl-3 border-l border-border space-y-0 mb-1">
           {action.events.map((ev) => (
             <KubeEventRow key={ev.id} event={ev} />
           ))}
@@ -380,7 +449,7 @@ function KubeEventRow({ event }: { event: KubeEvent }) {
           >
             {event.reason}
           </p>
-          <span className="text-[10px] text-muted-foreground shrink-0">
+          <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
             {timeAgo(event.timestamp)}
           </span>
         </div>

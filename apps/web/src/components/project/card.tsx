@@ -1,3 +1,5 @@
+import { StatusBadge, type StatusTone } from "@moonrake/ui";
+import { ArrowRight, Cube } from "@phosphor-icons/react";
 import {
   Background,
   BackgroundVariant,
@@ -5,7 +7,6 @@ import {
   ReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { BoxIcon } from "lucide-react";
 import { Link } from "react-router";
 import { cn } from "@/lib/utils";
 
@@ -37,11 +38,11 @@ function getIconSlug(image?: string): string | null {
 
 function MiniIcon({ image }: { image?: string }) {
   const slug = getIconSlug(image);
-  if (!slug) return <BoxIcon className="size-3" />;
+  if (!slug) return <Cube className="size-3 text-muted-foreground" weight="regular" />;
   const url = `https://cdn.simpleicons.org/${slug}`;
   return (
     <div
-      className="size-3 bg-foreground/60"
+      className="size-3 bg-foreground/65"
       style={{
         maskImage: `url(${url})`,
         maskSize: "contain",
@@ -73,7 +74,7 @@ const statusBg: Record<ComponentStatus, string> = {
 };
 
 const statusRing: Record<ComponentStatus, string> = {
-  running: "ring-foreground/[0.06]",
+  running: "ring-foreground/[0.08]",
   pending: "ring-severity-info/30",
   degraded: "ring-severity-warning/30",
   failed: "ring-severity-critical/30",
@@ -88,13 +89,13 @@ function MiniNode({
   return (
     <div
       className={cn(
-        "rounded-md bg-card px-2.5 py-1.5 shadow-sm flex items-center gap-1.5 ring-1",
+        "flex items-center gap-1.5 rounded-md bg-card px-2.5 py-1.5 shadow-sm ring-1",
         statusRing[data.status],
         hasIssue && statusBg[data.status],
       )}
     >
       <MiniIcon image={data.image} />
-      <span className="text-[8px] font-medium text-foreground/70 truncate">
+      <span className="truncate text-[8px] font-medium text-foreground/75">
         {data.label}
       </span>
     </div>
@@ -141,7 +142,7 @@ export function MiniCanvas({
   }));
 
   return (
-    <div className={cn("overflow-hidden h-28", className)}>
+    <div className={cn("h-28 overflow-hidden", className)}>
       <ReactFlow
         nodes={nodes}
         edges={[]}
@@ -159,7 +160,7 @@ export function MiniCanvas({
         elementsSelectable={false}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={12} size={0.5} />
+        <Background variant={BackgroundVariant.Dots} gap={14} size={0.6} />
       </ReactFlow>
     </div>
   );
@@ -168,17 +169,17 @@ export function MiniCanvas({
 export type ProjectStatus = "healthy" | "pending" | "degraded" | "failed";
 
 const statusBorderClass: Record<ProjectStatus, string> = {
-  healthy: "border",
-  pending: "border border-severity-info/30",
-  degraded: "border border-severity-warning/30",
-  failed: "border border-severity-critical/30",
+  healthy: "border-border",
+  pending: "border-severity-info/30",
+  degraded: "border-severity-warning/30",
+  failed: "border-severity-critical/30",
 };
 
-const statusBadgeClass: Record<ProjectStatus, string> = {
-  healthy: "",
-  pending: "bg-severity-info/10 text-severity-info",
-  degraded: "bg-severity-warning/10 text-severity-warning-text",
-  failed: "bg-severity-critical/10 text-severity-critical-text",
+const statusToneMap: Record<ProjectStatus, StatusTone> = {
+  healthy: "success",
+  pending: "info",
+  degraded: "warning",
+  failed: "critical",
 };
 
 export interface ProjectCardProps {
@@ -201,36 +202,56 @@ export function ProjectCard({
   onClick,
 }: ProjectCardProps) {
   const shellClass = cn(
-    "block w-full text-left rounded-lg bg-card overflow-hidden hover:shadow-md hover:border-foreground/15 focus-visible:ring-2 focus-visible:ring-ring/60 transition-all cursor-pointer",
-    status ? statusBorderClass[status] : "border",
+    "group block w-full cursor-pointer overflow-hidden rounded-[10px] border bg-card text-left shadow-[0_1px_2px_rgba(14,22,23,0.03)] transition-colors duration-150 hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)] dark:hover:border-white/[0.16]",
+    status ? statusBorderClass[status] : "border-border",
   );
+
   const inner = (
     <>
       {components.length > 0 ? (
         <MiniCanvas
           components={components}
-          className="border-b border-foreground/[0.04]"
+          className="border-b border-border bg-surface/45"
         />
       ) : (
-        <div className="h-28 border-b border-foreground/[0.04] flex items-center justify-center">
-          <p className="text-xs text-muted-foreground">No components</p>
+        <div className="relative flex h-28 items-center justify-center overflow-hidden border-b border-border bg-surface/55 bg-[radial-gradient(color-mix(in_oklch,var(--foreground)_11%,transparent)_1px,transparent_1px)] [background-size:14px_14px]">
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-card/85 px-2 py-1 text-[11px] text-muted-foreground backdrop-blur-[2px]">
+            <Cube className="size-3 text-muted-foreground/75" weight="regular" />
+            No components
+          </span>
         </div>
       )}
-      <div className="p-3 flex items-center justify-between gap-2">
-        <p className="text-sm font-semibold truncate">{name}</p>
-        {status && status !== "healthy" && statusMessage && (
-          <span
-            className={cn(
-              "text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0",
-              statusBadgeClass[status],
-            )}
-          >
-            {statusMessage}
-          </span>
-        )}
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
+        <div className="min-w-0">
+          <p className="truncate text-[13.5px] font-medium tracking-[-0.012em] text-foreground">
+            {name}
+          </p>
+          {slug && (
+            <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+              {slug}
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {status && status !== "healthy" && statusMessage && (
+            <StatusBadge
+              tone={statusToneMap[status]}
+              size="sm"
+              dot
+              pulse={status === "pending"}
+            >
+              {statusMessage}
+            </StatusBadge>
+          )}
+          <ArrowRight
+            className="size-3.5 text-muted-foreground/50 transition-all duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
+            weight="regular"
+          />
+        </div>
       </div>
     </>
   );
+
   if (href) {
     return (
       <Link
@@ -243,6 +264,7 @@ export function ProjectCard({
       </Link>
     );
   }
+
   return (
     <button
       type="button"

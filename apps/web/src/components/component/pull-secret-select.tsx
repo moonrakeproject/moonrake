@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Field, FieldLabel } from "@moonrake/ui";
+import { Field, FieldLabel, Select } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -41,14 +41,11 @@ export function PullSecretSelect({
       <FieldLabel className={cn("text-xs", compact && "text-muted-foreground")}>
         Pull secret{compact ? "" : " (optional)"}
       </FieldLabel>
-      <select
+      <Select
+        selectSize="sm"
         value={encode(value)}
         onChange={(e) => onChange(decode(e.target.value))}
         disabled={disabled}
-        className={cn(
-          "w-full rounded-md border bg-background disabled:opacity-50",
-          compact ? "h-8 px-2.5 text-xs" : "h-9 px-3 text-sm",
-        )}
         data-testid="component-pull-secret"
       >
         <option value="">None (public image)</option>
@@ -70,7 +67,7 @@ export function PullSecretSelect({
             ))}
           </optgroup>
         )}
-      </select>
+      </Select>
     </Field>
   );
 }
