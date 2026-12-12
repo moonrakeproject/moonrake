@@ -6,7 +6,7 @@ import { runCli } from "../cli.ts";
 import { createCapturedRuntime, createTempConfigDir } from "../test_helpers.ts";
 
 describe("init command", () => {
-  it("scaffolds a complete plugin repository with scripts, charts, workflow, migrations registry, and initial snapshot", async () => {
+  it("scaffolds the new plugin layout with Dockerfile, Drizzle migrations, defineComponent/definePlugin, api client, lazy panels, and test file", async () => {
     const temp = createTempConfigDir();
     try {
       const targetDir = join(temp.dir, "my-redis-plugin");
@@ -26,21 +26,21 @@ describe("init command", () => {
       const expectedFiles = [
         "package.json",
         "tsconfig.json",
+        "Dockerfile",
         ".gitignore",
         "README.md",
+        "src/component.ts",
         "src/plugin.ts",
-        "src/server.ts",
-        "src/migrations/index.ts",
+        "src/api.ts",
+        "src/panels.ts",
         "src/panels/overview.tsx",
+        "src/plugin.test.ts",
         "charts/redis/Chart.yaml",
         "charts/redis/values.yaml",
         "charts/redis/templates/deployment.yaml",
         "charts/redis/templates/service.yaml",
-        "charts/backend/Chart.yaml",
-        "charts/backend/values.yaml",
-        "charts/backend/templates/deployment.yaml",
-        "charts/backend/templates/service.yaml",
-        ".moonrake/snapshots/redis.schema.json",
+        "migrations/meta/_journal.json",
+        "migrations/meta/redis_v1.snapshot.json",
         ".github/workflows/release.yml",
       ];
 
@@ -52,11 +52,21 @@ describe("init command", () => {
         );
       }
 
-      // Verify package.json scripts and dependencies
+      // Verify legacy boilerplate files are NOT scaffolded.
+      assert.equal(existsSync(join(targetDir, "src/server.ts")), false);
+      assert.equal(existsSync(join(targetDir, "charts/backend")), false);
+      assert.equal(
+        existsSync(join(targetDir, "src/migrations/index.ts")),
+        false,
+      );
+      assert.equal(existsSync(join(targetDir, ".moonrake/snapshots")), false);
+
+      // Verify package.json scripts and dependencies.
       const pkg = JSON.parse(
         readFileSync(join(targetDir, "package.json"), "utf8"),
       );
       assert.equal(pkg.scripts.dev, "moonrake dev");
+      assert.equal(pkg.scripts.serve, "moonrake serve");
       assert.equal(pkg.scripts.build, "moonrake build");
       assert.equal(pkg.scripts.migrate, "moonrake migrate");
       assert.equal(pkg.scripts.typecheck, "tsc --noEmit");
@@ -68,61 +78,83 @@ describe("init command", () => {
       assert.ok(pkg.dependencies["react-dom"]);
       assert.ok(pkg.devDependencies["@moonrake/cli"]);
 
-      // Verify server.ts wires migrations into createPluginServer
-      const serverTs = readFileSync(join(targetDir, "src/server.ts"), "utf8");
-      assert.match(
-        serverTs,
-        /createPluginServer\(\{\s*plugin,\s*migrations\s*\}\)/,
+      // Verify tsconfig.json is TS 6.0 compatible.
+      const tsconfig = JSON.parse(
+        readFileSync(join(targetDir, "tsconfig.json"), "utf8"),
       );
+      assert.equal(tsconfig.compilerOptions.module, "ESNext");
+      assert.equal(tsconfig.compilerOptions.moduleResolution, "Bundler");
+      assert.deepEqual(tsconfig.compilerOptions.types, ["node"]);
+      assert.equal(tsconfig.compilerOptions.allowImportingTsExtensions, true);
 
-      // Verify overview.tsx uses @moonrake/ui and @moonrake/plugin/react
+      // Verify Dockerfile runs npx moonrake serve.
+      const dockerfile = readFileSync(join(targetDir, "Dockerfile"), "utf8");
+      assert.match(dockerfile, /"npx",\s*"moonrake",\s*"serve"/);
+
+      // Verify component.ts uses defineComponent, plain Zod .meta (no fieldMeta), and keyed outputs.
+      const componentTs = readFileSync(
+        join(targetDir, "src/component.ts"),
+        "utf8",
+      );
+      assert.match(componentTs, /defineComponent/);
+      assert.match(componentTs, /\.meta\(/);
+      assert.equal(componentTs.includes("fieldMeta"), false);
+      assert.match(componentTs, /HOST:/);
+
+      const readmeMd = readFileSync(join(targetDir, "README.md"), "utf8");
+      assert.equal(readmeMd.includes("charts/backend"), false);
+
+      // Verify api.ts uses createClient<typeof plugin>().
+      const apiTs = readFileSync(join(targetDir, "src/api.ts"), "utf8");
+      assert.match(apiTs, /createClient<typeof plugin>\(\)/);
+
+      // Verify panels.ts uses definePanels<typeof plugin> with lazy import.
+      const panelsTs = readFileSync(join(targetDir, "src/panels.ts"), "utf8");
+      assert.match(panelsTs, /definePanels<typeof plugin>/);
+      assert.match(panelsTs, /import\("\.\/panels\/overview\.tsx"\)/);
+
+      // Verify overview.tsx uses api.* hooks and @moonrake/ui.
       const overviewTsx = readFileSync(
         join(targetDir, "src/panels/overview.tsx"),
         "utf8",
       );
+      assert.match(overviewTsx, /api\.useComponent\(\)/);
+      assert.match(overviewTsx, /api\.status\.useQuery\(\)/);
       assert.match(overviewTsx, /@moonrake\/ui/);
-      assert.match(overviewTsx, /@moonrake\/plugin\/react/);
-      assert.match(overviewTsx, /ActionButton/);
-      assert.match(overviewTsx, /StatusBadge/);
-      assert.match(overviewTsx, /Button/);
-      assert.match(overviewTsx, /useComponent/);
-      assert.match(overviewTsx, /useAction/);
 
-      // Verify backend chart mounts moonrake-plugin-token Secret
-      const backendDeploy = readFileSync(
-        join(targetDir, "charts/backend/templates/deployment.yaml"),
+      // Verify plugin.test.ts uses createTestCaller from @moonrake/plugin/test.
+      const testTs = readFileSync(
+        join(targetDir, "src/plugin.test.ts"),
         "utf8",
       );
-      assert.match(backendDeploy, /moonrake-plugin-token/);
-      assert.match(backendDeploy, /MOONRAKE_PLUGIN_TOKEN/);
+      assert.match(testTs, /@moonrake\/plugin\/test/);
+      assert.match(testTs, /createTestCaller/);
 
-      // Verify release workflow pushes OCI tag on v* tags
-      const releaseYml = readFileSync(
-        join(targetDir, ".github/workflows/release.yml"),
-        "utf8",
+      // Verify Drizzle-style migration journal & initial v1 snapshot.
+      const journal = JSON.parse(
+        readFileSync(join(targetDir, "migrations/meta/_journal.json"), "utf8"),
       );
-      assert.match(releaseYml, /npm ci/);
-      assert.match(
-        releaseYml,
-        /npm run build -- --push ghcr\.io\/\$\{\{ github\.repository \}\}:\$\{\{ github\.ref_name \}\}/,
-      );
+      assert.equal(journal.version, "1");
+      assert.equal(journal.entries.length, 1);
+      assert.equal(journal.entries[0].componentType, "redis");
+      assert.equal(journal.entries[0].schemaVersion, 1);
+      assert.equal(journal.entries[0].tag, "0001_initial");
+      assert.equal(journal.entries[0].snapshot, "meta/redis_v1.snapshot.json");
 
-      // Verify initial snapshot contains schemaVersion 1 and valid JSON Schema 2020-12
       const snapshot = JSON.parse(
         readFileSync(
-          join(targetDir, ".moonrake/snapshots/redis.schema.json"),
+          join(targetDir, "migrations/meta/redis_v1.snapshot.json"),
           "utf8",
         ),
       );
-      assert.equal(snapshot.schemaVersion, 1);
       assert.equal(
-        snapshot.schema.$schema,
+        snapshot.$schema,
         "https://json-schema.org/draft/2020-12/schema",
       );
-      assert.equal(snapshot.schema.type, "object");
-      assert.ok(snapshot.schema.properties.image);
-      assert.ok(snapshot.schema.properties.port);
-      assert.ok(snapshot.schema.properties.replicas);
+      assert.equal(snapshot.type, "object");
+      assert.ok(snapshot.properties.image);
+      assert.ok(snapshot.properties.port);
+      assert.ok(snapshot.properties.replicas);
     } finally {
       temp.cleanup();
     }
@@ -131,7 +163,6 @@ describe("init command", () => {
   it("rejects invalid DNS-1035 plugin names and non-empty directories", async () => {
     const temp = createTempConfigDir();
     try {
-      // Invalid uppercase name
       const cap1 = createCapturedRuntime({
         configDir: temp.dir,
         cwd: temp.dir,
@@ -142,7 +173,6 @@ describe("init command", () => {
       );
       assert.match(cap1.getStderr(), /DNS-1035/);
 
-      // Exceeds 47 chars
       const longName = "a".repeat(48);
       const cap2 = createCapturedRuntime({
         configDir: temp.dir,
@@ -154,7 +184,6 @@ describe("init command", () => {
       );
       assert.match(cap2.getStderr(), /max 47 chars/);
 
-      // Non-empty directory
       const existingDir = join(temp.dir, "occupied");
       const cap3 = createCapturedRuntime({
         configDir: temp.dir,

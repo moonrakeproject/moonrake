@@ -209,10 +209,10 @@ describe("dev command tunnel bridge", () => {
   it("registers plugin manifest and multiplexes http_request, unary action_request (with port-forward rewrite), and streaming action_request", async () => {
     const devToken = "local-dev-secret-123";
     const uiMock = await startMockServer((req, res) => {
-      if (req.pathname === "/panels/overview.js") {
+      if (req.pathname === "/entry.js") {
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-        res.end('export default function Overview() { return "hello"; }');
+        res.end('export default [{ id: "overview", title: "Overview" }];');
         return;
       }
       res.statusCode = 404;
@@ -264,13 +264,13 @@ describe("dev command tunnel bridge", () => {
       displayName: "Demo Plugin",
       version: "0.1.0",
       pluginApiVersion: "0.1",
+      uiEntry: "entry.js",
       componentTypes: [],
       panels: [
         {
           id: "overview",
           title: "Overview",
           componentTypes: ["*"],
-          entrypoint: "panels/overview.js",
         },
       ],
       actions: [
@@ -311,12 +311,12 @@ describe("dev command tunnel bridge", () => {
       assert.equal(registerMsg["plugin"], "demo-plugin");
       assert.deepEqual(registerMsg["manifest"], manifest);
 
-      // 3. Proxy http_request -> http_response to local UI server
+      // 3. Proxy http_request -> http_response to local UI server (entry.js)
       tunnelMock.sendJson({
         type: "http_request",
         id: "req-http-1",
         method: "GET",
-        path: "/panels/overview.js",
+        path: "/entry.js",
       });
       const httpResp = await tunnelMock.nextMessage();
       assert.equal(httpResp["type"], "http_response");
@@ -324,7 +324,11 @@ describe("dev command tunnel bridge", () => {
       assert.equal(httpResp["status"], 200);
       assert.equal(
         httpResp["body"],
-        'export default function Overview() { return "hello"; }',
+        'export default [{ id: "overview", title: "Overview" }];',
+      );
+      assert.equal(
+        Buffer.from(String(httpResp["bodyBase64"]), "base64").toString("utf8"),
+        'export default [{ id: "overview", title: "Overview" }];',
       );
 
       // 4. Proxy unary action_request -> action_response with HOST/PORT rewritten for port-forward

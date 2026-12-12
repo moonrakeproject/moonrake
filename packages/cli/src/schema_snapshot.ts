@@ -2,63 +2,81 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
+  realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
-import { CliError, isRecord, type JsonObject, readNumber } from "./types.ts";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import {
+  CliError,
+  isRecord,
+  type JsonObject,
+  readNumber,
+  readString,
+} from "./types.ts";
 
-const TS_MIGRATION_FILE_RE = /^v(\d+)_to_v(\d+)\.(ts|mts|js|mjs)$/;
+export const MIGRATIONS_JOURNAL_VERSION = "1";
+export const MIGRATIONS_JOURNAL_REL_PATH = "meta/_journal.json";
 
-export interface ResolveSnapshotPathArgs {
+export interface MigrationJournalEntry {
+  componentType: string;
+  schemaVersion: number;
+  tag: string;
+  script?: string;
+  snapshot?: string;
+  when?: number;
+}
+
+export interface MigrationJournal {
+  version: string;
+  entries: MigrationJournalEntry[];
+}
+
+export interface ReadJournalArgs {
+  pluginDir: string;
+}
+
+export interface WriteJournalArgs {
+  pluginDir: string;
+  journal: MigrationJournal;
+}
+
+export interface ReadSnapshotArgs {
   pluginDir: string;
   componentType: string;
+  snapshotRelPath?: string;
+}
+
+export interface WriteVersionSnapshotArgs {
+  pluginDir: string;
+  componentType: string;
+  schemaVersion: number;
+  schema: JsonObject;
 }
 
 export interface SchemaSnapshotInfo {
   componentType: string;
   schemaVersion: number;
   filePath: string;
+  snapshotRelPath: string;
   schema: JsonObject;
   hash: string;
 }
 
-export interface ReadSnapshotArgs {
+export interface ValidateMigrationsArgs {
   pluginDir: string;
-  componentType: string;
+  componentTypes: ReadonlyArray<{
+    readonly id: string;
+    readonly settingsSchema: JsonObject;
+  }>;
+  skipSnapshotCheck?: boolean;
 }
 
-export interface WriteSnapshotArgs {
-  pluginDir: string;
-  componentType: string;
-  schemaVersion: number;
-  schema: JsonObject;
-}
-
-export interface MigrationStepFile {
-  from: number;
-  to: number;
-  ext: string;
-  fileName: string;
-  filePath: string;
-}
-
-export interface ListMigrationStepsArgs {
-  pluginDir: string;
-  componentType: string;
-}
-
-export interface VerifyMigrationChainArgs {
-  pluginDir: string;
-  componentType: string;
-  targetVersion: number;
-}
-
-export interface MigrationChainVerification {
-  valid: boolean;
-  steps: MigrationStepFile[];
-  error?: string;
+export interface MigrationsValidationResult {
+  hasMigrationsDir: boolean;
+  journal?: MigrationJournal;
+  schemaVersions: Record<string, number>;
 }
 
 export function canonicalizeJson(value: unknown): unknown {
@@ -93,24 +111,246 @@ export function hashJsonSchema(schema: unknown): string {
     .digest("hex");
 }
 
-export function resolveSnapshotsDir(pluginDir: string): string {
-  return join(pluginDir, ".moonrake", "snapshots");
+export function resolveMigrationsDir(pluginDir: string): string {
+  return join(resolve(pluginDir), "migrations");
 }
 
-export function resolveSnapshotPath(args: ResolveSnapshotPathArgs): string {
-  return join(
-    resolveSnapshotsDir(args.pluginDir),
-    `${args.componentType}.schema.json`,
+export function resolveJournalPath(pluginDir: string): string {
+  return join(resolveMigrationsDir(pluginDir), "meta", "_journal.json");
+}
+
+export function formatSnapshotRelPath(
+  componentType: string,
+  schemaVersion: number,
+): string {
+  return `meta/${componentType}_v${schemaVersion}.snapshot.json`;
+}
+
+export function formatMigrationTag(
+  schemaVersion: number,
+  slug: string,
+): string {
+  const padded = String(schemaVersion).padStart(4, "0");
+  return `${padded}_${slug}`;
+}
+
+export function formatScriptRelPath(
+  componentType: string,
+  tag: string,
+): string {
+  return `${componentType}/${tag}.jq`;
+}
+
+export function assertSafeRelativeMigrationPath(
+  relPath: string,
+  label: string,
+): string {
+  if (relPath.length === 0 || relPath.includes("\0")) {
+    throw new CliError(`Invalid ${label}: path must be non-empty.`);
+  }
+  if (relPath.includes("\\")) {
+    throw new CliError(
+      `Invalid ${label} "${relPath}": backslashes are not allowed; use POSIX "/" separators.`,
+    );
+  }
+  if (
+    relPath.startsWith("/") ||
+    isAbsolute(relPath) ||
+    /^[a-zA-Z]:/.test(relPath)
+  ) {
+    throw new CliError(
+      `Invalid ${label} "${relPath}": absolute paths are not allowed.`,
+    );
+  }
+  for (const seg of relPath.split("/")) {
+    if (seg === "..") {
+      throw new CliError(
+        `Invalid ${label} "${relPath}": parent directory traversal ("..") is not allowed.`,
+      );
+    }
+  }
+  const cleaned = posix.normalize(relPath);
+  if (
+    cleaned === "." ||
+    cleaned === ".." ||
+    cleaned.startsWith("../") ||
+    cleaned.startsWith("/")
+  ) {
+    throw new CliError(
+      `Invalid ${label} "${relPath}": path escapes migrations directory.`,
+    );
+  }
+  return cleaned;
+}
+
+function resolveInsideMigrationsDir(
+  migrationsDir: string,
+  relPath: string,
+  label: string,
+): string {
+  const cleaned = assertSafeRelativeMigrationPath(relPath, label);
+  const absRoot = resolve(migrationsDir);
+  const absTarget = resolve(absRoot, ...cleaned.split("/"));
+  const rel = relative(absRoot, absTarget);
+  if (
+    rel === ".." ||
+    rel.startsWith(`..${join("a", "b").slice(1, 2)}`) ||
+    rel.startsWith("../") ||
+    rel.startsWith("..\\") ||
+    isAbsolute(rel)
+  ) {
+    throw new CliError(
+      `Invalid ${label} "${relPath}": path resolves outside migrations directory.`,
+    );
+  }
+  return absTarget;
+}
+
+function parseJournalEntry(raw: unknown, index: number): MigrationJournalEntry {
+  if (!isRecord(raw)) {
+    throw new CliError(
+      `Invalid migration journal: entries[${index}] must be a JSON object.`,
+    );
+  }
+  const componentType = readString(raw, "componentType");
+  const schemaVersion = readNumber(raw, "schemaVersion");
+  const tag = readString(raw, "tag");
+  const script = readString(raw, "script");
+  const snapshot = readString(raw, "snapshot");
+  const when = readNumber(raw, "when");
+
+  if (!componentType || componentType.trim().length === 0) {
+    throw new CliError(
+      `Invalid migration journal: entries[${index}].componentType must be a non-empty string.`,
+    );
+  }
+  if (
+    schemaVersion === undefined ||
+    !Number.isInteger(schemaVersion) ||
+    schemaVersion < 1
+  ) {
+    throw new CliError(
+      `Invalid migration journal: entries[${index}].schemaVersion must be a positive integer.`,
+    );
+  }
+  if (!tag || tag.trim().length === 0) {
+    throw new CliError(
+      `Invalid migration journal: entries[${index}].tag must be a non-empty string.`,
+    );
+  }
+
+  return {
+    componentType,
+    schemaVersion,
+    tag,
+    ...(script !== undefined ? { script } : {}),
+    ...(snapshot !== undefined ? { snapshot } : {}),
+    ...(when !== undefined ? { when } : {}),
+  };
+}
+
+export function readJournal(
+  args: ReadJournalArgs,
+): MigrationJournal | undefined {
+  const journalPath = resolveJournalPath(args.pluginDir);
+  if (!existsSync(journalPath)) {
+    return undefined;
+  }
+
+  let rawText: string;
+  try {
+    rawText = readFileSync(journalPath, "utf8");
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new CliError(
+      `Failed to read migration journal "${journalPath}": ${message}`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new CliError(
+      `Invalid JSON in migration journal "${journalPath}": ${message}`,
+    );
+  }
+
+  if (!isRecord(parsed)) {
+    throw new CliError(
+      `Migration journal "${journalPath}" must contain a JSON object.`,
+    );
+  }
+
+  const version = readString(parsed, "version") ?? MIGRATIONS_JOURNAL_VERSION;
+  const rawEntries = parsed["entries"];
+  if (!Array.isArray(rawEntries)) {
+    throw new CliError(
+      `Migration journal "${journalPath}" must contain an "entries" array.`,
+    );
+  }
+
+  const entries: MigrationJournalEntry[] = [];
+  for (let i = 0; i < rawEntries.length; i++) {
+    entries.push(parseJournalEntry(rawEntries[i], i));
+  }
+
+  return { version, entries };
+}
+
+export function writeJournal(args: WriteJournalArgs): string {
+  const journalPath = resolveJournalPath(args.pluginDir);
+  mkdirSync(dirname(journalPath), { recursive: true });
+  writeFileSync(
+    journalPath,
+    `${JSON.stringify(args.journal, null, 2)}\n`,
+    "utf8",
   );
+  return journalPath;
 }
 
-export function resolveMigrationsRoot(pluginDir: string): string {
-  return join(pluginDir, "src", "migrations");
+export function getLatestJournalEntry(
+  journal: MigrationJournal,
+  componentType: string,
+): MigrationJournalEntry | undefined {
+  let latest: MigrationJournalEntry | undefined;
+  for (const entry of journal.entries) {
+    if (entry.componentType !== componentType) {
+      continue;
+    }
+    if (!latest || entry.schemaVersion > latest.schemaVersion) {
+      latest = entry;
+    }
+  }
+  return latest;
+}
+
+export function deriveSchemaVersions(
+  journal: MigrationJournal | undefined,
+  componentTypeIds: readonly string[],
+): Record<string, number> {
+  const versions: Record<string, number> = {};
+  for (const id of componentTypeIds) {
+    const latest = journal ? getLatestJournalEntry(journal, id) : undefined;
+    versions[id] = latest ? latest.schemaVersion : 1;
+  }
+  if (journal) {
+    for (const entry of journal.entries) {
+      const current = versions[entry.componentType] ?? 1;
+      if (entry.schemaVersion > current) {
+        versions[entry.componentType] = entry.schemaVersion;
+      }
+    }
+  }
+  return versions;
 }
 
 function parseSnapshotFile(
   filePath: string,
+  snapshotRelPath: string,
   componentType: string,
+  fallbackVersion: number,
 ): SchemaSnapshotInfo {
   let rawText: string;
   try {
@@ -121,6 +361,7 @@ function parseSnapshotFile(
       `Failed to read schema snapshot "${filePath}": ${message}`,
     );
   }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -130,13 +371,13 @@ function parseSnapshotFile(
       `Invalid JSON in schema snapshot "${filePath}": ${message}`,
     );
   }
+
   if (!isRecord(parsed)) {
     throw new CliError(
       `Schema snapshot "${filePath}" must contain a JSON object.`,
     );
   }
 
-  // Support structured envelope { schemaVersion, schema } as well as raw JSON Schema objects.
   const embeddedSchema = parsed["schema"];
   const embeddedVersion = readNumber(parsed, "schemaVersion");
   if (isRecord(embeddedSchema) && embeddedVersion !== undefined) {
@@ -144,6 +385,7 @@ function parseSnapshotFile(
       componentType,
       schemaVersion: embeddedVersion,
       filePath,
+      snapshotRelPath,
       schema: embeddedSchema,
       hash: hashJsonSchema(embeddedSchema),
     };
@@ -151,8 +393,9 @@ function parseSnapshotFile(
 
   return {
     componentType,
-    schemaVersion: embeddedVersion ?? 1,
+    schemaVersion: fallbackVersion,
     filePath,
+    snapshotRelPath,
     schema: parsed,
     hash: hashJsonSchema(parsed),
   };
@@ -161,164 +404,209 @@ function parseSnapshotFile(
 export function readSnapshot(
   args: ReadSnapshotArgs,
 ): SchemaSnapshotInfo | undefined {
-  const filePath = resolveSnapshotPath(args);
+  const migrationsDir = resolveMigrationsDir(args.pluginDir);
+
+  if (args.snapshotRelPath) {
+    const filePath = resolveInsideMigrationsDir(
+      migrationsDir,
+      args.snapshotRelPath,
+      "migration snapshot",
+    );
+    if (!existsSync(filePath)) {
+      return undefined;
+    }
+    return parseSnapshotFile(
+      filePath,
+      args.snapshotRelPath,
+      args.componentType,
+      1,
+    );
+  }
+
+  const journal = readJournal({ pluginDir: args.pluginDir });
+  if (!journal) {
+    return undefined;
+  }
+  const latest = getLatestJournalEntry(journal, args.componentType);
+  if (!latest) {
+    return undefined;
+  }
+
+  const relPath =
+    latest.snapshot ??
+    formatSnapshotRelPath(args.componentType, latest.schemaVersion);
+  const filePath = resolveInsideMigrationsDir(
+    migrationsDir,
+    relPath,
+    "migration snapshot",
+  );
   if (!existsSync(filePath)) {
     return undefined;
   }
-  return parseSnapshotFile(filePath, args.componentType);
-}
 
-export function writeSnapshot(args: WriteSnapshotArgs): string {
-  const filePath = resolveSnapshotPath({
-    pluginDir: args.pluginDir,
-    componentType: args.componentType,
-  });
-  mkdirSync(dirname(filePath), { recursive: true });
-  const payload = {
-    schemaVersion: args.schemaVersion,
-    schema: canonicalizeJson(args.schema),
-  };
-  writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  return filePath;
-}
-
-export function listMigrationSteps(
-  args: ListMigrationStepsArgs,
-): MigrationStepFile[] {
-  const dir = join(resolveMigrationsRoot(args.pluginDir), args.componentType);
-  if (!existsSync(dir)) {
-    return [];
-  }
-  const entries = readdirSync(dir, { withFileTypes: true });
-  const seen = new Map<string, string>();
-  const steps: MigrationStepFile[] = [];
-
-  for (const entry of entries) {
-    if (!entry.isFile()) {
-      continue;
-    }
-    const match = TS_MIGRATION_FILE_RE.exec(entry.name);
-    if (!match) {
-      continue;
-    }
-    const fromStr = match[1];
-    const toStr = match[2];
-    const ext = match[3];
-    if (!fromStr || !toStr || !ext) {
-      continue;
-    }
-    const from = Number.parseInt(fromStr, 10);
-    const to = Number.parseInt(toStr, 10);
-    if (
-      !Number.isInteger(from) ||
-      !Number.isInteger(to) ||
-      from < 1 ||
-      to <= from
-    ) {
-      throw new CliError(
-        `Invalid migration filename "${entry.name}" in src/migrations/${args.componentType}: target version must exceed source version.`,
-      );
-    }
-    const key = `${from}->${to}`;
-    const duplicate = seen.get(key);
-    if (duplicate) {
-      throw new CliError(
-        `Ambiguous migration for component type "${args.componentType}" v${from}->v${to}: both "${duplicate}" and "${entry.name}" exist.`,
-      );
-    }
-    seen.set(key, entry.name);
-    steps.push({
-      from,
-      to,
-      ext,
-      fileName: entry.name,
-      filePath: join(dir, entry.name),
-    });
-  }
-
-  steps.sort((a, b) => (a.from !== b.from ? a.from - b.from : a.to - b.to));
-  return steps;
-}
-
-export function listAllMigrationSteps(
-  pluginDir: string,
-): Map<string, MigrationStepFile[]> {
-  const root = resolveMigrationsRoot(pluginDir);
-  const result = new Map<string, MigrationStepFile[]>();
-  if (!existsSync(root)) {
-    return result;
-  }
-  const entries = readdirSync(root, { withFileTypes: true }).sort((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  return parseSnapshotFile(
+    filePath,
+    relPath,
+    args.componentType,
+    latest.schemaVersion,
   );
-  for (const entry of entries) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-    const steps = listMigrationSteps({
-      pluginDir,
-      componentType: entry.name,
-    });
-    if (steps.length > 0) {
-      result.set(entry.name, steps);
-    }
-  }
-  return result;
 }
 
-export function verifyMigrationChain(
-  args: VerifyMigrationChainArgs,
-): MigrationChainVerification {
-  if (args.targetVersion <= 1) {
-    return { valid: true, steps: [] };
+export function writeVersionSnapshot(args: WriteVersionSnapshotArgs): {
+  filePath: string;
+  relPath: string;
+} {
+  const relPath = formatSnapshotRelPath(args.componentType, args.schemaVersion);
+  const migrationsDir = resolveMigrationsDir(args.pluginDir);
+  const filePath = resolveInsideMigrationsDir(
+    migrationsDir,
+    relPath,
+    "migration snapshot",
+  );
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, formatCanonicalJson(args.schema), "utf8");
+  return { filePath, relPath };
+}
+
+export function validateMigrationJournal(
+  args: ValidateMigrationsArgs,
+): MigrationsValidationResult {
+  const migrationsDir = resolveMigrationsDir(args.pluginDir);
+  const hasMigrationsDir = existsSync(migrationsDir);
+  const componentTypeIds = args.componentTypes.map((ct) => ct.id);
+
+  if (!hasMigrationsDir) {
+    return {
+      hasMigrationsDir: false,
+      schemaVersions: deriveSchemaVersions(undefined, componentTypeIds),
+    };
   }
 
-  const steps = listMigrationSteps({
-    pluginDir: args.pluginDir,
-    componentType: args.componentType,
-  });
+  const journal = readJournal({ pluginDir: args.pluginDir });
+  if (!journal) {
+    throw new CliError(
+      `Directory "migrations/" exists in "${args.pluginDir}" but "${MIGRATIONS_JOURNAL_REL_PATH}" is missing. Run "moonrake migrate" to initialize the migration journal.`,
+    );
+  }
 
-  const byFrom = new Map<number, MigrationStepFile[]>();
-  for (const step of steps) {
-    if (step.from >= 1 && step.to <= args.targetVersion) {
-      const list = byFrom.get(step.from) ?? [];
-      list.push(step);
-      byFrom.set(step.from, list);
+  const realRoot = realpathSync(migrationsDir);
+  const byType = new Map<string, MigrationJournalEntry[]>();
+
+  for (const entry of journal.entries) {
+    const list = byType.get(entry.componentType) ?? [];
+    list.push(entry);
+    byType.set(entry.componentType, list);
+
+    if (entry.snapshot !== undefined) {
+      assertSafeRelativeMigrationPath(
+        entry.snapshot,
+        `snapshot path for "${entry.componentType}" v${entry.schemaVersion}`,
+      );
+    }
+
+    if (entry.script !== undefined) {
+      const targetPath = resolveInsideMigrationsDir(
+        migrationsDir,
+        entry.script,
+        `migration script for "${entry.componentType}" v${entry.schemaVersion}`,
+      );
+      if (!existsSync(targetPath)) {
+        throw new CliError(
+          `Migration script "${entry.script}" referenced by journal entry "${entry.tag}" (v${entry.schemaVersion}) for "${entry.componentType}" does not exist.`,
+        );
+      }
+      const realTarget = realpathSync(targetPath);
+      const realRel = relative(realRoot, realTarget);
+      if (
+        realRel === ".." ||
+        realRel.startsWith("../") ||
+        realRel.startsWith("..\\") ||
+        isAbsolute(realRel)
+      ) {
+        throw new CliError(
+          `Migration script "${entry.script}" resolves outside migrations directory.`,
+        );
+      }
+      const stats = statSync(realTarget);
+      if (!stats.isFile()) {
+        throw new CliError(
+          `Migration script "${entry.script}" is not a regular file.`,
+        );
+      }
+      const scriptContent = readFileSync(realTarget, "utf8");
+      if (scriptContent.trim().length === 0) {
+        throw new CliError(
+          `Migration script "${entry.script}" for "${entry.componentType}" v${entry.schemaVersion} must not be empty.`,
+        );
+      }
     }
   }
 
-  const canReachTarget = (start: number): boolean => {
-    const visited = new Set<number>([start]);
-    const queue: number[] = [start];
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (current === undefined) {
-        break;
+  for (const [componentType, entries] of byType.entries()) {
+    const sorted = [...entries].sort(
+      (a, b) => a.schemaVersion - b.schemaVersion,
+    );
+    const seen = new Set<number>();
+    for (const entry of sorted) {
+      if (seen.has(entry.schemaVersion)) {
+        throw new CliError(
+          `Duplicate migration journal entry for "${componentType}" schemaVersion v${entry.schemaVersion}.`,
+        );
       }
-      if (current === args.targetVersion) {
-        return true;
+      seen.add(entry.schemaVersion);
+    }
+
+    const latest = sorted[sorted.length - 1];
+    if (!latest) {
+      continue;
+    }
+    for (let version = 2; version <= latest.schemaVersion; version++) {
+      const step = sorted.find((e) => e.schemaVersion === version);
+      if (!step) {
+        throw new CliError(
+          `Missing contiguous migration step for component type "${componentType}" to v${version} (journal reaches v${latest.schemaVersion}).`,
+        );
       }
-      for (const edge of byFrom.get(current) ?? []) {
-        if (!visited.has(edge.to)) {
-          visited.add(edge.to);
-          queue.push(edge.to);
-        }
+      if (!step.script || step.script.trim().length === 0) {
+        throw new CliError(
+          `Migration journal entry "${step.tag}" (v${version}) for "${componentType}" is missing a .jq script path.`,
+        );
       }
     }
-    return false;
+  }
+
+  if (!args.skipSnapshotCheck) {
+    for (const ct of args.componentTypes) {
+      const latest = getLatestJournalEntry(journal, ct.id);
+      if (!latest) {
+        continue;
+      }
+      const snapshotRel =
+        latest.snapshot ?? formatSnapshotRelPath(ct.id, latest.schemaVersion);
+      const snapshot = readSnapshot({
+        pluginDir: args.pluginDir,
+        componentType: ct.id,
+        snapshotRelPath: snapshotRel,
+      });
+      if (!snapshot) {
+        throw new CliError(
+          `Missing schema snapshot "${snapshotRel}" for component type "${ct.id}" v${latest.schemaVersion}. Run 'moonrake migrate' to regenerate snapshots.`,
+        );
+      }
+      const currentHash = hashJsonSchema(ct.settingsSchema);
+      if (snapshot.hash !== currentHash) {
+        throw new CliError(
+          `Schema for component type '${ct.id}' changed without a migration. Run 'moonrake migrate' and commit the generated migration.`,
+        );
+      }
+    }
+  }
+
+  return {
+    hasMigrationsDir: true,
+    journal,
+    schemaVersions: deriveSchemaVersions(journal, componentTypeIds),
   };
-
-  for (let version = 1; version < args.targetVersion; version++) {
-    if (!canReachTarget(version)) {
-      return {
-        valid: false,
-        steps,
-        error: `Missing contiguous migration chain for component type "${args.componentType}": no migration file from v${version} to v${args.targetVersion} in src/migrations/${args.componentType}/.`,
-      };
-    }
-  }
-
-  return { valid: true, steps };
 }
 
 export const schemaSnapshot = {
@@ -326,12 +614,17 @@ export const schemaSnapshot = {
   canonicalJsonString,
   formatCanonicalJson,
   hashJsonSchema,
-  resolveSnapshotsDir,
-  resolveSnapshotPath,
-  resolveMigrationsRoot,
+  resolveMigrationsDir,
+  resolveJournalPath,
+  formatSnapshotRelPath,
+  formatMigrationTag,
+  formatScriptRelPath,
+  assertSafeRelativeMigrationPath,
+  readJournal,
+  writeJournal,
+  getLatestJournalEntry,
+  deriveSchemaVersions,
   readSnapshot,
-  writeSnapshot,
-  listMigrationSteps,
-  listAllMigrationSteps,
-  verifyMigrationChain,
+  writeVersionSnapshot,
+  validateMigrationJournal,
 };

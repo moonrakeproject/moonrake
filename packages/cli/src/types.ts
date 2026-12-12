@@ -68,6 +68,13 @@ export interface PluginComponentTypeSummary {
   schemaVersion?: number;
 }
 
+export interface PluginPanelSummary {
+  id: string;
+  title?: string;
+  icon?: string;
+  componentTypes?: string[];
+}
+
 export interface PluginActionSummary {
   id: string;
   displayName?: string;
@@ -83,8 +90,10 @@ export interface PluginStatusResponse {
   version?: string;
   resolvedDigest?: string;
   pluginApiVersion?: string;
+  uiEntry?: string;
   backendEndpoint?: string;
   componentTypes: PluginComponentTypeSummary[];
+  panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
   declaredPermissions?: PluginPolicyRule[];
 }
@@ -107,9 +116,11 @@ export interface PluginInspectResponse {
   version: string;
   resolvedDigest: string;
   pluginApiVersion: string;
+  uiEntry?: string;
   compatible: boolean;
   incompatibleReason?: string;
   componentTypes: PluginComponentTypeSummary[];
+  panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
   declaredPermissions: PluginPolicyRule[];
   addedPermissions?: PluginPolicyRule[];

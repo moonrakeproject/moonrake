@@ -9,8 +9,6 @@ export const OCI_MANIFEST_MEDIA_TYPE =
 export const MEDIA_TYPE_MANIFEST =
   "application/vnd.moonrake.plugin.manifest.v1+json";
 export const MEDIA_TYPE_UI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip";
-export const MEDIA_TYPE_BACKEND_CHART =
-  "application/vnd.moonrake.plugin.backend-chart.v1+tar+gzip";
 export const MEDIA_TYPE_COMPONENT_CHART =
   "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip";
 export const MEDIA_TYPE_MIGRATIONS =

@@ -8,6 +8,7 @@ import { devCommand } from "./commands/dev.ts";
 import { initCommand } from "./commands/init.ts";
 import { migrateCommand } from "./commands/migrate.ts";
 import { pluginCommands } from "./commands/plugin.ts";
+import { serveCommand } from "./commands/serve.ts";
 import { createTerminalPrompt } from "./prompt.ts";
 import {
   type BrowserOpener,
@@ -78,7 +79,8 @@ function printMainHelp(runtime: CliRuntime): void {
       "",
       "Plugin Authoring Commands:",
       "  init     Scaffold a new Moonrake plugin repository",
-      "  migrate  Diff settings schemas and generate TypeScript migrations",
+      "  migrate  Diff settings schemas and generate gojq (.jq) migrations",
+      "  serve    Run the ConnectRPC backend server directly from a plugin definition",
       "  build    Validate, bundle, and package (or --push) an OCI 1.1 plugin artifact",
       "  dev      Run local UI + ConnectRPC backend over a dev tunnel",
       "",
@@ -213,6 +215,11 @@ export async function runCli(args: RunCliArgs): Promise<number> {
         });
       case "migrate":
         return await migrateCommand.run({
+          argv: leading.rest,
+          runtime,
+        });
+      case "serve":
+        return await serveCommand.run({
           argv: leading.rest,
           runtime,
         });

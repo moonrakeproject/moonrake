@@ -11,6 +11,7 @@ import {
   type PluginDependentProject,
   type PluginDependentsResponse,
   type PluginInspectResponse,
+  type PluginPanelSummary,
   type PluginPolicyRule,
   type PluginResponse,
   type PluginScope,
@@ -75,6 +76,34 @@ function parseComponentTypes(raw: unknown): PluginComponentTypeSummary[] {
   return out;
 }
 
+function parsePanels(raw: unknown): PluginPanelSummary[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: PluginPanelSummary[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const id = readString(item, "id");
+    if (!id) {
+      continue;
+    }
+    const title = readString(item, "title");
+    const icon = readString(item, "icon");
+    const componentTypes = readStringArray(item, "componentTypes");
+    out.push({
+      id,
+      ...(title ? { title } : {}),
+      ...(icon ? { icon } : {}),
+      ...(componentTypes && componentTypes.length > 0
+        ? { componentTypes }
+        : {}),
+    });
+  }
+  return out;
+}
+
 function parsePluginScope(raw: unknown): PluginScope {
   if (!isRecord(raw)) {
     return { type: "Cluster" };
@@ -101,8 +130,12 @@ function parsePluginResponse(raw: unknown): PluginResponse {
   const version = readString(rawStatus, "version");
   const resolvedDigest = readString(rawStatus, "resolvedDigest");
   const pluginApiVersion = readString(rawStatus, "pluginApiVersion");
+  const uiEntry = readString(rawStatus, "uiEntry");
   const backendEndpoint = readString(rawStatus, "backendEndpoint");
   const componentTypes = parseComponentTypes(rawStatus["componentTypes"]);
+  const panels = Array.isArray(rawStatus["panels"])
+    ? parsePanels(rawStatus["panels"])
+    : undefined;
   const declaredPermissions = parsePolicyRules(
     rawStatus["declaredPermissions"],
   );
@@ -128,8 +161,10 @@ function parsePluginResponse(raw: unknown): PluginResponse {
       ...(version ? { version } : {}),
       ...(resolvedDigest ? { resolvedDigest } : {}),
       ...(pluginApiVersion ? { pluginApiVersion } : {}),
+      ...(uiEntry ? { uiEntry } : {}),
       ...(backendEndpoint ? { backendEndpoint } : {}),
       componentTypes,
+      ...(panels ? { panels } : {}),
       declaredPermissions,
     },
     ...(readString(raw, "createdAt")
@@ -146,11 +181,15 @@ function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
   const version = readString(raw, "version") ?? "";
   const resolvedDigest = readString(raw, "resolvedDigest") ?? "";
   const pluginApiVersion = readString(raw, "pluginApiVersion") ?? "";
+  const uiEntry = readString(raw, "uiEntry");
   const compatible = readBoolean(raw, "compatible") ?? false;
   const incompatibleReason = readString(raw, "incompatibleReason");
   const displayName = readString(raw, "displayName");
   const description = readString(raw, "description");
   const componentTypes = parseComponentTypes(raw["componentTypes"]);
+  const panels = Array.isArray(raw["panels"])
+    ? parsePanels(raw["panels"])
+    : undefined;
   const declaredPermissions = parsePolicyRules(raw["declaredPermissions"]);
   const addedPermissions = Array.isArray(raw["addedPermissions"])
     ? parsePolicyRules(raw["addedPermissions"])
@@ -168,9 +207,11 @@ function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
     version,
     resolvedDigest,
     pluginApiVersion,
+    ...(uiEntry ? { uiEntry } : {}),
     compatible,
     ...(incompatibleReason ? { incompatibleReason } : {}),
     componentTypes,
+    ...(panels ? { panels } : {}),
     declaredPermissions,
     ...(addedPermissions ? { addedPermissions } : {}),
     ...(existingApprovedPermissions ? { existingApprovedPermissions } : {}),
@@ -383,6 +424,9 @@ async function install(args: PluginCommandArgs): Promise<number> {
     `Plugin:          ${pluginName} (${inspect.version || "unknown"})\n`,
   );
   args.runtime.stdout.write(`Component types: ${componentTypesSummary}\n`);
+  if (inspect.uiEntry) {
+    args.runtime.stdout.write(`UI entry:        ${inspect.uiEntry}\n`);
+  }
 
   if (inspect.declaredPermissions.length === 0) {
     args.runtime.stdout.write("No Kubernetes API permissions requested\n");

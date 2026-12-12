@@ -1,6 +1,7 @@
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -11,16 +12,24 @@ import { pathToFileURL } from "node:url";
 import { parseCommandArgs } from "../args.ts";
 import {
   ANNOTATION_COMPONENT_TYPE,
-  MEDIA_TYPE_BACKEND_CHART,
   MEDIA_TYPE_COMPONENT_CHART,
+  MEDIA_TYPE_MIGRATIONS,
   MEDIA_TYPE_UI,
+  OCI_MANIFEST_MEDIA_TYPE,
   type OciLayerBlob,
   ociPush,
 } from "../oci_push.ts";
 import { type LoadedPanelDefinition, pluginLoader } from "../plugin_loader.ts";
 import { schemaSnapshot } from "../schema_snapshot.ts";
 import { tar } from "../tar.ts";
-import { CliError, type CliRuntime, isRecord } from "../types.ts";
+import {
+  CliError,
+  type CliRuntime,
+  isRecord,
+  type JsonObject,
+  readNumber,
+  readString,
+} from "../types.ts";
 
 export const PLUGIN_UI_EXTERNALS: readonly string[] = [
   "react",
@@ -30,6 +39,8 @@ export const PLUGIN_UI_EXTERNALS: readonly string[] = [
   "@moonrake/plugin",
   "@moonrake/plugin/react",
 ];
+
+export const OCI_INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json";
 
 export interface BuildCommandArgs {
   argv: readonly string[];
@@ -55,38 +66,62 @@ async function tryLoadViteBuild(
       return mod["build"];
     }
   } catch {
-    return undefined;
+    // Fall through to parent directory lookup.
   }
+
+  let cursor = resolve(pluginDir);
+  while (true) {
+    const candidate = join(cursor, "node_modules", "vite", "package.json");
+    if (existsSync(candidate)) {
+      try {
+        const req = createRequire(candidate);
+        const viteEntry = req.resolve("vite");
+        const mod: unknown = await import(pathToFileURL(viteEntry).href);
+        if (isRecord(mod) && isViteBuildFn(mod["build"])) {
+          return mod["build"];
+        }
+      } catch {
+        // Keep searching upward.
+      }
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    cursor = parent;
+  }
+
   return undefined;
 }
 
-interface BundledUiResult {
-  panelEntrypoints: Map<string, string>;
-  uiTarGz: Buffer;
+function copyJsPanelSiblings(srcPanelsDir: string, outPanelsDir: string): void {
+  if (!existsSync(srcPanelsDir)) {
+    return;
+  }
+  const entries = readdirSync(srcPanelsDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = join(srcPanelsDir, entry.name);
+    const destPath = join(outPanelsDir, entry.name);
+    if (entry.isDirectory()) {
+      copyJsPanelSiblings(srcPath, destPath);
+    } else if (entry.isFile()) {
+      const ext = extname(entry.name).toLowerCase();
+      if (ext === ".js" || ext === ".mjs") {
+        mkdirSync(dirname(destPath), { recursive: true });
+        writeFileSync(destPath, readFileSync(srcPath));
+      }
+    }
+  }
 }
 
-async function bundleUiPanels(args: {
+async function bundleUiEntry(args: {
   pluginDir: string;
-  panels: readonly LoadedPanelDefinition[];
+  panelsEntryPath: string;
   workDir: string;
-}): Promise<BundledUiResult> {
-  const panelEntrypoints = new Map<string, string>();
+}): Promise<{ uiEntry: string; uiTarGz: Buffer }> {
   const uiOutDir = join(args.workDir, "ui");
   rmSync(uiOutDir, { recursive: true, force: true });
   mkdirSync(uiOutDir, { recursive: true });
-
-  const inputMap: Record<string, string> = {};
-  for (const panel of args.panels) {
-    const absEntry = resolve(args.pluginDir, panel.entrypoint);
-    if (!existsSync(absEntry)) {
-      throw new CliError(
-        `Panel "${panel.id}" entrypoint not found: "${absEntry}".`,
-      );
-    }
-    const outputKey = `panels/${panel.id}`;
-    inputMap[outputKey] = absEntry;
-    panelEntrypoints.set(panel.id, `${outputKey}.js`);
-  }
 
   const viteBuild = await tryLoadViteBuild(args.pluginDir);
   if (viteBuild) {
@@ -99,7 +134,9 @@ async function bundleUiPanels(args: {
         emptyOutDir: true,
         sourcemap: false,
         rollupOptions: {
-          input: inputMap,
+          input: {
+            entry: args.panelsEntryPath,
+          },
           preserveEntrySignatures: "exports-only",
           external: [...PLUGIN_UI_EXTERNALS],
           output: {
@@ -112,25 +149,24 @@ async function bundleUiPanels(args: {
       },
     });
   } else {
-    // Fallback ESM packaging when Vite is not installed in the plugin directory.
-    for (const panel of args.panels) {
-      const absEntry = resolve(args.pluginDir, panel.entrypoint);
-      const ext = extname(absEntry).toLowerCase();
-      if (ext === ".tsx" || ext === ".jsx") {
-        throw new CliError(
-          `Panel "${panel.id}" uses "${panel.entrypoint}" (${ext}), which requires Vite to bundle. Run "npm install" to install Vite in "${args.pluginDir}".`,
-        );
-      }
-      const targetRel =
-        panelEntrypoints.get(panel.id) ?? `panels/${panel.id}.js`;
-      const targetPath = join(uiOutDir, targetRel);
-      mkdirSync(dirname(targetPath), { recursive: true });
-      writeFileSync(targetPath, readFileSync(absEntry));
+    const ext = extname(args.panelsEntryPath).toLowerCase();
+    if (ext === ".ts" || ext === ".tsx" || ext === ".jsx") {
+      throw new CliError(
+        `Panels entry "${args.panelsEntryPath}" (${ext}) requires Vite to bundle. Run "npm install" to install Vite in "${args.pluginDir}".`,
+      );
     }
+    writeFileSync(
+      join(uiOutDir, "entry.js"),
+      readFileSync(args.panelsEntryPath),
+    );
+    copyJsPanelSiblings(
+      join(dirname(args.panelsEntryPath), "panels"),
+      join(uiOutDir, "panels"),
+    );
   }
 
   const uiTarGz = tar.packDirectoryToTarGz({ dir: uiOutDir });
-  return { panelEntrypoints, uiTarGz };
+  return { uiEntry: "entry.js", uiTarGz };
 }
 
 function packHelmChart(args: {
@@ -154,21 +190,73 @@ function packHelmChart(args: {
   return tar.packDirectoryToTarGz({ dir: chartDir, prefix: chartName });
 }
 
+function writeOciLayout(args: {
+  outDir: string;
+  pluginVersion: string;
+  configBytes: Buffer;
+  layers: readonly OciLayerBlob[];
+  ociManifestBytes: Buffer;
+}): void {
+  const blobsDir = join(args.outDir, "blobs", "sha256");
+  mkdirSync(blobsDir, { recursive: true });
+
+  const writeBlob = (data: Buffer): { digest: string; size: number } => {
+    const digest = ociPush.sha256Digest(data);
+    const hex = digest.slice("sha256:".length);
+    writeFileSync(join(blobsDir, hex), data);
+    return { digest, size: data.length };
+  };
+
+  writeBlob(args.configBytes);
+  for (const layer of args.layers) {
+    writeBlob(layer.data);
+  }
+  const manifestBlob = writeBlob(args.ociManifestBytes);
+
+  writeFileSync(
+    join(args.outDir, "oci-layout"),
+    `${JSON.stringify({ imageLayoutVersion: "1.0.0" }, null, 2)}\n`,
+    "utf8",
+  );
+
+  const index = {
+    schemaVersion: 2,
+    mediaType: OCI_INDEX_MEDIA_TYPE,
+    manifests: [
+      {
+        mediaType: OCI_MANIFEST_MEDIA_TYPE,
+        digest: manifestBlob.digest,
+        size: manifestBlob.size,
+        annotations: {
+          "org.opencontainers.image.ref.name": args.pluginVersion,
+        },
+      },
+    ],
+  };
+  writeFileSync(
+    join(args.outDir, "index.json"),
+    `${JSON.stringify(index, null, 2)}\n`,
+    "utf8",
+  );
+}
+
 function printHelp(runtime: CliRuntime): void {
   runtime.stdout.write(
     [
       "Usage: moonrake build [options]",
       "",
-      "Validate schemas/migrations, bundle UI panels, package deterministic OCI 1.1 layers, and optionally push.",
+      "Validate schemas/migrations, bundle single-entry lazy UI panels, package OCI 1.1 layers, and optionally push.",
       "",
       "Options:",
-      "  --dir <path>         Plugin repository directory (defaults to cwd)",
-      "  --out <dir>          Output directory for local artifact files (defaults to .moonrake/dist)",
-      "  --push <oci-ref>     Push OCI 1.1 artifact to registry (e.g. ghcr.io/org/plugin:v1.0.0; :latest forbidden)",
-      "  --username <user>    Registry username for --push",
-      "  --password <pass>    Registry password/token for --push",
-      "  --insecure           Allow plain HTTP registry connections for --push",
-      "  -h, --help           Show help",
+      "  --dir <path>             Plugin repository directory (defaults to cwd)",
+      "  --out <dir>              Output directory for local artifact files (defaults to .moonrake/dist)",
+      "  --image <image-ref>      Override manifest.backend.image for the plugin backend container",
+      "  --push <oci-ref>         Push OCI 1.1 artifact to registry (e.g. ghcr.io/org/plugin:v1.0.0; :latest forbidden)",
+      "  --username <user>        Registry username for --push",
+      "  --password <pass>        Registry password/token for --push",
+      "  --insecure               Allow plain HTTP registry connections for --push",
+      "  --skip-migration-check   Skip checking schema drift against latest migration snapshots",
+      "  -h, --help               Show help",
       "",
     ].join("\n"),
   );
@@ -180,10 +268,12 @@ async function run(args: BuildCommandArgs): Promise<number> {
     flags: {
       dir: { kind: "string", short: "d" },
       out: { kind: "string", short: "o" },
+      image: { kind: "string" },
       push: { kind: "string" },
       username: { kind: "string" },
       password: { kind: "string" },
       insecure: { kind: "boolean" },
+      "skip-migration-check": { kind: "boolean" },
       help: { kind: "boolean", short: "h" },
     },
   });
@@ -199,7 +289,16 @@ async function run(args: BuildCommandArgs): Promise<number> {
   const outDir = parsed.strings["out"]
     ? resolve(args.runtime.cwd, parsed.strings["out"])
     : join(pluginDir, ".moonrake", "dist");
+  const rawImageOverride = parsed.strings["image"];
+  const imageOverride = rawImageOverride?.trim();
+  if (
+    rawImageOverride !== undefined &&
+    (!imageOverride || imageOverride.length === 0)
+  ) {
+    throw new CliError("--image must be non-empty.");
+  }
   const pushRef = parsed.strings["push"];
+  const skipMigrationCheck = Boolean(parsed.booleans["skip-migration-check"]);
 
   if (pushRef !== undefined) {
     // Validate ref early before doing build work (rejects :latest immediately).
@@ -213,35 +312,25 @@ async function run(args: BuildCommandArgs): Promise<number> {
   const loaded = await pluginLoader.loadPlugin({ pluginDir });
   const { plugin, pluginApiVersion } = loaded;
 
-  // 2. Migration guard (strictly non-interactive).
+  // 2. Validate Moonrake UI hints on every component settingsSchema.
   for (const ct of plugin.componentTypes) {
-    const currentHash = schemaSnapshot.hashJsonSchema(ct.settingsSchema);
-    const snapshot = schemaSnapshot.readSnapshot({
-      pluginDir,
+    pluginLoader.validateSettingsSchemaHints({
       componentType: ct.id,
+      settingsSchema: ct.settingsSchema,
+      rawSettings: ct.rawSettings,
     });
-    if (
-      !snapshot ||
-      snapshot.hash !== currentHash ||
-      snapshot.schemaVersion !== ct.schemaVersion
-    ) {
-      throw new CliError(
-        `Schema for component type '${ct.id}' changed without a migration. Run 'moonrake migrate' and commit the generated migration.`,
-      );
-    }
-
-    const chain = schemaSnapshot.verifyMigrationChain({
-      pluginDir,
-      componentType: ct.id,
-      targetVersion: ct.schemaVersion,
-    });
-    if (!chain.valid) {
-      throw new CliError(
-        chain.error ??
-          `Incomplete migration chain for component type '${ct.id}' up to v${ct.schemaVersion}.`,
-      );
-    }
   }
+
+  // 3. Validate Drizzle-style migrations journal, snapshots, and .jq scripts.
+  const migrationValidation = schemaSnapshot.validateMigrationJournal({
+    pluginDir,
+    componentTypes: plugin.componentTypes,
+    skipSnapshotCheck: skipMigrationCheck,
+  });
+
+  // 4. Detect & load src/panels.ts (single-entry lazy panels).
+  const loadedPanels = await pluginLoader.loadPanels({ pluginDir });
+  const panels: LoadedPanelDefinition[] = loadedPanels?.panels ?? [];
 
   mkdirSync(outDir, { recursive: true });
 
@@ -254,19 +343,19 @@ async function run(args: BuildCommandArgs): Promise<number> {
     annotations?: Record<string, string>;
   }[] = [];
 
-  // 3. Bundle UI panel entrypoints into ESM modules + ui.tar.gz.
-  let panelEntrypoints: Map<string, string> | undefined;
-  if (plugin.panels.length > 0) {
-    const workDir = join(outDir, ".work");
-    try {
-      const bundled = await bundleUiPanels({
+  const workDir = join(outDir, ".work");
+  let uiEntry: string | undefined;
+
+  try {
+    // 5. Bundle single-entry UI panels (src/panels.ts -> entry.js + chunks) into ui.tar.gz.
+    if (loadedPanels && panels.length > 0) {
+      const bundled = await bundleUiEntry({
         pluginDir,
-        panels: plugin.panels,
+        panelsEntryPath: loadedPanels.entryPath,
         workDir,
       });
-      panelEntrypoints = bundled.panelEntrypoints;
-      const uiTarPath = join(outDir, "ui.tar.gz");
-      writeFileSync(uiTarPath, bundled.uiTarGz);
+      uiEntry = bundled.uiEntry;
+      writeFileSync(join(outDir, "ui.tar.gz"), bundled.uiTarGz);
       layers.push({
         mediaType: MEDIA_TYPE_UI,
         data: bundled.uiTarGz,
@@ -277,32 +366,30 @@ async function run(args: BuildCommandArgs): Promise<number> {
         digest: ociPush.sha256Digest(bundled.uiTarGz),
         size: bundled.uiTarGz.length,
       });
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
     }
+
+    // 6. Pack migrations/ into migrations.tar.gz when present.
+    if (migrationValidation.hasMigrationsDir) {
+      const migrationsTarGz = tar.packDirectoryToTarGz({
+        dir: schemaSnapshot.resolveMigrationsDir(pluginDir),
+      });
+      writeFileSync(join(outDir, "migrations.tar.gz"), migrationsTarGz);
+      layers.push({
+        mediaType: MEDIA_TYPE_MIGRATIONS,
+        data: migrationsTarGz,
+      });
+      layerFiles.push({
+        file: "migrations.tar.gz",
+        mediaType: MEDIA_TYPE_MIGRATIONS,
+        digest: ociPush.sha256Digest(migrationsTarGz),
+        size: migrationsTarGz.length,
+      });
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
 
-  // 4. Package backend Helm chart layer if backend is configured.
-  if (plugin.backend) {
-    const backendTarGz = packHelmChart({
-      pluginDir,
-      chartRelPath: plugin.backend.chart,
-      chartLabel: "plugin backend",
-    });
-    writeFileSync(join(outDir, "backend-chart.tar.gz"), backendTarGz);
-    layers.push({
-      mediaType: MEDIA_TYPE_BACKEND_CHART,
-      data: backendTarGz,
-    });
-    layerFiles.push({
-      file: "backend-chart.tar.gz",
-      mediaType: MEDIA_TYPE_BACKEND_CHART,
-      digest: ociPush.sha256Digest(backendTarGz),
-      size: backendTarGz.length,
-    });
-  }
-
-  // 5. Package per-component-type Helm charts (sorted deterministically).
+  // 7. Package per-component-type Helm charts (sorted deterministically).
   const sortedComponentTypes = [...plugin.componentTypes].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
@@ -329,16 +416,59 @@ async function run(args: BuildCommandArgs): Promise<number> {
     });
   }
 
-  // 6. Build and serialize manifest.json + artifact.json.
-  // Note: settings migrations execute inside the plugin backend via MigrateSettings ConnectRPC,
-  // so no migrations.tar.gz OCI layer is emitted.
-  const builtManifest = pluginLoader.buildPluginManifest({
+  // 8. Serialize manifest.json + OCI 1.1 artifact layout + artifact.json.
+  const builtManifest = await pluginLoader.serializePluginManifest({
     plugin,
     pluginApiVersion,
-    panelEntrypoints,
+    panels,
+    ...(uiEntry !== undefined ? { uiEntry } : {}),
+    schemaVersions: migrationValidation.schemaVersions,
+    rawPlugin: loaded.rawPlugin,
+    pluginDir,
   });
+
+  const needsBackend =
+    plugin.actions.length > 0 ||
+    plugin.backend !== undefined ||
+    imageOverride !== undefined;
+
+  let finalManifest: JsonObject = builtManifest;
+  if (needsBackend) {
+    const rawManifestBackend = builtManifest["backend"];
+    const existingBackend = isRecord(rawManifestBackend)
+      ? rawManifestBackend
+      : undefined;
+    const existingImage = existingBackend
+      ? readString(existingBackend, "image")
+      : undefined;
+    const existingPort = existingBackend
+      ? readNumber(existingBackend, "port")
+      : undefined;
+    const existingHealthPath = existingBackend
+      ? readString(existingBackend, "healthPath")
+      : undefined;
+
+    const resolvedImage =
+      imageOverride ??
+      existingImage ??
+      plugin.backend?.image ??
+      `ghcr.io/moonrakeproject/${plugin.name}:${plugin.version}`;
+    const resolvedPort = existingPort ?? plugin.backend?.port ?? 8080;
+    const resolvedHealthPath =
+      existingHealthPath ?? plugin.backend?.healthPath ?? "/healthz";
+
+    finalManifest = {
+      ...builtManifest,
+      backend: {
+        image: resolvedImage,
+        port: resolvedPort,
+        healthPath: resolvedHealthPath,
+      },
+    };
+  }
+
   const manifestBytes = Buffer.from(
-    `${JSON.stringify(builtManifest, null, 2)}\n`,
+    `${JSON.stringify(finalManifest, null, 2)}\n`,
     "utf8",
   );
   writeFileSync(join(outDir, "manifest.json"), manifestBytes);
@@ -347,11 +477,20 @@ async function run(args: BuildCommandArgs): Promise<number> {
     configBytes: manifestBytes,
     layers,
   });
+  const ociManifestBytes = Buffer.from(JSON.stringify(ociManifest), "utf8");
+
+  writeOciLayout({
+    outDir,
+    pluginVersion: plugin.version,
+    configBytes: manifestBytes,
+    layers,
+    ociManifestBytes,
+  });
 
   const artifactSummary = {
-    plugin: builtManifest.name,
-    version: builtManifest.version,
-    pluginApiVersion: builtManifest.pluginApiVersion,
+    plugin: plugin.name,
+    version: plugin.version,
+    pluginApiVersion,
     manifestFile: "manifest.json",
     ociManifest,
     layers: layerFiles,
@@ -363,7 +502,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
   );
 
   args.runtime.stdout.write(
-    `Built plugin "${builtManifest.name}" v${builtManifest.version} (pluginApiVersion ${builtManifest.pluginApiVersion}) -> ${outDir}\n`,
+    `Built plugin "${plugin.name}" v${plugin.version} (pluginApiVersion ${pluginApiVersion}) -> ${outDir}\n`,
   );
   for (const lf of layerFiles) {
     args.runtime.stdout.write(
@@ -371,7 +510,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
     );
   }
 
-  // 7. Push OCI 1.1 artifact if --push was provided.
+  // 10. Push OCI 1.1 artifact if --push was provided.
   if (pushRef !== undefined) {
     const pushResult = await ociPush.pushArtifact({
       ref: pushRef,

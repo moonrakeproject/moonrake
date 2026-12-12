@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseCommandArgs } from "../args.ts";
-import { migrateDiff } from "../migrate_diff.ts";
 import { pluginLoader } from "../plugin_loader.ts";
-import { schemaSnapshot } from "../schema_snapshot.ts";
+import {
+  MIGRATIONS_JOURNAL_VERSION,
+  schemaSnapshot,
+} from "../schema_snapshot.ts";
 import { CliError, type CliRuntime, type JsonObject } from "../types.ts";
 
 export interface InitCommandArgs {
@@ -17,6 +19,18 @@ function toDisplayName(slug: string): string {
     .filter((part) => part.length > 0)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+function toCamelCase(slug: string): string {
+  const parts = slug.split("-").filter((part) => part.length > 0);
+  if (parts.length === 0) {
+    return "component";
+  }
+  return parts
+    .map((part, idx) =>
+      idx === 0 ? part : part.charAt(0).toUpperCase() + part.slice(1),
+    )
+    .join("");
 }
 
 function writeProjectFile(
@@ -41,7 +55,7 @@ function createInitialSettingsSchema(): JsonObject {
         "x-moonrake": {
           widget: "text",
           group: "Runtime",
-          order: 1,
+          order: 0,
         },
       },
       port: {
@@ -53,7 +67,7 @@ function createInitialSettingsSchema(): JsonObject {
         "x-moonrake": {
           widget: "number",
           group: "Runtime",
-          order: 2,
+          order: 1,
         },
       },
       replicas: {
@@ -65,7 +79,7 @@ function createInitialSettingsSchema(): JsonObject {
         "x-moonrake": {
           widget: "number",
           group: "Scaling",
-          order: 3,
+          order: 2,
         },
       },
     },
@@ -82,6 +96,7 @@ function buildPackageJson(name: string): string {
     type: "module",
     scripts: {
       dev: "moonrake dev",
+      serve: "moonrake serve",
       build: "moonrake build",
       migrate: "moonrake migrate",
       typecheck: "tsc --noEmit",
@@ -107,102 +122,119 @@ function buildPackageJson(name: string): string {
   return `${JSON.stringify(pkg, null, 2)}\n`;
 }
 
-function buildPluginTs(name: string, displayName: string): string {
-  return `import {
-  defineAction,
-  defineComponentType,
-  defineOutput,
-  definePanel,
-  definePlugin,
-  defineSettings,
-} from "@moonrake/plugin";
+function buildDockerfile(): string {
+  return `FROM node:24-alpine
+
+WORKDIR /app
+
+COPY package.json package-lock.json* ./
+RUN npm ci --omit=dev || npm install --omit=dev
+
+COPY src ./src
+
+USER node
+ENV NODE_ENV=production
+ENV PORT=8080
+ENV HOST=0.0.0.0
+
+EXPOSE 8080
+
+CMD ["npx", "moonrake", "serve"]
+`;
+}
+
+function buildComponentTs(
+  name: string,
+  displayName: string,
+  varName: string,
+): string {
+  return `import { defineComponent } from "@moonrake/plugin";
 import { z } from "zod";
 
-const settings = defineSettings(
-  z.object({
-    image: z.string().default("nginx:alpine").describe("Container image"),
-    port: z
-      .number()
-      .int()
-      .min(1)
-      .max(65535)
-      .default(8080)
-      .describe("Container port"),
-    replicas: z
-      .number()
-      .int()
-      .min(1)
-      .max(10)
-      .default(1)
-      .describe("Number of replicas"),
-  }),
-  {
-    image: { widget: "text", group: "Runtime", order: 1 },
-    port: { widget: "number", group: "Runtime", order: 2 },
-    replicas: { widget: "number", group: "Scaling", order: 3 },
-  },
-);
+export const ${varName}Settings = z.object({
+  image: z
+    .string()
+    .default("nginx:alpine")
+    .meta({
+      description: "Container image",
+      widget: "text",
+      group: "Runtime",
+    }),
+  port: z
+    .number()
+    .int()
+    .min(1)
+    .max(65535)
+    .default(8080)
+    .meta({
+      description: "Container port",
+      widget: "number",
+      group: "Runtime",
+    }),
+  replicas: z
+    .number()
+    .int()
+    .min(1)
+    .max(10)
+    .default(1)
+    .meta({
+      description: "Number of replicas",
+      widget: "number",
+      group: "Scaling",
+    }),
+});
 
-const componentType = defineComponentType({
-  id: "${name}",
+export const ${varName} = defineComponent({
   displayName: "${displayName}",
   description: "Managed ${displayName} component",
-  schemaVersion: 1,
-  settings,
   chart: "charts/${name}",
-  outputs: [
-    defineOutput({
-      name: "HOST",
+  settings: ${varName}Settings,
+  outputs: {
+    HOST: {
       description: "Cluster DNS hostname for the component",
-      sensitive: false,
-      source: {
-        kind: "service",
-        name: "{{ .Release.Name }}",
-        key: "host",
-      },
-    }),
-  ],
+      source: "service:{{ .Release.Name }}:host",
+    },
+  },
 });
+`;
+}
 
-const statusAction = defineAction({
-  id: "status",
-  displayName: "Status",
-  description: "Check runtime status of the ${displayName} component",
-  componentTypes: ["${name}"],
-  role: "viewer",
-  mutating: false,
-  input: z.object({}),
-  output: z.object({
-    ok: z.boolean(),
-    component: z.string(),
-    host: z.string(),
-  }),
-  handler: async (ctx) => ({
-    ok: true,
-    component: ctx.component,
-    host: ctx.outputs["HOST"] ?? "",
-  }),
-});
+function buildPluginTs(
+  name: string,
+  displayName: string,
+  varName: string,
+): string {
+  const componentEntry =
+    varName === name ? `    ${varName},` : `    "${name}": ${varName},`;
 
-const overviewPanel = definePanel({
-  id: "overview",
-  title: "Overview",
-  componentTypes: ["${name}"],
-  entrypoint: "src/panels/overview.tsx",
-  requiredAction: "status",
-});
+  return `import { definePlugin } from "@moonrake/plugin";
+import { z } from "zod";
+import { ${varName} } from "./component.ts";
 
 export const plugin = definePlugin({
   name: "${name}",
   displayName: "${displayName}",
   description: "Moonrake plugin for ${displayName}",
   version: "0.1.0",
-  componentTypes: [componentType],
-  actions: [statusAction],
-  panels: [overviewPanel],
-  backend: {
-    chart: "charts/backend",
-    port: 8080,
+  components: {
+${componentEntry}
+  },
+  actions: {
+    status: ${varName}.query
+      .displayName("Status")
+      .description("Check runtime status of the ${displayName} component")
+      .output(
+        z.object({
+          ok: z.boolean(),
+          component: z.string(),
+          host: z.string(),
+        }),
+      )
+      .handler(async ({ ctx }) => ({
+        ok: true,
+        component: ctx.component,
+        host: ctx.outputs.HOST ?? "",
+      })),
   },
 });
 
@@ -210,63 +242,50 @@ export default plugin;
 `;
 }
 
-function buildServerTs(): string {
-  return `import { createPluginServer } from "@moonrake/plugin/server";
-import { migrations } from "./migrations/index.ts";
-import { plugin } from "./plugin.ts";
+function buildApiTs(): string {
+  return `import { createClient } from "@moonrake/plugin/react";
+import type { plugin } from "./plugin.ts";
 
-const port = Number(process.env["PORT"] ?? 8080);
-const host = process.env["HOST"] ?? "0.0.0.0";
+export const api = createClient<typeof plugin>();
+`;
+}
 
-const server = createPluginServer({ plugin, migrations });
-const address = await server.listen(port, host);
-console.log(\`\${plugin.name} backend listening on \${address.url}\`);
+function buildPanelsTs(name: string): string {
+  return `import { definePanels } from "@moonrake/plugin";
+import type { plugin } from "./plugin.ts";
+
+export default definePanels<typeof plugin>([
+  {
+    id: "overview",
+    title: "Overview",
+    target: "${name}",
+    visible: ({ can }) => can.status(),
+    component: () => import("./panels/overview.tsx"),
+  },
+]);
 `;
 }
 
 function buildOverviewPanelTsx(displayName: string): string {
-  return `import { useAction, useComponent } from "@moonrake/plugin/react";
-import { ActionButton, Button, StatusBadge } from "@moonrake/ui";
-
-interface StatusResult {
-  ok: boolean;
-  component: string;
-  host: string;
-}
-
-function parseStatusResult(raw: unknown): StatusResult {
-  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-    const entries = new Map(Object.entries(raw));
-    const componentVal = entries.get("component");
-    const hostVal = entries.get("host");
-    return {
-      ok: Boolean(entries.get("ok")),
-      component: typeof componentVal === "string" ? componentVal : "",
-      host: typeof hostVal === "string" ? hostVal : "",
-    };
-  }
-  return { ok: false, component: "", host: "" };
-}
+  return `import { ActionButton, StatusBadge } from "@moonrake/ui";
+import { api } from "../api.ts";
 
 export default function OverviewPanel() {
-  const { component, settings } = useComponent();
-  const statusAction = useAction<Record<string, never>, StatusResult>(
-    "status",
-    { parse: parseStatusResult },
-  );
+  const { component, settings } = api.useComponent();
+  const statusQuery = api.status.useQuery();
 
   return (
     <div className="space-y-4 p-4">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-base font-semibold">${displayName}</h2>
-          <p className="text-xs text-muted-foreground">{component.name}</p>
+          <p className="text-xs text-muted-foreground">{component}</p>
         </div>
         <StatusBadge
-          tone={statusAction.data?.ok ? "success" : "neutral"}
+          tone={statusQuery.data?.ok ? "success" : "neutral"}
           dot
         >
-          {statusAction.data?.ok ? "Healthy" : (component.status ?? "Ready")}
+          {statusQuery.data?.ok ? "Healthy" : "Checking"}
         </StatusBadge>
       </div>
 
@@ -279,27 +298,47 @@ export default function OverviewPanel() {
 
       <div className="flex items-center gap-2">
         <ActionButton
-          isLoading={statusAction.isLoading}
+          isLoading={statusQuery.isFetching}
           loadingLabel="Checking..."
           onAction={async () => {
-            await statusAction.run({});
+            await statusQuery.refetch();
           }}
         >
-          Check Status
+          Refresh Status
         </ActionButton>
-        {statusAction.data && (
-          <Button variant="outline" onPress={() => statusAction.reset()}>
-            Reset
-          </Button>
-        )}
       </div>
 
-      {statusAction.error && (
-        <p className="text-xs text-destructive">{statusAction.error.message}</p>
+      {statusQuery.error && (
+        <p className="text-xs text-destructive">{statusQuery.error.message}</p>
       )}
     </div>
   );
 }
+`;
+}
+
+function buildPluginTestTs(name: string): string {
+  return `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createTestCaller } from "@moonrake/plugin/test";
+import { plugin } from "./plugin.ts";
+
+describe("${name} plugin", () => {
+  it("returns component status", async () => {
+    const caller = createTestCaller(plugin, {
+      component: "my-${name}",
+      componentType: "${name}",
+      outputs: { HOST: "my-${name}.acme-dev.svc.cluster.local" },
+    });
+
+    const result = await caller.status();
+    assert.deepEqual(result, {
+      ok: true,
+      component: "my-${name}",
+      host: "my-${name}.acme-dev.svc.cluster.local",
+    });
+  });
+});
 `;
 }
 
@@ -370,92 +409,6 @@ spec:
 `;
 }
 
-function buildBackendChartYaml(name: string): string {
-  return `apiVersion: v2
-name: ${name}-backend
-description: ConnectRPC backend chart for ${name} Moonrake plugin
-type: application
-version: 0.1.0
-appVersion: "0.1.0"
-`;
-}
-
-function buildBackendValuesYaml(name: string): string {
-  return `image:
-  repository: ghcr.io/your-org/moonrake-plugin-${name}-backend
-  tag: "0.1.0"
-  pullPolicy: IfNotPresent
-port: 8080
-tokenSecretName: moonrake-plugin-token
-`;
-}
-
-function buildBackendDeploymentYaml(name: string): string {
-  return `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ .Release.Name }}
-  labels:
-    app.kubernetes.io/name: ${name}-backend
-    app.kubernetes.io/instance: {{ .Release.Name }}
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: ${name}-backend
-      app.kubernetes.io/instance: {{ .Release.Name }}
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: ${name}-backend
-        app.kubernetes.io/instance: {{ .Release.Name }}
-    spec:
-      containers:
-        - name: backend
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
-          ports:
-            - name: connectrpc
-              containerPort: {{ .Values.port | default 8080 }}
-          env:
-            - name: PORT
-              value: {{ .Values.port | default 8080 | quote }}
-            - name: MOONRAKE_PLUGIN_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.tokenSecretName | default "moonrake-plugin-token" }}
-                  key: token
-          volumeMounts:
-            - name: plugin-token
-              mountPath: /var/run/secrets/moonrake
-              readOnly: true
-      volumes:
-        - name: plugin-token
-          secret:
-            secretName: {{ .Values.tokenSecretName | default "moonrake-plugin-token" }}
-`;
-}
-
-function buildBackendServiceYaml(name: string): string {
-  return `apiVersion: v1
-kind: Service
-metadata:
-  name: {{ .Release.Name }}
-  labels:
-    app.kubernetes.io/name: ${name}-backend
-    app.kubernetes.io/instance: {{ .Release.Name }}
-spec:
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: ${name}-backend
-    app.kubernetes.io/instance: {{ .Release.Name }}
-  ports:
-    - name: connectrpc
-      port: {{ .Values.port | default 8080 }}
-      targetPort: connectrpc
-`;
-}
-
 function buildReleaseWorkflowYaml(): string {
   return `name: Release Plugin
 
@@ -522,6 +475,7 @@ function buildGitignore(): string {
   return `node_modules/
 dist/
 .moonrake/dist/
+.moonrake/dev-ui/
 *.tgz
 .DS_Store
 `;
@@ -539,17 +493,27 @@ npm install
 npm run dev
 \`\`\`
 
+## Serving the Backend
+
+\`moonrake serve\` starts the ConnectRPC backend directly from \`src/plugin.ts\` (used by the \`Dockerfile\`):
+
+\`\`\`bash
+npm run serve
+\`\`\`
+
 ## Schema Migrations
 
-When you change settings in \`src/plugin.ts\`, generate a TypeScript migration and update the schema snapshot:
+When you change settings in \`src/component.ts\`, generate a \`gojq\` (\`.jq\`) migration and update the Drizzle-style journal:
 
 \`\`\`bash
 npm run migrate
 \`\`\`
 
-Generated migrations live under \`src/migrations/${name}/\` and are automatically registered in \`src/migrations/index.ts\` for \`createPluginServer\`.
+Migrations live under \`migrations/${name}/\` with snapshots and \`migrations/meta/_journal.json\`.
 
 ## Building & Publishing
+
+\`moonrake build\` bundles \`src/panels.ts\` into a single lazy ESM entry, packages \`migrations/\`, and packages component Helm charts into an OCI 1.1 artifact:
 
 \`\`\`bash
 npm run build
@@ -612,28 +576,32 @@ async function run(args: InitCommandArgs): Promise<number> {
   }
 
   const displayName = toDisplayName(name);
+  const varName = toCamelCase(name);
 
   writeProjectFile(targetDir, "package.json", buildPackageJson(name));
   writeProjectFile(targetDir, "tsconfig.json", buildTsConfig());
+  writeProjectFile(targetDir, "Dockerfile", buildDockerfile());
   writeProjectFile(targetDir, ".gitignore", buildGitignore());
   writeProjectFile(targetDir, "README.md", buildReadme(name, displayName));
 
   writeProjectFile(
     targetDir,
-    "src/plugin.ts",
-    buildPluginTs(name, displayName),
+    "src/component.ts",
+    buildComponentTs(name, displayName, varName),
   );
-  writeProjectFile(targetDir, "src/server.ts", buildServerTs());
   writeProjectFile(
     targetDir,
-    "src/migrations/index.ts",
-    migrateDiff.renderMigrationsIndex({ stepsByComponentType: new Map() }),
+    "src/plugin.ts",
+    buildPluginTs(name, displayName, varName),
   );
+  writeProjectFile(targetDir, "src/api.ts", buildApiTs());
+  writeProjectFile(targetDir, "src/panels.ts", buildPanelsTs(name));
   writeProjectFile(
     targetDir,
     "src/panels/overview.tsx",
     buildOverviewPanelTsx(displayName),
   );
+  writeProjectFile(targetDir, "src/plugin.test.ts", buildPluginTestTs(name));
 
   writeProjectFile(
     targetDir,
@@ -656,32 +624,26 @@ async function run(args: InitCommandArgs): Promise<number> {
     buildComponentServiceYaml(name),
   );
 
-  writeProjectFile(
-    targetDir,
-    "charts/backend/Chart.yaml",
-    buildBackendChartYaml(name),
-  );
-  writeProjectFile(
-    targetDir,
-    "charts/backend/values.yaml",
-    buildBackendValuesYaml(name),
-  );
-  writeProjectFile(
-    targetDir,
-    "charts/backend/templates/deployment.yaml",
-    buildBackendDeploymentYaml(name),
-  );
-  writeProjectFile(
-    targetDir,
-    "charts/backend/templates/service.yaml",
-    buildBackendServiceYaml(name),
-  );
-
-  schemaSnapshot.writeSnapshot({
+  const initialSnap = schemaSnapshot.writeVersionSnapshot({
     pluginDir: targetDir,
     componentType: name,
     schemaVersion: 1,
     schema: createInitialSettingsSchema(),
+  });
+  schemaSnapshot.writeJournal({
+    pluginDir: targetDir,
+    journal: {
+      version: MIGRATIONS_JOURNAL_VERSION,
+      entries: [
+        {
+          componentType: name,
+          schemaVersion: 1,
+          tag: schemaSnapshot.formatMigrationTag(1, "initial"),
+          snapshot: initialSnap.relPath,
+          when: Date.now(),
+        },
+      ],
+    },
   });
 
   writeProjectFile(

@@ -1,10 +1,18 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  type FSWatcher,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  watch,
+} from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import { createServer as createNetServer } from "node:net";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseCommandArgs } from "../args.ts";
 import {
@@ -13,6 +21,7 @@ import {
   resolveProject,
 } from "../context.ts";
 import { type BuiltPluginManifest, pluginLoader } from "../plugin_loader.ts";
+import { schemaSnapshot } from "../schema_snapshot.ts";
 import {
   CliError,
   type CliRuntime,
@@ -21,6 +30,8 @@ import {
   readBoolean,
   readString,
 } from "../types.ts";
+import { PLUGIN_UI_EXTERNALS } from "./build.ts";
+import { type RunningPluginBackendServer, serveCommand } from "./serve.ts";
 
 export interface DevCommandArgs {
   argv: readonly string[];
@@ -36,7 +47,7 @@ export interface PortForwardTarget {
 export interface CreateDevTunnelBridgeArgs {
   serverUrl: string;
   accessToken: string;
-  manifest: BuiltPluginManifest;
+  manifest: BuiltPluginManifest | JsonObject;
   uiOrigin: string;
   backendOrigin: string;
   backendToken: string;
@@ -56,20 +67,13 @@ interface LocalUiServerHandle {
   readonly url: string;
   readonly port: number;
   readonly kind: "vite" | "http";
+  readonly rebuild?: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
-interface ViteServerInstance {
-  listen(port?: number): Promise<unknown>;
-  close(): Promise<void>;
-  httpServer?: {
-    address(): string | { port: number } | null;
-  } | null;
-}
-
-type ViteCreateServerFn = (
+type ViteBuildFunction = (
   inlineConfig: Record<string, unknown>,
-) => Promise<ViteServerInstance>;
+) => Promise<unknown>;
 
 const MIME_TYPES: Record<string, string> = {
   ".js": "application/javascript; charset=utf-8",
@@ -85,16 +89,47 @@ const MIME_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-function isViteCreateServerFn(value: unknown): value is ViteCreateServerFn {
+function isViteBuildFn(value: unknown): value is ViteBuildFunction {
   return typeof value === "function";
 }
 
-function isViteServerInstance(value: unknown): value is ViteServerInstance {
-  return (
-    isRecord(value) &&
-    typeof value["listen"] === "function" &&
-    typeof value["close"] === "function"
-  );
+async function tryLoadViteBuild(
+  pluginDir: string,
+): Promise<ViteBuildFunction | undefined> {
+  try {
+    const req = createRequire(join(pluginDir, "package.json"));
+    const viteEntry = req.resolve("vite");
+    const mod: unknown = await import(pathToFileURL(viteEntry).href);
+    if (isRecord(mod) && isViteBuildFn(mod["build"])) {
+      return mod["build"];
+    }
+  } catch {
+    // Fall through to parent lookup.
+  }
+
+  let cursor = resolve(pluginDir);
+  while (true) {
+    const candidate = join(cursor, "node_modules", "vite", "package.json");
+    if (existsSync(candidate)) {
+      try {
+        const req = createRequire(candidate);
+        const viteEntry = req.resolve("vite");
+        const mod: unknown = await import(pathToFileURL(viteEntry).href);
+        if (isRecord(mod) && isViteBuildFn(mod["build"])) {
+          return mod["build"];
+        }
+      } catch {
+        // Continue searching upward.
+      }
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    cursor = parent;
+  }
+
+  return undefined;
 }
 
 function toTunnelWebSocketUrl(serverUrl: string): string {
@@ -145,79 +180,63 @@ async function allocateFreePort(): Promise<number> {
   return addr.port;
 }
 
-async function tryStartViteDevServer(
-  pluginDir: string,
-  uiPort: number,
-): Promise<LocalUiServerHandle | undefined> {
-  try {
-    const req = createRequire(join(pluginDir, "package.json"));
-    const viteEntry = req.resolve("vite");
-    const mod: unknown = await import(pathToFileURL(viteEntry).href);
-    if (!isRecord(mod) || !isViteCreateServerFn(mod["createServer"])) {
-      return undefined;
-    }
-    const server = await mod["createServer"]({
-      root: pluginDir,
-      server: {
-        host: "127.0.0.1",
-        port: uiPort,
-        strictPort: false,
-      },
-      logLevel: "warn",
-    });
-    if (!isViteServerInstance(server)) {
-      return undefined;
-    }
-    await server.listen(uiPort);
-    const addr = server.httpServer?.address();
-    const resolvedPort =
-      addr && typeof addr !== "string" && typeof addr.port === "number"
-        ? addr.port
-        : uiPort;
-    return {
-      url: `http://127.0.0.1:${resolvedPort}`,
-      port: resolvedPort,
-      kind: "vite",
-      close: async () => {
-        await server.close();
-      },
-    };
-  } catch {
-    return undefined;
+function stripDevUiPrefix(pathname: string): string {
+  if (pathname === "/dev/ui") {
+    return "/";
   }
+  if (pathname.startsWith("/dev/ui/")) {
+    return pathname.slice("/dev/ui".length);
+  }
+  return pathname;
 }
 
-async function startStaticFallbackUiServer(
-  pluginDir: string,
-  uiPort: number,
-): Promise<LocalUiServerHandle> {
-  const root = resolve(pluginDir);
+async function startStaticUiHttpServer(args: {
+  serveRoot: string;
+  uiPort: number;
+  kind: "vite" | "http";
+  entryFilePath?: string;
+  rebuild?: () => Promise<void>;
+  onClose?: () => void;
+}): Promise<LocalUiServerHandle> {
+  const root = resolve(args.serveRoot);
   const server: Server = createHttpServer((req, res) => {
-    const urlPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    const relPath = urlPath.replace(/^\/+/, "");
-    const target = resolve(root, relPath);
-    if (
-      !target.startsWith(root) ||
-      !existsSync(target) ||
-      statSync(target).isDirectory()
-    ) {
+    const rawPathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const normalizedPathname = stripDevUiPrefix(rawPathname);
+    const relPath = normalizedPathname.replace(/^\/+/, "");
+
+    let target: string;
+    if (args.entryFilePath && (relPath === "entry.js" || relPath === "")) {
+      target = args.entryFilePath;
+    } else {
+      target = resolve(root, relPath);
+      if (!target.startsWith(root)) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end("Forbidden");
+        return;
+      }
+    }
+
+    if (!existsSync(target) || statSync(target).isDirectory()) {
       res.statusCode = 404;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
       res.end("Not found");
       return;
     }
+
     const ext = extname(target).toLowerCase();
     res.statusCode = 200;
     res.setHeader(
       "Content-Type",
       MIME_TYPES[ext] ?? "application/octet-stream",
     );
+    res.setHeader("Cache-Control", "no-store");
     res.end(readFileSync(target));
   });
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once("error", rejectPromise);
-    server.listen(uiPort, "127.0.0.1", () => {
+    server.listen(args.uiPort, "127.0.0.1", () => {
       server.off("error", rejectPromise);
       resolvePromise();
     });
@@ -231,30 +250,74 @@ async function startStaticFallbackUiServer(
   return {
     url: `http://127.0.0.1:${addr.port}`,
     port: addr.port,
-    kind: "http",
+    kind: args.kind,
+    rebuild: args.rebuild,
     close: async () => {
       await new Promise<void>((resolvePromise) => {
         server.close(() => resolvePromise());
       });
+      args.onClose?.();
     },
   };
 }
 
-function resolveBackendEntry(pluginDir: string): string | undefined {
-  const candidates = [
-    "src/server.ts",
-    "src/server.mts",
-    "src/server.js",
-    "src/server.mjs",
-    "dist/server.js",
-  ];
-  for (const rel of candidates) {
-    const full = join(pluginDir, rel);
-    if (existsSync(full)) {
-      return full;
+async function startLocalUiServer(args: {
+  pluginDir: string;
+  panelsEntryPath?: string;
+  uiPort: number;
+}): Promise<LocalUiServerHandle> {
+  if (args.panelsEntryPath) {
+    const viteBuild = await tryLoadViteBuild(args.pluginDir);
+    if (viteBuild) {
+      const uiOutDir = join(args.pluginDir, ".moonrake", "dev-ui");
+      mkdirSync(uiOutDir, { recursive: true });
+
+      const buildOnce = async (): Promise<void> => {
+        await viteBuild({
+          root: args.pluginDir,
+          configFile: false,
+          logLevel: "warn",
+          build: {
+            outDir: uiOutDir,
+            emptyOutDir: true,
+            sourcemap: "inline",
+            rollupOptions: {
+              input: {
+                entry: args.panelsEntryPath,
+              },
+              preserveEntrySignatures: "exports-only",
+              external: [...PLUGIN_UI_EXTERNALS],
+              output: {
+                format: "es",
+                entryFileNames: "[name].js",
+                chunkFileNames: "chunks/[name]-[hash].js",
+                assetFileNames: "assets/[name]-[hash][extname]",
+              },
+            },
+          },
+        });
+      };
+
+      await buildOnce();
+
+      return await startStaticUiHttpServer({
+        serveRoot: uiOutDir,
+        uiPort: args.uiPort,
+        kind: "vite",
+        rebuild: buildOnce,
+        onClose: () => {
+          rmSync(uiOutDir, { recursive: true, force: true });
+        },
+      });
     }
   }
-  return undefined;
+
+  return await startStaticUiHttpServer({
+    serveRoot: args.pluginDir,
+    uiPort: args.uiPort,
+    kind: "http",
+    entryFilePath: args.panelsEntryPath,
+  });
 }
 
 function rewriteActionContextForPortForward(
@@ -318,6 +381,13 @@ function readHeadersMap(raw: unknown): Record<string, string> {
   for (const [key, value] of Object.entries(raw)) {
     if (typeof value === "string") {
       out[key] = value;
+    } else if (Array.isArray(value)) {
+      const first = value.find(
+        (item): item is string => typeof item === "string",
+      );
+      if (first !== undefined) {
+        out[key] = first;
+      }
     }
   }
   return out;
@@ -338,13 +408,18 @@ async function handleHttpRequestFrame(args: {
   delete reqHeaders["Host"];
 
   let bodyBytes: Uint8Array | undefined;
+  const rawBodyBase64 = readString(args.frame, "bodyBase64");
   const rawBody = readString(args.frame, "body");
   const bodyEncoding = readString(args.frame, "bodyEncoding");
-  if (rawBody !== undefined && method !== "GET" && method !== "HEAD") {
-    bodyBytes =
-      bodyEncoding === "base64"
-        ? new Uint8Array(Buffer.from(rawBody, "base64"))
-        : new Uint8Array(Buffer.from(rawBody, "utf8"));
+  if (method !== "GET" && method !== "HEAD") {
+    if (rawBodyBase64 !== undefined && rawBodyBase64.length > 0) {
+      bodyBytes = new Uint8Array(Buffer.from(rawBodyBase64, "base64"));
+    } else if (rawBody !== undefined) {
+      bodyBytes =
+        bodyEncoding === "base64"
+          ? new Uint8Array(Buffer.from(rawBody, "base64"))
+          : new Uint8Array(Buffer.from(rawBody, "utf8"));
+    }
   }
 
   try {
@@ -360,25 +435,44 @@ async function handleHttpRequestFrame(args: {
     const contentType = response.headers.get("content-type") ?? "";
     const rawBuf = Buffer.from(await response.arrayBuffer());
     const binary = isBinaryContentType(contentType);
+    const bodyBase64 = rawBuf.toString("base64");
     args.sendFrame({
       type: "http_response",
       id,
       status: response.status,
       headers: resHeaders,
-      body: binary ? rawBuf.toString("base64") : rawBuf.toString("utf8"),
+      body: binary ? bodyBase64 : rawBuf.toString("utf8"),
       bodyEncoding: binary ? "base64" : "utf8",
+      bodyBase64,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    const errText = `Local UI proxy error: ${message}`;
     args.sendFrame({
       type: "http_response",
       id,
       status: 502,
       headers: { "content-type": "text/plain; charset=utf-8" },
-      body: `Local UI proxy error: ${message}`,
+      body: errText,
       bodyEncoding: "utf8",
+      bodyBase64: Buffer.from(errText, "utf8").toString("base64"),
     });
   }
+}
+
+function readActionContextFromFrame(frame: JsonObject): unknown {
+  if (isRecord(frame["context"])) {
+    return frame["context"];
+  }
+  const contextJson = readString(frame, "contextJson");
+  if (contextJson && contextJson.trim().length > 0) {
+    try {
+      return JSON.parse(contextJson);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 async function handleActionRequestFrame(args: {
@@ -398,7 +492,7 @@ async function handleActionRequestFrame(args: {
       ? JSON.stringify(args.frame["payload"])
       : "{}");
   const context = rewriteActionContextForPortForward(
-    args.frame["context"],
+    readActionContextFromFrame(args.frame),
     args.portForward,
   );
 
@@ -442,7 +536,9 @@ async function handleActionRequestFrame(args: {
           type: "action_error",
           id,
           code,
+          errorCode: code,
           message,
+          error: message,
         });
         return;
       }
@@ -464,11 +560,14 @@ async function handleActionRequestFrame(args: {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const errMsg = `Local backend request failed: ${message}`;
       args.sendFrame({
         type: "action_error",
         id,
         code: "unavailable",
-        message: `Local backend request failed: ${message}`,
+        errorCode: "unavailable",
+        message: errMsg,
+        error: errMsg,
       });
     }
     return;
@@ -492,11 +591,15 @@ async function handleActionRequestFrame(args: {
 
     if (!response.ok || !response.body) {
       const text = await response.text().catch(() => "");
+      const code = `http_${response.status}`;
+      const message = text.trim() || response.statusText || "Stream failed";
       args.sendFrame({
         type: "action_error",
         id,
-        code: `http_${response.status}`,
-        message: text.trim() || response.statusText || "Stream failed",
+        code,
+        errorCode: code,
+        message,
+        error: message,
       });
       return;
     }
@@ -533,22 +636,30 @@ async function handleActionRequestFrame(args: {
           if (isEndStream) {
             if (isRecord(parsedFrame) && isRecord(parsedFrame["error"])) {
               const errObj = parsedFrame["error"];
+              const code = readString(errObj, "code") ?? "internal";
+              const message = readString(errObj, "message") ?? "Stream error";
               args.sendFrame({
                 type: "action_error",
                 id,
-                code: readString(errObj, "code") ?? "internal",
-                message: readString(errObj, "message") ?? "Stream error",
+                code,
+                errorCode: code,
+                message,
+                error: message,
               });
               sentError = true;
             }
           } else if (isRecord(parsedFrame)) {
+            const binaryChunk =
+              typeof parsedFrame["binaryChunk"] === "string"
+                ? parsedFrame["binaryChunk"]
+                : undefined;
             args.sendFrame({
               type: "action_event",
               id,
               event: readString(parsedFrame, "event") ?? "message",
               dataJson: readString(parsedFrame, "dataJson") ?? "",
-              ...(typeof parsedFrame["binaryChunk"] === "string"
-                ? { binaryChunk: parsedFrame["binaryChunk"] }
+              ...(binaryChunk !== undefined
+                ? { binaryChunk, binaryBase64: binaryChunk }
                 : {}),
             });
           }
@@ -566,11 +677,14 @@ async function handleActionRequestFrame(args: {
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    const errMsg = `Local backend stream failed: ${message}`;
     args.sendFrame({
       type: "action_error",
       id,
       code: "unavailable",
-      message: `Local backend stream failed: ${message}`,
+      errorCode: "unavailable",
+      message: errMsg,
+      error: errMsg,
     });
   }
 }
@@ -580,6 +694,10 @@ export async function createDevTunnelBridge(
 ): Promise<DevTunnelBridge> {
   const wsUrl = toTunnelWebSocketUrl(args.serverUrl);
   const fetchFn = args.fetchFn ?? fetch;
+  const pluginName =
+    isRecord(args.manifest) && typeof args.manifest["name"] === "string"
+      ? args.manifest["name"]
+      : "";
 
   const ws = new WebSocket(wsUrl, {
     headers: {
@@ -606,12 +724,10 @@ export async function createDevTunnelBridge(
       ws.removeEventListener("error", onError);
       sendFrame({
         type: "register",
-        plugin: args.manifest.name,
+        plugin: pluginName,
         manifest: args.manifest,
       });
-      args.onLog?.(
-        `Tunnel connected to ${wsUrl} for plugin "${args.manifest.name}"`,
-      );
+      args.onLog?.(`Tunnel connected to ${wsUrl} for plugin "${pluginName}"`);
       resolveOpen();
     };
     const onError = (): void => {
@@ -706,17 +822,17 @@ function printHelp(runtime: CliRuntime): void {
     [
       "Usage: moonrake dev [options]",
       "",
-      "Run local plugin UI + ConnectRPC backend connected to Moonrake via WebSocket reverse tunnel.",
+      "Run local plugin UI (src/panels.ts -> entry.js) + ConnectRPC backend (from src/plugin.ts) connected via WebSocket reverse tunnel.",
       "",
       "Options:",
-      "  --dir <path>           Plugin repository directory (defaults to cwd)",
-      "  --url <url>            Moonrake server URL override",
+      "  --dir <path>              Plugin repository directory (defaults to cwd)",
+      "  --url <url>               Moonrake server URL override",
       "  --project <project>       Project name (used with --component port-forward)",
       "  --env <environment>       Environment name (used with --component port-forward)",
       "  --component <component>   Cluster component to kubectl port-forward locally",
       "  --component-port <port>   Target component port for kubectl port-forward (default: 80)",
       "  --backend-port <port>     Local plugin ConnectRPC backend port (default: 8080)",
-      "  --ui-port <port>          Local Vite UI dev server port (default: 5173)",
+      "  --ui-port <port>          Local UI dev server port (default: 5173)",
       "  -h, --help                Show help",
       "",
     ].join("\n"),
@@ -759,11 +875,25 @@ async function run(args: DevCommandArgs): Promise<number> {
     "component-port",
   );
 
-  // 1. Load plugin definition and build manifest.
+  // 1. Load plugin definition, panels (src/panels.ts), and migration schemaVersions.
   const loaded = await pluginLoader.loadPlugin({ pluginDir });
-  const manifest = pluginLoader.buildPluginManifest({
+  const loadedPanels = await pluginLoader.loadPanels({ pluginDir });
+  const panels = loadedPanels?.panels ?? [];
+  const uiEntry = panels.length > 0 ? "entry.js" : undefined;
+  const journal = schemaSnapshot.readJournal({ pluginDir });
+  const schemaVersions = schemaSnapshot.deriveSchemaVersions(
+    journal,
+    loaded.plugin.componentTypes.map((ct) => ct.id),
+  );
+
+  const manifest = await pluginLoader.serializePluginManifest({
     plugin: loaded.plugin,
     pluginApiVersion: loaded.pluginApiVersion,
+    panels,
+    ...(uiEntry !== undefined ? { uiEntry } : {}),
+    schemaVersions,
+    rawPlugin: loaded.rawPlugin,
+    pluginDir,
   });
 
   // 2. Resolve server URL and Bearer token.
@@ -780,11 +910,21 @@ async function run(args: DevCommandArgs): Promise<number> {
   }
 
   let uiServer: LocalUiServerHandle | undefined;
-  let backendChild: ChildProcess | undefined;
+  let backendServer: RunningPluginBackendServer | undefined;
+  let srcWatcher: FSWatcher | undefined;
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   let portForwardChild: ChildProcess | undefined;
   let tunnel: DevTunnelBridge | undefined;
 
   const cleanup = async (): Promise<void> => {
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = undefined;
+    }
+    if (srcWatcher) {
+      srcWatcher.close();
+      srcWatcher = undefined;
+    }
     if (tunnel) {
       await tunnel.close().catch(() => {});
       tunnel = undefined;
@@ -793,44 +933,98 @@ async function run(args: DevCommandArgs): Promise<number> {
       await uiServer.close().catch(() => {});
       uiServer = undefined;
     }
-    killChildProcess(backendChild);
-    backendChild = undefined;
+    if (backendServer) {
+      await backendServer.close().catch(() => {});
+      backendServer = undefined;
+    }
     killChildProcess(portForwardChild);
     portForwardChild = undefined;
   };
 
   try {
-    // 3. Start local UI dev server (Vite HMR if available, static ESM fallback otherwise).
-    uiServer =
-      (await tryStartViteDevServer(pluginDir, uiPort)) ??
-      (await startStaticFallbackUiServer(pluginDir, uiPort));
+    // 3. Start local UI server serving src/panels.ts as entry.js + chunks (under / and /dev/ui/*).
+    uiServer = await startLocalUiServer({
+      pluginDir,
+      panelsEntryPath: loadedPanels?.entryPath,
+      uiPort,
+    });
     args.runtime.stdout.write(
-      `Started local UI server (${uiServer.kind}) at ${uiServer.url}\n`,
+      `Started local UI server (${uiServer.kind}) at ${uiServer.url} (entry: ${uiEntry ?? "none"})\n`,
     );
 
-    // 4. Start local ConnectRPC backend with node --watch and random dev token.
+    // 4. Run plugin backend directly from src/plugin.ts via serve runner (no src/server.ts needed!).
     const devToken = randomBytes(24).toString("hex");
-    const backendEntry = resolveBackendEntry(pluginDir);
-    if (backendEntry) {
-      backendChild = spawn(process.execPath, ["--watch", backendEntry], {
-        cwd: pluginDir,
-        env: {
-          ...args.runtime.env,
-          PORT: String(backendPort),
-          HOST: "127.0.0.1",
-          MOONRAKE_PLUGIN_TOKEN: devToken,
-        },
-        stdio: ["ignore", "pipe", "pipe"],
+    const shouldServeBackend =
+      pluginLoader.isSdkPluginDefinition(loaded.rawPlugin) &&
+      (loaded.plugin.actions.length > 0 || loaded.plugin.backend !== undefined);
+
+    const startOrRestartBackend = async (): Promise<void> => {
+      if (!shouldServeBackend) {
+        return;
+      }
+      const prev = backendServer;
+      backendServer = undefined;
+      if (prev) {
+        await prev.close().catch(() => {});
+      }
+      backendServer = await serveCommand.startPluginBackendServer({
+        pluginDir,
+        entryFile: loaded.entryPath,
+        port: backendPort,
+        host: "127.0.0.1",
+        token: devToken,
       });
-      backendChild.stdout?.on("data", (chunk: Buffer) => {
-        args.runtime.stdout.write(`[backend] ${chunk.toString("utf8")}`);
-      });
-      backendChild.stderr?.on("data", (chunk: Buffer) => {
-        args.runtime.stderr.write(`[backend] ${chunk.toString("utf8")}`);
-      });
+    };
+
+    if (shouldServeBackend) {
+      await startOrRestartBackend();
       args.runtime.stdout.write(
-        `Started plugin backend watch on http://127.0.0.1:${backendPort}\n`,
+        `Started plugin backend from ${loaded.entryPath} on ${backendServer?.url ?? `http://127.0.0.1:${backendPort}`}\n`,
       );
+    }
+
+    // Watch src/ for changes and restart backend + rebuild UI cleanly.
+    const srcDir = join(pluginDir, "src");
+    if (existsSync(srcDir) && (shouldServeBackend || uiServer.rebuild)) {
+      let reloading = false;
+      let pendingReload = false;
+
+      const triggerReload = async (): Promise<void> => {
+        if (reloading) {
+          pendingReload = true;
+          return;
+        }
+        reloading = true;
+        try {
+          if (shouldServeBackend) {
+            await startOrRestartBackend();
+            args.runtime.stdout.write("[dev] Reloaded plugin backend\n");
+          }
+          if (uiServer?.rebuild) {
+            await uiServer.rebuild();
+            args.runtime.stdout.write("[dev] Rebuilt UI bundle (entry.js)\n");
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          args.runtime.stderr.write(`[dev] Reload failed: ${message}\n`);
+        } finally {
+          reloading = false;
+          if (pendingReload) {
+            pendingReload = false;
+            void triggerReload();
+          }
+        }
+      };
+
+      srcWatcher = watch(srcDir, { recursive: true }, () => {
+        if (reloadTimer) {
+          clearTimeout(reloadTimer);
+        }
+        reloadTimer = setTimeout(() => {
+          reloadTimer = undefined;
+          void triggerReload();
+        }, 150);
+      });
     }
 
     // 5. Optional kubectl port-forward when --component is provided.
@@ -865,12 +1059,14 @@ async function run(args: DevCommandArgs): Promise<number> {
     }
 
     // 6. Connect WebSocket reverse tunnel to Moonrake backend.
+    const backendOrigin =
+      backendServer?.url ?? `http://127.0.0.1:${backendPort}`;
     tunnel = await createDevTunnelBridge({
       serverUrl: server.url,
       accessToken,
       manifest,
       uiOrigin: uiServer.url,
-      backendOrigin: `http://127.0.0.1:${backendPort}`,
+      backendOrigin,
       backendToken: devToken,
       portForward,
       fetchFn: args.runtime.fetchFn,

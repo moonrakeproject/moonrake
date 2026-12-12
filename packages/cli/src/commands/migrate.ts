@@ -1,57 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseCommandArgs } from "../args.ts";
 import { migrateDiff } from "../migrate_diff.ts";
 import { pluginLoader } from "../plugin_loader.ts";
-import { schemaSnapshot } from "../schema_snapshot.ts";
-import type { CliRuntime } from "../types.ts";
+import {
+  MIGRATIONS_JOURNAL_VERSION,
+  type MigrationJournal,
+  schemaSnapshot,
+} from "../schema_snapshot.ts";
+import { CliError, type CliRuntime } from "../types.ts";
 
 export interface MigrateCommandArgs {
   argv: readonly string[];
   runtime: CliRuntime;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function tryBumpSchemaVersionInEntry(args: {
-  entryPath: string;
-  componentTypeId: string;
-  fromVersion: number;
-  toVersion: number;
-}): boolean {
-  if (!existsSync(args.entryPath)) {
-    return false;
-  }
-  const source = readFileSync(args.entryPath, "utf8");
-
-  // Look for the component type id followed within a reasonable window by schemaVersion: <fromVersion>.
-  const idPattern = new RegExp(
-    `(id\\s*:\\s*["']${escapeRegExp(args.componentTypeId)}["'][\\s\\S]{0,400}?schemaVersion\\s*:\\s*)${args.fromVersion}\\b`,
-  );
-  if (idPattern.test(source)) {
-    const updated = source.replace(idPattern, `$1${args.toVersion}`);
-    writeFileSync(args.entryPath, updated, "utf8");
-    return true;
-  }
-
-  // Fallback: if there is a single schemaVersion: <fromVersion> occurrence in the file, update it.
-  const singlePattern = new RegExp(
-    `(schemaVersion\\s*:\\s*)${args.fromVersion}\\b`,
-    "g",
-  );
-  const matches = source.match(singlePattern);
-  if (matches && matches.length === 1) {
-    const updated = source.replace(
-      new RegExp(`(schemaVersion\\s*:\\s*)${args.fromVersion}\\b`),
-      `$1${args.toVersion}`,
-    );
-    writeFileSync(args.entryPath, updated, "utf8");
-    return true;
-  }
-
-  return false;
 }
 
 function printHelp(runtime: CliRuntime): void {
@@ -59,15 +20,37 @@ function printHelp(runtime: CliRuntime): void {
     [
       "Usage: moonrake migrate [options]",
       "",
-      "Diff plugin settings schemas against committed snapshots and generate TypeScript migrations.",
+      "Diff plugin settings schemas against Drizzle-style snapshots and generate gojq (.jq) migrations.",
       "",
       "Options:",
-      "  --dir <path>         Plugin repository directory (defaults to cwd)",
-      "  --non-interactive    Fail instead of prompting on ambiguous schema changes",
-      "  -h, --help           Show help",
+      "  --dir <path>            Plugin repository directory (defaults to cwd)",
+      "  --yes, -y               Auto-confirm single rename pairs without prompting",
+      "  --no-renames            Treat removed + added properties as delete + add without prompting",
+      "  --non-interactive       Fail instead of prompting on ambiguous schema changes",
+      "  --empty <type> [name]   Scaffold a custom empty .jq migration for <type> and bump schemaVersion",
+      "  --name <slug>           Custom slug for the generated migration tag",
+      "  -h, --help              Show help",
       "",
     ].join("\n"),
   );
+}
+
+function writeMigrationScript(
+  pluginDir: string,
+  scriptRelPath: string,
+  content: string,
+): string {
+  const cleaned = schemaSnapshot.assertSafeRelativeMigrationPath(
+    scriptRelPath,
+    "migration script",
+  );
+  const fullPath = join(
+    schemaSnapshot.resolveMigrationsDir(pluginDir),
+    ...cleaned.split("/"),
+  );
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, "utf8");
+  return fullPath;
 }
 
 async function run(args: MigrateCommandArgs): Promise<number> {
@@ -75,7 +58,11 @@ async function run(args: MigrateCommandArgs): Promise<number> {
     argv: args.argv,
     flags: {
       dir: { kind: "string", short: "d" },
+      yes: { kind: "boolean", short: "y" },
+      "no-renames": { kind: "boolean" },
       "non-interactive": { kind: "boolean" },
+      empty: { kind: "string" },
+      name: { kind: "string" },
       help: { kind: "boolean", short: "h" },
     },
   });
@@ -88,7 +75,11 @@ async function run(args: MigrateCommandArgs): Promise<number> {
   const pluginDir = parsed.strings["dir"]
     ? resolve(args.runtime.cwd, parsed.strings["dir"])
     : resolve(args.runtime.cwd);
+  const yes = Boolean(parsed.booleans["yes"]);
+  const noRenames = Boolean(parsed.booleans["no-renames"]);
   const nonInteractive = Boolean(parsed.booleans["non-interactive"]);
+  const emptyType = parsed.strings["empty"]?.trim();
+  const customSlugRaw = parsed.strings["name"] ?? parsed.positionals[0];
 
   const loaded = await pluginLoader.loadPlugin({ pluginDir });
   const { plugin } = loaded;
@@ -100,37 +91,135 @@ async function run(args: MigrateCommandArgs): Promise<number> {
     return 0;
   }
 
-  let generatedCount = 0;
+  const journal: MigrationJournal = schemaSnapshot.readJournal({
+    pluginDir,
+  }) ?? {
+    version: MIGRATIONS_JOURNAL_VERSION,
+    entries: [],
+  };
+
+  // Handle --empty <type> [name] scaffold mode.
+  if (emptyType !== undefined) {
+    const ct = plugin.componentTypes.find((item) => item.id === emptyType);
+    if (!ct) {
+      const available = plugin.componentTypes.map((c) => c.id).join(", ");
+      throw new CliError(
+        `Unknown component type "${emptyType}" for --empty. Declared component types: ${available}.`,
+      );
+    }
+
+    let latest = schemaSnapshot.getLatestJournalEntry(journal, ct.id);
+    if (!latest) {
+      const initialSnap = schemaSnapshot.writeVersionSnapshot({
+        pluginDir,
+        componentType: ct.id,
+        schemaVersion: 1,
+        schema: ct.settingsSchema,
+      });
+      latest = {
+        componentType: ct.id,
+        schemaVersion: 1,
+        tag: schemaSnapshot.formatMigrationTag(1, "initial"),
+        snapshot: initialSnap.relPath,
+        when: Date.now(),
+      };
+      journal.entries.push(latest);
+      args.runtime.stdout.write(
+        `Created initial snapshot for "${ct.id}" v1 at ${initialSnap.filePath}\n`,
+      );
+    }
+
+    const fromVersion = latest.schemaVersion;
+    const toVersion = fromVersion + 1;
+    const slug = migrateDiff.sanitizeSlug(customSlugRaw ?? "custom");
+    const tag = schemaSnapshot.formatMigrationTag(toVersion, slug);
+    const scriptRel = schemaSnapshot.formatScriptRelPath(ct.id, tag);
+    const scriptContent = migrateDiff.renderEmptyJqMigration({
+      componentType: ct.id,
+      from: fromVersion,
+      to: toVersion,
+    });
+    const scriptPath = writeMigrationScript(
+      pluginDir,
+      scriptRel,
+      scriptContent,
+    );
+    const snap = schemaSnapshot.writeVersionSnapshot({
+      pluginDir,
+      componentType: ct.id,
+      schemaVersion: toVersion,
+      schema: ct.settingsSchema,
+    });
+
+    journal.entries.push({
+      componentType: ct.id,
+      schemaVersion: toVersion,
+      tag,
+      script: scriptRel,
+      snapshot: snap.relPath,
+      when: Date.now(),
+    });
+    const journalPath = schemaSnapshot.writeJournal({ pluginDir, journal });
+
+    args.runtime.stdout.write(
+      `Scaffolded empty migration for "${ct.id}" (v${fromVersion} -> v${toVersion}):\n`,
+    );
+    args.runtime.stdout.write(`  Script:   ${scriptPath}\n`);
+    args.runtime.stdout.write(`  Snapshot: ${snap.filePath}\n`);
+    args.runtime.stdout.write(`  Journal:  ${journalPath}\n`);
+    return 0;
+  }
+
+  let updatedCount = 0;
 
   for (const ct of plugin.componentTypes) {
     const currentHash = schemaSnapshot.hashJsonSchema(ct.settingsSchema);
+    const latest = schemaSnapshot.getLatestJournalEntry(journal, ct.id);
+
+    if (!latest) {
+      const snap = schemaSnapshot.writeVersionSnapshot({
+        pluginDir,
+        componentType: ct.id,
+        schemaVersion: 1,
+        schema: ct.settingsSchema,
+      });
+      journal.entries.push({
+        componentType: ct.id,
+        schemaVersion: 1,
+        tag: schemaSnapshot.formatMigrationTag(1, "initial"),
+        snapshot: snap.relPath,
+        when: Date.now(),
+      });
+      args.runtime.stdout.write(
+        `Created initial snapshot for "${ct.id}" v1 at ${snap.filePath}\n`,
+      );
+      updatedCount += 1;
+      continue;
+    }
+
+    const snapshotRel =
+      latest.snapshot ??
+      schemaSnapshot.formatSnapshotRelPath(ct.id, latest.schemaVersion);
     const previous = schemaSnapshot.readSnapshot({
       pluginDir,
       componentType: ct.id,
+      snapshotRelPath: snapshotRel,
     });
 
     if (!previous) {
-      const snapshotPath = schemaSnapshot.writeSnapshot({
-        pluginDir,
-        componentType: ct.id,
-        schemaVersion: ct.schemaVersion,
-        schema: ct.settingsSchema,
-      });
-      args.runtime.stdout.write(
-        `Created initial snapshot for "${ct.id}" v${ct.schemaVersion} at ${snapshotPath}\n`,
+      throw new CliError(
+        `Journal entry "${latest.tag}" (v${latest.schemaVersion}) for "${ct.id}" references missing snapshot "${snapshotRel}".`,
       );
-      generatedCount += 1;
-      continue;
     }
 
     if (previous.hash === currentHash) {
       args.runtime.stdout.write(
-        `No schema changes for component type "${ct.id}" (v${previous.schemaVersion}).\n`,
+        `No schema changes for component type "${ct.id}" (v${latest.schemaVersion}).\n`,
       );
       continue;
     }
 
-    const fromVersion = previous.schemaVersion;
+    const fromVersion = latest.schemaVersion;
     const toVersion = fromVersion + 1;
 
     const planned = await migrateDiff.planMigration({
@@ -140,73 +229,53 @@ async function run(args: MigrateCommandArgs): Promise<number> {
       previousSchema: previous.schema,
       currentSchema: ct.settingsSchema,
       nonInteractive,
+      yes,
+      noRenames,
       prompt: args.runtime.prompt,
     });
 
-    const migrationPath = join(
-      schemaSnapshot.resolveMigrationsRoot(pluginDir),
-      ct.id,
-      `v${fromVersion}_to_v${toVersion}.ts`,
+    const slug = migrateDiff.sanitizeSlug(customSlugRaw ?? planned.slug);
+    const tag = schemaSnapshot.formatMigrationTag(toVersion, slug);
+    const scriptRel = schemaSnapshot.formatScriptRelPath(ct.id, tag);
+    const scriptPath = writeMigrationScript(
+      pluginDir,
+      scriptRel,
+      planned.jqCode,
     );
-    mkdirSync(dirname(migrationPath), { recursive: true });
-    writeFileSync(migrationPath, planned.code, "utf8");
-
-    const snapshotPath = schemaSnapshot.writeSnapshot({
+    const snap = schemaSnapshot.writeVersionSnapshot({
       pluginDir,
       componentType: ct.id,
       schemaVersion: toVersion,
       schema: ct.settingsSchema,
     });
 
-    let bumpedInSource = false;
-    if (ct.schemaVersion < toVersion) {
-      bumpedInSource = tryBumpSchemaVersionInEntry({
-        entryPath: loaded.entryPath,
-        componentTypeId: ct.id,
-        fromVersion: ct.schemaVersion,
-        toVersion,
-      });
-    }
+    journal.entries.push({
+      componentType: ct.id,
+      schemaVersion: toVersion,
+      tag,
+      script: scriptRel,
+      snapshot: snap.relPath,
+      when: Date.now(),
+    });
 
     args.runtime.stdout.write(
       `Generated migration for "${ct.id}" (v${fromVersion} -> v${toVersion}):\n`,
     );
-    args.runtime.stdout.write(`  Migration: ${migrationPath}\n`);
-    args.runtime.stdout.write(`  Snapshot:  ${snapshotPath}\n`);
+    args.runtime.stdout.write(`  Script:   ${scriptPath}\n`);
+    args.runtime.stdout.write(`  Snapshot: ${snap.filePath}\n`);
     for (const item of planned.summary) {
       args.runtime.stdout.write(`  - ${item}\n`);
     }
     for (const warning of planned.warnings) {
       args.runtime.stderr.write(`Warning: ${warning}\n`);
     }
-    if (ct.schemaVersion < toVersion) {
-      if (bumpedInSource) {
-        args.runtime.stdout.write(
-          `  Updated schemaVersion to ${toVersion} in ${loaded.entryPath}\n`,
-        );
-      } else {
-        args.runtime.stdout.write(
-          `Reminder: bump schemaVersion to ${toVersion} for component type "${ct.id}" in ${loaded.entryPath}\n`,
-        );
-      }
-    }
 
-    generatedCount += 1;
+    updatedCount += 1;
   }
 
-  if (generatedCount > 0) {
-    const allSteps = schemaSnapshot.listAllMigrationSteps(pluginDir);
-    const indexPath = join(
-      schemaSnapshot.resolveMigrationsRoot(pluginDir),
-      "index.ts",
-    );
-    mkdirSync(dirname(indexPath), { recursive: true });
-    writeFileSync(
-      indexPath,
-      migrateDiff.renderMigrationsIndex({ stepsByComponentType: allSteps }),
-      "utf8",
-    );
-    args.runtime.stdout.write(`Updated migrations registry: ${indexPath}\n`);
+  if (updatedCount > 0) {
+    const journalPath = schemaSnapshot.writeJournal({ pluginDir, journal });
+    args.runtime.stdout.write(`Updated migration journal: ${journalPath}\n`);
   } else {
     args.runtime.stdout.write("All component type schemas are up to date.\n");
   }
