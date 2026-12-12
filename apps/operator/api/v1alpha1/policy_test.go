@@ -23,6 +23,7 @@ import (
 const (
 	testReleaseNamespace = "moonrake"
 	testOperatorSA       = "moonrake"
+	testUISA             = "moonrake-ui"
 	testOperatorUser     = "system:serviceaccount:" + testReleaseNamespace + ":" + testOperatorSA
 )
 
@@ -186,26 +187,38 @@ func TestChartAdmissionPolicies(t *testing.T) {
 	})
 
 	t.Run("moonrake-plugin-rbac-bounds", func(t *testing.T) {
+		pluginNS := v1alpha1.PluginNamespace("postgres")
+		_ = opClient.Create(ctx, &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: pluginNS,
+				Labels: map[string]string{
+					v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+					v1alpha1.LabelPlugin:    "postgres",
+				},
+			},
+		})
+
 		validRole := &rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "moonrake-plugin-postgres",
-				Namespace: "acme-staging",
+				Name:      "moonrake-ui-plugin-token",
+				Namespace: pluginNS,
 				Labels:    map[string]string{v1alpha1.LabelPlugin: "postgres"},
 			},
 			Rules: []rbacv1.PolicyRule{{
-				APIGroups: []string{""},
-				Resources: []string{"pods", "services"},
-				Verbs:     []string{"get", "list", "watch"},
+				APIGroups:     []string{""},
+				Resources:     []string{"secrets"},
+				ResourceNames: []string{"moonrake-plugin-token"},
+				Verbs:         []string{"get"},
 			}},
 		}
 		if err := opClient.Create(ctx, validRole); err != nil {
-			t.Fatalf("valid plugin Role rejected: %v", err)
+			t.Fatalf("valid plugin UI token Role rejected: %v", err)
 		}
 
 		validBinding := &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "moonrake-plugin-postgres",
-				Namespace: "acme-staging",
+				Name:      "moonrake-ui-plugin-token",
+				Namespace: pluginNS,
 				Labels:    map[string]string{v1alpha1.LabelPlugin: "postgres"},
 			},
 			RoleRef: rbacv1.RoleRef{
@@ -215,72 +228,87 @@ func TestChartAdmissionPolicies(t *testing.T) {
 			},
 			Subjects: []rbacv1.Subject{{
 				Kind:      rbacv1.ServiceAccountKind,
-				Name:      "plugin-postgres",
-				Namespace: v1alpha1.PluginNamespace("postgres"),
+				Name:      testUISA,
+				Namespace: testReleaseNamespace,
 			}},
 		}
 		if err := opClient.Create(ctx, validBinding); err != nil {
-			t.Fatalf("valid plugin RoleBinding rejected: %v", err)
+			t.Fatalf("valid plugin UI token RoleBinding rejected: %v", err)
 		}
 
-		// Disallowed namespaces: project namespace (not env), default, kube-system, moonrake.
-		for _, ns := range []string{"acme", "default", "kube-system", testReleaseNamespace} {
+		// Disallowed namespaces: environment namespace, project namespace, another plugin namespace, default, kube-system, moonrake.
+		for _, ns := range []string{"acme-staging", "acme", "moonrake-plugin-real", "default", "kube-system", testReleaseNamespace} {
 			r := validRole.DeepCopy()
 			r.Name = "bad-ns-role-" + ns
 			r.Namespace = ns
-			assertRejected(t, opClient.Create(ctx, r), "Moonrake environment namespaces")
+			assertRejected(t, opClient.Create(ctx, r), "matching Moonrake plugin namespace")
 
 			rb := validBinding.DeepCopy()
 			rb.Name = "bad-ns-rb-" + ns
 			rb.Namespace = ns
-			assertRejected(t, opClient.Create(ctx, rb), "Moonrake environment namespaces")
+			assertRejected(t, opClient.Create(ctx, rb), "matching Moonrake plugin namespace")
 		}
 
-		// Role wildcards.
-		wildcardRole := validRole.DeepCopy()
-		wildcardRole.Name = "bad-wildcard-role"
-		wildcardRole.Rules = []rbacv1.PolicyRule{{
-			APIGroups: []string{""},
-			Resources: []string{"*"},
-			Verbs:     []string{"get"},
-		}}
-		assertRejected(t, opClient.Create(ctx, wildcardRole), "wildcard '*'")
-
-		// Role forbidden API groups.
-		for _, group := range []string{"rbac.authorization.k8s.io", "admissionregistration.k8s.io", "certificates.k8s.io"} {
-			r := validRole.DeepCopy()
-			r.Name = "bad-group-" + strings.Split(group, ".")[0]
-			r.Rules = []rbacv1.PolicyRule{{
-				APIGroups: []string{group},
-				Resources: []string{"roles"},
-				Verbs:     []string{"get"},
-			}}
-			assertRejected(t, opClient.Create(ctx, r), "rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io")
+		// Role granting anything beyond get on <plugin>-token Secret must be rejected.
+		badRoles := []struct {
+			name  string
+			rules []rbacv1.PolicyRule
+		}{
+			{
+				name: "wildcard resource",
+				rules: []rbacv1.PolicyRule{{
+					APIGroups: []string{""},
+					Resources: []string{"*"},
+					Verbs:     []string{"get"},
+				}},
+			},
+			{
+				name: "wrong secret name",
+				rules: []rbacv1.PolicyRule{{
+					APIGroups:     []string{""},
+					Resources:     []string{"secrets"},
+					ResourceNames: []string{"other-secret"},
+					Verbs:         []string{"get"},
+				}},
+			},
+			{
+				name: "extra verb",
+				rules: []rbacv1.PolicyRule{{
+					APIGroups:     []string{""},
+					Resources:     []string{"secrets"},
+					ResourceNames: []string{"moonrake-plugin-token"},
+					Verbs:         []string{"get", "update"},
+				}},
+			},
+			{
+				name: "pods access",
+				rules: []rbacv1.PolicyRule{{
+					APIGroups: []string{""},
+					Resources: []string{"pods"},
+					Verbs:     []string{"get"},
+				}},
+			},
+		}
+		for _, tc := range badRoles {
+			t.Run(tc.name, func(t *testing.T) {
+				r := validRole.DeepCopy()
+				r.Name = "bad-role-" + strings.ReplaceAll(tc.name, " ", "-")
+				r.Rules = tc.rules
+				assertRejected(t, opClient.Create(ctx, r), "plugin bearer-token Secret")
+			})
 		}
 
-		// Role forbidden resources.
-		for _, res := range []string{"namespaces", "nodes", "serviceaccounts/token"} {
-			r := validRole.DeepCopy()
-			r.Name = "bad-res-" + strings.ReplaceAll(res, "/", "-")
-			r.Rules = []rbacv1.PolicyRule{{
-				APIGroups: []string{""},
-				Resources: []string{res},
-				Verbs:     []string{"get"},
-			}}
-			assertRejected(t, opClient.Create(ctx, r), "namespaces, nodes, or serviceaccounts/token")
-		}
-
-		// RoleBinding invalid subjects.
+		// RoleBinding invalid subjects (plugins themselves never receive RBAC).
 		badBindings := []struct {
 			name     string
 			subjects []rbacv1.Subject
 		}{
 			{
-				name: "wrong subject namespace",
+				name: "plugin service account subject",
 				subjects: []rbacv1.Subject{{
 					Kind:      rbacv1.ServiceAccountKind,
 					Name:      "plugin-postgres",
-					Namespace: "moonrake-plugin-other",
+					Namespace: pluginNS,
 				}},
 			},
 			{
@@ -294,8 +322,8 @@ func TestChartAdmissionPolicies(t *testing.T) {
 			{
 				name: "multiple subjects",
 				subjects: []rbacv1.Subject{
-					{Kind: rbacv1.ServiceAccountKind, Name: "plugin-postgres", Namespace: "moonrake-plugin-postgres"},
-					{Kind: rbacv1.ServiceAccountKind, Name: "plugin-postgres-2", Namespace: "moonrake-plugin-postgres"},
+					{Kind: rbacv1.ServiceAccountKind, Name: testUISA, Namespace: testReleaseNamespace},
+					{Kind: rbacv1.ServiceAccountKind, Name: "extra", Namespace: testReleaseNamespace},
 				},
 			},
 		}
@@ -304,7 +332,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 				rb := validBinding.DeepCopy()
 				rb.Name = "bad-rb-" + strings.ReplaceAll(tc.name, " ", "-")
 				rb.Subjects = tc.subjects
-				assertRejected(t, opClient.Create(ctx, rb), "strictly one ServiceAccount in moonrake-plugin-<plugin>")
+				assertRejected(t, opClient.Create(ctx, rb), "Moonrake UI ServiceAccount in the release namespace")
 			})
 		}
 	})
@@ -327,6 +355,7 @@ func renderChartPolicies(t *testing.T) []*unstructured.Unstructured {
 		`{{- include "moonrake.labels" . | nindent 4 }}`, `app.kubernetes.io/name: moonrake`,
 		`{{ .Release.Namespace }}`, testReleaseNamespace,
 		`{{ include "moonrake.serviceAccountName" . }}`, testOperatorSA,
+		`{{ include "moonrake.ui.fullname" . }}`, testUISA,
 	)
 	rendered := replacer.Replace(text)
 
@@ -384,7 +413,7 @@ func waitForChartPolicies(t *testing.T, opClient client.Client) {
 		}
 		if nsErr != nil && strings.Contains(nsErr.Error(), "only the Moonrake operator") &&
 			crErr != nil && strings.Contains(crErr.Error(), "virtual instances/plugin") &&
-			rbErr != nil && strings.Contains(rbErr.Error(), "Moonrake environment namespaces") {
+			rbErr != nil && strings.Contains(rbErr.Error(), "matching Moonrake plugin namespace") {
 			return
 		}
 		time.Sleep(250 * time.Millisecond)

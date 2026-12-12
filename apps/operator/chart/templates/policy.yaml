@@ -97,10 +97,10 @@ spec:
   policyName: moonrake-plugin-clusterrole-bounds
   validationActions: [Deny]
 ---
-# Operator-managed plugin Roles and RoleBindings may only be placed in Moonrake
-# environment namespaces, must never use wildcards or control-plane API groups
-# or sensitive cluster resources, and may only bind a single ServiceAccount in
-# moonrake-plugin-<plugin>.
+# Operator-managed plugin Roles and RoleBindings are strictly limited to
+# granting the Moonrake UI backend ServiceAccount read access to the plugin's
+# own bearer-token Secret (<plugin>-token) inside its plugin namespace
+# (moonrake-plugin-<plugin>). Plugins themselves never receive Kubernetes RBAC.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -131,35 +131,31 @@ spec:
   validations:
     - expression: >-
         namespaceObject != null &&
+        variables.pluginName != '' &&
         !(namespaceObject.metadata.name in ['kube-system', 'default', 'moonrake', '{{ .Release.Namespace }}']) &&
         'app.kubernetes.io/managed-by' in variables.nsLabels &&
         variables.nsLabels['app.kubernetes.io/managed-by'] == 'moonrake-operator' &&
-        'moonrake.io/environment' in variables.nsLabels
-      message: operator-managed plugin Roles and RoleBindings may only be created in Moonrake environment namespaces
+        'moonrake.io/plugin' in variables.nsLabels &&
+        variables.nsLabels['moonrake.io/plugin'] == variables.pluginName
+      message: operator-managed plugin Roles and RoleBindings may only be created in the matching Moonrake plugin namespace
     - expression: >-
-        object.kind != 'Role' || !has(object.rules) || object.rules.all(r,
-          (!has(r.apiGroups) || r.apiGroups.all(g, !g.contains('*'))) &&
-          (!has(r.resources) || r.resources.all(res, !res.contains('*'))) &&
-          (!has(r.verbs) || r.verbs.all(v, !v.contains('*'))) &&
-          (!has(r.nonResourceURLs) || size(r.nonResourceURLs) == 0))
-      message: operator-managed plugin Roles must not contain wildcard '*' rules or nonResourceURLs
-    - expression: >-
-        object.kind != 'Role' || !has(object.rules) || object.rules.all(r,
-          !has(r.apiGroups) || r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io', 'admissionregistration.k8s.io', 'certificates.k8s.io'])))
-      message: operator-managed plugin Roles must not grant access to rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io
-    - expression: >-
-        object.kind != 'Role' || !has(object.rules) || object.rules.all(r,
-          !has(r.resources) || r.resources.all(res, !(res in ['namespaces', 'nodes', 'serviceaccounts/token'])))
-      message: operator-managed plugin Roles must not grant access to namespaces, nodes, or serviceaccounts/token
+        object.kind != 'Role' || (
+          has(object.rules) && size(object.rules) == 1 &&
+          (!has(object.rules[0].nonResourceURLs) || size(object.rules[0].nonResourceURLs) == 0) &&
+          has(object.rules[0].apiGroups) && object.rules[0].apiGroups == [''] &&
+          has(object.rules[0].resources) && object.rules[0].resources == ['secrets'] &&
+          has(object.rules[0].resourceNames) && object.rules[0].resourceNames == ['moonrake-plugin-token'] &&
+          has(object.rules[0].verbs) && object.rules[0].verbs == ['get']
+        )
+      message: operator-managed plugin Roles may only grant get on the plugin bearer-token Secret
     - expression: >-
         object.kind != 'RoleBinding' || (
-          variables.pluginName != '' &&
           has(object.subjects) && size(object.subjects) == 1 &&
           object.subjects[0].kind == 'ServiceAccount' &&
-          has(object.subjects[0].name) && size(object.subjects[0].name) > 0 &&
-          has(object.subjects[0].namespace) && object.subjects[0].namespace == 'moonrake-plugin-' + variables.pluginName
+          has(object.subjects[0].name) && object.subjects[0].name == '{{ include "moonrake.ui.fullname" . }}' &&
+          has(object.subjects[0].namespace) && object.subjects[0].namespace == '{{ .Release.Namespace }}'
         )
-      message: operator-managed plugin RoleBindings must bind strictly one ServiceAccount in moonrake-plugin-<plugin>
+      message: operator-managed plugin RoleBindings may only bind the Moonrake UI ServiceAccount in the release namespace
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

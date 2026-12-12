@@ -32,7 +32,12 @@ metadata:
     {{- include "moonrake.labels" . | nindent 4 }}
     moonrake.io/aggregate-to-deployer: "true"
 rules:
-  # Virtual subresources: redeploy and promote, and scaling.
+  # Virtual subresources: redeploy and promote, and scaling. Patch on instances
+  # allows user-impersonated redeploy/promote/scale patches after SAR checks
+  # instances/deploy or instances/scale; full config edits check instances update.
+  - apiGroups: [moonrake.io]
+    resources: [instances]
+    verbs: [patch]
   - apiGroups: [moonrake.io]
     resources: [instances/deploy, instances/scale]
     verbs: [update]
@@ -70,8 +75,11 @@ rules:
     resources: [plugins]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [rolebindings]
+    resources: [roles, rolebindings, clusterrolebindings]
     verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [moonrake.io]
+    resources: ["*"]
+    verbs: [execute]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

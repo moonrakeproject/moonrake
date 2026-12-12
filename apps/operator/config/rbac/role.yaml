@@ -158,7 +158,7 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
-  - instances/*
+  - '*'
   verbs:
   - execute
 - apiGroups:

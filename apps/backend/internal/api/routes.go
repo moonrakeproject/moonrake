@@ -100,7 +100,7 @@ var (
 	listInstances  = rule{verb: "list", group: groupMoonrake, resource: "instances", scope: scopeEnv}
 	watchInstances = rule{verb: "watch", group: groupMoonrake, resource: "instances", scope: scopeEnv}
 	getInstance    = rule{verb: "get", group: groupMoonrake, resource: "instances", scope: scopeEnv, nameParam: "instance"}
-	patchInstances = rule{verb: "patch", group: groupMoonrake, resource: "instances", scope: scopeEnv, nameParam: "instance"}
+	patchInstances = rule{verb: "update", group: groupMoonrake, resource: "instances", scope: scopeEnv, nameParam: "instance"}
 	// deployInstances and scaleInstances are virtual subresources: Kubernetes
 	// does not serve them, but RBAC rules can grant them, which lets the
 	// deployer role deploy and scale without editing anything else.
@@ -480,7 +480,7 @@ func devPluginActionRoleCheck(role moonrakev1alpha1.PluginActionRole, envNS stri
 	case moonrakev1alpha1.PluginActionRoleAdmin:
 		return authz.Check{Verb: "create", Group: groupRBAC, Resource: "rolebindings", Namespace: envNS}
 	case moonrakev1alpha1.PluginActionRoleEditor:
-		return authz.Check{Verb: "patch", Group: groupMoonrake, Resource: "instances", Namespace: envNS}
+		return authz.Check{Verb: "update", Group: groupMoonrake, Resource: "instances", Namespace: envNS}
 	case moonrakev1alpha1.PluginActionRoleDeployer:
 		return authz.Check{Verb: "update", Group: groupMoonrake, Resource: "instances", Subresource: "deploy", Namespace: envNS}
 	default:

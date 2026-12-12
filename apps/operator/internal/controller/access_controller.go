@@ -28,6 +28,13 @@ import (
 // copies from a Project's namespace into its Environment namespaces.
 const propagatedPrefix = "moonrake-project-"
 
+// envEditorGrantPrefix starts the name of resourceName-scoped Environment
+// update Roles and RoleBindings created in a Project namespace for users bound
+// directly as editor/admin in a single Environment namespace.
+const envEditorGrantPrefix = "moonrake-env-editor-"
+
+const labelEnvEditorGrant = "moonrake.io/env-editor-grant"
+
 // actionGrantResourcePrefix is the only virtual resource prefix allowed in
 // propagated single-action grant Roles.
 const actionGrantResourcePrefix = "instances/plugin."
@@ -46,7 +53,9 @@ const actionGrantResourcePrefix = "instances/plugin."
 //     behind from earlier versions.
 //
 // The operator holds bind on the four built-in ClusterRoles and execute on
-// instances/*, not escalate, so it cannot grant anything else.
+// moonrake.io/* (virtual action subresources only; Kubernetes RBAC does not
+// wildcard subresources via instances/*), not escalate, so it cannot grant
+// anything else.
 type AccessReconciler struct {
 	client.Client
 	Recorder events.EventRecorder
@@ -58,7 +67,7 @@ type AccessReconciler struct {
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=moonrake-admin;moonrake-editor;moonrake-deployer;moonrake-viewer
-// +kubebuilder:rbac:groups=moonrake.io,resources=instances/*,verbs=execute
+// +kubebuilder:rbac:groups=moonrake.io,resources=*,verbs=execute
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile brings the propagated Roles and RoleBindings of one Project's
@@ -82,13 +91,15 @@ func (r *AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	var projectNS *corev1.Namespace
 	var envNamespaces []string
+	envNameByNS := map[string]string{}
 	for i := range namespaces.Items {
 		ns := &namespaces.Items[i]
 		if !ns.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if _, ok := environmentForNamespace(ns); ok {
+		if key, ok := environmentForNamespace(ns); ok {
 			envNamespaces = append(envNamespaces, ns.Name)
+			envNameByNS[ns.Name] = key.Name
 		} else if ns.Name == project.Name && metav1.IsControlledBy(ns, &project) {
 			projectNS = ns
 		}
@@ -122,7 +133,116 @@ func (r *AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 	}
+	if err := r.syncEnvEditorGrants(ctx, project.Name, projectNS.Name, envNameByNS); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
+}
+
+// syncEnvEditorGrants grants subjects bound directly to moonrake-editor or
+// moonrake-admin inside an Environment namespace (<project>-<env>) narrow
+// get/update/patch access to ONLY that Environment CR in the Project namespace.
+func (r *AccessReconciler) syncEnvEditorGrants(ctx context.Context, project, projectNS string, envNameByNS map[string]string) error {
+	desired := map[string]bool{}
+	for envNS, envName := range envNameByNS {
+		var list rbacv1.RoleBindingList
+		if err := r.List(ctx, &list, client.InNamespace(envNS)); err != nil {
+			return err
+		}
+		var subjects []rbacv1.Subject
+		for i := range list.Items {
+			rb := &list.Items[i]
+			if rb.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue || !rb.DeletionTimestamp.IsZero() {
+				continue
+			}
+			if rb.RoleRef.Kind != "ClusterRole" || rb.RoleRef.APIGroup != rbacv1.GroupName {
+				continue
+			}
+			if rb.RoleRef.Name != "moonrake-editor" && rb.RoleRef.Name != "moonrake-admin" {
+				continue
+			}
+			for _, sub := range rb.Subjects {
+				if !slices.Contains(subjects, sub) {
+					subjects = append(subjects, sub)
+				}
+			}
+		}
+		if len(subjects) == 0 {
+			continue
+		}
+		grantName := envEditorGrantPrefix + envName
+		desired[grantName] = true
+		labels := projectLabels(project)
+		labels[labelEnvEditorGrant] = "true"
+		wantRole := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      grantName,
+				Namespace: projectNS,
+				Labels:    labels,
+			},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups:     []string{v1alpha1.GroupVersion.Group},
+				Resources:     []string{"environments"},
+				ResourceNames: []string{envName},
+				Verbs:         []string{"get", "update", "patch"},
+			}},
+		}
+		if _, err := r.ensureRole(ctx, wantRole, isEnvEditorGrant); err != nil {
+			return err
+		}
+		wantBinding := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      grantName,
+				Namespace: projectNS,
+				Labels:    labels,
+			},
+			Subjects: subjects,
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     grantName,
+			},
+		}
+		if _, err := r.ensureBinding(ctx, wantBinding, isEnvEditorGrant); err != nil {
+			return err
+		}
+	}
+
+	var existingBindings rbacv1.RoleBindingList
+	if err := r.List(ctx, &existingBindings, client.InNamespace(projectNS), client.MatchingLabels{
+		v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+		labelEnvEditorGrant:     "true",
+	}); err != nil {
+		return err
+	}
+	for i := range existingBindings.Items {
+		if !desired[existingBindings.Items[i].Name] {
+			if err := r.Delete(ctx, &existingBindings.Items[i]); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+
+	var existingRoles rbacv1.RoleList
+	if err := r.List(ctx, &existingRoles, client.InNamespace(projectNS), client.MatchingLabels{
+		v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+		labelEnvEditorGrant:     "true",
+	}); err != nil {
+		return err
+	}
+	for i := range existingRoles.Items {
+		if !desired[existingRoles.Items[i].Name] {
+			if err := r.Delete(ctx, &existingRoles.Items[i]); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func isEnvEditorGrant(obj client.Object) bool {
+	labels := obj.GetLabels()
+	return labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue && labels[labelEnvEditorGrant] == "true"
 }
 
 // cleanupLegacyUIBinding removes any operator-managed moonrake-ui RoleBinding

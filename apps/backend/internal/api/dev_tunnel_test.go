@@ -536,10 +536,10 @@ func TestDevTunnelOwnerAuthzWithoutClusterRoleAndSlowStreamIsolation(t *testing.
 		{Subject: aliceID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
 		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "demo"},
 		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
-		{Subject: aliceID.User, Verb: "patch", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+		{Subject: aliceID.User, Verb: "update", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
 		// Bob also has editor access in demo-staging, but does NOT own Alice's dev tunnel.
 		{Subject: bobID.User, Verb: "list", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
-		{Subject: bobID.User, Verb: "patch", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+		{Subject: bobID.User, Verb: "update", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
 	}
 	authztest.Install(cs, policy)
 

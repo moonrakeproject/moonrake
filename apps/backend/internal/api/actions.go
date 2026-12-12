@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,8 @@ const (
 	pluginUnavailableCode  = "PLUGIN_UNAVAILABLE"
 	maxActionPayloadBytes  = 4 << 20 // 4 MiB
 )
+
+var settingVarRefPattern = regexp.MustCompile(`\$\{\{\s*([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 
 // OutputsReader reads operator-managed sensitive outputs for a single
 // Instance (<instance>-outputs Secret in <project>-<env>).
@@ -557,7 +560,7 @@ func (h *Handler) buildActionContext(
 		}
 	}
 
-	settingsStruct, err := mergeActionSettings(comp, inst)
+	settingsStruct, err := mergeActionSettings(comp, inst, readComponentOutput)
 	if err != nil {
 		return nil, apierr.Internal(err)
 	}
@@ -596,7 +599,11 @@ func (h *Handler) buildActionContext(
 	return actionCtx, nil
 }
 
-func mergeActionSettings(comp *moonrakev1alpha1.Component, inst *moonrakev1alpha1.Instance) (*structpb.Struct, error) {
+func mergeActionSettings(
+	comp *moonrakev1alpha1.Component,
+	inst *moonrakev1alpha1.Instance,
+	readComponentOutput func(*moonrakev1alpha1.ComponentRef) (string, bool),
+) (*structpb.Struct, error) {
 	merged := make(map[string]any)
 	mergeRaw := func(raw []byte) {
 		raw = bytes.TrimSpace(raw)
@@ -621,7 +628,55 @@ func mergeActionSettings(comp *moonrakev1alpha1.Component, inst *moonrakev1alpha
 	if raw := inst.Annotations[annotationSettings]; raw != "" {
 		mergeRaw([]byte(raw))
 	}
+	if readComponentOutput != nil {
+		resolveSettingsVarRefs(merged, readComponentOutput)
+	}
 	return structpb.NewStruct(merged)
+}
+
+func resolveSettingsVarRefs(
+	m map[string]any,
+	readComponentOutput func(*moonrakev1alpha1.ComponentRef) (string, bool),
+) {
+	for k, v := range m {
+		m[k] = resolveSettingValueVarRefs(v, readComponentOutput)
+	}
+}
+
+func resolveSettingValueVarRefs(
+	v any,
+	readComponentOutput func(*moonrakev1alpha1.ComponentRef) (string, bool),
+) any {
+	switch val := v.(type) {
+	case string:
+		if !strings.Contains(val, "${{") {
+			return val
+		}
+		return settingVarRefPattern.ReplaceAllStringFunc(val, func(match string) string {
+			sub := settingVarRefPattern.FindStringSubmatch(match)
+			if len(sub) != 3 {
+				return match
+			}
+			resolved, ok := readComponentOutput(&moonrakev1alpha1.ComponentRef{
+				Name:   sub[1],
+				Output: moonrakev1alpha1.ComponentOutput(sub[2]),
+			})
+			if !ok {
+				return match
+			}
+			return resolved
+		})
+	case map[string]any:
+		resolveSettingsVarRefs(val, readComponentOutput)
+		return val
+	case []any:
+		for i, elem := range val {
+			val[i] = resolveSettingValueVarRefs(elem, readComponentOutput)
+		}
+		return val
+	default:
+		return v
+	}
 }
 
 func deepMergeMap(dst, src map[string]any) {
