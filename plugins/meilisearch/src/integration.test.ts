@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { PluginError } from "@moonrake/plugin";
 import { testPlugin } from "@moonrake/plugin/test";
-import { plugin } from "./plugin.ts";
+import plugin from "./plugin.ts";
 
 interface WaitForTaskArgs {
   readonly url: string;

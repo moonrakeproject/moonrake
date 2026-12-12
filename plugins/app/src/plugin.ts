@@ -3,15 +3,15 @@ import { actions } from "./actions/index.ts";
 import { components } from "./components/index.ts";
 import panels from "./panels.ts";
 
-export const plugin = definePlugin({
+export default definePlugin({
   name: "app",
   displayName: "App",
   description:
     "Deploy and operate containerized apps from container images or GitHub repositories",
-  version: "0.1.0",
+  version: "0.1.0-alpha.1",
   repository: "https://github.com/moonrakeproject/plugin-app",
   backend: {
-    image: "ghcr.io/moonrakeproject/plugin-app-backend:0.1.0",
+    image: "ghcr.io/moonrakeproject/plugin-app-backend:0.1.0-alpha.1",
     port: 8080,
   },
   components,
@@ -19,5 +19,3 @@ export const plugin = definePlugin({
   panels,
   capabilities: ["component:read", "component:write"],
 });
-
-export default plugin;

@@ -3,15 +3,15 @@ import { actions } from "./actions/index.ts";
 import { components } from "./components/index.ts";
 import panels from "./panels.ts";
 
-export const plugin = definePlugin({
+export default definePlugin({
   name: "postgres",
   displayName: "PostgreSQL",
   description:
     "Managed PostgreSQL databases with SQL console, table browser, and pg_dump backup jobs",
-  version: "0.1.0",
+  version: "0.1.0-alpha.1",
   repository: "https://github.com/moonrakeproject/plugin-postgres",
   backend: {
-    image: "ghcr.io/moonrakeproject/plugin-postgres-backend:0.1.0",
+    image: "ghcr.io/moonrakeproject/plugin-postgres-backend:0.1.0-alpha.1",
     port: 8080,
   },
   components,
@@ -19,5 +19,3 @@ export const plugin = definePlugin({
   panels,
   capabilities: ["jobs:run"],
 });
-
-export default plugin;

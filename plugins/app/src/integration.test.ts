@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createTestServer, testPlugin } from "@moonrake/plugin/test";
-import { plugin } from "./plugin.ts";
+import plugin from "./plugin.ts";
 
 const CONNECT_CODE_NOT_FOUND = 5;
 

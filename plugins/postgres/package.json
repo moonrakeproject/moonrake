@@ -1,6 +1,6 @@
 {
   "name": "@moonrake/plugin-postgres",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "description": "Official Moonrake plugin for managed PostgreSQL databases",
   "type": "module",
   "license": "Apache-2.0",
@@ -30,15 +30,15 @@
     "test:integration": "node --test --test-timeout=300000 src/integration.test.ts"
   },
   "dependencies": {
-    "@moonrake/plugin": "^0.1.0",
-    "@moonrake/ui": "^0.1.0",
+    "@moonrake/plugin": "^0.1.0-alpha.1",
+    "@moonrake/ui": "^0.1.0-alpha.1",
     "pg": "^8.13.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@moonrake/cli": "^0.1.0",
+    "@moonrake/cli": "^0.1.0-alpha.1",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
     "@types/react": "^19.0.0",

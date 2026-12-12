@@ -3,15 +3,15 @@ import { actions } from "./actions/index.ts";
 import { components } from "./components/index.ts";
 import panels from "./panels.ts";
 
-export const plugin = definePlugin({
+export default definePlugin({
   name: "valkey",
   displayName: "Valkey",
   description:
     "Managed Valkey in-memory data store with interactive key browser",
-  version: "0.1.0",
+  version: "0.1.0-alpha.1",
   repository: "https://github.com/moonrakeproject/plugin-valkey",
   backend: {
-    image: "ghcr.io/moonrakeproject/plugin-valkey-backend:0.1.0",
+    image: "ghcr.io/moonrakeproject/plugin-valkey-backend:0.1.0-alpha.1",
     port: 8080,
   },
   components,
@@ -19,5 +19,3 @@ export const plugin = definePlugin({
   panels,
   capabilities: [],
 });
-
-export default plugin;

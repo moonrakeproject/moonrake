@@ -6,7 +6,7 @@ import {
   type PluginErrorCode,
 } from "@moonrake/plugin";
 import { testPlugin } from "@moonrake/plugin/test";
-import { plugin } from "./plugin.ts";
+import plugin from "./plugin.ts";
 
 describe("@moonrake/plugin-postgres", () => {
   const t = testPlugin(plugin);

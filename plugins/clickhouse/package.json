@@ -1,6 +1,6 @@
 {
   "name": "@moonrake/plugin-clickhouse",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "description": "Official Moonrake plugin for managed ClickHouse OLAP analytics databases",
   "private": true,
   "type": "module",
@@ -34,14 +34,14 @@
   },
   "dependencies": {
     "@clickhouse/client": "^1.26.0",
-    "@moonrake/plugin": "^0.1.0",
-    "@moonrake/ui": "^0.1.0",
+    "@moonrake/plugin": "^0.1.0-alpha.1",
+    "@moonrake/ui": "^0.1.0-alpha.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@moonrake/cli": "^0.1.0",
+    "@moonrake/cli": "^0.1.0-alpha.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
