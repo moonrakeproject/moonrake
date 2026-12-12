@@ -38,6 +38,9 @@ spec:
             - --leader-elect={{ .Values.leaderElection }}
             - --operator-namespace={{ .Release.Namespace }}
             - --plugin-cache-dir=/tmp/moonrake-plugins
+            {{- if .Values.plugins.ociInsecure }}
+            - --plugin-oci-insecure=true
+            {{- end }}
             {{- if .Values.ui.enabled }}
             - --ui-service-account={{ .Release.Namespace }}/{{ include "moonrake.ui.fullname" . }}
             {{- end }}

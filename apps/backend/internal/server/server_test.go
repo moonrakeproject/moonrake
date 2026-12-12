@@ -142,6 +142,7 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 		"bad public url":        {"PUBLIC_URL": "moonrake.example.com"},
 		"non-positive session":  {"AUTH_SESSION_TTL": "0s"},
 		"invalid groups filter": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://moonrake", "OIDC_GROUPS_FILTER": "("},
+		"bad oci insecure":      {"MOONRAKE_PLUGIN_OCI_INSECURE": "not-a-bool"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for k, v := range env {
@@ -173,5 +174,16 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	}
 	if cfg.PluginCacheDir != "/var/cache/moonrake-plugins" {
 		t.Fatalf("override PluginCacheDir = %q", cfg.PluginCacheDir)
+	}
+	if cfg.PluginOCIInsecure {
+		t.Fatal("default PluginOCIInsecure = true, want false")
+	}
+	t.Setenv("MOONRAKE_PLUGIN_OCI_INSECURE", "true")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PluginOCIInsecure {
+		t.Fatal("override PluginOCIInsecure = false, want true")
 	}
 }

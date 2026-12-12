@@ -117,6 +117,9 @@ access:
   clusterBindings: []
 
 plugins:
+  # Opt-in plain-HTTP OCI registry support for local development and E2E
+  # testing only. Production MUST keep this false so HTTPS is enforced.
+  ociInsecure: false
   # Default App plugin (container image and GitHub deployments).
   app:
     enabled: true

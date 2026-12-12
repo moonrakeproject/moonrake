@@ -20,6 +20,9 @@ type Config struct {
 	KubeconfigPath    string
 	OperatorNamespace string
 	PluginCacheDir    string
+	// PluginOCIInsecure allows plain-HTTP OCI plugin registries (opt-in for
+	// local development and E2E testing only; default false enforces HTTPS).
+	PluginOCIInsecure bool
 	// PublicURL is where users reach the UI, e.g. https://moonrake.example.com.
 	// HTTPS makes cookies Secure; it is also the default OIDC redirect base.
 	PublicURL string
@@ -49,6 +52,9 @@ func LoadConfig() (Config, error) {
 	var err error
 	if cfg.AdminEnabled, err = strconv.ParseBool(env("AUTH_ADMIN_ENABLED", "true")); err != nil {
 		return cfg, fmt.Errorf("AUTH_ADMIN_ENABLED: %w", err)
+	}
+	if cfg.PluginOCIInsecure, err = strconv.ParseBool(env("MOONRAKE_PLUGIN_OCI_INSECURE", "false")); err != nil {
+		return cfg, fmt.Errorf("MOONRAKE_PLUGIN_OCI_INSECURE: %w", err)
 	}
 	if cfg.SessionTTL, err = time.ParseDuration(env("AUTH_SESSION_TTL", "12h")); err != nil || cfg.SessionTTL <= 0 {
 		return cfg, fmt.Errorf("AUTH_SESSION_TTL must be a positive duration: %q", os.Getenv("AUTH_SESSION_TTL"))

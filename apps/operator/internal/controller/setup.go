@@ -48,6 +48,9 @@ type Options struct {
 	// PluginCacheDir is the local directory where unpacked OCI plugin artifacts
 	// are cached by digest. Defaults to DefaultPluginCacheDir.
 	PluginCacheDir string
+	// PluginOCIInsecure allows plain-HTTP OCI plugin registries (opt-in for
+	// local development and E2E testing only; default false enforces HTTPS).
+	PluginOCIInsecure bool
 	// AllowSecretPermissions permits approving core/secrets rules in Plugin RBAC.
 	AllowSecretPermissions bool
 	// PluginPuller optionally overrides the default OCI puller (used in tests).
@@ -95,7 +98,9 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		if cacheDir == "" {
 			cacheDir = DefaultPluginCacheDir
 		}
-		puller = oci.NewPuller(cacheDir)
+		p := oci.NewPuller(cacheDir)
+		p.Insecure = opts.PluginOCIInsecure
+		puller = p
 	}
 	helmRunner := opts.HelmRunner
 	if helmRunner == nil {

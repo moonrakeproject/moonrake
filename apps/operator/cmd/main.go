@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -33,6 +34,8 @@ func main() {
 		"Namespace holding shared registry Secrets, used by Components with pullSecret scope Cluster.")
 	flag.StringVar(&opts.PluginCacheDir, "plugin-cache-dir", controller.DefaultPluginCacheDir,
 		"Local directory where unpacked OCI plugin artifacts are cached by digest.")
+	flag.BoolVar(&opts.PluginOCIInsecure, "plugin-oci-insecure", envBool("MOONRAKE_PLUGIN_OCI_INSECURE", false),
+		"Allow plain-HTTP OCI plugin registries (opt-in for local development/E2E only; default false enforces HTTPS).")
 	var uiServiceAccount string
 	flag.StringVar(&uiServiceAccount, "ui-service-account", "",
 		"UI backend ServiceAccount as namespace/name, bound to the moonrake-ui-namespace ClusterRole in every Moonrake namespace; empty disables it.")
@@ -131,4 +134,16 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fallback
+	}
+	return b
 }

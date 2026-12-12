@@ -145,13 +145,16 @@ func New(cfg Config, authService *auth.Service, clients *kube.Clients) *http.Ser
 		}
 	}
 
+	pluginPuller := oci.NewPuller(cfg.PluginCacheDir)
+	pluginPuller.Insecure = cfg.PluginOCIInsecure
+
 	handler := api.New(
 		clients.Client,
 		clients.Users,
 		authz.NewSAR(clients.Clientset, cfg.SARCacheTTL),
 		cfg.OperatorNamespace,
 		api.WithAdminSettings(adminCfg),
-		api.WithPluginRegistry(oci.NewPuller(cfg.PluginCacheDir)),
+		api.WithPluginRegistry(pluginPuller),
 		api.WithActionProxy(pluginrpc.NewProxy(&pluginrpc.KubeTokenProvider{Reader: clients.Client})),
 	)
 	authService.Capabilities = handler.GlobalCapabilities

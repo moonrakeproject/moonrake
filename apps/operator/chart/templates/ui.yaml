@@ -137,6 +137,12 @@ spec:
               value: ":8080"
             - name: OPERATOR_NAMESPACE
               value: {{ .Release.Namespace }}
+            - name: PLUGIN_CACHE_DIR
+              value: /tmp/moonrake-plugin-cache
+            {{- if .Values.plugins.ociInsecure }}
+            - name: MOONRAKE_PLUGIN_OCI_INSECURE
+              value: "true"
+            {{- end }}
             - name: AUTH_ADMIN_ENABLED
               value: {{ .Values.ui.auth.admin.enabled | quote }}
             - name: AUTH_ADMIN_USER
@@ -199,6 +205,12 @@ spec:
             {{- toYaml .Values.ui.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: plugin-cache
+              mountPath: /tmp/moonrake-plugin-cache
+      volumes:
+        - name: plugin-cache
+          emptyDir: {}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
