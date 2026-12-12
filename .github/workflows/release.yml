@@ -313,18 +313,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        plugin:
-          - app
-          - valkey
-          - postgres
-          - nats
-          - meilisearch
-          - seaweedfs
-          - clickhouse
-          - keycloak
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -332,24 +320,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Mint GitHub App token for plugin-${{ matrix.plugin }}
+      - name: Mint GitHub App token for plugins
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.MOONRAKE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.MOONRAKE_BOT_PRIVATE_KEY }}
           owner: moonrakeproject
-          repositories: plugin-${{ matrix.plugin }}
+          repositories: plugins
           permission-contents: write
           permission-workflows: write
 
-      - name: Mirror and tag moonrakeproject/plugin-${{ matrix.plugin }}
+      - name: Mirror and tag moonrakeproject/plugins
         env:
-          PLUGIN_NAME: ${{ matrix.plugin }}
           VERSION: ${{ needs.version.outputs.version }}
           MIRROR_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          split_sha="$(git subtree split --prefix="plugins/${PLUGIN_NAME}")"
-          remote_url="https://x-access-token:${MIRROR_TOKEN}@github.com/moonrakeproject/plugin-${PLUGIN_NAME}.git"
+          split_sha="$(git subtree split --prefix="plugins")"
+          remote_url="https://x-access-token:${MIRROR_TOKEN}@github.com/moonrakeproject/plugins.git"
           git push "${remote_url}" "${split_sha}:refs/heads/main" "${split_sha}:refs/tags/v${VERSION}"
