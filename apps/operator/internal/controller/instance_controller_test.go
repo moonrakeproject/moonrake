@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -26,8 +24,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/migrate"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/outputs"
 )
@@ -683,7 +679,7 @@ func pushComponentPlugin(
 	repoTag string,
 	manifest *oci.Manifest,
 	componentTypes []string,
-	withBackend bool,
+	migrations map[string][]byte,
 ) string {
 	t.Helper()
 	input := oci.ArtifactInput{
@@ -699,14 +695,12 @@ func pushComponentPlugin(
 		}
 		input.ComponentCharts[ct] = chartBytes
 	}
-	if withBackend {
-		backendChart, err := oci.BuildTarGz(map[string][]byte{
-			"backend/Chart.yaml": []byte("apiVersion: v2\nname: backend\nversion: 1.0.0\n"),
-		})
+	if len(migrations) > 0 {
+		migBytes, err := oci.BuildTarGz(migrations)
 		if err != nil {
-			t.Fatalf("build backend chart: %v", err)
+			t.Fatalf("build migrations layer: %v", err)
 		}
-		input.BackendChart = backendChart
+		input.Migrations = migBytes
 	}
 	ref := registryHost + "/" + repoTag
 	if _, err := oci.Push(t.Context(), ref, input, oci.PushOptions{Insecure: true}); err != nil {
@@ -791,7 +785,7 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 				SettingsSchema: workerSchema,
 			},
 		},
-	}, []string{"postgres", "worker"}, false)
+	}, []string{"postgres", "worker"}, nil)
 
 	installReadyPlugin(t, "pgstack", ref, v1alpha1.PluginScope{Type: v1alpha1.PluginScopeCluster})
 
@@ -1060,83 +1054,24 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		},
 		"additionalProperties": false
 	}`)
+	// Intentionally deploy a backend-less plugin (Backend=nil)
+	// to prove local gojq migrations work without any plugin backend service.
 	refV1 := pushComponentPlugin(t, "plugins/migdb:1.0.0", &oci.Manifest{
 		Name:             "migdb",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
-		Backend:          &oci.BackendManifest{Port: 8080},
 		ComponentTypes: []oci.ComponentTypeManifest{
 			{ID: "db", DisplayName: "DB", SchemaVersion: 1, SettingsSchema: schemaV1},
 		},
-	}, []string{"db"}, true)
+	}, []string{"db"}, nil)
 
 	plugin := installReadyPlugin(t, "migdb", refV1, v1alpha1.PluginScope{
 		Type:     v1alpha1.PluginScopeProjects,
 		Projects: []string{"migproj"},
 	})
-
-	// Read the operator-generated plugin token so our test backend verifies auth.
-	var tokenSecret corev1.Secret
-	if err := k8s.Get(ctx, client.ObjectKey{
-		Namespace: v1alpha1.PluginNamespacePrefix + "migdb",
-		Name:      controller.PluginTokenSecretName,
-	}, &tokenSecret); err != nil {
-		t.Fatalf("get migdb token secret: %v", err)
+	if plugin.Status.BackendEndpoint != "" {
+		t.Fatalf("expected backend-less plugin, got BackendEndpoint=%q", plugin.Status.BackendEndpoint)
 	}
-	expectedToken := string(tokenSecret.Data[controller.PluginTokenSecretKey])
-
-	var calls atomic.Int32
-	cleanupBackend := fakePluginBackends.register("migdb.moonrake-plugin-migdb.svc:8080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != migrate.MigrateSettingsPath {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Header.Get(migrate.PluginTokenHeader) != expectedToken {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"code":"unauthenticated","message":"invalid token"}`))
-			return
-		}
-		// Simulate the upgraded plugin backend briefly returning 503 before becoming Ready.
-		if calls.Add(1) == 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"code":"unavailable","message":"backend rolling out"}`))
-			return
-		}
-		var req struct {
-			ComponentType string `json:"componentType"`
-			FromVersion   int32  `json:"fromVersion"`
-			ToVersion     int32  `json:"toVersion"`
-			SettingsJSON  string `json:"settingsJson"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var cur map[string]any
-		if err := json.Unmarshal([]byte(req.SettingsJSON), &cur); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		tier := cur["tier"]
-		switch tier {
-		case "small":
-			tier = "starter"
-		case "large":
-			tier = "enterprise"
-		}
-		migrated := map[string]any{
-			"storageSize":   cur["storage"],
-			"tier":          tier,
-			"backupEnabled": true,
-		}
-		outBytes, _ := json.Marshal(migrated)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"settingsJson": string(outBytes),
-		})
-	}))
-	defer cleanupBackend()
 
 	comp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "migproj", Name: "main-db"},
@@ -1156,8 +1091,28 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		return nil
 	}))
 
-	// Upgrade Plugin to v2.0.0 with schemaVersion 2; the operator calls the
-	// plugin backend's MigrateSettings ConnectRPC (retrying past the initial 503).
+	// Apply a per-environment v1 override on the Instance so we verify both
+	// full Component settings and partial Instance overrides migrate cleanly.
+	prodInst := mustInstance(t, "migproj-prod", "main-db")
+	overridePatch := client.MergeFrom(prodInst.DeepCopy())
+	prodInst.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"storage":"50Gi"}`)}
+	prodInst.Spec.SchemaVersion = 1
+	if err := k8s.Patch(ctx, prodInst, overridePatch); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		calls := fakeHelm.installCalls("migproj-prod", "main-db")
+		if len(calls) == 0 {
+			return errors.New("no helm calls yet")
+		}
+		settings, _ := calls[len(calls)-1].Values["settings"].(map[string]any)
+		if settings["storage"] != "50Gi" {
+			return fmt.Errorf("waiting for v1 override deploy, got settings=%+v", settings)
+		}
+		return nil
+	})
+
+	// Upgrade Plugin to v2.0.0 with schemaVersion 2 and bundled gojq migrations.
 	schemaV2 := json.RawMessage(`{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"type": "object",
@@ -1169,15 +1124,30 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		},
 		"additionalProperties": false
 	}`)
+	migrationsV2 := map[string][]byte{
+		"meta/_journal.json": []byte(`{
+			"version": "1",
+			"entries": [
+				{"componentType": "db", "schemaVersion": 1, "tag": "0001_initial", "when": 1733900000000},
+				{"componentType": "db", "schemaVersion": 2, "tag": "0002_rename_storage", "script": "db/0002_rename_storage.jq", "when": 1733900060000}
+			]
+		}`),
+		"db/0002_rename_storage.jq": []byte(`
+			(if has("storage") then .storageSize = .storage | del(.storage) else . end)
+			| (if has("tier") then
+				.tier = (if .tier == "small" then "starter" elif .tier == "large" then "enterprise" else .tier end)
+				| .backupEnabled = (.backupEnabled // true)
+			else . end)
+		`),
+	}
 	refV2 := pushComponentPlugin(t, "plugins/migdb:2.0.0", &oci.Manifest{
 		Name:             "migdb",
 		Version:          "2.0.0",
 		PluginAPIVersion: "1.0",
-		Backend:          &oci.BackendManifest{Port: 8080},
 		ComponentTypes: []oci.ComponentTypeManifest{
 			{ID: "db", DisplayName: "DB", SchemaVersion: 2, SettingsSchema: schemaV2},
 		},
-	}, []string{"db"}, true)
+	}, []string{"db"}, migrationsV2)
 
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
 		t.Fatal(err)
@@ -1187,7 +1157,8 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify Component automatically migrated v1 -> v2, stored pre-migration backup, and instance redeployed with v2 settings.
+	// Verify Component automatically migrated v1 -> v2, stored backup annotations,
+	// and Instance migrated its partial override and redeployed with v2 settings.
 	eventually(t, func() error {
 		var cur v1alpha1.Component
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(comp), &cur); err != nil {
@@ -1200,6 +1171,10 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		if !strings.Contains(backup, `"storage"`) {
 			return fmt.Errorf("pre-migration backup = %q, want original v1 settings", backup)
 		}
+		versionedBackup := cur.Annotations[v1alpha1.SettingsBackupAnnotation(1)]
+		if !strings.Contains(versionedBackup, `"storage"`) {
+			return fmt.Errorf("versioned backup %s = %q, want original v1 settings", v1alpha1.SettingsBackupAnnotation(1), versionedBackup)
+		}
 		var settings map[string]any
 		if err := json.Unmarshal(cur.Spec.Settings.Raw, &settings); err != nil {
 			return err
@@ -1210,6 +1185,23 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		return readyIs(cur.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonReconciled)
 	})
 
+	eventually(t, instanceStatus("migproj-prod", "main-db", func(inst *v1alpha1.Instance) error {
+		if inst.Spec.SchemaVersion != 2 {
+			return fmt.Errorf("instance schemaVersion = %d, want 2 (conditions=%+v)", inst.Spec.SchemaVersion, inst.Status.Conditions)
+		}
+		if !strings.Contains(inst.Annotations[v1alpha1.SettingsBackupAnnotation(1)], `"50Gi"`) {
+			return fmt.Errorf("instance versioned backup = %q, want v1 override", inst.Annotations[v1alpha1.SettingsBackupAnnotation(1)])
+		}
+		var ov map[string]any
+		if err := json.Unmarshal(inst.Spec.Settings.Raw, &ov); err != nil {
+			return err
+		}
+		if ov["storageSize"] != "50Gi" || len(ov) != 1 {
+			return fmt.Errorf("migrated instance override = %+v, want {storageSize: 50Gi}", ov)
+		}
+		return nil
+	}))
+
 	eventually(t, func() error {
 		calls := fakeHelm.installCalls("migproj-prod", "main-db")
 		if len(calls) < 2 {
@@ -1217,7 +1209,7 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		}
 		last := calls[len(calls)-1]
 		settings, _ := last.Values["settings"].(map[string]any)
-		if settings["storageSize"] != "25Gi" || settings["tier"] != "starter" || settings["backupEnabled"] != true {
+		if settings["storageSize"] != "50Gi" || settings["tier"] != "starter" || settings["backupEnabled"] != true {
 			return fmt.Errorf("helm v2 settings = %+v", settings)
 		}
 		return nil

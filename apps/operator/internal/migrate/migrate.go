@@ -1,52 +1,73 @@
-// Package migrate calls a plugin backend's ConnectRPC MigrateSettings RPC when
-// a Moonrake plugin upgrades a component type's schema, and validates the result
-// against the target JSON Schema 2020-12 in Go before the operator patches
-// Kubernetes resources.
+// Package migrate runs deterministic, pure-Go gojq settings migrations bundled
+// in a Moonrake plugin's OCI artifact when a component type's schemaVersion
+// advances, and validates the migrated result against the target JSON Schema
+// 2020-12 before the operator patches Kubernetes resources.
 package migrate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/itchyny/gojq"
 
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
 )
 
 const (
-	// MigrateSettingsPath is the ConnectRPC unary path for MigrateSettings.
-	MigrateSettingsPath = "/moonrake.plugin.v1.PluginService/MigrateSettings"
-	// PluginTokenHeader carries the operator-generated shared token for plugin
-	// backend requests.
-	PluginTokenHeader = "X-Moonrake-Plugin-Token"
-	// DefaultTimeout bounds a single MigrateSettings RPC call.
-	DefaultTimeout = 10 * time.Second
+	// JournalRelPath is the Drizzle-style migration journal path inside a
+	// plugin's unpacked migrations directory.
+	JournalRelPath = "meta/_journal.json"
+	// DefaultTimeout bounds execution of a migration chain.
+	DefaultTimeout = 5 * time.Second
 
-	maxResponseBytes = 4 << 20 // 4 MiB safety cap on migrated settings JSON
+	maxJournalBytes = 2 << 20 // 2 MiB safety cap on _journal.json
+	maxScriptBytes  = 1 << 20 // 1 MiB safety cap on a single .jq script
+	maxOutputBytes  = 4 << 20 // 4 MiB safety cap on migrated settings JSON
 )
 
 // ErrValidationFailed indicates the migrated settings did not satisfy the
 // target JSON Schema.
 var ErrValidationFailed = errors.New("migrated settings failed schema validation")
 
-// ErrBackendUnavailable indicates the plugin backend could not be reached or
-// is temporarily unavailable (e.g. rolling out during upgrade), so callers
-// should requeue without disrupting running workloads.
-var ErrBackendUnavailable = errors.New("plugin backend unavailable for settings migration")
+// ErrPathTraversal indicates a migration script path escaped the migrations
+// directory or used forbidden path syntax.
+var ErrPathTraversal = errors.New("migration path traversal rejected")
 
-// RunArgs configures a single settings migration call against a plugin backend.
+// ErrTimeout indicates a gojq migration script exceeded its execution timeout.
+var ErrTimeout = errors.New("migration script timed out")
+
+// Journal is the Drizzle-style migration journal stored at meta/_journal.json
+// inside a plugin's migrations OCI layer.
+type Journal struct {
+	Version string         `json:"version"`
+	Entries []JournalEntry `json:"entries"`
+}
+
+// JournalEntry describes a single schema version entry for a component type.
+type JournalEntry struct {
+	ComponentType string `json:"componentType"`
+	SchemaVersion int32  `json:"schemaVersion"`
+	Tag           string `json:"tag"`
+	Script        string `json:"script,omitempty"`
+	Snapshot      string `json:"snapshot,omitempty"`
+	When          int64  `json:"when,omitempty"`
+}
+
+// RunArgs configures a local gojq settings migration run.
 type RunArgs struct {
-	// Endpoint is the base HTTP URL of the plugin backend service
-	// (e.g. http://postgres.moonrake-plugin-postgres.svc:8080).
-	Endpoint string
-	// Token is the shared secret from moonrake-plugin-token sent in
-	// X-Moonrake-Plugin-Token.
-	Token string
+	// MigrationsDir is the unpacked migrations directory from the plugin's
+	// cached OCI artifact (containing meta/_journal.json and .jq scripts).
+	MigrationsDir string
 	// ComponentType is the plugin component type identifier being migrated.
 	ComponentType string
 	// FromVersion is the Component/Instance's current schemaVersion.
@@ -62,49 +83,51 @@ type RunArgs struct {
 	Digest string
 	// Validator optionally supplies a shared schema.Validator.
 	Validator *schema.Validator
-	// HTTPClient optionally overrides the HTTP client (useful in tests).
-	HTTPClient *http.Client
 	// Timeout overrides DefaultTimeout when positive.
 	Timeout time.Duration
 }
 
-type migrateSettingsRequest struct {
-	ComponentType string `json:"componentType"`
-	FromVersion   int32  `json:"fromVersion"`
-	ToVersion     int32  `json:"toVersion"`
-	SettingsJSON  string `json:"settingsJson"`
-}
-
-type migrateSettingsResponse struct {
-	SettingsJSON string `json:"settingsJson"`
-}
-
-type connectErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// Run invokes the plugin backend's MigrateSettings ConnectRPC method to migrate
-// args.Settings from args.FromVersion to args.ToVersion, then validates the
-// returned settings against args.TargetSchema in Go.
+// Run executes the contiguous chain of gojq migrations in args.MigrationsDir
+// from args.FromVersion to args.ToVersion for args.ComponentType, then
+// validates the resulting JSON object against args.TargetSchema when provided.
 func Run(ctx context.Context, args RunArgs) (map[string]any, error) {
-	if args.ToVersion < args.FromVersion {
-		return nil, fmt.Errorf("cannot downgrade settings for %q from v%d to v%d",
+	current := cloneMap(args.Settings)
+	if args.FromVersion >= args.ToVersion {
+		return current, nil
+	}
+
+	if strings.TrimSpace(args.MigrationsDir) == "" {
+		return nil, fmt.Errorf("migrations directory is empty; cannot migrate %q from v%d to v%d",
 			args.ComponentType, args.FromVersion, args.ToVersion)
 	}
 
-	current := cloneMap(args.Settings)
-	if args.FromVersion != args.ToVersion {
-		if strings.TrimSpace(args.Endpoint) == "" {
-			return nil, fmt.Errorf("plugin backend endpoint is empty; cannot migrate %q from v%d to v%d",
-				args.ComponentType, args.FromVersion, args.ToVersion)
-		}
+	journal, err := loadJournal(args.MigrationsDir)
+	if err != nil {
+		return nil, err
+	}
 
-		migrated, err := callMigrateRPC(ctx, args, current)
+	steps, err := resolveSteps(journal, args.ComponentType, args.FromVersion, args.ToVersion)
+	if err != nil {
+		return nil, err
+	}
+
+	timeout := args.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	for _, step := range steps {
+		script, err := readScriptSafely(args.MigrationsDir, step.Script)
 		if err != nil {
 			return nil, err
 		}
-		current = migrated
+		next, err := executeStep(runCtx, step, script, current)
+		if err != nil {
+			return nil, err
+		}
+		current = next
 	}
 
 	if len(bytes.TrimSpace(args.TargetSchema)) > 0 {
@@ -125,110 +148,189 @@ func Run(ctx context.Context, args RunArgs) (map[string]any, error) {
 	return current, nil
 }
 
-func callMigrateRPC(ctx context.Context, args RunArgs, settings map[string]any) (map[string]any, error) {
-	settingsBytes, err := json.Marshal(settings)
+func loadJournal(migrationsDir string) (*Journal, error) {
+	journalPath := filepath.Join(migrationsDir, filepath.FromSlash(JournalRelPath))
+	info, err := os.Stat(journalPath)
 	if err != nil {
-		return nil, fmt.Errorf("encode settings for migration: %w", err)
+		return nil, fmt.Errorf("read migration journal %s: %w", JournalRelPath, err)
 	}
-
-	reqBody, err := json.Marshal(migrateSettingsRequest{
-		ComponentType: args.ComponentType,
-		FromVersion:   args.FromVersion,
-		ToVersion:     args.ToVersion,
-		SettingsJSON:  string(settingsBytes),
-	})
+	if info.IsDir() {
+		return nil, fmt.Errorf("migration journal %s is a directory", JournalRelPath)
+	}
+	if info.Size() > maxJournalBytes {
+		return nil, fmt.Errorf("migration journal %s exceeds %d bytes", JournalRelPath, maxJournalBytes)
+	}
+	raw, err := os.ReadFile(journalPath)
 	if err != nil {
-		return nil, fmt.Errorf("encode MigrateSettings request: %w", err)
+		return nil, fmt.Errorf("read migration journal %s: %w", JournalRelPath, err)
 	}
-
-	timeout := args.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
+	var journal Journal
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		return nil, fmt.Errorf("parse migration journal %s: %w", JournalRelPath, err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	url := strings.TrimRight(args.Endpoint, "/") + MigrateSettingsPath
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(reqBody))
-	if err != nil {
-		return nil, fmt.Errorf("build MigrateSettings request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	if args.Token != "" {
-		req.Header.Set(PluginTokenHeader, args.Token)
-	}
-
-	httpClient := args.HTTPClient
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %w", ErrBackendUnavailable, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: read MigrateSettings response: %w", ErrBackendUnavailable, err)
-	}
-	if len(body) > maxResponseBytes {
-		return nil, fmt.Errorf("MigrateSettings response exceeds %d bytes", maxResponseBytes)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, classifyConnectError(resp.StatusCode, body)
-	}
-
-	var rpcResp migrateSettingsResponse
-	if err := json.Unmarshal(body, &rpcResp); err != nil {
-		return nil, fmt.Errorf("decode MigrateSettings response: %w", err)
-	}
-
-	if strings.TrimSpace(rpcResp.SettingsJSON) == "" {
-		return map[string]any{}, nil
-	}
-
-	var decoded any
-	if err := json.Unmarshal([]byte(rpcResp.SettingsJSON), &decoded); err != nil {
-		return nil, fmt.Errorf("decode migrated settings JSON: %w", err)
-	}
-	out, ok := decoded.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("MigrateSettings returned non-object JSON (%T)", decoded)
-	}
-	return out, nil
+	return &journal, nil
 }
 
-func classifyConnectError(statusCode int, body []byte) error {
-	var cerr connectErrorBody
-	_ = json.Unmarshal(body, &cerr)
+func resolveSteps(journal *Journal, componentType string, fromVersion, toVersion int32) ([]JournalEntry, error) {
+	var steps []JournalEntry
+	for _, entry := range journal.Entries {
+		if entry.ComponentType != componentType {
+			continue
+		}
+		if entry.SchemaVersion > fromVersion && entry.SchemaVersion <= toVersion {
+			steps = append(steps, entry)
+		}
+	}
 
-	msg := cerr.Message
-	if msg == "" {
-		msg = strings.TrimSpace(string(body))
+	slices.SortFunc(steps, func(a, b JournalEntry) int {
+		return cmp.Compare(a.SchemaVersion, b.SchemaVersion)
+	})
+
+	expected := fromVersion + 1
+	for _, step := range steps {
+		if step.SchemaVersion < expected {
+			return nil, fmt.Errorf("duplicate migration entry for %q schemaVersion v%d",
+				componentType, step.SchemaVersion)
+		}
+		if step.SchemaVersion != expected {
+			return nil, fmt.Errorf("missing migration step for %q to v%d (found v%d; require contiguous chain v%d -> v%d)",
+				componentType, expected, step.SchemaVersion, fromVersion, toVersion)
+		}
+		if strings.TrimSpace(step.Script) == "" {
+			return nil, fmt.Errorf("migration entry %q (v%d) for %q is missing a script path",
+				step.Tag, step.SchemaVersion, componentType)
+		}
+		expected++
 	}
-	if msg == "" {
-		msg = http.StatusText(statusCode)
+	if expected <= toVersion {
+		return nil, fmt.Errorf("missing migration step for %q to v%d (journal ends at v%d; need v%d)",
+			componentType, expected, expected-1, toVersion)
 	}
 
-	isUnavailable := statusCode == http.StatusBadGateway ||
-		statusCode == http.StatusServiceUnavailable ||
-		statusCode == http.StatusGatewayTimeout ||
-		cerr.Code == "unavailable" ||
-		cerr.Code == "deadline_exceeded"
-	if isUnavailable {
-		return fmt.Errorf("%w: %s", ErrBackendUnavailable, msg)
+	return steps, nil
+}
+
+func readScriptSafely(migrationsDir, scriptRel string) (string, error) {
+	if scriptRel == "" || strings.ContainsRune(scriptRel, '\x00') {
+		return "", fmt.Errorf("%w: empty or NUL script path", ErrPathTraversal)
 	}
-	if cerr.Code != "" {
-		return fmt.Errorf("plugin MigrateSettings (%s): %s", cerr.Code, msg)
+	if strings.ContainsRune(scriptRel, '\\') {
+		return "", fmt.Errorf("%w: backslash not allowed in script path %q", ErrPathTraversal, scriptRel)
 	}
-	return fmt.Errorf("plugin MigrateSettings (HTTP %d): %s", statusCode, msg)
+	if strings.HasPrefix(scriptRel, "/") || filepath.IsAbs(scriptRel) || filepath.VolumeName(scriptRel) != "" {
+		return "", fmt.Errorf("%w: absolute script path %q", ErrPathTraversal, scriptRel)
+	}
+	for _, seg := range strings.Split(scriptRel, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: relative traversal in script path %q", ErrPathTraversal, scriptRel)
+		}
+	}
+
+	cleaned := path.Clean(scriptRel)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("%w: script path %q escapes migrations directory", ErrPathTraversal, scriptRel)
+	}
+
+	absRoot, err := filepath.Abs(migrationsDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve migrations directory: %w", err)
+	}
+	targetPath := filepath.Join(absRoot, filepath.FromSlash(cleaned))
+	rel, err := filepath.Rel(absRoot, targetPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("%w: script path %q escapes %s", ErrPathTraversal, scriptRel, absRoot)
+	}
+
+	evalRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve migrations directory: %w", err)
+	}
+	evalTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil {
+		return "", fmt.Errorf("read migration script %q: %w", scriptRel, err)
+	}
+	evalRel, err := filepath.Rel(evalRoot, evalTarget)
+	if err != nil || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) || filepath.IsAbs(evalRel) {
+		return "", fmt.Errorf("%w: script path %q resolves outside migrations directory", ErrPathTraversal, scriptRel)
+	}
+
+	info, err := os.Stat(evalTarget)
+	if err != nil {
+		return "", fmt.Errorf("stat migration script %q: %w", scriptRel, err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("migration script %q is a directory", scriptRel)
+	}
+	if info.Size() > maxScriptBytes {
+		return "", fmt.Errorf("migration script %q exceeds %d bytes", scriptRel, maxScriptBytes)
+	}
+
+	raw, err := os.ReadFile(evalTarget)
+	if err != nil {
+		return "", fmt.Errorf("read migration script %q: %w", scriptRel, err)
+	}
+	return string(raw), nil
+}
+
+func executeStep(ctx context.Context, step JournalEntry, script string, input map[string]any) (map[string]any, error) {
+	query, err := gojq.Parse(script)
+	if err != nil {
+		return nil, fmt.Errorf("parse migration script %q (v%d): %w", step.Script, step.SchemaVersion, err)
+	}
+	code, err := gojq.Compile(query)
+	if err != nil {
+		return nil, fmt.Errorf("compile migration script %q (v%d): %w", step.Script, step.SchemaVersion, err)
+	}
+
+	iter := code.RunWithContext(ctx, input)
+	val, ok := iter.Next()
+	if !ok {
+		return nil, fmt.Errorf("migration script %q (v%d) produced 0 outputs (expected 1 JSON object)",
+			step.Script, step.SchemaVersion)
+	}
+	if err, isErr := val.(error); isErr {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w: migration script %q (v%d): %w", ErrTimeout, step.Script, step.SchemaVersion, err)
+		}
+		return nil, fmt.Errorf("execute migration script %q (v%d): %w", step.Script, step.SchemaVersion, err)
+	}
+	outObj, isObj := val.(map[string]any)
+	if !isObj {
+		return nil, fmt.Errorf("migration script %q (v%d) produced non-object output (%T)",
+			step.Script, step.SchemaVersion, val)
+	}
+
+	if extra, hasMore := iter.Next(); hasMore {
+		if err, isErr := extra.(error); isErr {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%w: migration script %q (v%d): %w", ErrTimeout, step.Script, step.SchemaVersion, err)
+			}
+			return nil, fmt.Errorf("execute migration script %q (v%d): %w", step.Script, step.SchemaVersion, err)
+		}
+		return nil, fmt.Errorf("migration script %q (v%d) produced multiple outputs (expected 1 JSON object)",
+			step.Script, step.SchemaVersion)
+	}
+
+	return normalizeObject(outObj, step)
+}
+
+func normalizeObject(in map[string]any, step JournalEntry) (map[string]any, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("encode output of migration script %q (v%d): %w", step.Script, step.SchemaVersion, err)
+	}
+	if len(raw) > maxOutputBytes {
+		return nil, fmt.Errorf("output of migration script %q (v%d) exceeds %d bytes",
+			step.Script, step.SchemaVersion, maxOutputBytes)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode output of migration script %q (v%d): %w", step.Script, step.SchemaVersion, err)
+	}
+	if out == nil {
+		return map[string]any{}, nil
+	}
+	return out, nil
 }
 
 func cloneMap(in map[string]any) map[string]any {

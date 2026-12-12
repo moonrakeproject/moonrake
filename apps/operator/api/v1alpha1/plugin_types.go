@@ -214,14 +214,6 @@ type PluginPanelSummary struct {
 	// +optional
 	// +listType=set
 	ComponentTypes []string `json:"componentTypes,omitempty"`
-
-	// Entrypoint is the relative ESM module path inside the plugin UI bundle.
-	// +optional
-	Entrypoint string `json:"entrypoint,omitempty"`
-
-	// RequiredAction is the plugin action ID required to view or use this panel.
-	// +optional
-	RequiredAction string `json:"requiredAction,omitempty"`
 }
 
 // PluginActionSummary summarises an action exposed by a Plugin backend.
@@ -279,6 +271,11 @@ type PluginStatus struct {
 	// if it deploys one.
 	// +optional
 	BackendEndpoint string `json:"backendEndpoint,omitempty"`
+
+	// UIEntry is the relative ESM entry module path inside the plugin UI bundle
+	// (for example "entry.js"), if the plugin contributes a UI.
+	// +optional
+	UIEntry string `json:"uiEntry,omitempty"`
 
 	// ComponentTypes summarises the component types contributed by this plugin.
 	// +optional

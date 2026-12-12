@@ -17,13 +17,18 @@ const (
 	MediaTypeManifest = "application/vnd.moonrake.plugin.manifest.v1+json"
 	// MediaTypeUI identifies the gzipped tar archive of the plugin ESM UI bundle.
 	MediaTypeUI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip"
-	// MediaTypeBackendChart identifies the gzipped tar Helm chart for the plugin backend.
-	MediaTypeBackendChart = "application/vnd.moonrake.plugin.backend-chart.v1+tar+gzip"
 	// MediaTypeComponentChart identifies a gzipped tar Helm chart for a single component type.
 	MediaTypeComponentChart = "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip"
+	// MediaTypeMigrations identifies the gzipped tar archive of gojq settings migrations.
+	MediaTypeMigrations = "application/vnd.moonrake.plugin.migrations.v1+tar+gzip"
 
 	// AnnotationComponentType names the component type ID for a MediaTypeComponentChart layer.
 	AnnotationComponentType = "dev.moonrake.component-type"
+
+	// DefaultBackendPort is the default ConnectRPC backend port when omitted.
+	DefaultBackendPort int32 = 8080
+	// DefaultBackendHealthPath is the default HTTP health check path when omitted.
+	DefaultBackendHealthPath = "/healthz"
 )
 
 // Manifest is the full parsed manifest.json embedded in a Moonrake plugin OCI
@@ -37,6 +42,7 @@ type Manifest struct {
 	Homepage         string                      `json:"homepage,omitempty"`
 	Repository       string                      `json:"repository,omitempty"`
 	PluginAPIVersion string                      `json:"pluginApiVersion"`
+	UIEntry          string                      `json:"uiEntry,omitempty"`
 	ComponentTypes   []ComponentTypeManifest     `json:"componentTypes,omitempty"`
 	Panels           []PanelManifest             `json:"panels,omitempty"`
 	Actions          []ActionManifest            `json:"actions,omitempty"`
@@ -125,8 +131,6 @@ type PanelManifest struct {
 	Title          string   `json:"title,omitempty"`
 	Icon           string   `json:"icon,omitempty"`
 	ComponentTypes []string `json:"componentTypes,omitempty"`
-	Entrypoint     string   `json:"entrypoint,omitempty"`
-	RequiredAction string   `json:"requiredAction,omitempty"`
 }
 
 // ActionManifest describes a ConnectRPC action exposed by a plugin backend.
@@ -142,8 +146,25 @@ type ActionManifest struct {
 
 // BackendManifest describes the optional ConnectRPC backend deployed by a plugin.
 type BackendManifest struct {
+	Image      string `json:"image"`
 	Port       int32  `json:"port,omitempty"`
 	HealthPath string `json:"healthPath,omitempty"`
+}
+
+// EffectivePort returns b.Port or DefaultBackendPort (8080) when omitted.
+func (b *BackendManifest) EffectivePort() int32 {
+	if b != nil && b.Port > 0 {
+		return b.Port
+	}
+	return DefaultBackendPort
+}
+
+// EffectiveHealthPath returns b.HealthPath or DefaultBackendHealthPath ("/healthz") when omitted.
+func (b *BackendManifest) EffectiveHealthPath() string {
+	if b != nil && b.HealthPath != "" {
+		return b.HealthPath
+	}
+	return DefaultBackendHealthPath
 }
 
 // StatusSummaries holds compact CRD status metadata derived from a Manifest so
@@ -160,6 +181,14 @@ func ParseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parse plugin manifest: %w", err)
+	}
+	if m.Backend != nil {
+		if m.Backend.Port == 0 {
+			m.Backend.Port = DefaultBackendPort
+		}
+		if m.Backend.HealthPath == "" {
+			m.Backend.HealthPath = DefaultBackendHealthPath
+		}
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -205,6 +234,15 @@ func (m *Manifest) Validate() error {
 		seenPanels[p.ID] = struct{}{}
 	}
 
+	if len(m.Panels) > 0 && strings.TrimSpace(m.UIEntry) == "" {
+		return fmt.Errorf("plugin manifest missing required field \"uiEntry\" when \"panels\" is non-empty")
+	}
+	if m.UIEntry != "" {
+		if err := validateUIEntry(m.UIEntry); err != nil {
+			return err
+		}
+	}
+
 	seenActions := make(map[string]struct{}, len(m.Actions))
 	for i, a := range m.Actions {
 		if strings.TrimSpace(a.ID) == "" {
@@ -214,6 +252,21 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("plugin manifest has duplicate action id %q", a.ID)
 		}
 		seenActions[a.ID] = struct{}{}
+	}
+
+	if m.Backend != nil {
+		if strings.TrimSpace(m.Backend.Image) == "" {
+			return fmt.Errorf("plugin manifest backend missing required field \"image\"")
+		}
+		if _, err := ValidateRef(m.Backend.Image); err != nil {
+			return fmt.Errorf("plugin manifest backend.image: %w", err)
+		}
+		if m.Backend.Port < 0 || m.Backend.Port > 65535 {
+			return fmt.Errorf("plugin manifest backend.port %d must be between 1 and 65535", m.Backend.Port)
+		}
+		if m.Backend.HealthPath != "" && (!strings.HasPrefix(m.Backend.HealthPath, "/") || strings.ContainsAny(m.Backend.HealthPath, " \t\r\n")) {
+			return fmt.Errorf("plugin manifest backend.healthPath %q must start with '/' and contain no whitespace", m.Backend.HealthPath)
+		}
 	}
 
 	return nil
@@ -260,8 +313,6 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 				Title:          p.Title,
 				Icon:           p.Icon,
 				ComponentTypes: slices.Clone(p.ComponentTypes),
-				Entrypoint:     p.Entrypoint,
-				RequiredAction: p.RequiredAction,
 			})
 		}
 	}
@@ -294,6 +345,21 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 	}
 
 	return out
+}
+
+// validateUIEntry ensures uiEntry is a safe relative path inside the UI bundle.
+func validateUIEntry(entry string) error {
+	if strings.TrimSpace(entry) == "" || strings.TrimSpace(entry) != entry {
+		return fmt.Errorf("%w: invalid uiEntry %q", ErrPathTraversal, entry)
+	}
+	cleaned, err := cleanArchivePath(entry)
+	if err != nil {
+		return fmt.Errorf("invalid uiEntry %q: %w", entry, err)
+	}
+	if cleaned == "." {
+		return fmt.Errorf("%w: uiEntry %q must name a file", ErrPathTraversal, entry)
+	}
+	return nil
 }
 
 // isSafeIdentifier validates identifiers used as filenames (such as component

@@ -149,17 +149,18 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 
 	manifest := sampleManifest("1.0")
 	uiTar, err := BuildTarGz(map[string][]byte{
-		"index.js":         []byte("export const panel = 'ok';\n"),
+		"entry.js":         []byte("export const panels = {};\n"),
 		"assets/style.css": []byte("body { color: #fff; }\n"),
 	})
 	if err != nil {
 		t.Fatalf("BuildTarGz ui: %v", err)
 	}
-	backendChart, err := BuildTarGz(map[string][]byte{
-		"backend/Chart.yaml": []byte("apiVersion: v2\nname: plugin-suite-backend\nversion: 1.2.0\n"),
+	migrationsTar, err := BuildTarGz(map[string][]byte{
+		"meta/_journal.json": []byte(`{"version":"1","entries":[{"componentType":"b","schemaVersion":1,"tag":"0001_initial"}]}`),
+		"b/0002_update.jq":   []byte(".\n"),
 	})
 	if err != nil {
-		t.Fatalf("BuildTarGz backend chart: %v", err)
+		t.Fatalf("BuildTarGz migrations: %v", err)
 	}
 	chartA, err := BuildTarGz(map[string][]byte{
 		"a/Chart.yaml": []byte("apiVersion: v2\nname: chart-a\nversion: 1.2.0\n"),
@@ -175,9 +176,9 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	}
 
 	pushedDigest, err := Push(ctx, tagRef, ArtifactInput{
-		Manifest:     manifest,
-		UI:           uiTar,
-		BackendChart: backendChart,
+		Manifest:   manifest,
+		UI:         uiTar,
+		Migrations: migrationsTar,
 		ComponentCharts: map[string][]byte{
 			"a": chartA,
 			"b": chartB,
@@ -215,8 +216,8 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	if inspected.Digest != pushedDigest {
 		t.Fatalf("Inspect digest = %q, want %q", inspected.Digest, pushedDigest)
 	}
-	if inspected.Manifest.Name != manifest.Name || inspected.Manifest.Version != manifest.Version {
-		t.Fatalf("Inspect manifest = %+v, want name=%q version=%q", inspected.Manifest, manifest.Name, manifest.Version)
+	if inspected.Manifest.Name != manifest.Name || inspected.Manifest.Version != manifest.Version || inspected.Manifest.UIEntry != "entry.js" {
+		t.Fatalf("Inspect manifest = %+v, want name=%q version=%q uiEntry=entry.js", inspected.Manifest, manifest.Name, manifest.Version)
 	}
 	if got := blobGets.Load(); got != 1 {
 		t.Fatalf("Inspect performed %d blob GETs, want 1 (manifest config only)", got)
@@ -252,17 +253,9 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 		t.Fatalf("art.Dir = %q, want %q", art.Dir, wantDir)
 	}
 
-	// Verify manifest.json, backend-chart.tgz, charts/a.tgz, charts/b.tgz, ui/.
+	// Verify manifest.json, charts/a.tgz, charts/b.tgz, ui/, migrations/.
 	if _, err := os.Stat(filepath.Join(art.Dir, "manifest.json")); err != nil {
 		t.Fatalf("manifest.json missing: %v", err)
-	}
-	if p := art.BackendChartPath(); p == "" {
-		t.Fatal("BackendChartPath() is empty, want backend-chart.tgz")
-	} else {
-		got, err := os.ReadFile(p)
-		if err != nil || !bytes.Equal(got, backendChart) {
-			t.Fatalf("backend-chart.tgz content mismatch (err=%v)", err)
-		}
 	}
 
 	for id, wantBytes := range map[string][]byte{"a": chartA, "b": chartB} {
@@ -288,6 +281,15 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(uiDir, "assets", "style.css"))
 		if err != nil || string(got) != "body { color: #fff; }\n" {
 			t.Fatalf("UI file mismatch: got %q err=%v", got, err)
+		}
+	}
+
+	if migDir := art.MigrationsDir(); migDir == "" {
+		t.Fatal("MigrationsDir() is empty")
+	} else {
+		got, err := os.ReadFile(filepath.Join(migDir, "b", "0002_update.jq"))
+		if err != nil || string(got) != ".\n" {
+			t.Fatalf("migration script mismatch: got %q err=%v", got, err)
 		}
 	}
 
@@ -317,6 +319,9 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	}
 	if cachedArt.ComponentChartPath("a") == "" || cachedArt.ComponentChartPath("b") == "" {
 		t.Fatal("offline Fetch missing cached component charts")
+	}
+	if cachedArt.MigrationsDir() == "" {
+		t.Fatal("offline Fetch missing cached migrations directory")
 	}
 }
 
@@ -366,11 +371,12 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 	regHost := serverHost(t, srv.URL)
 
 	tests := []struct {
-		name     string
-		entry    tar.Header
-		body     []byte
-		asChart  bool
-		chartKey string
+		name         string
+		entry        tar.Header
+		body         []byte
+		asChart      bool
+		asMigrations bool
+		chartKey     string
 	}{
 		{
 			name:  "parent traversal in UI layer",
@@ -397,6 +403,17 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 			entry: tar.Header{Name: "link", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink},
 		},
 		{
+			name:         "parent traversal in migrations layer",
+			entry:        tar.Header{Name: "../evil.jq", Mode: 0o644, Typeflag: tar.TypeReg},
+			body:         []byte("."),
+			asMigrations: true,
+		},
+		{
+			name:         "symlink in migrations layer",
+			entry:        tar.Header{Name: "meta/link.jq", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink},
+			asMigrations: true,
+		},
+		{
 			name:     "parent traversal in chart tarball",
 			entry:    tar.Header{Name: "../evil-chart.yaml", Mode: 0o644, Typeflag: tar.TypeReg},
 			body:     []byte("pwned"),
@@ -418,9 +435,12 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 
 			archive := mustBuildRawTarGz(t, tc.entry, tc.body)
 			input := ArtifactInput{Manifest: sampleManifest("1.0")}
-			if tc.asChart {
+			switch {
+			case tc.asChart:
 				input.ComponentCharts = map[string][]byte{tc.chartKey: archive}
-			} else {
+			case tc.asMigrations:
+				input.Migrations = archive
+			default:
 				input.UI = archive
 			}
 
@@ -663,6 +683,153 @@ func TestPullerConcurrentFetch(t *testing.T) {
 	}
 }
 
+func TestManifestValidateUIEntry(t *testing.T) {
+	t.Parallel()
+
+	base := func(uiEntry string, withPanel bool) *Manifest {
+		m := &Manifest{
+			Name:             "demo",
+			Version:          "1.0.0",
+			PluginAPIVersion: "1.0",
+			UIEntry:          uiEntry,
+		}
+		if withPanel {
+			m.Panels = []PanelManifest{{ID: "overview", Title: "Overview"}}
+		}
+		return m
+	}
+
+	tests := []struct {
+		name          string
+		manifest      *Manifest
+		wantErr       bool
+		wantTraversal bool
+	}{
+		{name: "no ui and no panels", manifest: base("", false)},
+		{name: "simple entry file", manifest: base("entry.js", true)},
+		{name: "dot-slash entry file", manifest: base("./entry.js", true)},
+		{name: "nested entry file", manifest: base("dist/entry.js", true)},
+		{name: "panels without uiEntry rejected", manifest: base("", true), wantErr: true},
+		{name: "parent traversal rejected", manifest: base("../entry.js", true), wantErr: true, wantTraversal: true},
+		{name: "nested traversal rejected", manifest: base("a/../../entry.js", true), wantErr: true, wantTraversal: true},
+		{name: "absolute path rejected", manifest: base("/entry.js", true), wantErr: true, wantTraversal: true},
+		{name: "backslash path rejected", manifest: base(`dist\entry.js`, true), wantErr: true, wantTraversal: true},
+		{name: "dot directory rejected", manifest: base(".", true), wantErr: true, wantTraversal: true},
+		{name: "whitespace only rejected", manifest: base("   ", false), wantErr: true, wantTraversal: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.manifest.Validate()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Validate() succeeded, expected error")
+				}
+				if tc.wantTraversal && !errors.Is(err, ErrPathTraversal) {
+					t.Fatalf("Validate() error = %v, want ErrPathTraversal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseManifestBackendDefaultsAndValidation(t *testing.T) {
+	t.Parallel()
+
+	const validDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	tests := []struct {
+		name           string
+		raw            string
+		wantErr        bool
+		wantInvalidRef bool
+		wantPort       int32
+		wantHealthPath string
+	}{
+		{
+			name:           "defaults port and healthPath when omitted",
+			raw:            `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"ghcr.io/moonrakeproject/plugin-demo:1.0.0"}}`,
+			wantPort:       DefaultBackendPort,
+			wantHealthPath: DefaultBackendHealthPath,
+		},
+		{
+			name:           "explicit port healthPath and digest image",
+			raw:            `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"127.0.0.1:5000/moonrake/demo@` + validDigest + `","port":9090,"healthPath":"/readyz"}}`,
+			wantPort:       9090,
+			wantHealthPath: "/readyz",
+		},
+		{
+			name:    "nil backend is valid",
+			raw:     `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0"}`,
+			wantErr: false,
+		},
+		{
+			name:    "empty backend image rejected",
+			raw:     `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"port":8080}}`,
+			wantErr: true,
+		},
+		{
+			name:           "latest backend image rejected",
+			raw:            `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"ghcr.io/moonrakeproject/plugin-demo:latest"}}`,
+			wantErr:        true,
+			wantInvalidRef: true,
+		},
+		{
+			name:           "untagged backend image rejected",
+			raw:            `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"ghcr.io/moonrakeproject/plugin-demo"}}`,
+			wantErr:        true,
+			wantInvalidRef: true,
+		},
+		{
+			name:    "out-of-range port rejected",
+			raw:     `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"ghcr.io/moonrakeproject/plugin-demo:1.0.0","port":70000}}`,
+			wantErr: true,
+		},
+		{
+			name:    "negative port rejected",
+			raw:     `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"ghcr.io/moonrakeproject/plugin-demo:1.0.0","port":-1}}`,
+			wantErr: true,
+		},
+		{
+			name:    "relative healthPath rejected",
+			raw:     `{"name":"demo","version":"1.0.0","pluginApiVersion":"1.0","backend":{"image":"ghcr.io/moonrakeproject/plugin-demo:1.0.0","healthPath":"healthz"}}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := ParseManifest([]byte(tc.raw))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ParseManifest succeeded, expected error")
+				}
+				if tc.wantInvalidRef && !errors.Is(err, ErrInvalidReference) {
+					t.Fatalf("ParseManifest error = %v, want ErrInvalidReference", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseManifest unexpected error: %v", err)
+			}
+			if m.Backend != nil {
+				if m.Backend.Port != tc.wantPort {
+					t.Fatalf("backend.port = %d, want %d", m.Backend.Port, tc.wantPort)
+				}
+				if m.Backend.HealthPath != tc.wantHealthPath {
+					t.Fatalf("backend.healthPath = %q, want %q", m.Backend.HealthPath, tc.wantHealthPath)
+				}
+			}
+		})
+	}
+}
+
 func sampleManifest(apiVersion string) *Manifest {
 	return &Manifest{
 		Name:             "suite",
@@ -673,6 +840,7 @@ func sampleManifest(apiVersion string) *Manifest {
 		Homepage:         "https://moonrake.io",
 		Repository:       "https://github.com/moonrakeproject/plugin-suite",
 		PluginAPIVersion: apiVersion,
+		UIEntry:          "entry.js",
 		ComponentTypes: []ComponentTypeManifest{
 			{
 				ID:             "a",
@@ -700,8 +868,6 @@ func sampleManifest(apiVersion string) *Manifest {
 				Title:          "Overview",
 				Icon:           "activity",
 				ComponentTypes: []string{"a", "b"},
-				Entrypoint:     "./index.js",
-				RequiredAction: "inspect",
 			},
 		},
 		Actions: []ActionManifest{
@@ -722,6 +888,7 @@ func sampleManifest(apiVersion string) *Manifest {
 			},
 		},
 		Backend: &BackendManifest{
+			Image:      "ghcr.io/moonrakeproject/plugin-suite-backend:1.2.0",
 			Port:       8080,
 			HealthPath: "/healthz",
 		},

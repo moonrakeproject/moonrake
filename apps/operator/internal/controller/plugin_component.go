@@ -38,9 +38,9 @@ const (
 	// outputsRetryAfter is how long to wait before re-checking declared outputs
 	// whose backing Secret or Service has not been created by the workload yet.
 	outputsRetryAfter = 2 * time.Second
-	// migrationRetryAfter is how long to wait before retrying a MigrateSettings
-	// RPC when the upgraded plugin backend pod is still starting.
-	migrationRetryAfter = 2 * time.Second
+	// pluginRetryAfter is how long to wait before retrying a transient plugin
+	// resolution or artifact fetch error during Component reconciliation.
+	pluginRetryAfter = 2 * time.Second
 )
 
 // varRefPattern matches ${{ <targetComponent>.<OUTPUT> }} references in settings
@@ -328,24 +328,14 @@ func (r *InstanceReconciler) reconcilePlugin(
 		}
 		if inst.Spec.SchemaVersion > 0 && inst.Spec.SchemaVersion < targetVer {
 			if inst.Spec.Settings != nil && len(bytes.TrimSpace(inst.Spec.Settings.Raw)) > 0 {
-				token, tokErr := readPluginBackendToken(ctx, r.APIReader, r.Client, resolved.plugin)
-				if tokErr != nil {
-					return ctrl.Result{}, tokErr
-				}
 				migratedOverride, migErr := migrate.Run(ctx, migrate.RunArgs{
-					Endpoint:      resolved.plugin.Status.BackendEndpoint,
-					Token:         token,
+					MigrationsDir: resolved.artifact.MigrationsDir(),
 					ComponentType: comp.Spec.ComponentType,
 					FromVersion:   inst.Spec.SchemaVersion,
 					ToVersion:     targetVer,
 					Settings:      instSettings,
-					HTTPClient:    r.MigrateHTTPClient,
 				})
 				if migErr != nil {
-					if errors.Is(migErr, migrate.ErrBackendUnavailable) {
-						st.wait(v1alpha1.ReasonMigrationFailed, migErr.Error())
-						return ctrl.Result{RequeueAfter: migrationRetryAfter}, nil
-					}
 					st.fail(v1alpha1.ReasonMigrationFailed, migErr.Error())
 					return ctrl.Result{}, nil
 				}
@@ -367,7 +357,9 @@ func (r *InstanceReconciler) reconcilePlugin(
 				if inst.Annotations == nil {
 					inst.Annotations = map[string]string{}
 				}
-				inst.Annotations[v1alpha1.AnnotationPreMigrationBackup] = rawSettingsBackup(inst.Spec.Settings)
+				backup := rawSettingsBackup(inst.Spec.Settings)
+				inst.Annotations[v1alpha1.AnnotationPreMigrationBackup] = backup
+				inst.Annotations[v1alpha1.SettingsBackupAnnotation(inst.Spec.SchemaVersion)] = backup
 				inst.Spec.Settings = encoded
 				inst.Spec.SchemaVersion = targetVer
 				if err := r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -920,7 +912,7 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 	)
 	if err != nil || reason != "" {
 		if transient {
-			return reason, msg, migrationRetryAfter, err
+			return reason, msg, pluginRetryAfter, err
 		}
 		return reason, msg, 0, err
 	}
@@ -943,13 +935,8 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 				fmt.Sprintf("component schemaVersion v%d exceeds plugin target v%d", comp.Spec.SchemaVersion, targetVer), 0, nil
 
 		case comp.Spec.SchemaVersion > 0 && comp.Spec.SchemaVersion < targetVer:
-			token, tokErr := readPluginBackendToken(ctx, r.APIReader, r.Client, resolved.plugin)
-			if tokErr != nil {
-				return "", "", 0, tokErr
-			}
 			migrated, migErr := migrate.Run(ctx, migrate.RunArgs{
-				Endpoint:      resolved.plugin.Status.BackendEndpoint,
-				Token:         token,
+				MigrationsDir: resolved.artifact.MigrationsDir(),
 				ComponentType: comp.Spec.ComponentType,
 				FromVersion:   comp.Spec.SchemaVersion,
 				ToVersion:     targetVer,
@@ -957,12 +944,8 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 				TargetSchema:  resolved.componentType.SettingsSchema,
 				Digest:        resolved.artifact.Digest,
 				Validator:     validator,
-				HTTPClient:    r.MigrateHTTPClient,
 			})
 			if migErr != nil {
-				if errors.Is(migErr, migrate.ErrBackendUnavailable) {
-					return v1alpha1.ReasonMigrationFailed, migErr.Error(), migrationRetryAfter, nil
-				}
 				if errors.Is(migErr, migrate.ErrValidationFailed) {
 					return v1alpha1.ReasonInvalidSettings, migErr.Error(), 0, nil
 				}
@@ -976,7 +959,9 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 			if comp.Annotations == nil {
 				comp.Annotations = map[string]string{}
 			}
-			comp.Annotations[v1alpha1.AnnotationPreMigrationBackup] = rawSettingsBackup(comp.Spec.Settings)
+			backup := rawSettingsBackup(comp.Spec.Settings)
+			comp.Annotations[v1alpha1.AnnotationPreMigrationBackup] = backup
+			comp.Annotations[v1alpha1.SettingsBackupAnnotation(comp.Spec.SchemaVersion)] = backup
 			comp.Spec.Settings = encoded
 			comp.Spec.SchemaVersion = targetVer
 			if err := r.Patch(ctx, comp, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -1013,22 +998,6 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 		return v1alpha1.ReasonInvalidSettings, valErr.Error(), 0, nil
 	}
 	return "", "", 0, nil
-}
-
-func readPluginBackendToken(ctx context.Context, apiReader, fallback client.Reader, plugin *v1alpha1.Plugin) (string, error) {
-	reader := apiReader
-	if reader == nil {
-		reader = fallback
-	}
-	ns := v1alpha1.PluginNamespacePrefix + plugin.Name
-	var sec corev1.Secret
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: PluginTokenSecretName}, &sec); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("read plugin token secret %s/%s: %w", ns, PluginTokenSecretName, err)
-	}
-	return string(sec.Data[PluginTokenSecretKey]), nil
 }
 
 // enqueueComponentsForPlugin returns reconcile requests for every Component

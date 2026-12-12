@@ -33,8 +33,8 @@ type ArtifactInput struct {
 	// UI is an optional tar.gz archive of the ESM UI bundle.
 	UI []byte
 
-	// BackendChart is an optional tar.gz Helm chart for the plugin backend.
-	BackendChart []byte
+	// Migrations is an optional tar.gz archive of gojq settings migrations.
+	Migrations []byte
 
 	// ComponentCharts maps component type ID to its tar.gz Helm chart bytes.
 	ComponentCharts map[string][]byte
@@ -187,9 +187,9 @@ func buildArtifactImage(artifact ArtifactInput) (v1.Image, error) {
 		}
 	}
 
-	if len(artifact.BackendChart) > 0 {
-		if err := appendLayer(artifact.BackendChart, MediaTypeBackendChart, nil); err != nil {
-			return nil, fmt.Errorf("add backend chart layer: %w", err)
+	if len(artifact.Migrations) > 0 {
+		if err := appendLayer(artifact.Migrations, MediaTypeMigrations, nil); err != nil {
+			return nil, fmt.Errorf("add migrations layer: %w", err)
 		}
 	}
 

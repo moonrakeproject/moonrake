@@ -34,10 +34,10 @@ const (
 )
 
 const (
-	manifestFileName     = "manifest.json"
-	backendChartFileName = "backend-chart.tgz"
-	chartsDirName        = "charts"
-	uiDirName            = "ui"
+	manifestFileName  = "manifest.json"
+	chartsDirName     = "charts"
+	uiDirName         = "ui"
+	migrationsDirName = "migrations"
 )
 
 // Puller resolves, inspects, pulls, and caches Moonrake OCI 1.1 plugin
@@ -95,18 +95,6 @@ type CachedArtifact struct {
 	Summaries StatusSummaries
 }
 
-// BackendChartPath returns the path to backend-chart.tgz if present, or "".
-func (a *CachedArtifact) BackendChartPath() string {
-	if a == nil || a.Dir == "" {
-		return ""
-	}
-	p := filepath.Join(a.Dir, backendChartFileName)
-	if info, err := os.Stat(p); err == nil && !info.IsDir() {
-		return p
-	}
-	return ""
-}
-
 // ComponentChartPath returns the path to charts/<componentType>.tgz if present, or "".
 func (a *CachedArtifact) ComponentChartPath(componentType string) string {
 	if a == nil || a.Dir == "" || !isSafeIdentifier(componentType) {
@@ -125,6 +113,18 @@ func (a *CachedArtifact) UIDir() string {
 		return ""
 	}
 	p := filepath.Join(a.Dir, uiDirName)
+	if info, err := os.Stat(p); err == nil && info.IsDir() {
+		return p
+	}
+	return ""
+}
+
+// MigrationsDir returns the path to the unpacked migrations directory if present, or "".
+func (a *CachedArtifact) MigrationsDir() string {
+	if a == nil || a.Dir == "" {
+		return ""
+	}
+	p := filepath.Join(a.Dir, migrationsDirName)
 	if info, err := os.Stat(p); err == nil && info.IsDir() {
 		return p
 	}
@@ -338,9 +338,9 @@ func (p *Puller) pullLayersIntoDir(
 	remoteOpts []remote.Option,
 ) error {
 	var (
-		hasBackendChart bool
-		hasUI           bool
-		seenCharts      = make(map[string]struct{})
+		hasUI         bool
+		hasMigrations bool
+		seenCharts    = make(map[string]struct{})
 	)
 
 	maxLayer := p.maxLayerBytes()
@@ -352,22 +352,6 @@ func (p *Puller) pullLayersIntoDir(
 		case MediaTypeManifest:
 			// Already fetched and validated.
 			continue
-
-		case MediaTypeBackendChart:
-			if hasBackendChart {
-				return fmt.Errorf("duplicate backend chart layer in OCI manifest")
-			}
-			hasBackendChart = true
-			data, err := readBlobVerified(repo, layerDesc, maxLayer, remoteOpts)
-			if err != nil {
-				return fmt.Errorf("read backend chart layer: %w", err)
-			}
-			if err := validateTarGz(data, maxExtract, maxFiles); err != nil {
-				return fmt.Errorf("validate backend chart archive: %w", err)
-			}
-			if err := os.WriteFile(filepath.Join(destDir, backendChartFileName), data, 0o640); err != nil {
-				return fmt.Errorf("write %s: %w", backendChartFileName, err)
-			}
 
 		case MediaTypeComponentChart:
 			componentType := ""
@@ -414,6 +398,19 @@ func (p *Puller) pullLayersIntoDir(
 			}
 			if err := extractTarGz(data, filepath.Join(destDir, uiDirName), maxExtract, maxFiles); err != nil {
 				return fmt.Errorf("extract UI layer: %w", err)
+			}
+
+		case MediaTypeMigrations:
+			if hasMigrations {
+				return fmt.Errorf("duplicate migrations layer in OCI manifest")
+			}
+			hasMigrations = true
+			data, err := readBlobVerified(repo, layerDesc, maxLayer, remoteOpts)
+			if err != nil {
+				return fmt.Errorf("read migrations layer: %w", err)
+			}
+			if err := extractTarGz(data, filepath.Join(destDir, migrationsDirName), maxExtract, maxFiles); err != nil {
+				return fmt.Errorf("extract migrations layer: %w", err)
 			}
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -48,44 +47,9 @@ var (
 	k8s       client.Client
 	clientset *kubernetes.Clientset
 	// registryHost is an in-memory OCI registry, e.g. 127.0.0.1:12345.
-	registryHost       string
-	fakeHelm           *fakeHelmRunner
-	fakePluginBackends *pluginBackendRouter
+	registryHost string
+	fakeHelm     *fakeHelmRunner
 )
-
-// pluginBackendRouter routes in-cluster plugin backend URLs (such as
-// http://migdb.moonrake-plugin-migdb.svc:8080) to per-test httptest handlers.
-type pluginBackendRouter struct {
-	mu       sync.RWMutex
-	handlers map[string]http.Handler
-}
-
-func newPluginBackendRouter() *pluginBackendRouter {
-	return &pluginBackendRouter{handlers: map[string]http.Handler{}}
-}
-
-func (r *pluginBackendRouter) register(host string, h http.Handler) func() {
-	r.mu.Lock()
-	r.handlers[host] = h
-	r.mu.Unlock()
-	return func() {
-		r.mu.Lock()
-		delete(r.handlers, host)
-		r.mu.Unlock()
-	}
-}
-
-func (r *pluginBackendRouter) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.mu.RLock()
-	h := r.handlers[req.URL.Host]
-	r.mu.RUnlock()
-	if h == nil {
-		return nil, fmt.Errorf("no test plugin backend registered for %q", req.URL.Host)
-	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec.Result(), nil
-}
 
 type fakeHelmRunner struct {
 	mu         sync.Mutex
@@ -194,7 +158,6 @@ func run(m *testing.M) int {
 	defer func() { _ = os.RemoveAll(pluginCacheDir) }()
 
 	fakeHelm = newFakeHelmRunner()
-	fakePluginBackends = newPluginBackendRouter()
 	opts := testOptions
 	opts.PluginCacheDir = pluginCacheDir
 	opts.PluginPuller = &oci.Puller{
@@ -203,7 +166,6 @@ func run(m *testing.M) int {
 		Insecure:            true,
 	}
 	opts.HelmRunner = fakeHelm
-	opts.MigrateHTTPClient = &http.Client{Transport: fakePluginBackends}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

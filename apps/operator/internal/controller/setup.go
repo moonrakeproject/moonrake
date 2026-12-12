@@ -2,7 +2,6 @@ package controller
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -57,9 +56,6 @@ type Options struct {
 	HelmRunner helm.Runner
 	// DependentsChecker optionally overrides the default plugin dependents checker.
 	DependentsChecker DependentsChecker
-	// MigrateHTTPClient optionally overrides the HTTP client used for plugin
-	// backend MigrateSettings ConnectRPC calls (used in tests).
-	MigrateHTTPClient *http.Client
 }
 
 // Gateway identifies a Gateway, and optionally one of its listeners.
@@ -119,7 +115,6 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		Puller:            puller,
 		Validator:         validator,
 		OperatorNamespace: opts.OperatorNamespace,
-		MigrateHTTPClient: opts.MigrateHTTPClient,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("component controller: %w", err)
 	}
@@ -155,7 +150,6 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		Client:                 mgr.GetClient(),
 		APIReader:              mgr.GetAPIReader(),
 		Puller:                 puller,
-		Helm:                   helmRunner,
 		Dependents:             opts.DependentsChecker,
 		OperatorNamespace:      opts.OperatorNamespace,
 		AllowSecretPermissions: opts.AllowSecretPermissions,

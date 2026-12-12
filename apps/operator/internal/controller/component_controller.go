@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"time"
 
@@ -33,7 +32,6 @@ type ComponentReconciler struct {
 	Puller            PluginPuller
 	Validator         *schema.Validator
 	OperatorNamespace string
-	MigrateHTTPClient *http.Client
 }
 
 // +kubebuilder:rbac:groups=moonrake.io,resources=components,verbs=get;list;watch;update;patch

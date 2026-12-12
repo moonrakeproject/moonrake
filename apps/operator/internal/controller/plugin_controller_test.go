@@ -7,12 +7,15 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -21,18 +24,9 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 )
 
-func pushTestPlugin(t *testing.T, repoTag string, manifest *oci.Manifest, withBackendChart bool) (ref, digest string) {
+func pushTestPlugin(t *testing.T, repoTag string, manifest *oci.Manifest) (ref, digest string) {
 	t.Helper()
 	input := oci.ArtifactInput{Manifest: manifest}
-	if withBackendChart {
-		chartBytes, err := oci.BuildTarGz(map[string][]byte{
-			"backend/Chart.yaml": []byte("apiVersion: v2\nname: backend\nversion: 0.1.0\n"),
-		})
-		if err != nil {
-			t.Fatalf("build backend chart: %v", err)
-		}
-		input.BackendChart = chartBytes
-	}
 	ref = registryHost + "/" + repoTag
 	var err error
 	digest, err = oci.Push(t.Context(), ref, input, oci.PushOptions{Insecure: true})
@@ -40,6 +34,19 @@ func pushTestPlugin(t *testing.T, repoTag string, manifest *oci.Manifest, withBa
 		t.Fatalf("push plugin %s: %v", ref, err)
 	}
 	return ref, digest
+}
+
+func patchPlugin(t *testing.T, plugin *v1alpha1.Plugin, mutate func(*v1alpha1.Plugin)) {
+	t.Helper()
+	ctx := t.Context()
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+		t.Fatal(err)
+	}
+	base := plugin.DeepCopy()
+	mutate(plugin)
+	if err := k8s.Patch(ctx, plugin, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPluginLifecycleAndScopeShrink(t *testing.T) {
@@ -51,12 +58,17 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 		Name:             "demo",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
-		Backend:          &oci.BackendManifest{Port: 9090, HealthPath: "/healthz"},
+		UIEntry:          "entry.js",
+		Backend: &oci.BackendManifest{
+			Image:      "ghcr.io/moonrakeproject/plugin-demo-backend:1.0.0",
+			Port:       9090,
+			HealthPath: "/healthz",
+		},
 		ComponentTypes: []oci.ComponentTypeManifest{
 			{ID: "postgres", DisplayName: "PostgreSQL", SchemaVersion: 1},
 		},
 		Panels: []oci.PanelManifest{
-			{ID: "metrics", Title: "Metrics", ComponentTypes: []string{"postgres"}, Entrypoint: "./metrics.js"},
+			{ID: "metrics", Title: "Metrics", ComponentTypes: []string{"postgres"}},
 		},
 		Actions: []oci.ActionManifest{
 			{ID: "inspect", DisplayName: "Inspect", Role: v1alpha1.PluginActionRoleViewer},
@@ -67,7 +79,7 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create", "get"}},
 		},
 	}
-	ref, digest := pushTestPlugin(t, "plugins/demo:1.0.0", manifest, true)
+	ref, digest := pushTestPlugin(t, "plugins/demo:1.0.0", manifest)
 
 	plugin := &v1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "demo"},
@@ -97,9 +109,12 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 	if plugin.Status.Version != "1.0.0" || plugin.Status.ResolvedDigest != digest {
 		t.Fatalf("unexpected version/digest: %q / %q (want 1.0.0 / %q)", plugin.Status.Version, plugin.Status.ResolvedDigest, digest)
 	}
-	wantEndpoint := fmt.Sprintf("http://demo.%s.svc:9090", pluginNS)
+	wantEndpoint := fmt.Sprintf("http://demo.%s.svc.cluster.local:9090", pluginNS)
 	if plugin.Status.BackendEndpoint != wantEndpoint {
 		t.Fatalf("backendEndpoint = %q, want %q", plugin.Status.BackendEndpoint, wantEndpoint)
+	}
+	if plugin.Status.UIEntry != "entry.js" {
+		t.Fatalf("uiEntry = %q, want %q", plugin.Status.UIEntry, "entry.js")
 	}
 	if len(plugin.Status.ComponentTypes) != 1 || len(plugin.Status.Panels) != 1 || len(plugin.Status.Actions) != 2 {
 		t.Fatalf("unexpected status summaries: ct=%d panels=%d actions=%d",
@@ -136,35 +151,110 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginIsolationNetworkPolicyName}, &np); err != nil {
 		t.Fatalf("get networkpolicy: %v", err)
 	}
-	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 2 {
+	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 1 {
 		t.Fatalf("unexpected ingress rules: %+v", np.Spec.Ingress)
 	}
-	wantComponents := []string{"ui", "operator"}
-	for i, wantComp := range wantComponents {
-		ingressPeer := np.Spec.Ingress[0].From[i]
-		if ingressPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != testOptions.OperatorNamespace ||
-			ingressPeer.PodSelector.MatchLabels["app.kubernetes.io/component"] != wantComp {
-			t.Fatalf("unexpected ingress peer[%d]: %+v", i, ingressPeer)
-		}
+	ingressPeer := np.Spec.Ingress[0].From[0]
+	if ingressPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != testOptions.OperatorNamespace ||
+		ingressPeer.PodSelector.MatchLabels["app.kubernetes.io/component"] != "ui" {
+		t.Fatalf("unexpected ingress peer: %+v", ingressPeer)
 	}
 	if np.Spec.Ingress[0].Ports[0].Port.IntVal != 9090 {
 		t.Fatalf("unexpected ingress port: %+v", np.Spec.Ingress[0].Ports)
 	}
 
-	// Verify Helm release was invoked with expected values.
-	calls := fakeHelm.installCalls(pluginNS, "demo")
-	if len(calls) == 0 {
-		t.Fatal("expected Helm InstallOrUpgrade to be called")
+	// Verify NO Helm release was invoked for the plugin backend.
+	if calls := fakeHelm.installCalls(pluginNS, "demo"); len(calls) != 0 {
+		t.Fatalf("expected no Helm calls for plugin backend, got %d", len(calls))
 	}
-	lastHelm := calls[len(calls)-1]
-	if !strings.HasSuffix(lastHelm.ChartPath, "backend-chart.tgz") {
-		t.Fatalf("unexpected chart path: %q", lastHelm.ChartPath)
+
+	// Verify hardened backend Deployment and ClusterIP Service.
+	var deploy appsv1.Deployment
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "demo"}, &deploy); err != nil {
+		t.Fatalf("get backend deployment: %v", err)
 	}
-	if lastHelm.Values["serviceAccountName"] != "plugin-demo" ||
-		lastHelm.Values["tokenSecretName"] != controller.PluginTokenSecretName ||
-		lastHelm.Values["pluginName"] != "demo" ||
-		lastHelm.Values["port"] != 9090 {
-		t.Fatalf("unexpected helm values: %+v", lastHelm.Values)
+	for k, want := range map[string]string{
+		"app.kubernetes.io/name":      "demo",
+		"app.kubernetes.io/component": "plugin-backend",
+		v1alpha1.LabelManagedBy:       v1alpha1.ManagedByValue,
+		v1alpha1.LabelPlugin:          "demo",
+	} {
+		if deploy.Labels[k] != want {
+			t.Fatalf("deployment label %s = %q, want %q", k, deploy.Labels[k], want)
+		}
+		if deploy.Spec.Template.Labels[k] != want {
+			t.Fatalf("pod label %s = %q, want %q", k, deploy.Spec.Template.Labels[k], want)
+		}
+	}
+	podSpec := deploy.Spec.Template.Spec
+	if podSpec.ServiceAccountName != "plugin-demo" {
+		t.Fatalf("serviceAccountName = %q, want plugin-demo", podSpec.ServiceAccountName)
+	}
+	if podSpec.SecurityContext == nil || !ptr.Deref(podSpec.SecurityContext.RunAsNonRoot, false) ||
+		podSpec.SecurityContext.SeccompProfile == nil ||
+		podSpec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Fatalf("unexpected pod securityContext: %+v", podSpec.SecurityContext)
+	}
+	if len(podSpec.Volumes) != 1 || podSpec.Volumes[0].Name != "tmp" || podSpec.Volumes[0].EmptyDir == nil {
+		t.Fatalf("unexpected pod volumes: %+v", podSpec.Volumes)
+	}
+	if len(podSpec.Containers) != 1 {
+		t.Fatalf("expected 1 container, got %d", len(podSpec.Containers))
+	}
+	c := podSpec.Containers[0]
+	if c.Image != "ghcr.io/moonrakeproject/plugin-demo-backend:1.0.0" {
+		t.Fatalf("container image = %q", c.Image)
+	}
+	if c.SecurityContext == nil ||
+		ptr.Deref(c.SecurityContext.AllowPrivilegeEscalation, true) ||
+		!ptr.Deref(c.SecurityContext.ReadOnlyRootFilesystem, false) ||
+		c.SecurityContext.Capabilities == nil ||
+		!slices.Equal(c.SecurityContext.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		t.Fatalf("unexpected container securityContext: %+v", c.SecurityContext)
+	}
+	if len(c.VolumeMounts) != 1 || c.VolumeMounts[0].Name != "tmp" || c.VolumeMounts[0].MountPath != "/tmp" {
+		t.Fatalf("unexpected volumeMounts: %+v", c.VolumeMounts)
+	}
+	envMap := map[string]corev1.EnvVar{}
+	for _, ev := range c.Env {
+		envMap[ev.Name] = ev
+	}
+	if envMap["PORT"].Value != "9090" || envMap["HOST"].Value != "0.0.0.0" {
+		t.Fatalf("unexpected PORT/HOST env: %+v", envMap)
+	}
+	tokenEnv := envMap["MOONRAKE_PLUGIN_TOKEN"]
+	if tokenEnv.ValueFrom == nil || tokenEnv.ValueFrom.SecretKeyRef == nil ||
+		tokenEnv.ValueFrom.SecretKeyRef.Name != controller.PluginTokenSecretName ||
+		tokenEnv.ValueFrom.SecretKeyRef.Key != controller.PluginTokenSecretKey {
+		t.Fatalf("unexpected MOONRAKE_PLUGIN_TOKEN env: %+v", tokenEnv)
+	}
+	if c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet == nil ||
+		c.ReadinessProbe.HTTPGet.Path != "/healthz" || c.ReadinessProbe.HTTPGet.Port.IntVal != 9090 {
+		t.Fatalf("unexpected readinessProbe: %+v", c.ReadinessProbe)
+	}
+	if c.LivenessProbe == nil || c.LivenessProbe.HTTPGet == nil ||
+		c.LivenessProbe.HTTPGet.Path != "/healthz" || c.LivenessProbe.HTTPGet.Port.IntVal != 9090 {
+		t.Fatalf("unexpected livenessProbe: %+v", c.LivenessProbe)
+	}
+	if !c.Resources.Requests.Cpu().Equal(resource.MustParse("50m")) ||
+		!c.Resources.Requests.Memory().Equal(resource.MustParse("64Mi")) ||
+		!c.Resources.Limits.Cpu().Equal(resource.MustParse("500m")) ||
+		!c.Resources.Limits.Memory().Equal(resource.MustParse("256Mi")) {
+		t.Fatalf("unexpected resources: %+v", c.Resources)
+	}
+
+	var svc corev1.Service
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "demo"}, &svc); err != nil {
+		t.Fatalf("get backend service: %v", err)
+	}
+	if svc.Spec.Type != corev1.ServiceTypeClusterIP || len(svc.Spec.Ports) != 1 ||
+		svc.Spec.Ports[0].Port != 9090 || svc.Spec.Ports[0].TargetPort.IntVal != 9090 {
+		t.Fatalf("unexpected backend service spec: %+v", svc.Spec)
+	}
+	if svc.Spec.Selector["app.kubernetes.io/name"] != "demo" ||
+		svc.Spec.Selector["app.kubernetes.io/component"] != "plugin-backend" ||
+		svc.Spec.Selector[v1alpha1.LabelPlugin] != "demo" {
+		t.Fatalf("unexpected backend service selector: %+v", svc.Spec.Selector)
 	}
 
 	// Verify aggregated action ClusterRoles.
@@ -223,16 +313,12 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 	})
 
 	// Shrink scope from Cluster -> Projects: [plug-a].
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
-		t.Fatal(err)
-	}
-	plugin.Spec.Scope = v1alpha1.PluginScope{
-		Type:     v1alpha1.PluginScopeProjects,
-		Projects: []string{"plug-a"},
-	}
-	if err := k8s.Update(ctx, plugin); err != nil {
-		t.Fatal(err)
-	}
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.Scope = v1alpha1.PluginScope{
+			Type:     v1alpha1.PluginScopeProjects,
+			Projects: []string{"plug-a"},
+		}
+	})
 
 	eventually(t, func() error {
 		var role rbacv1.Role
@@ -278,7 +364,8 @@ func TestPluginIncompatibleAPI(t *testing.T) {
 		Name:             "future",
 		Version:          "2.0.0",
 		PluginAPIVersion: "2.0",
-	}, true)
+		Backend:          &oci.BackendManifest{Image: "ghcr.io/moonrakeproject/plugin-future:2.0.0"},
+	})
 
 	plugin := &v1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "future"},
@@ -318,13 +405,14 @@ func TestPluginUpgradePendingApprovalPreservesRunningVersion(t *testing.T) {
 		Name:             "upg",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
+		Backend:          &oci.BackendManifest{Image: "ghcr.io/moonrakeproject/plugin-upg:1.0.0"},
 		Actions: []oci.ActionManifest{
 			{ID: "read", Role: v1alpha1.PluginActionRoleViewer},
 		},
 		Permissions: []v1alpha1.PluginPolicyRule{
 			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list"}},
 		},
-	}, true)
+	})
 
 	plugin := &v1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "upg"},
@@ -354,6 +442,11 @@ func TestPluginUpgradePendingApprovalPreservesRunningVersion(t *testing.T) {
 		Name:             "upg",
 		Version:          "2.0.0",
 		PluginAPIVersion: "1.0",
+		Backend: &oci.BackendManifest{
+			Image:      "ghcr.io/moonrakeproject/plugin-upg:2.0.0",
+			Port:       9000,
+			HealthPath: "/readyz",
+		},
 		Actions: []oci.ActionManifest{
 			{ID: "administer", Role: v1alpha1.PluginActionRoleAdmin, Mutating: true},
 		},
@@ -361,15 +454,11 @@ func TestPluginUpgradePendingApprovalPreservesRunningVersion(t *testing.T) {
 			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list"}},
 			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list", "watch"}},
 		},
-	}, true)
+	})
 
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
-		t.Fatal(err)
-	}
-	plugin.Spec.Ref = v2Ref
-	if err := k8s.Update(ctx, plugin); err != nil {
-		t.Fatal(err)
-	}
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.Ref = v2Ref
+	})
 
 	eventually(t, func() error {
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
@@ -385,15 +474,16 @@ func TestPluginUpgradePendingApprovalPreservesRunningVersion(t *testing.T) {
 		return nil
 	})
 
-	// Prior version, Helm release, and env Role must remain untouched while awaiting approval.
+	// Prior version, backend Deployment, and env Role must remain untouched while awaiting approval.
 	if plugin.Status.Version != "1.0.0" || plugin.Status.ResolvedDigest != v1Digest {
 		t.Fatalf("running version changed before approval: %q / %q", plugin.Status.Version, plugin.Status.ResolvedDigest)
 	}
-	v2Hex := strings.TrimPrefix(v2Digest, "sha256:")
-	for _, call := range fakeHelm.installCalls(pluginNS, "upg") {
-		if strings.Contains(call.ChartPath, v2Hex) {
-			t.Fatalf("Helm upgraded to v2 chart %q before approval", call.ChartPath)
-		}
+	var deploy appsv1.Deployment
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "upg"}, &deploy); err != nil {
+		t.Fatal(err)
+	}
+	if deploy.Spec.Template.Spec.Containers[0].Image != "ghcr.io/moonrakeproject/plugin-upg:1.0.0" {
+		t.Fatalf("backend deployment upgraded to %q before approval", deploy.Spec.Template.Spec.Containers[0].Image)
 	}
 	var envRole rbacv1.Role
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "upg-proj-dev", Name: "moonrake-plugin-upg"}, &envRole); err != nil {
@@ -404,17 +494,13 @@ func TestPluginUpgradePendingApprovalPreservesRunningVersion(t *testing.T) {
 	}
 
 	// Approve expanded permissions -> rollout completes to v2.0.0.
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
-		t.Fatal(err)
-	}
-	plugin.Spec.ApprovedPermissions = append(plugin.Spec.ApprovedPermissions, v1alpha1.PluginPolicyRule{
-		APIGroups: []string{"apps"},
-		Resources: []string{"deployments"},
-		Verbs:     []string{"get", "list", "watch"},
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.ApprovedPermissions = append(p.Spec.ApprovedPermissions, v1alpha1.PluginPolicyRule{
+			APIGroups: []string{"apps"},
+			Resources: []string{"deployments"},
+			Verbs:     []string{"get", "list", "watch"},
+		})
 	})
-	if err := k8s.Update(ctx, plugin); err != nil {
-		t.Fatal(err)
-	}
 
 	eventually(t, func() error {
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
@@ -426,16 +512,19 @@ func TestPluginUpgradePendingApprovalPreservesRunningVersion(t *testing.T) {
 		return nil
 	})
 
-	// Env Role now has both rules; Helm upgraded to v2 chart; admin ClusterRole created and stale viewer ClusterRole removed.
-	upgradedToV2 := false
-	for _, call := range fakeHelm.installCalls(pluginNS, "upg") {
-		if strings.Contains(call.ChartPath, v2Hex) {
-			upgradedToV2 = true
-			break
-		}
+	// Env Role now has both rules; backend Deployment & Service upgraded to v2; admin ClusterRole created and stale viewer ClusterRole removed.
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "upg"}, &deploy); err != nil {
+		t.Fatal(err)
 	}
-	if !upgradedToV2 {
-		t.Fatalf("expected Helm upgrade to v2 chart digest %s after approval", v2Hex)
+	c := deploy.Spec.Template.Spec.Containers[0]
+	if c.Image != "ghcr.io/moonrakeproject/plugin-upg:2.0.0" ||
+		c.ReadinessProbe.HTTPGet.Path != "/readyz" ||
+		c.ReadinessProbe.HTTPGet.Port.IntVal != 9000 {
+		t.Fatalf("expected backend deployment updated to v2, got image=%q probe=%+v", c.Image, c.ReadinessProbe)
+	}
+	wantV2Endpoint := fmt.Sprintf("http://upg.%s.svc.cluster.local:9000", pluginNS)
+	if plugin.Status.BackendEndpoint != wantV2Endpoint {
+		t.Fatalf("backendEndpoint = %q, want %q", plugin.Status.BackendEndpoint, wantV2Endpoint)
 	}
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "upg-proj-dev", Name: "moonrake-plugin-upg"}, &envRole); err != nil {
 		t.Fatal(err)
@@ -461,13 +550,14 @@ func TestPluginSafeRemovalAndForceRemove(t *testing.T) {
 		Name:             "rem",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
+		Backend:          &oci.BackendManifest{Image: "ghcr.io/moonrakeproject/plugin-rem:1.0.0"},
 		Actions: []oci.ActionManifest{
 			{ID: "status", Role: v1alpha1.PluginActionRoleViewer},
 		},
 		Permissions: []v1alpha1.PluginPolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list"}},
 		},
-	}, true)
+	})
 
 	plugin := &v1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "rem"},
@@ -538,25 +628,27 @@ func TestPluginSafeRemovalAndForceRemove(t *testing.T) {
 		}
 		return nil
 	})
-	if fakeHelm.uninstallCount(pluginNS, "rem") != 0 {
-		t.Fatal("Helm uninstall must not run while removal is blocked")
+	var blockedDeploy appsv1.Deployment
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "rem"}, &blockedDeploy); err != nil {
+		t.Fatalf("backend deployment must remain while removal is blocked: %v", err)
 	}
 
 	// Set force-remove annotation -> cleanup runs, user workload stays untouched.
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
-		t.Fatal(err)
-	}
-	if plugin.Annotations == nil {
-		plugin.Annotations = map[string]string{}
-	}
-	plugin.Annotations[v1alpha1.AnnotationForceRemove] = "true"
-	if err := k8s.Update(ctx, plugin); err != nil {
-		t.Fatal(err)
-	}
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		if p.Annotations == nil {
+			p.Annotations = map[string]string{}
+		}
+		p.Annotations[v1alpha1.AnnotationForceRemove] = "true"
+	})
 
 	eventually(t, func() error {
-		if fakeHelm.uninstallCount(pluginNS, "rem") == 0 {
-			return errors.New("waiting for Helm uninstall")
+		var deploy appsv1.Deployment
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "rem"}, &deploy); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("backend deployment still exists: %w", err)
+		}
+		var svc corev1.Service
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "rem"}, &svc); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("backend service still exists: %w", err)
 		}
 		var cr rbacv1.ClusterRole
 		if err := k8s.Get(ctx, client.ObjectKey{Name: "moonrake-plugin-rem-viewer"}, &cr); !apierrors.IsNotFound(err) {
@@ -603,7 +695,7 @@ func TestPluginForbiddenSecretsCeilingAndNamespaceConflict(t *testing.T) {
 		Permissions: []v1alpha1.PluginPolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
 		},
-	}, false)
+	})
 	secPlugin := &v1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "sec"},
 		Spec: v1alpha1.PluginSpec{
@@ -636,7 +728,7 @@ func TestPluginForbiddenSecretsCeilingAndNamespaceConflict(t *testing.T) {
 		Name:             "conflict",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
-	}, false)
+	})
 	conflictPlugin := &v1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "conflict"},
 		Spec:       v1alpha1.PluginSpec{Ref: conflictRef},
@@ -658,5 +750,127 @@ func TestPluginForbiddenSecretsCeilingAndNamespaceConflict(t *testing.T) {
 	var ns corev1.Namespace
 	if err := k8s.Get(ctx, client.ObjectKey{Name: foreignNS}, &ns); err != nil || !ns.DeletionTimestamp.IsZero() {
 		t.Fatalf("foreign namespace must stay untouched, err=%v", err)
+	}
+}
+
+func TestPluginBackendPullSecretDisableAndRemoveBackend(t *testing.T) {
+	ctx := t.Context()
+
+	// Create a dockerconfigjson pull secret in OperatorNamespace.
+	pullSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testOptions.OperatorNamespace,
+			Name:      "plugin-reg-creds",
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`),
+		},
+	}
+	create(t, pullSec)
+
+	v1Ref, _ := pushTestPlugin(t, "plugins/toggle:1.0.0", &oci.Manifest{
+		Name:             "toggle",
+		Version:          "1.0.0",
+		PluginAPIVersion: "1.0",
+		Backend: &oci.BackendManifest{
+			Image: "ghcr.io/moonrakeproject/plugin-toggle:1.0.0",
+		},
+	})
+	v2NoBackendRef, _ := pushTestPlugin(t, "plugins/toggle:2.0.0", &oci.Manifest{
+		Name:             "toggle",
+		Version:          "2.0.0",
+		PluginAPIVersion: "1.0",
+	})
+
+	plugin := &v1alpha1.Plugin{
+		ObjectMeta: metav1.ObjectMeta{Name: "toggle"},
+		Spec: v1alpha1.PluginSpec{
+			Ref:           v1Ref,
+			PullSecretRef: &v1alpha1.LocalObjectReference{Name: "plugin-reg-creds"},
+		},
+	}
+	create(t, plugin)
+
+	pluginNS := v1alpha1.PluginNamespace("toggle")
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if plugin.Status.Phase != v1alpha1.PluginPhaseReady {
+			return fmt.Errorf("phase=%s conditions=%+v", plugin.Status.Phase, plugin.Status.Conditions)
+		}
+		return nil
+	})
+
+	// Verify pull secret synced into plugin namespace and wired to Deployment.
+	var syncedPull corev1.Secret
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginPullSecretName}, &syncedPull); err != nil {
+		t.Fatalf("get synced pull secret: %v", err)
+	}
+	if syncedPull.Type != corev1.SecretTypeDockerConfigJson ||
+		string(syncedPull.Data[corev1.DockerConfigJsonKey]) != `{"auths":{}}` {
+		t.Fatalf("unexpected synced pull secret: type=%s data=%v", syncedPull.Type, syncedPull.Data)
+	}
+	var deploy appsv1.Deployment
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &deploy); err != nil {
+		t.Fatalf("get backend deployment: %v", err)
+	}
+	if len(deploy.Spec.Template.Spec.ImagePullSecrets) != 1 ||
+		deploy.Spec.Template.Spec.ImagePullSecrets[0].Name != controller.PluginPullSecretName {
+		t.Fatalf("unexpected imagePullSecrets: %+v", deploy.Spec.Template.Spec.ImagePullSecrets)
+	}
+	wantEndpoint := fmt.Sprintf("http://toggle.%s.svc.cluster.local:8080", pluginNS)
+	if plugin.Status.BackendEndpoint != wantEndpoint {
+		t.Fatalf("backendEndpoint = %q, want %q", plugin.Status.BackendEndpoint, wantEndpoint)
+	}
+
+	// Disable plugin -> backend Deployment, Service, and synced pull Secret removed.
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.Enabled = ptr.To(false)
+	})
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if plugin.Status.BackendEndpoint != "" {
+			return fmt.Errorf("expected empty backendEndpoint when disabled, got %q", plugin.Status.BackendEndpoint)
+		}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &deploy); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected deployment deleted when disabled, err=%w", err)
+		}
+		var svc corev1.Service
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &svc); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected service deleted when disabled, err=%w", err)
+		}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginPullSecretName}, &syncedPull); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected pull secret deleted when disabled, err=%w", err)
+		}
+		return readyIs(plugin.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPluginDisabled)
+	})
+
+	// Re-enable and upgrade to v2 with Backend == nil -> Ready, no backend Deployment/Service.
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.Enabled = ptr.To(true)
+		p.Spec.Ref = v2NoBackendRef
+	})
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if plugin.Status.Phase != v1alpha1.PluginPhaseReady || plugin.Status.Version != "2.0.0" {
+			return fmt.Errorf("phase=%s version=%s", plugin.Status.Phase, plugin.Status.Version)
+		}
+		if plugin.Status.BackendEndpoint != "" {
+			return fmt.Errorf("expected empty backendEndpoint for backend-less v2, got %q", plugin.Status.BackendEndpoint)
+		}
+		return nil
+	})
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &deploy); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected no deployment for backend-less v2, err=%v", err)
+	}
+	var svc corev1.Service
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &svc); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected no service for backend-less v2, err=%v", err)
 	}
 }

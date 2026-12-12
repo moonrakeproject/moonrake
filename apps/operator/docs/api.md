@@ -272,12 +272,11 @@ Rules:
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.panels` | []object | Panels summarises the UI panels contributed by this plugin. |  |
 | `status.panels[].componentTypes` | []string | ComponentTypes lists the component type IDs this panel applies to. |  |
-| `status.panels[].entrypoint` | string | Entrypoint is the relative ESM module path inside the plugin UI bundle. |  |
 | `status.panels[].icon` | string | Icon is the icon identifier shown in the UI. |  |
 | `status.panels[].id` | string | ID is the unique identifier of the panel within the plugin. | required |
-| `status.panels[].requiredAction` | string | RequiredAction is the plugin action ID required to view or use this panel. |  |
 | `status.panels[].title` | string | Title is the tab label shown in the UI. |  |
 | `status.phase` | string | Phase summarises the plugin's lifecycle state. | one of `Pending`, `PendingApproval`, `Incompatible`, `Installing`, `Ready`, `Degraded`, `Removing`, `Failed` |
 | `status.pluginApiVersion` | string | PluginAPIVersion is the @moonrake/plugin API version the plugin targets. |  |
 | `status.resolvedDigest` | string | ResolvedDigest is the immutable OCI digest resolved from spec.ref. |  |
+| `status.uiEntry` | string | UIEntry is the relative ESM entry module path inside the plugin UI bundle (for example "entry.js"), if the plugin contributes a UI. |  |
 | `status.version` | string | Version is the semantic version reported by the plugin manifest. |  |

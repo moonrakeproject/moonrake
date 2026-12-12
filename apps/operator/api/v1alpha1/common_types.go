@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"fmt"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -36,6 +38,10 @@ const (
 	// AnnotationPreMigrationBackup records the previous raw settings JSON
 	// before an automatic schema migration updates spec.settings.
 	AnnotationPreMigrationBackup = "moonrake.io/pre-migration-backup"
+
+	// AnnotationSettingsBackupPrefix prefixes versioned settings snapshots
+	// recorded before an automatic schema migration (moonrake.io/settings-backup-v<N>).
+	AnnotationSettingsBackupPrefix = "moonrake.io/settings-backup-v"
 
 	// FinalizerNamespace deletes the namespace a Project or Environment owns
 	// when it is deleted.
@@ -112,6 +118,12 @@ func EnvironmentNamespace(project, environment string) string {
 // PluginNamespace is the dedicated runtime namespace of a Plugin.
 func PluginNamespace(name string) string {
 	return PluginNamespacePrefix + name
+}
+
+// SettingsBackupAnnotation returns the versioned backup annotation key
+// (moonrake.io/settings-backup-v<version>) for a pre-migration settings snapshot.
+func SettingsBackupAnnotation(version int32) string {
+	return fmt.Sprintf("%s%d", AnnotationSettingsBackupPrefix, version)
 }
 
 // Condition types.

@@ -8,17 +8,21 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -26,7 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 )
 
@@ -36,18 +39,24 @@ const (
 	PluginTokenSecretName = "moonrake-plugin-token"
 	// PluginTokenSecretKey is the data key inside PluginTokenSecretName.
 	PluginTokenSecretKey = "token"
+	// PluginPullSecretName is the synced dockerconfigjson Secret in
+	// moonrake-plugin-<name> when Plugin.spec.pullSecretRef is set.
+	PluginPullSecretName = "moonrake-plugin-pull"
 	// PluginIsolationNetworkPolicyName is the default isolation NetworkPolicy
 	// installed in every plugin runtime namespace.
 	PluginIsolationNetworkPolicyName = "plugin-isolation"
 	// DefaultPluginBackendPort is the default ConnectRPC backend port when not
 	// explicitly configured in the plugin manifest.
-	DefaultPluginBackendPort int32 = 8080
+	DefaultPluginBackendPort int32 = oci.DefaultBackendPort
+	// DefaultPluginBackendHealthPath is the default HTTP health check path when
+	// not explicitly configured in the plugin manifest.
+	DefaultPluginBackendHealthPath = oci.DefaultBackendHealthPath
 
-	pluginTokenRandomBytes      = 32
-	uiComponentLabelKey         = "app.kubernetes.io/component"
-	uiComponentLabelValue       = "ui"
-	operatorComponentLabelValue = "operator"
-	namespaceMetadataLabel      = "kubernetes.io/metadata.name"
+	pluginTokenRandomBytes           = 32
+	uiComponentLabelKey              = "app.kubernetes.io/component"
+	uiComponentLabelValue            = "ui"
+	pluginBackendComponentLabelValue = "plugin-backend"
+	namespaceMetadataLabel           = "kubernetes.io/metadata.name"
 )
 
 // PluginPuller resolves, inspects, and caches Moonrake OCI 1.1 plugin artifacts.
@@ -109,16 +118,16 @@ func (c LabelDependentsChecker) CountDependents(ctx context.Context, pluginName 
 
 // PluginReconciler reconciles Plugin resources: inspecting OCI 1.1 artifacts,
 // enforcing API compatibility and zero-escalate permission approval, isolating
-// plugin runtimes in moonrake-plugin-<name>, deploying backend Helm charts,
-// provisioning aggregated action ClusterRoles and scoped environment RBAC, and
-// safely removing plugins without deleting user workloads.
+// plugin runtimes in moonrake-plugin-<name>, reconciling hardened backend
+// Deployments and Services directly, provisioning aggregated action
+// ClusterRoles and scoped environment RBAC, and safely removing plugins without
+// deleting user workloads.
 type PluginReconciler struct {
 	client.Client
 	// APIReader reads user pull Secrets and existing plugin token Secrets
 	// directly from the API server without relying on the filtered Secret cache.
 	APIReader client.Reader
 	Puller    PluginPuller
-	Helm      helm.Runner
 	// Dependents optionally overrides the default LabelDependentsChecker.
 	Dependents DependentsChecker
 	// OperatorNamespace holds optional plugin pull secrets and the UI backend.
@@ -250,10 +259,8 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 	// 4. Disabled check.
 	if plugin.Spec.Enabled != nil && !*plugin.Spec.Enabled {
 		pluginNS := v1alpha1.PluginNamespace(plugin.Name)
-		if r.Helm != nil {
-			if err := r.Helm.Uninstall(ctx, pluginNS, plugin.Name); err != nil {
-				return ctrl.Result{}, fmt.Errorf("uninstall disabled plugin backend: %w", err)
-			}
+		if err := r.deletePluginBackend(ctx, plugin.Name, pluginNS); err != nil {
+			return ctrl.Result{}, fmt.Errorf("clean up disabled plugin backend: %w", err)
 		}
 		if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {
 			return ctrl.Result{}, err
@@ -300,50 +307,22 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		return ctrl.Result{}, err
 	}
 
-	port := DefaultPluginBackendPort
-	if artifact.Manifest.Backend != nil && artifact.Manifest.Backend.Port > 0 {
-		port = artifact.Manifest.Backend.Port
-	}
+	port := artifact.Manifest.Backend.EffectivePort()
 	if err := r.reconcileNetworkPolicy(ctx, plugin, pluginNS, port); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// 6. Backend Helm chart deployment.
-	backendChartPath := artifact.BackendChartPath()
-	if backendChartPath != "" {
-		if r.Helm == nil {
-			return ctrl.Result{}, fmt.Errorf("helm runner is not configured")
+	// 6. Direct hardened backend Deployment + Service reconciliation.
+	endpoint, err := r.reconcilePluginBackend(ctx, plugin, pluginNS, artifact.Manifest.Backend, pullSecretBytes)
+	if err != nil {
+		phase := v1alpha1.PluginPhaseFailed
+		if status.BackendEndpoint != "" {
+			phase = v1alpha1.PluginPhaseDegraded
 		}
-		_, err := r.Helm.InstallOrUpgrade(ctx, helm.ReleaseArgs{
-			Namespace:   pluginNS,
-			ReleaseName: plugin.Name,
-			ChartPath:   backendChartPath,
-			Values: map[string]any{
-				"serviceAccountName": pluginServiceAccountName(plugin.Name),
-				"tokenSecretName":    PluginTokenSecretName,
-				"pluginName":         plugin.Name,
-				"port":               int(port),
-			},
-			Labels: pluginLabels(plugin.Name),
-			Atomic: true,
-		})
-		if err != nil {
-			phase := v1alpha1.PluginPhaseFailed
-			if status.BackendEndpoint != "" {
-				phase = v1alpha1.PluginPhaseDegraded
-			}
-			fail(phase, v1alpha1.ReasonBackendDeployFailed, err.Error())
-			return ctrl.Result{RequeueAfter: retryAfter}, nil
-		}
-		status.BackendEndpoint = fmt.Sprintf("http://%s.%s.svc:%d", plugin.Name, pluginNS, port)
-	} else {
-		if r.Helm != nil {
-			if err := r.Helm.Uninstall(ctx, pluginNS, plugin.Name); err != nil {
-				return ctrl.Result{}, fmt.Errorf("uninstall removed backend chart: %w", err)
-			}
-		}
-		status.BackendEndpoint = ""
+		fail(phase, v1alpha1.ReasonBackendDeployFailed, err.Error())
+		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
+	status.BackendEndpoint = endpoint
 
 	// 7. Aggregated action ClusterRoles (zero escalate).
 	if err := r.reconcileActionClusterRoles(ctx, plugin, artifact.Manifest.Actions); err != nil {
@@ -365,6 +344,7 @@ func applyInspectMetadata(status *v1alpha1.PluginStatus, inspect *oci.InspectRes
 	status.Version = inspect.Manifest.Version
 	status.ResolvedDigest = inspect.Digest
 	status.PluginAPIVersion = inspect.Manifest.PluginAPIVersion
+	status.UIEntry = inspect.Manifest.UIEntry
 	status.ComponentTypes = inspect.Summaries.ComponentTypes
 	status.Panels = inspect.Summaries.Panels
 	status.Actions = inspect.Summaries.Actions
@@ -375,6 +355,7 @@ func applyArtifactMetadata(status *v1alpha1.PluginStatus, artifact *oci.CachedAr
 	status.Version = artifact.Manifest.Version
 	status.ResolvedDigest = artifact.Digest
 	status.PluginAPIVersion = artifact.Manifest.PluginAPIVersion
+	status.UIEntry = artifact.Manifest.UIEntry
 	status.ComponentTypes = artifact.Summaries.ComponentTypes
 	status.Panels = artifact.Summaries.Panels
 	status.Actions = artifact.Summaries.Actions
@@ -547,18 +528,6 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 								},
 							},
 						},
-						{
-							NamespaceSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									namespaceMetadataLabel: opNS,
-								},
-							},
-							PodSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									uiComponentLabelKey: operatorComponentLabelValue,
-								},
-							},
-						},
 					},
 					Ports: []networkingv1.NetworkPolicyPort{
 						{Protocol: &tcp, Port: &portBackend},
@@ -604,6 +573,241 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 	got.Spec = want.Spec
 	got.Labels = want.Labels
 	return r.Update(ctx, &got)
+}
+
+func pluginBackendLabels(pluginName string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":      pluginName,
+		"app.kubernetes.io/component": pluginBackendComponentLabelValue,
+		v1alpha1.LabelManagedBy:       v1alpha1.ManagedByValue,
+		v1alpha1.LabelPlugin:          pluginName,
+	}
+}
+
+func pluginBackendSelectorLabels(pluginName string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":      pluginName,
+		"app.kubernetes.io/component": pluginBackendComponentLabelValue,
+		v1alpha1.LabelPlugin:          pluginName,
+	}
+}
+
+func (r *PluginReconciler) reconcilePluginBackend(
+	ctx context.Context,
+	plugin *v1alpha1.Plugin,
+	pluginNS string,
+	backend *oci.BackendManifest,
+	pullSecretBytes []byte,
+) (string, error) {
+	if backend == nil || backend.Image == "" {
+		if err := r.deletePluginBackend(ctx, plugin.Name, pluginNS); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+
+	port := backend.EffectivePort()
+	healthPath := backend.EffectiveHealthPath()
+	labels := pluginBackendLabels(plugin.Name)
+	selector := pluginBackendSelectorLabels(plugin.Name)
+
+	var imagePullSecrets []corev1.LocalObjectReference
+	if plugin.Spec.PullSecretRef != nil && len(pullSecretBytes) > 0 {
+		pullSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      PluginPullSecretName,
+				Namespace: pluginNS,
+			},
+		}
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, pullSecret, func() error {
+			pullSecret.Labels = pluginLabels(plugin.Name)
+			pullSecret.Type = corev1.SecretTypeDockerConfigJson
+			pullSecret.Data = map[string][]byte{
+				corev1.DockerConfigJsonKey: slices.Clone(pullSecretBytes),
+			}
+			return nil
+		}); err != nil {
+			return "", fmt.Errorf("reconcile plugin pull secret: %w", err)
+		}
+		imagePullSecrets = []corev1.LocalObjectReference{{Name: PluginPullSecretName}}
+	} else {
+		stalePullSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: PluginPullSecretName, Namespace: pluginNS},
+		}
+		if err := client.IgnoreNotFound(r.Delete(ctx, stalePullSecret)); err != nil {
+			return "", fmt.Errorf("delete stale plugin pull secret: %w", err)
+		}
+	}
+
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      plugin.Name,
+			Namespace: pluginNS,
+		},
+	}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, deploy, func() error {
+		deploy.Labels = maps.Clone(labels)
+		deploy.Spec.Replicas = ptr.To[int32](1)
+		if deploy.Spec.Selector == nil {
+			deploy.Spec.Selector = &metav1.LabelSelector{MatchLabels: maps.Clone(selector)}
+		}
+		deploy.Spec.Template.Labels = maps.Clone(labels)
+
+		podSpec := &deploy.Spec.Template.Spec
+		podSpec.ServiceAccountName = pluginServiceAccountName(plugin.Name)
+		podSpec.ImagePullSecrets = imagePullSecrets
+		podSpec.SecurityContext = &corev1.PodSecurityContext{
+			RunAsNonRoot: ptr.To(true),
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		}
+		podSpec.Volumes = []corev1.Volume{
+			{
+				Name: "tmp",
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			},
+		}
+
+		var container corev1.Container
+		if len(podSpec.Containers) == 1 && podSpec.Containers[0].Name == "backend" {
+			container = podSpec.Containers[0]
+		}
+		container.Name = "backend"
+		container.Image = backend.Image
+		container.Ports = []corev1.ContainerPort{
+			{
+				Name:          "http",
+				ContainerPort: port,
+				Protocol:      corev1.ProtocolTCP,
+			},
+		}
+		container.Env = []corev1.EnvVar{
+			{
+				Name:  "PORT",
+				Value: strconv.Itoa(int(port)),
+			},
+			{
+				Name:  "HOST",
+				Value: "0.0.0.0",
+			},
+			{
+				Name: "MOONRAKE_PLUGIN_TOKEN",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: PluginTokenSecretName,
+						},
+						Key: PluginTokenSecretKey,
+					},
+				},
+			},
+		}
+		container.VolumeMounts = []corev1.VolumeMount{
+			{
+				Name:      "tmp",
+				MountPath: "/tmp",
+			},
+		}
+		container.ReadinessProbe = &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Path:   healthPath,
+					Port:   intstr.FromInt32(port),
+					Scheme: corev1.URISchemeHTTP,
+				},
+			},
+			InitialDelaySeconds: 2,
+			PeriodSeconds:       5,
+			TimeoutSeconds:      2,
+			SuccessThreshold:    1,
+			FailureThreshold:    3,
+		}
+		container.LivenessProbe = &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Path:   healthPath,
+					Port:   intstr.FromInt32(port),
+					Scheme: corev1.URISchemeHTTP,
+				},
+			},
+			InitialDelaySeconds: 5,
+			PeriodSeconds:       10,
+			TimeoutSeconds:      2,
+			SuccessThreshold:    1,
+			FailureThreshold:    3,
+		}
+		container.Resources = corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("64Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("256Mi"),
+			},
+		}
+		container.SecurityContext = &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptr.To(false),
+			ReadOnlyRootFilesystem:   ptr.To(true),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		}
+		podSpec.Containers = []corev1.Container{container}
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("reconcile plugin backend deployment: %w", err)
+	}
+
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      plugin.Name,
+			Namespace: pluginNS,
+		},
+	}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		svc.Labels = maps.Clone(labels)
+		svc.Spec.Type = corev1.ServiceTypeClusterIP
+		svc.Spec.Selector = maps.Clone(selector)
+		svc.Spec.Ports = []corev1.ServicePort{
+			{
+				Name:       "http",
+				Protocol:   corev1.ProtocolTCP,
+				Port:       port,
+				TargetPort: intstr.FromInt32(port),
+			},
+		}
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("reconcile plugin backend service: %w", err)
+	}
+
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", svc.Name, pluginNS, port), nil
+}
+
+func (r *PluginReconciler) deletePluginBackend(ctx context.Context, pluginName, pluginNS string) error {
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: pluginName, Namespace: pluginNS},
+	}
+	if err := client.IgnoreNotFound(r.Delete(ctx, deploy)); err != nil {
+		return fmt.Errorf("delete plugin backend deployment: %w", err)
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: pluginName, Namespace: pluginNS},
+	}
+	if err := client.IgnoreNotFound(r.Delete(ctx, svc)); err != nil {
+		return fmt.Errorf("delete plugin backend service: %w", err)
+	}
+	pullSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: PluginPullSecretName, Namespace: pluginNS},
+	}
+	if err := client.IgnoreNotFound(r.Delete(ctx, pullSecret)); err != nil {
+		return fmt.Errorf("delete plugin pull secret: %w", err)
+	}
+	return nil
 }
 
 func (r *PluginReconciler) ensureFinalizer(ctx context.Context, plugin *v1alpha1.Plugin) error {
@@ -668,10 +872,8 @@ func (r *PluginReconciler) finalize(ctx context.Context, plugin *v1alpha1.Plugin
 	})
 
 	pluginNS := v1alpha1.PluginNamespace(plugin.Name)
-	if r.Helm != nil {
-		if err := r.Helm.Uninstall(ctx, pluginNS, plugin.Name); err != nil {
-			return ctrl.Result{}, fmt.Errorf("uninstall plugin backend release: %w", err)
-		}
+	if err := r.deletePluginBackend(ctx, plugin.Name, pluginNS); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {
 		return ctrl.Result{}, err
@@ -736,11 +938,22 @@ func (r *PluginReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: name}}}
 		})
 
+	enqueueBackendByPluginLabel := handler.EnqueueRequestsFromMapFunc(
+		func(_ context.Context, obj client.Object) []reconcile.Request {
+			name := obj.GetLabels()[v1alpha1.LabelPlugin]
+			if name == "" || obj.GetNamespace() != v1alpha1.PluginNamespace(name) {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: name}}}
+		})
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Plugin{}).
 		Owns(&corev1.Namespace{}).
 		Owns(&rbacv1.ClusterRole{}).
 		Watches(&corev1.Namespace{}, enqueueAllPlugins).
+		Watches(&appsv1.Deployment{}, enqueueBackendByPluginLabel).
+		Watches(&corev1.Service{}, enqueueBackendByPluginLabel).
 		Watches(&rbacv1.Role{}, enqueueByPluginLabel).
 		Watches(&rbacv1.RoleBinding{}, enqueueByPluginLabel).
 		Watches(&networkingv1.NetworkPolicy{}, enqueueByPluginLabel).

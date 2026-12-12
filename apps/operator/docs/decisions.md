@@ -447,9 +447,9 @@ namespace tier:
   CR and protected by `ValidatingAdmissionPolicy`. `Project` CEL validation
   reserves `moonrake-plugin-*`.
 - Each plugin namespace gets its own `ServiceAccount` (`plugin-<name>`) and a
-  default `NetworkPolicy`: ingress only from the UI backend and operator on the
-  ConnectRPC port; egress only to DNS, the Kubernetes API, and in-scope
-  environment namespaces.
+  default `NetworkPolicy`: ingress only from the UI backend on the ConnectRPC
+  port; egress only to DNS, the Kubernetes API, and in-scope environment
+  namespaces.
 
 ## 29. Zero-`escalate` operator RBAC bounds
 
@@ -477,25 +477,39 @@ The operator provisions plugin RBAC without holding the `escalate` verb:
 
 ## 30. OCI 1.1 plugin packaging and API versioning
 
-Plugins ship as pinned OCI 1.1 artifacts (manifest config, ESM UI bundle, backend
-Helm chart, and one Helm chart per component type).
+Plugins ship as pinned OCI 1.1 artifacts (manifest config, optional ESM UI
+bundle with single `uiEntry` module, optional `gojq` migrations archive, and one
+Helm chart per component type). Plugin backends are NOT packaged as Helm charts
+(there is no `MediaTypeBackendChart` layer); instead, `manifest.backend`
+declares `{ image, port, healthPath }` and the operator reconciles a fixed
+hardened `Deployment` and `Service` directly.
 
 - The operator rejects `:latest`, resolves tags to immutable digests, and caches
-  unpacked layers on local disk by digest. `Plugin` CRs hold only references,
-  `approvedPermissions`, and compact status metadata so etcd objects stay small.
+  unpacked layers on local disk by digest (including `migrations/` from
+  `application/vnd.moonrake.plugin.migrations.v1+tar+gzip`). `Plugin` CRs hold
+  only references, `approvedPermissions`, and compact status metadata (`uiEntry`,
+  component types, panels, actions) so etcd objects stay small.
 - `moonrake build` reads `@moonrake/plugin`'s version and stamps `pluginApiVersion`
   into the manifest automatically. The operator checks compatibility before
   install and marks incompatible plugins `Incompatible`.
 
-## 31. ConnectRPC plugin protocol and fault isolation
+## 31. ConnectRPC plugin protocol, direct hardened backend deployment, and fault isolation
 
-Plugin backends deploy from their own Helm chart inside `moonrake-plugin-<name>`
-and serve a single versioned ConnectRPC service (`moonrake.plugin.v1.PluginService`:
-`Health`, unary `InvokeAction`, server-streaming `StreamAction`, and
-`MigrateSettings`).
+Plugin backends are optional; when `manifest.backend` is set, the operator
+reconciles a fixed hardened `Deployment` and `ClusterIP` `Service` directly in
+`moonrake-plugin-<name>` (no plugin-supplied backend Helm charts; Helm is
+strictly for component workload charts). Each backend runs as non-root with a
+`RuntimeDefault` seccomp profile, `readOnlyRootFilesystem: true`,
+`allowPrivilegeEscalation: false`, all Linux capabilities dropped, an `emptyDir`
+`/tmp` mount, its dedicated `plugin-<name>` ServiceAccount, optional synced pull
+secret, `PORT`/`HOST`/`MOONRAKE_PLUGIN_TOKEN` env vars, HTTP readiness/liveness
+probes, and bounded default resource requests/limits. It serves a single
+versioned ConnectRPC service (`moonrake.plugin.v1.PluginService`: `Health`,
+unary `InvokeAction`, and server-streaming `StreamAction`).
 
-- Plugin authors write TypeScript with Zod schemas in `@moonrake/plugin` and need
-  zero `.proto` files; Go authors can implement the generated Go interface.
+- Plugin authors write TypeScript with Standard Schema (`StandardJSONSchemaV1`,
+  such as Zod v4, Valibot, or ArkType) in `@moonrake/plugin` and need zero
+  `.proto` files; Go authors can implement the generated Go interface.
 - The platform backend checks action RBAC first, attaches `ActionContext` (merged
   settings and resolved variables, including sensitive outputs), sends an
   operator-generated `X-Moonrake-Plugin-Token`, and writes an `slog` audit entry
@@ -524,34 +538,44 @@ and `Events` tabs on every node so they work even if a plugin fails.
   and `${{ component.OUTPUT }}` settings fields, resolving sensitive refs via
   `secretKeyRef`.
 
-## 33. Schema-driven settings and isolated RPC migrations
+## 33. Schema-driven settings and deterministic `gojq` migrations
 
-Each component type declares its settings once with Zod (`defineSettings`), compiled
-to JSON Schema 2020-12 with UI and scope metadata used uniformly by the UI form,
-backend API, CLI, and operator.
+Each component type declares its settings once with any `StandardJSONSchemaV1`
+validator (Zod v4, Valibot, ArkType, etc.), compiled to JSON Schema 2020-12
+with UI and scope metadata used uniformly by the UI form, backend API, CLI,
+and operator.
 
-- `moonrake migrate` diffs current schemas against committed `.moonrake/snapshots/`,
-  prompts interactively on ambiguous changes (such as rename vs. replace), and
-  generates plain TypeScript migrations under `src/migrations/<componentType>/`
-  registered on the plugin's ConnectRPC server.
-- `moonrake build` stays non-interactive for CI and fails if any schema changed
-  without a matching migration.
-- On plugin upgrade, the operator rolls out the updated plugin backend first,
-  calls `PluginService/MigrateSettings` with `X-Moonrake-Plugin-Token` inside the
-  plugin's isolated pod (zero plugin code ever executes in the operator process),
-  validates the returned JSON against the new schema in Go, records a snapshot
-  annotation, and patches optimistically. If the backend is unavailable, existing
-  workloads stay running and the operator requeues automatically.
+- `moonrake migrate` maintains a Drizzle-style `migrations/meta/_journal.json`
+  and per-version schema snapshots (`meta/<componentType>_v<N>.snapshot.json`),
+  diffs current schemas against the latest snapshot, prompts interactively on
+  ambiguous changes (such as rename vs. replace), and generates pure `.jq`
+  migration scripts under `migrations/<componentType>/`.
+- `moonrake build` stays non-interactive for CI, fails if any schema changed
+  without a matching migration, and packs `migrations/` into the OCI artifact's
+  `application/vnd.moonrake.plugin.migrations.v1+tar+gzip` layer.
+- On plugin upgrade, the operator reads `meta/_journal.json` from the cached
+  artifact and executes the contiguous chain of `.jq` scripts locally in pure Go
+  using `gojq` under a bounded execution timeout (pure JSON-to-JSON transforms
+  with zero network, filesystem, or shell access — working even for plugins with
+  no backend). It validates the migrated output against the target JSON Schema
+  2020-12 (or the merged Component + Instance settings for partial Instance
+  overrides), records versioned backup snapshot annotations
+  (`moonrake.io/settings-backup-v<N>`), and patches optimistically.
 
-## 34. Shared UI kit, ESM panel host, and hide preferences
+## 34. Shared UI kit, single-entry ESM panel host, and hide preferences
 
 Web primitives move from `apps/web/src/components/ui/` into publishable
 `@moonrake/ui`, expanded with tables, schema forms, code editors, charts, log
 viewers, file browsers, and tree views.
 
+- Each plugin with a UI exports a single ESM bundle entry (`uiEntry`, typically
+  `entry.js`) containing its panel definitions, where each panel may declare a
+  client-side `visible()` predicate rather than a manifest-level
+  `requiredAction` field (backend action RBAC remains enforced on every
+  ConnectRPC call).
 - The web app exposes `react`, `@moonrake/ui`, and `@moonrake/plugin` via an ESM
-  Import Map and loads plugin panel bundles from the backend's immutable digest
-  cache inside an `ErrorBoundary` and `Suspense`.
+  Import Map and loads the plugin's `uiEntry` module from the backend's
+  immutable digest cache inside an `ErrorBoundary` and `Suspense`.
 - Users can hide panels and component types they do not need. These display
   preferences live per-user in browser `localStorage`, separate from RBAC.
 

@@ -3,8 +3,8 @@ package migrate_test
 import (
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,67 +13,95 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
 )
 
-func TestMigrateSettingsConnectRPCRoundTrip(t *testing.T) {
-	const wantToken = "test-plugin-token-123"
+func writeMigrationsDir(t *testing.T, journal migrate.Journal, scripts map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	metaDir := filepath.Join(dir, "meta")
+	if err := os.MkdirAll(metaDir, 0o750); err != nil {
+		t.Fatalf("mkdir meta: %v", err)
+	}
+	raw, err := json.Marshal(journal)
+	if err != nil {
+		t.Fatalf("marshal journal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(metaDir, "_journal.json"), raw, 0o640); err != nil {
+		t.Fatalf("write journal: %v", err)
+	}
+	for rel, content := range scripts {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatalf("mkdir script dir: %v", err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o640); err != nil {
+			t.Fatalf("write script %s: %v", rel, err)
+		}
+	}
+	return dir
+}
 
-	var gotPath, gotContentType, gotProto, gotToken string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotContentType = r.Header.Get("Content-Type")
-		gotProto = r.Header.Get("Connect-Protocol-Version")
-		gotToken = r.Header.Get(migrate.PluginTokenHeader)
+func TestMigrateMultiStepChainV1ToV3(t *testing.T) {
+	t.Parallel()
 
-		var req struct {
-			ComponentType string `json:"componentType"`
-			FromVersion   int32  `json:"fromVersion"`
-			ToVersion     int32  `json:"toVersion"`
-			SettingsJSON  string `json:"settingsJson"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if req.ComponentType != "postgres" || req.FromVersion != 1 || req.ToVersion != 3 {
-			http.Error(w, "unexpected request metadata", http.StatusBadRequest)
-			return
-		}
-
-		var in map[string]any
-		if err := json.Unmarshal([]byte(req.SettingsJSON), &in); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		migrated := map[string]any{
-			"storageSize": in["storage"],
-			"tier":        "starter",
-			"port":        5432,
-			"region":      "default",
-		}
-		outBytes, _ := json.Marshal(migrated)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"settingsJson": string(outBytes),
-		})
-	}))
-	defer srv.Close()
+	dir := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{
+				ComponentType: "postgres",
+				SchemaVersion: 1,
+				Tag:           "0001_initial",
+				Snapshot:      "meta/postgres_v1.snapshot.json",
+				When:          1733900000000,
+			},
+			// Unrelated componentType entry should be ignored.
+			{
+				ComponentType: "redis",
+				SchemaVersion: 2,
+				Tag:           "0002_redis_noop",
+				Script:        "redis/0002_noop.jq",
+				When:          1733900030000,
+			},
+			// Intentionally out-of-order entries to verify sorting by schemaVersion.
+			{
+				ComponentType: "postgres",
+				SchemaVersion: 3,
+				Tag:           "0003_add_backup_and_tier",
+				Script:        "postgres/0003_add_backup_and_tier.jq",
+				Snapshot:      "meta/postgres_v3.snapshot.json",
+				When:          1733900120000,
+			},
+			{
+				ComponentType: "postgres",
+				SchemaVersion: 2,
+				Tag:           "0002_rename_storage",
+				Script:        "postgres/0002_rename_storage.jq",
+				Snapshot:      "meta/postgres_v2.snapshot.json",
+				When:          1733900060000,
+			},
+		},
+	}, map[string]string{
+		"postgres/0002_rename_storage.jq": `if has("storage") then .storageSize = .storage | del(.storage) else . end`,
+		"postgres/0003_add_backup_and_tier.jq": `
+			(if .tier == "small" then .tier = "starter" elif .tier == "large" then .tier = "enterprise" else . end)
+			| .backupEnabled = (.backupEnabled // true)
+			| .port = (.port // 5432)
+		`,
+	})
 
 	targetSchema := []byte(`{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"type": "object",
-		"required": ["storageSize", "tier", "port", "region"],
+		"required": ["storageSize", "tier", "backupEnabled", "port"],
 		"properties": {
 			"storageSize": { "type": "string" },
 			"tier": { "type": "string", "enum": ["starter", "enterprise"] },
-			"port": { "type": "integer", "minimum": 1 },
-			"region": { "type": "string" }
+			"backupEnabled": { "type": "boolean" },
+			"port": { "type": "integer", "minimum": 1 }
 		},
 		"additionalProperties": false
 	}`)
 
 	out, err := migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:      srv.URL,
-		Token:         wantToken,
+		MigrationsDir: dir,
 		ComponentType: "postgres",
 		FromVersion:   1,
 		ToVersion:     3,
@@ -85,29 +113,281 @@ func TestMigrateSettingsConnectRPCRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate.Run failed: %v", err)
 	}
-
-	if gotPath != migrate.MigrateSettingsPath {
-		t.Fatalf("path = %q, want %q", gotPath, migrate.MigrateSettingsPath)
-	}
-	if gotContentType != "application/json" || gotProto != "1" || gotToken != wantToken {
-		t.Fatalf("headers mismatch: content-type=%q proto=%q token=%q", gotContentType, gotProto, gotToken)
-	}
-	if out["storageSize"] != "20Gi" || out["tier"] != "starter" || out["port"] != float64(5432) || out["region"] != "default" {
+	if out["storageSize"] != "20Gi" || out["tier"] != "starter" || out["backupEnabled"] != true || out["port"] != float64(5432) {
 		t.Fatalf("unexpected migrated settings: %+v", out)
+	}
+	if _, hasOld := out["storage"]; hasOld {
+		t.Fatalf("old field storage should have been removed: %+v", out)
 	}
 }
 
-func TestMigrateSettingsRejectsInvalidOutputAgainstTargetSchema(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"settingsJson": `{"memory":"not-an-int"}`,
+func TestMigratePartialInstanceOverride(t *testing.T) {
+	t.Parallel()
+
+	dir := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{
+				ComponentType: "postgres",
+				SchemaVersion: 2,
+				Tag:           "0002_rename_storage",
+				Script:        "postgres/0002_rename_storage.jq",
+			},
+		},
+	}, map[string]string{
+		"postgres/0002_rename_storage.jq": `if has("old") then .new = .old | del(.old) else . end`,
+	})
+
+	// Override containing the renamed field.
+	outWithOld, err := migrate.Run(t.Context(), migrate.RunArgs{
+		MigrationsDir: dir,
+		ComponentType: "postgres",
+		FromVersion:   1,
+		ToVersion:     2,
+		Settings:      map[string]any{"old": "50Gi"},
+	})
+	if err != nil {
+		t.Fatalf("migrate partial override with old key failed: %v", err)
+	}
+	if outWithOld["new"] != "50Gi" || len(outWithOld) != 1 {
+		t.Fatalf("unexpected migrated override: %+v", outWithOld)
+	}
+
+	// Override that does NOT set the renamed field passes through untouched.
+	outWithoutOld, err := migrate.Run(t.Context(), migrate.RunArgs{
+		MigrationsDir: dir,
+		ComponentType: "postgres",
+		FromVersion:   1,
+		ToVersion:     2,
+		Settings:      map[string]any{"replicas": 3},
+	})
+	if err != nil {
+		t.Fatalf("migrate partial override without old key failed: %v", err)
+	}
+	if outWithoutOld["replicas"] != float64(3) || len(outWithoutOld) != 1 {
+		t.Fatalf("unexpected untouched override: %+v", outWithoutOld)
+	}
+}
+
+func TestMigrateMissingStepErrors(t *testing.T) {
+	t.Parallel()
+
+	// Gap in middle: v1 -> v3 with only v3 defined (missing v2).
+	dirGap := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{ComponentType: "postgres", SchemaVersion: 1, Tag: "0001_init"},
+			{ComponentType: "postgres", SchemaVersion: 3, Tag: "0003_jump", Script: "postgres/0003.jq"},
+		},
+	}, map[string]string{
+		"postgres/0003.jq": `.`,
+	})
+
+	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
+		MigrationsDir: dirGap,
+		ComponentType: "postgres",
+		FromVersion:   1,
+		ToVersion:     3,
+		Settings:      map[string]any{},
+	}); err == nil || !strings.Contains(err.Error(), "missing migration step") {
+		t.Fatalf("expected missing step error for v2 gap, got: %v", err)
+	}
+
+	// Missing final step: v1 -> v3 with only v2 defined.
+	dirShort := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{ComponentType: "postgres", SchemaVersion: 2, Tag: "0002_step", Script: "postgres/0002.jq"},
+		},
+	}, map[string]string{
+		"postgres/0002.jq": `.`,
+	})
+
+	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
+		MigrationsDir: dirShort,
+		ComponentType: "postgres",
+		FromVersion:   1,
+		ToVersion:     3,
+		Settings:      map[string]any{},
+	}); err == nil || !strings.Contains(err.Error(), "missing migration step") {
+		t.Fatalf("expected missing step error for v3 end, got: %v", err)
+	}
+
+	// Empty migrationsDir when version bump needed.
+	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
+		ComponentType: "postgres",
+		FromVersion:   1,
+		ToVersion:     2,
+	}); err == nil || !strings.Contains(err.Error(), "migrations directory is empty") {
+		t.Fatalf("expected empty migrationsDir error, got: %v", err)
+	}
+}
+
+func TestMigrateInvalidJQSyntaxAndBadOutputs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		script  string
+		wantSub string
+	}{
+		{
+			name:    "invalid jq syntax",
+			script:  `if has("a" then . else .`,
+			wantSub: "parse migration script",
+		},
+		{
+			name:    "zero outputs",
+			script:  `empty`,
+			wantSub: "0 outputs",
+		},
+		{
+			name:    "multiple outputs",
+			script:  `., .`,
+			wantSub: "multiple outputs",
+		},
+		{
+			name:    "non-object output array",
+			script:  `[1, 2, 3]`,
+			wantSub: "non-object output",
+		},
+		{
+			name:    "non-object output string",
+			script:  `"hello"`,
+			wantSub: "non-object output",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeMigrationsDir(t, migrate.Journal{
+				Version: "1",
+				Entries: []migrate.JournalEntry{
+					{ComponentType: "pg", SchemaVersion: 2, Tag: "0002_bad", Script: "pg/0002_bad.jq"},
+				},
+			}, map[string]string{
+				"pg/0002_bad.jq": tc.script,
+			})
+
+			_, err := migrate.Run(t.Context(), migrate.RunArgs{
+				MigrationsDir: dir,
+				ComponentType: "pg",
+				FromVersion:   1,
+				ToVersion:     2,
+				Settings:      map[string]any{"a": 1},
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("got error %v, want substring %q", err, tc.wantSub)
+			}
 		})
-	}))
-	defer srv.Close()
+	}
+}
+
+func TestMigrateTimeoutInfiniteLoopGuard(t *testing.T) {
+	t.Parallel()
+
+	// [while(true; .)] spins forever inside gojq until cancelled by context timeout.
+	dirTimeout := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{ComponentType: "pg", SchemaVersion: 2, Tag: "0002_loop", Script: "pg/0002_loop.jq"},
+		},
+	}, map[string]string{
+		"pg/0002_loop.jq": `[while(true; .)]`,
+	})
+
+	start := time.Now()
+	_, err := migrate.Run(t.Context(), migrate.RunArgs{
+		MigrationsDir: dirTimeout,
+		ComponentType: "pg",
+		FromVersion:   1,
+		ToVersion:     2,
+		Settings:      map[string]any{"a": 1},
+		Timeout:       50 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("expected timeout error for infinite loop script")
+	}
+	if !errors.Is(err, migrate.ErrTimeout) {
+		t.Fatalf("expected ErrTimeout, got: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("timeout guard took too long: %v", elapsed)
+	}
+
+	// Bare while(true; .) yields infinite stream and is immediately rejected as multiple outputs.
+	dirStream := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{ComponentType: "pg", SchemaVersion: 2, Tag: "0002_stream", Script: "pg/0002_stream.jq"},
+		},
+	}, map[string]string{
+		"pg/0002_stream.jq": `while(true; .)`,
+	})
+
+	_, err = migrate.Run(t.Context(), migrate.RunArgs{
+		MigrationsDir: dirStream,
+		ComponentType: "pg",
+		FromVersion:   1,
+		ToVersion:     2,
+		Settings:      map[string]any{"a": 1},
+		Timeout:       200 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "multiple outputs") {
+		t.Fatalf("expected multiple outputs error for bare while(true; .), got: %v", err)
+	}
+}
+
+func TestMigrateRejectsPathTraversal(t *testing.T) {
+	t.Parallel()
+
+	paths := []string{
+		"../outside.jq",
+		"pg/../../outside.jq",
+		"/etc/passwd",
+		`pg\..\outside.jq`,
+		".",
+	}
+
+	for _, badPath := range paths {
+		t.Run(badPath, func(t *testing.T) {
+			t.Parallel()
+			dir := writeMigrationsDir(t, migrate.Journal{
+				Version: "1",
+				Entries: []migrate.JournalEntry{
+					{ComponentType: "pg", SchemaVersion: 2, Tag: "0002_evil", Script: badPath},
+				},
+			}, nil)
+
+			_, err := migrate.Run(t.Context(), migrate.RunArgs{
+				MigrationsDir: dir,
+				ComponentType: "pg",
+				FromVersion:   1,
+				ToVersion:     2,
+				Settings:      map[string]any{},
+			})
+			if !errors.Is(err, migrate.ErrPathTraversal) {
+				t.Fatalf("script %q error = %v, want ErrPathTraversal", badPath, err)
+			}
+		})
+	}
+}
+
+func TestMigrateRejectsInvalidOutputAgainstTargetSchema(t *testing.T) {
+	t.Parallel()
+
+	dir := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{ComponentType: "cache", SchemaVersion: 2, Tag: "0002_bad_type", Script: "cache/0002.jq"},
+		},
+	}, map[string]string{
+		"cache/0002.jq": `{memory: "not-an-int"}`,
+	})
 
 	_, err := migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:      srv.URL,
+		MigrationsDir: dir,
 		ComponentType: "cache",
 		FromVersion:   1,
 		ToVersion:     2,
@@ -127,94 +407,29 @@ func TestMigrateSettingsRejectsInvalidOutputAgainstTargetSchema(t *testing.T) {
 	}
 }
 
-func TestMigrateSettingsClassifiesUnavailableAndPermanentErrors(t *testing.T) {
-	unavail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"code":    "unavailable",
-			"message": "pod starting",
-		})
-	}))
-	defer unavail.Close()
+func TestMigrateSameOrHigherVersionReturnsInputUnchanged(t *testing.T) {
+	t.Parallel()
 
-	_, err := migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:      unavail.URL,
-		ComponentType: "pg",
-		FromVersion:   1,
-		ToVersion:     2,
-	})
-	if !errors.Is(err, migrate.ErrBackendUnavailable) {
-		t.Fatalf("expected ErrBackendUnavailable for 503, got: %v", err)
-	}
-
-	permanent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusPreconditionFailed)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"code":    "failed_precondition",
-			"message": "no migration path from v1 to v3",
-		})
-	}))
-	defer permanent.Close()
-
-	_, err = migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:      permanent.URL,
-		ComponentType: "pg",
-		FromVersion:   1,
-		ToVersion:     3,
-	})
-	if err == nil || errors.Is(err, migrate.ErrBackendUnavailable) || !strings.Contains(err.Error(), "no migration path") {
-		t.Fatalf("expected permanent Connect error, got: %v", err)
-	}
-
-	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-time.After(500 * time.Millisecond):
-		case <-r.Context().Done():
-		}
-	}))
-	defer slow.Close()
-
-	_, err = migrate.Run(t.Context(), migrate.RunArgs{
-		Endpoint:      slow.URL,
-		ComponentType: "pg",
-		FromVersion:   1,
-		ToVersion:     2,
-		Timeout:       40 * time.Millisecond,
-	})
-	if !errors.Is(err, migrate.ErrBackendUnavailable) {
-		t.Fatalf("expected ErrBackendUnavailable on timeout, got: %v", err)
-	}
-}
-
-func TestMigrateSettingsSameVersionAndDowngrade(t *testing.T) {
-	// Same version makes zero network calls and validates against schema.
+	// Same version makes no filesystem access and returns cloned input unchanged.
+	in := map[string]any{"storage": "10Gi"}
 	out, err := migrate.Run(t.Context(), migrate.RunArgs{
 		ComponentType: "pg",
 		FromVersion:   2,
 		ToVersion:     2,
-		Settings:      map[string]any{"storage": "10Gi"},
+		Settings:      in,
 	})
 	if err != nil || out["storage"] != "10Gi" {
 		t.Fatalf("same-version run got (%+v, %v)", out, err)
 	}
 
-	// Downgrade rejected.
-	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
+	// Higher fromVersion also returns input unchanged without requiring migrationsDir.
+	out2, err := migrate.Run(t.Context(), migrate.RunArgs{
 		ComponentType: "pg",
 		FromVersion:   3,
 		ToVersion:     2,
-	}); err == nil || !strings.Contains(err.Error(), "downgrade") {
-		t.Fatalf("expected downgrade error, got: %v", err)
-	}
-
-	// Missing endpoint when version bump needed.
-	if _, err := migrate.Run(t.Context(), migrate.RunArgs{
-		ComponentType: "pg",
-		FromVersion:   1,
-		ToVersion:     2,
-	}); err == nil || !strings.Contains(err.Error(), "endpoint is empty") {
-		t.Fatalf("expected empty endpoint error, got: %v", err)
+		Settings:      in,
+	})
+	if err != nil || out2["storage"] != "10Gi" {
+		t.Fatalf("fromVersion > toVersion run got (%+v, %v)", out2, err)
 	}
 }
