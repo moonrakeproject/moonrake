@@ -451,120 +451,6 @@ func (x *StreamActionResponse) GetBinaryChunk() []byte {
 	return nil
 }
 
-// MigrateSettingsRequest requests a settings migration between schema versions.
-type MigrateSettingsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ComponentType string                 `protobuf:"bytes,1,opt,name=component_type,json=componentType,proto3" json:"component_type,omitempty"`
-	FromVersion   int32                  `protobuf:"varint,2,opt,name=from_version,json=fromVersion,proto3" json:"from_version,omitempty"`
-	ToVersion     int32                  `protobuf:"varint,3,opt,name=to_version,json=toVersion,proto3" json:"to_version,omitempty"`
-	SettingsJson  string                 `protobuf:"bytes,4,opt,name=settings_json,json=settingsJson,proto3" json:"settings_json,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MigrateSettingsRequest) Reset() {
-	*x = MigrateSettingsRequest{}
-	mi := &file_moonrake_plugin_v1_plugin_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MigrateSettingsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MigrateSettingsRequest) ProtoMessage() {}
-
-func (x *MigrateSettingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_moonrake_plugin_v1_plugin_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MigrateSettingsRequest.ProtoReflect.Descriptor instead.
-func (*MigrateSettingsRequest) Descriptor() ([]byte, []int) {
-	return file_moonrake_plugin_v1_plugin_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *MigrateSettingsRequest) GetComponentType() string {
-	if x != nil {
-		return x.ComponentType
-	}
-	return ""
-}
-
-func (x *MigrateSettingsRequest) GetFromVersion() int32 {
-	if x != nil {
-		return x.FromVersion
-	}
-	return 0
-}
-
-func (x *MigrateSettingsRequest) GetToVersion() int32 {
-	if x != nil {
-		return x.ToVersion
-	}
-	return 0
-}
-
-func (x *MigrateSettingsRequest) GetSettingsJson() string {
-	if x != nil {
-		return x.SettingsJson
-	}
-	return ""
-}
-
-// MigrateSettingsResponse carries the migrated settings JSON.
-type MigrateSettingsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SettingsJson  string                 `protobuf:"bytes,1,opt,name=settings_json,json=settingsJson,proto3" json:"settings_json,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MigrateSettingsResponse) Reset() {
-	*x = MigrateSettingsResponse{}
-	mi := &file_moonrake_plugin_v1_plugin_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MigrateSettingsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MigrateSettingsResponse) ProtoMessage() {}
-
-func (x *MigrateSettingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_moonrake_plugin_v1_plugin_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MigrateSettingsResponse.ProtoReflect.Descriptor instead.
-func (*MigrateSettingsResponse) Descriptor() ([]byte, []int) {
-	return file_moonrake_plugin_v1_plugin_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *MigrateSettingsResponse) GetSettingsJson() string {
-	if x != nil {
-		return x.SettingsJson
-	}
-	return ""
-}
-
 var File_moonrake_plugin_v1_plugin_proto protoreflect.FileDescriptor
 
 const file_moonrake_plugin_v1_plugin_proto_rawDesc = "" +
@@ -604,20 +490,11 @@ const file_moonrake_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x14StreamActionResponse\x12\x14\n" +
 	"\x05event\x18\x01 \x01(\tR\x05event\x12\x1b\n" +
 	"\tdata_json\x18\x02 \x01(\tR\bdataJson\x12!\n" +
-	"\fbinary_chunk\x18\x03 \x01(\fR\vbinaryChunk\"\xa6\x01\n" +
-	"\x16MigrateSettingsRequest\x12%\n" +
-	"\x0ecomponent_type\x18\x01 \x01(\tR\rcomponentType\x12!\n" +
-	"\ffrom_version\x18\x02 \x01(\x05R\vfromVersion\x12\x1d\n" +
-	"\n" +
-	"to_version\x18\x03 \x01(\x05R\ttoVersion\x12#\n" +
-	"\rsettings_json\x18\x04 \x01(\tR\fsettingsJson\">\n" +
-	"\x17MigrateSettingsResponse\x12#\n" +
-	"\rsettings_json\x18\x01 \x01(\tR\fsettingsJson2\x94\x03\n" +
+	"\fbinary_chunk\x18\x03 \x01(\fR\vbinaryChunk2\xa8\x02\n" +
 	"\rPluginService\x12O\n" +
 	"\x06Health\x12!.moonrake.plugin.v1.HealthRequest\x1a\".moonrake.plugin.v1.HealthResponse\x12a\n" +
 	"\fInvokeAction\x12'.moonrake.plugin.v1.InvokeActionRequest\x1a(.moonrake.plugin.v1.InvokeActionResponse\x12c\n" +
-	"\fStreamAction\x12'.moonrake.plugin.v1.InvokeActionRequest\x1a(.moonrake.plugin.v1.StreamActionResponse0\x01\x12j\n" +
-	"\x0fMigrateSettings\x12*.moonrake.plugin.v1.MigrateSettingsRequest\x1a+.moonrake.plugin.v1.MigrateSettingsResponseBHZFgithub.com/moonrakeproject/moonrake/apps/backend/pkg/pluginv1;pluginv1b\x06proto3"
+	"\fStreamAction\x12'.moonrake.plugin.v1.InvokeActionRequest\x1a(.moonrake.plugin.v1.StreamActionResponse0\x01BHZFgithub.com/moonrakeproject/moonrake/apps/backend/pkg/pluginv1;pluginv1b\x06proto3"
 
 var (
 	file_moonrake_plugin_v1_plugin_proto_rawDescOnce sync.Once
@@ -631,40 +508,36 @@ func file_moonrake_plugin_v1_plugin_proto_rawDescGZIP() []byte {
 	return file_moonrake_plugin_v1_plugin_proto_rawDescData
 }
 
-var file_moonrake_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_moonrake_plugin_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_moonrake_plugin_v1_plugin_proto_goTypes = []any{
-	(*HealthRequest)(nil),           // 0: moonrake.plugin.v1.HealthRequest
-	(*HealthResponse)(nil),          // 1: moonrake.plugin.v1.HealthResponse
-	(*ActionActor)(nil),             // 2: moonrake.plugin.v1.ActionActor
-	(*ActionContext)(nil),           // 3: moonrake.plugin.v1.ActionContext
-	(*InvokeActionRequest)(nil),     // 4: moonrake.plugin.v1.InvokeActionRequest
-	(*InvokeActionResponse)(nil),    // 5: moonrake.plugin.v1.InvokeActionResponse
-	(*StreamActionResponse)(nil),    // 6: moonrake.plugin.v1.StreamActionResponse
-	(*MigrateSettingsRequest)(nil),  // 7: moonrake.plugin.v1.MigrateSettingsRequest
-	(*MigrateSettingsResponse)(nil), // 8: moonrake.plugin.v1.MigrateSettingsResponse
-	nil,                             // 9: moonrake.plugin.v1.ActionContext.VariablesEntry
-	nil,                             // 10: moonrake.plugin.v1.ActionContext.OutputsEntry
-	(*structpb.Struct)(nil),         // 11: google.protobuf.Struct
+	(*HealthRequest)(nil),        // 0: moonrake.plugin.v1.HealthRequest
+	(*HealthResponse)(nil),       // 1: moonrake.plugin.v1.HealthResponse
+	(*ActionActor)(nil),          // 2: moonrake.plugin.v1.ActionActor
+	(*ActionContext)(nil),        // 3: moonrake.plugin.v1.ActionContext
+	(*InvokeActionRequest)(nil),  // 4: moonrake.plugin.v1.InvokeActionRequest
+	(*InvokeActionResponse)(nil), // 5: moonrake.plugin.v1.InvokeActionResponse
+	(*StreamActionResponse)(nil), // 6: moonrake.plugin.v1.StreamActionResponse
+	nil,                          // 7: moonrake.plugin.v1.ActionContext.VariablesEntry
+	nil,                          // 8: moonrake.plugin.v1.ActionContext.OutputsEntry
+	(*structpb.Struct)(nil),      // 9: google.protobuf.Struct
 }
 var file_moonrake_plugin_v1_plugin_proto_depIdxs = []int32{
-	2,  // 0: moonrake.plugin.v1.ActionContext.actor:type_name -> moonrake.plugin.v1.ActionActor
-	11, // 1: moonrake.plugin.v1.ActionContext.settings:type_name -> google.protobuf.Struct
-	9,  // 2: moonrake.plugin.v1.ActionContext.variables:type_name -> moonrake.plugin.v1.ActionContext.VariablesEntry
-	10, // 3: moonrake.plugin.v1.ActionContext.outputs:type_name -> moonrake.plugin.v1.ActionContext.OutputsEntry
-	3,  // 4: moonrake.plugin.v1.InvokeActionRequest.context:type_name -> moonrake.plugin.v1.ActionContext
-	0,  // 5: moonrake.plugin.v1.PluginService.Health:input_type -> moonrake.plugin.v1.HealthRequest
-	4,  // 6: moonrake.plugin.v1.PluginService.InvokeAction:input_type -> moonrake.plugin.v1.InvokeActionRequest
-	4,  // 7: moonrake.plugin.v1.PluginService.StreamAction:input_type -> moonrake.plugin.v1.InvokeActionRequest
-	7,  // 8: moonrake.plugin.v1.PluginService.MigrateSettings:input_type -> moonrake.plugin.v1.MigrateSettingsRequest
-	1,  // 9: moonrake.plugin.v1.PluginService.Health:output_type -> moonrake.plugin.v1.HealthResponse
-	5,  // 10: moonrake.plugin.v1.PluginService.InvokeAction:output_type -> moonrake.plugin.v1.InvokeActionResponse
-	6,  // 11: moonrake.plugin.v1.PluginService.StreamAction:output_type -> moonrake.plugin.v1.StreamActionResponse
-	8,  // 12: moonrake.plugin.v1.PluginService.MigrateSettings:output_type -> moonrake.plugin.v1.MigrateSettingsResponse
-	9,  // [9:13] is the sub-list for method output_type
-	5,  // [5:9] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	2, // 0: moonrake.plugin.v1.ActionContext.actor:type_name -> moonrake.plugin.v1.ActionActor
+	9, // 1: moonrake.plugin.v1.ActionContext.settings:type_name -> google.protobuf.Struct
+	7, // 2: moonrake.plugin.v1.ActionContext.variables:type_name -> moonrake.plugin.v1.ActionContext.VariablesEntry
+	8, // 3: moonrake.plugin.v1.ActionContext.outputs:type_name -> moonrake.plugin.v1.ActionContext.OutputsEntry
+	3, // 4: moonrake.plugin.v1.InvokeActionRequest.context:type_name -> moonrake.plugin.v1.ActionContext
+	0, // 5: moonrake.plugin.v1.PluginService.Health:input_type -> moonrake.plugin.v1.HealthRequest
+	4, // 6: moonrake.plugin.v1.PluginService.InvokeAction:input_type -> moonrake.plugin.v1.InvokeActionRequest
+	4, // 7: moonrake.plugin.v1.PluginService.StreamAction:input_type -> moonrake.plugin.v1.InvokeActionRequest
+	1, // 8: moonrake.plugin.v1.PluginService.Health:output_type -> moonrake.plugin.v1.HealthResponse
+	5, // 9: moonrake.plugin.v1.PluginService.InvokeAction:output_type -> moonrake.plugin.v1.InvokeActionResponse
+	6, // 10: moonrake.plugin.v1.PluginService.StreamAction:output_type -> moonrake.plugin.v1.StreamActionResponse
+	8, // [8:11] is the sub-list for method output_type
+	5, // [5:8] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_moonrake_plugin_v1_plugin_proto_init() }
@@ -678,7 +551,7 @@ func file_moonrake_plugin_v1_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_moonrake_plugin_v1_plugin_proto_rawDesc), len(file_moonrake_plugin_v1_plugin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

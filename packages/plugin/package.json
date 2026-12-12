@@ -21,6 +21,10 @@
     "./proto": {
       "types": "./dist/proto.d.ts",
       "import": "./dist/proto.js"
+    },
+    "./test": {
+      "types": "./dist/test.d.ts",
+      "import": "./dist/test.js"
     }
   },
   "scripts": {
@@ -44,7 +48,7 @@
     "@bufbuild/protobuf": "^2.17.0",
     "@connectrpc/connect": "^2.0.2",
     "@connectrpc/connect-node": "^2.0.2",
-    "zod": "^4.0.0"
+    "@standard-schema/spec": "^1.1.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -52,6 +56,7 @@
     "@types/react-dom": "^19.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "zod": "^4.0.0"
   }
 }

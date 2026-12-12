@@ -2,39 +2,76 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { z } from "zod";
+import { defineComponent, definePlugin } from "../dist/index.js";
 import {
+  createCanProxy,
+  createClient,
+  definePanels,
   type InvokeActionBridgeArgs,
-  PluginProvider,
-  type PluginRuntimeBridge,
+  type PluginHostBridge,
+  PluginPanelHostProvider,
   type PluginStreamEvent,
   type StreamActionBridgeArgs,
-  type UseActionResult,
-  type UseComponentResult,
-  type UseStreamActionResult,
-  useAction,
-  useCanAction,
-  useComponent,
-  useStreamAction,
+  type UseMutationResult,
+  type UseQueryResult,
+  type UseStreamResult,
 } from "../dist/react.js";
 
-function createTestBridge(
-  overrides?: Partial<PluginRuntimeBridge>,
-): PluginRuntimeBridge {
-  return {
-    project: { name: "acme", displayName: "Acme Corp" },
-    environment: { name: "production", namespace: "acme-production" },
-    component: {
-      name: "orders-db",
-      componentType: "database",
-      plugin: "postgres",
-      status: "Ready",
-      settings: { version: "16", replicas: 2 },
-      outputs: [
-        { name: "host", description: "Database host", value: "orders-db.svc" },
-        { name: "password", sensitive: true },
-      ],
+const postgres = defineComponent({
+  displayName: "PostgreSQL",
+  chart: "charts/postgres",
+  settings: z.object({
+    version: z.enum(["16", "17"]).default("16"),
+    replicas: z.number().int().default(1),
+  }),
+  outputs: {
+    host: "service:host",
+  },
+});
+
+const testPlugin = definePlugin({
+  name: "postgres",
+  version: "1.0.0",
+  components: { postgres },
+  actions: {
+    sql: {
+      listTables: postgres.query
+        .output(z.object({ tables: z.array(z.string()) }))
+        .handler(() => ({ tables: ["users"] })),
+      query: postgres.mutation
+        .input(z.object({ sql: z.string() }))
+        .output(z.object({ rows: z.number() }))
+        .handler(() => ({ rows: 3 })),
     },
-    capabilities: { actions: { query: true, backup: true, drop: false } },
+    backups: {
+      list: postgres.query
+        .output(z.object({ items: z.array(z.string()) }))
+        .handler(() => ({ items: [] })),
+      tail: postgres.stream
+        .input(z.object({ format: z.string() }))
+        .handler(async function* () {
+          yield { event: "started", data: { step: 1 } };
+        }),
+    },
+  },
+});
+
+const api = createClient<typeof testPlugin>();
+
+function createTestBridge(
+  overrides?: Partial<PluginHostBridge>,
+): PluginHostBridge {
+  return {
+    project: "acme",
+    environment: "production",
+    namespace: "acme-production",
+    component: "orders-db",
+    componentType: "postgres",
+    settings: { version: "16", replicas: 2 },
+    outputs: { host: "orders-db.svc" },
+    variables: { PGDATABASE: "orders" },
+    allowedActions: new Set(["sql-list-tables", "sql-query", "backups-tail"]),
     invokeAction: async ({ actionId, payload }: InvokeActionBridgeArgs) => ({
       actionId,
       payload,
@@ -58,102 +95,107 @@ function createTestBridge(
   };
 }
 
-function ComponentAndCapabilitiesPanel({
+function ComponentAndCanPanel({
   onCapture,
 }: {
   readonly onCapture: (result: {
-    readonly component: UseComponentResult;
+    readonly project: string;
+    readonly environment: string;
+    readonly namespace: string;
+    readonly component: string;
+    readonly componentType: string;
+    readonly settings: Readonly<{ version: "16" | "17"; replicas: number }>;
+    readonly outputs: Readonly<{ host: string }>;
+    readonly variables: Readonly<Record<string, string>>;
+    readonly canList: boolean;
     readonly canQuery: boolean;
-    readonly canDrop: boolean;
-    readonly canMissing: boolean;
+    readonly canBackupsList: boolean;
   }) => void;
 }) {
-  const component = useComponent();
-  const canQuery = useCanAction("query");
-  const canDrop = useCanAction("drop");
-  const canMissing = useCanAction("unknown");
-  onCapture({ component, canQuery, canDrop, canMissing });
+  const comp = api.useComponent();
+  const canList = api.sql.listTables.useCan();
+  const canQuery = api.sql.query.useCan();
+  const canBackupsList = api.backups.list.useCan();
+  onCapture({
+    project: comp.project,
+    environment: comp.environment,
+    namespace: comp.namespace,
+    component: comp.component,
+    componentType: comp.componentType,
+    settings: comp.settings,
+    outputs: comp.outputs,
+    variables: comp.variables,
+    canList,
+    canQuery,
+    canBackupsList,
+  });
   return React.createElement(
     "div",
     null,
-    `${component.project.name}/${component.environment.name}/${component.component.name}`,
+    `${comp.project}/${comp.environment}/${comp.component}`,
   );
 }
 
-function ArrayCapabilitiesPanel({
-  onCapture,
-}: {
-  readonly onCapture: (result: {
-    readonly canQuery: boolean;
-    readonly canDelete: boolean;
-  }) => void;
-}) {
-  const canQuery = useCanAction("query");
-  const canDelete = useCanAction("delete");
-  onCapture({ canQuery, canDelete });
-  return React.createElement("span", null, useComponent().component.name);
-}
-
 function OrphanPanel() {
-  useComponent();
+  api.useComponent();
   return null;
 }
 
-function ActionPanel({
+function HooksPanel({
   onCapture,
 }: {
   readonly onCapture: (result: {
-    readonly queryHook: UseActionResult<{ sql: string }, { rows: number }>;
-    readonly failHook: UseActionResult<unknown, unknown>;
+    readonly listQuery: UseQueryResult<{ tables: string[] }>;
+    readonly runMutation: UseMutationResult<{ sql: string }, { rows: number }>;
+    readonly tailStream: UseStreamResult<{ format: string }, { step: number }>;
+    readonly invalidateBackupsList: () => void;
+    readonly invalidateBackupsNamespace: () => void;
+    readonly invalidateAll: () => void;
   }) => void;
 }) {
-  const queryHook = useAction<{ sql: string }, { rows: number }>("query", {
-    parse: (raw) => {
-      if (
-        typeof raw === "object" &&
-        raw !== null &&
-        "rows" in raw &&
-        typeof raw.rows === "number"
-      ) {
-        return { rows: raw.rows };
-      }
-      throw new Error("unexpected shape");
-    },
+  const utils = api.useUtils();
+  const listQuery = api.sql.listTables.useQuery(undefined, { enabled: false });
+  const runMutation = api.sql.query.useMutation();
+  const tailStream = api.backups.tail.useStream({ format: "sql" });
+
+  onCapture({
+    listQuery,
+    runMutation,
+    tailStream,
+    invalidateBackupsList: () => utils.backups.list.invalidate(),
+    invalidateBackupsNamespace: () => utils.backups.invalidate(),
+    invalidateAll: () => utils.invalidate(),
   });
-  const failHook = useAction("fail");
-  onCapture({ queryHook, failHook });
   return null;
 }
 
-function StreamPanel({
-  onCapture,
-}: {
-  readonly onCapture: (
-    hook: UseStreamActionResult<{ format: string }, unknown>,
-  ) => void;
-}) {
-  const streamHook = useStreamAction<{ format: string }>("backup");
-  onCapture(streamHook);
-  return null;
-}
-
-describe("@moonrake/plugin/react hooks", () => {
-  it("provides component metadata, settings, outputs, project, environment, and capabilities", () => {
+describe("@moonrake/plugin/react createClient and PluginPanelHostProvider", () => {
+  it("provides typed component context and nested useCan() checks", () => {
     const bridge = createTestBridge();
     let captured:
       | {
-          readonly component: UseComponentResult;
+          readonly project: string;
+          readonly environment: string;
+          readonly namespace: string;
+          readonly component: string;
+          readonly componentType: string;
+          readonly settings: Readonly<{
+            version: "16" | "17";
+            replicas: number;
+          }>;
+          readonly outputs: Readonly<{ host: string }>;
+          readonly variables: Readonly<Record<string, string>>;
+          readonly canList: boolean;
           readonly canQuery: boolean;
-          readonly canDrop: boolean;
-          readonly canMissing: boolean;
+          readonly canBackupsList: boolean;
         }
       | undefined;
 
     const html = renderToStaticMarkup(
       React.createElement(
-        PluginProvider,
+        PluginPanelHostProvider,
         { bridge },
-        React.createElement(ComponentAndCapabilitiesPanel, {
+        React.createElement(ComponentAndCanPanel, {
           onCapture: (result) => {
             captured = result;
           },
@@ -163,109 +205,26 @@ describe("@moonrake/plugin/react hooks", () => {
 
     assert.equal(html, "<div>acme/production/orders-db</div>");
     assert.ok(captured);
-    assert.deepEqual(captured.component.settings, {
-      version: "16",
-      replicas: 2,
-    });
-    assert.equal(captured.component.outputs.length, 2);
-    assert.equal(captured.component.environment.namespace, "acme-production");
+    assert.equal(captured.namespace, "acme-production");
+    assert.equal(captured.componentType, "postgres");
+    assert.deepEqual(captured.settings, { version: "16", replicas: 2 });
+    assert.deepEqual(captured.outputs, { host: "orders-db.svc" });
+    assert.deepEqual(captured.variables, { PGDATABASE: "orders" });
+    assert.equal(captured.canList, true);
     assert.equal(captured.canQuery, true);
-    assert.equal(captured.canDrop, false);
-    assert.equal(captured.canMissing, false);
+    assert.equal(captured.canBackupsList, false);
   });
 
-  it("supports direct props on PluginProvider and array-form capabilities", () => {
-    const bridge = createTestBridge({
-      capabilities: ["query", "backup"],
-    });
-    let captured:
-      | { readonly canQuery: boolean; readonly canDelete: boolean }
-      | undefined;
-
-    const html = renderToStaticMarkup(
-      React.createElement(
-        PluginProvider,
-        {
-          component: bridge.component,
-          environment: bridge.environment,
-          project: bridge.project,
-          capabilities: bridge.capabilities,
-          invokeAction: bridge.invokeAction,
-          streamAction: bridge.streamAction,
-        },
-        React.createElement(ArrayCapabilitiesPanel, {
-          onCapture: (result) => {
-            captured = result;
-          },
-        }),
-      ),
-    );
-
-    assert.equal(html, "<span>orders-db</span>");
-    assert.ok(captured);
-    assert.equal(captured.canQuery, true);
-    assert.equal(captured.canDelete, false);
-  });
-
-  it("throws a helpful error when hooks are used outside PluginProvider", () => {
+  it("throws a helpful error when hooks are used outside PluginPanelHostProvider", () => {
     assert.throws(
       () => renderToStaticMarkup(React.createElement(OrphanPanel)),
-      /PluginProvider/,
+      /PluginPanelHostProvider/,
     );
   });
 
-  it("invokes actions via useAction and propagates payload, parse, and errors", async () => {
+  it("invokes query refetch, mutation mutateAsync, stream start/stop, and nested utils.invalidate()", async () => {
     const calls: InvokeActionBridgeArgs[] = [];
-    const bridge = createTestBridge({
-      invokeAction: async (args) => {
-        calls.push(args);
-        if (args.actionId === "fail") {
-          throw new Error("boom");
-        }
-        return { rows: 3 };
-      },
-    });
-
-    let captured:
-      | {
-          readonly queryHook: UseActionResult<
-            { sql: string },
-            { rows: number }
-          >;
-          readonly failHook: UseActionResult<unknown, unknown>;
-        }
-      | undefined;
-
-    renderToStaticMarkup(
-      React.createElement(
-        PluginProvider,
-        { bridge },
-        React.createElement(ActionPanel, {
-          onCapture: (result) => {
-            captured = result;
-          },
-        }),
-      ),
-    );
-
-    assert.ok(captured);
-    const { queryHook, failHook } = captured;
-    assert.equal(queryHook.isLoading, false);
-    assert.equal(queryHook.data, undefined);
-    assert.equal(queryHook.error, null);
-
-    const result = await queryHook.run({ sql: "SELECT 1" });
-    assert.deepEqual(result, { rows: 3 });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]?.actionId, "query");
-    assert.deepEqual(calls[0]?.payload, { sql: "SELECT 1" });
-    assert.ok(calls[0]?.signal instanceof AbortSignal);
-
-    queryHook.reset();
-    await assert.rejects(() => failHook.run(), /boom/);
-  });
-
-  it("streams events via useStreamAction and aborts on stop()", async () => {
+    const invalidations: (string | undefined)[] = [];
     let observedSignal: AbortSignal | undefined;
     let resolveGate: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => {
@@ -273,6 +232,13 @@ describe("@moonrake/plugin/react hooks", () => {
     });
 
     const bridge = createTestBridge({
+      invokeAction: async (args) => {
+        calls.push(args);
+        if (args.actionId === "sql-list-tables") {
+          return { tables: ["users", "orders"] };
+        }
+        return { rows: 7 };
+      },
       async *streamAction(args) {
         observedSignal = args.signal;
         yield { event: "first", data: { step: 1 } };
@@ -280,39 +246,108 @@ describe("@moonrake/plugin/react hooks", () => {
         if (args.signal?.aborted) return;
         yield { event: "second", data: { step: 2 } };
       },
+      onInvalidate: (prefix) => {
+        invalidations.push(prefix);
+      },
     });
 
-    let streamHook:
-      | UseStreamActionResult<{ format: string }, unknown>
+    let captured:
+      | {
+          readonly listQuery: UseQueryResult<{ tables: string[] }>;
+          readonly runMutation: UseMutationResult<
+            { sql: string },
+            { rows: number }
+          >;
+          readonly tailStream: UseStreamResult<
+            { format: string },
+            { step: number }
+          >;
+          readonly invalidateBackupsList: () => void;
+          readonly invalidateBackupsNamespace: () => void;
+          readonly invalidateAll: () => void;
+        }
       | undefined;
 
     renderToStaticMarkup(
       React.createElement(
-        PluginProvider,
+        PluginPanelHostProvider,
         { bridge },
-        React.createElement(StreamPanel, {
-          onCapture: (hook) => {
-            streamHook = hook;
+        React.createElement(HooksPanel, {
+          onCapture: (result) => {
+            captured = result;
           },
         }),
       ),
     );
 
-    assert.ok(streamHook);
-    assert.deepEqual(streamHook.events, []);
-    assert.equal(streamHook.isStreaming, false);
-    assert.equal(streamHook.error, null);
+    assert.ok(captured);
+    assert.equal(captured.listQuery.isLoading, false);
+    assert.equal(captured.listQuery.isFetching, false);
+    assert.equal(captured.runMutation.isPending, false);
+    assert.equal(captured.tailStream.isStreaming, false);
 
-    const running = streamHook.start({ format: "sql" });
+    // Query refetch maps nested path -> "sql-list-tables"
+    const tables = await captured.listQuery.refetch();
+    assert.deepEqual(tables, { tables: ["users", "orders"] });
+    assert.equal(calls[0]?.actionId, "sql-list-tables");
+
+    // Mutation mutateAsync maps nested path -> "sql-query"
+    const mutRes = await captured.runMutation.mutateAsync({
+      sql: "DELETE FROM tmp",
+    });
+    assert.deepEqual(mutRes, { rows: 7 });
+    assert.equal(calls[1]?.actionId, "sql-query");
+    assert.deepEqual(calls[1]?.payload, { sql: "DELETE FROM tmp" });
+
+    // Nested invalidation prefixes
+    captured.invalidateBackupsList();
+    captured.invalidateBackupsNamespace();
+    captured.invalidateAll();
+    assert.deepEqual(invalidations, ["backups-list", "backups", undefined]);
+
+    // Stream start & abort on stop()
+    const running = captured.tailStream.start();
     await Promise.resolve();
     assert.ok(observedSignal instanceof AbortSignal);
     assert.equal(observedSignal.aborted, false);
-
-    streamHook.stop();
+    captured.tailStream.stop();
     assert.equal(observedSignal.aborted, true);
-
     resolveGate?.();
     await running;
-    streamHook.clear();
+    captured.tailStream.clear();
+  });
+
+  it("re-exports definePanels and createCanProxy for synchronous visibility checks", () => {
+    const panels = definePanels<typeof testPlugin>([
+      {
+        id: "backups",
+        title: "Backups",
+        target: ["postgres"],
+        visible: ({ can }) => can.backups.list() || can.backups.tail(),
+        component: async () => ({ default: () => null }),
+      },
+    ]);
+
+    assert.equal(panels.length, 1);
+    assert.deepEqual(panels[0]?.componentTypes, ["postgres"]);
+
+    const can = createCanProxy<typeof testPlugin.actions>(
+      new Set(["backups-tail"]),
+    );
+    assert.equal(can.backups.tail(), true);
+    assert.equal(can.backups.list(), false);
+    assert.equal(
+      panels[0]?.visible?.({
+        can,
+        settings: { version: "16", replicas: 1 },
+        component: {
+          name: "db",
+          type: "postgres",
+          project: "acme",
+          environment: "prod",
+        },
+      }),
+      true,
+    );
   });
 });

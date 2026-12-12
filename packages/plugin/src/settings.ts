@@ -1,4 +1,10 @@
-import { z } from "zod";
+import type {
+  StandardJSONSchemaV1,
+  StandardSchemaV1,
+  StandardTypedV1,
+} from "@standard-schema/spec";
+
+export type { StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 };
 
 export const JSON_SCHEMA_2020_12 =
   "https://json-schema.org/draft/2020-12/schema";
@@ -18,6 +24,8 @@ export type MoonrakeWidget =
 
 export type MoonrakeScope = "project" | "component" | "environment" | "both";
 
+export type MoonrakeCodeLanguage = "sql" | "json" | "text";
+
 export interface MoonrakeSchemaHints {
   readonly widget?: MoonrakeWidget;
   readonly scope?: MoonrakeScope;
@@ -28,7 +36,7 @@ export interface MoonrakeSchemaHints {
   readonly order?: number;
   readonly placeholder?: string;
   readonly unit?: string;
-  readonly language?: "sql" | "json" | "text";
+  readonly language?: MoonrakeCodeLanguage;
 }
 
 export interface JsonSchemaProperty {
@@ -36,6 +44,7 @@ export interface JsonSchemaProperty {
   title?: string;
   description?: string;
   default?: unknown;
+  examples?: readonly unknown[];
   enum?: readonly (string | number | boolean)[];
   const?: string | number | boolean;
   minimum?: number;
@@ -47,6 +56,7 @@ export interface JsonSchemaProperty {
   pattern?: string;
   format?: string;
   readOnly?: boolean;
+  writeOnly?: boolean;
   properties?: Record<string, JsonSchemaProperty>;
   required?: readonly string[];
   items?: JsonSchemaProperty;
@@ -56,28 +66,63 @@ export interface JsonSchemaProperty {
 }
 
 export interface JsonSchemaObject extends JsonSchemaProperty {
-  $schema: string;
+  $schema?: string;
   type: "object";
   properties: Record<string, JsonSchemaProperty>;
   required?: readonly string[];
 }
 
-export type SettingsUiMeta<TShape extends z.ZodRawShape> = Partial<
-  Record<Extract<keyof TShape, string>, MoonrakeSchemaHints>
->;
+export type StandardSchemaWithJson<
+  TInput = unknown,
+  TOutput = TInput,
+> = StandardSchemaV1<TInput, TOutput> & StandardJSONSchemaV1<TInput, TOutput>;
 
-export interface AnySettingsDefinition {
-  readonly schema: z.core.$ZodType;
-  readonly uiMeta: Readonly<Record<string, MoonrakeSchemaHints | undefined>>;
-  readonly jsonSchema: JsonSchemaObject;
-}
+export type SettingsSchema = StandardSchemaWithJson | JsonSchemaObject;
 
-export interface SettingsDefinition<
-  TShape extends z.ZodRawShape = z.ZodRawShape,
-> extends AnySettingsDefinition {
-  readonly schema: z.ZodObject<TShape>;
-  readonly uiMeta: Readonly<SettingsUiMeta<TShape>>;
-}
+export type InferSettingsOutput<TSchema> =
+  TSchema extends StandardTypedV1<unknown, infer TOutput>
+    ? TOutput
+    : Record<string, unknown>;
+
+const MOONRAKE_WIDGETS: ReadonlySet<string> = new Set<MoonrakeWidget>([
+  "text",
+  "textarea",
+  "password",
+  "number",
+  "select",
+  "switch",
+  "checkbox",
+  "code",
+  "json",
+  "key-value",
+  "tags",
+]);
+
+const MOONRAKE_SCOPES: ReadonlySet<string> = new Set<MoonrakeScope>([
+  "project",
+  "component",
+  "environment",
+  "both",
+]);
+
+const MOONRAKE_LANGUAGES: ReadonlySet<string> = new Set<MoonrakeCodeLanguage>([
+  "sql",
+  "json",
+  "text",
+]);
+
+const MOONRAKE_HINT_KEYS: ReadonlySet<string> = new Set([
+  "group",
+  "widget",
+  "secret",
+  "varRef",
+  "scope",
+  "unit",
+  "placeholder",
+  "immutable",
+  "language",
+  "order",
+]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -93,6 +138,18 @@ function isPrimitiveEnumValue(
   );
 }
 
+function isMoonrakeWidget(value: unknown): value is MoonrakeWidget {
+  return typeof value === "string" && MOONRAKE_WIDGETS.has(value);
+}
+
+function isMoonrakeScope(value: unknown): value is MoonrakeScope {
+  return typeof value === "string" && MOONRAKE_SCOPES.has(value);
+}
+
+function isMoonrakeLanguage(value: unknown): value is MoonrakeCodeLanguage {
+  return typeof value === "string" && MOONRAKE_LANGUAGES.has(value);
+}
+
 function toStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const result: string[] = [];
@@ -104,25 +161,70 @@ function toStringArray(value: unknown): string[] | undefined {
   return result;
 }
 
-function toJsonSchemaProperty(raw: unknown): JsonSchemaProperty {
+function extractHints(source: Record<string, unknown>): MoonrakeSchemaHints {
+  const hints: {
+    widget?: MoonrakeWidget;
+    scope?: MoonrakeScope;
+    secret?: boolean;
+    varRef?: boolean;
+    group?: string;
+    immutable?: boolean;
+    order?: number;
+    placeholder?: string;
+    unit?: string;
+    language?: MoonrakeCodeLanguage;
+  } = {};
+
+  if (isMoonrakeWidget(source.widget)) hints.widget = source.widget;
+  if (isMoonrakeScope(source.scope)) hints.scope = source.scope;
+  if (typeof source.secret === "boolean") hints.secret = source.secret;
+  if (typeof source.varRef === "boolean") hints.varRef = source.varRef;
+  if (typeof source.group === "string") hints.group = source.group;
+  if (typeof source.immutable === "boolean") hints.immutable = source.immutable;
+  if (typeof source.order === "number") hints.order = source.order;
+  if (typeof source.placeholder === "string") {
+    hints.placeholder = source.placeholder;
+  }
+  if (typeof source.unit === "string") hints.unit = source.unit;
+  if (isMoonrakeLanguage(source.language)) hints.language = source.language;
+
+  return hints;
+}
+
+function normalizeProperty(
+  raw: unknown,
+  declarationOrder?: number,
+): JsonSchemaProperty {
   if (!isPlainRecord(raw)) {
-    return {};
+    return declarationOrder !== undefined
+      ? { "x-moonrake": { order: declarationOrder } }
+      : {};
   }
 
   const prop: JsonSchemaProperty = {};
+  const topLevelHints = extractHints(raw);
+  const existingHints = isPlainRecord(raw["x-moonrake"])
+    ? extractHints(raw["x-moonrake"])
+    : {};
 
   for (const [key, value] of Object.entries(raw)) {
+    if (key === "x-moonrake" || MOONRAKE_HINT_KEYS.has(key)) {
+      continue;
+    }
+
     if (key === "properties" && isPlainRecord(value)) {
       const nested: Record<string, JsonSchemaProperty> = {};
+      let childIdx = 0;
       for (const [childKey, childVal] of Object.entries(value)) {
-        nested[childKey] = toJsonSchemaProperty(childVal);
+        nested[childKey] = normalizeProperty(childVal, childIdx);
+        childIdx += 1;
       }
       prop.properties = nested;
       continue;
     }
 
     if (key === "items" && isPlainRecord(value)) {
-      prop.items = toJsonSchemaProperty(value);
+      prop.items = normalizeProperty(value);
       continue;
     }
 
@@ -130,7 +232,7 @@ function toJsonSchemaProperty(raw: unknown): JsonSchemaProperty {
       if (typeof value === "boolean") {
         prop.additionalProperties = value;
       } else if (isPlainRecord(value)) {
-        prop.additionalProperties = toJsonSchemaProperty(value);
+        prop.additionalProperties = normalizeProperty(value);
       }
       continue;
     }
@@ -169,28 +271,58 @@ function toJsonSchemaProperty(raw: unknown): JsonSchemaProperty {
     prop[key] = value;
   }
 
+  const mergedHints: MoonrakeSchemaHints = {
+    ...topLevelHints,
+    ...existingHints,
+    ...(existingHints.order === undefined &&
+    topLevelHints.order === undefined &&
+    declarationOrder !== undefined
+      ? { order: declarationOrder }
+      : {}),
+  };
+
+  if (Object.keys(mergedHints).length > 0) {
+    prop["x-moonrake"] = mergedHints;
+  }
+
   return prop;
 }
 
-function mergeMoonrakeHints(
-  existing: unknown,
-  added: MoonrakeSchemaHints,
-): MoonrakeSchemaHints {
-  if (!isPlainRecord(existing)) {
-    return { ...added };
-  }
-  return {
-    ...existing,
-    ...added,
-  };
+export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
+  if (!isPlainRecord(value)) return false;
+  const std = value["~standard"];
+  return (
+    isPlainRecord(std) &&
+    std.version === 1 &&
+    typeof std.validate === "function"
+  );
 }
 
-export function compileZodSchema(
-  schema: z.core.$ZodType,
-): Record<string, unknown> {
-  const compiled = z.toJSONSchema(schema, {
-    target: "draft-2020-12",
-  });
+export function isStandardJsonSchema(
+  value: unknown,
+): value is StandardJSONSchemaV1 {
+  if (!isPlainRecord(value)) return false;
+  const std = value["~standard"];
+  if (!isPlainRecord(std) || std.version !== 1) return false;
+  const jsonSchema = std.jsonSchema;
+  return (
+    isPlainRecord(jsonSchema) &&
+    typeof jsonSchema.input === "function" &&
+    typeof jsonSchema.output === "function"
+  );
+}
+
+export function compileStandardJsonSchema(
+  schema: StandardSchemaV1,
+  direction: "input" | "output" = "output",
+): Record<string, unknown> | undefined {
+  if (!isStandardJsonSchema(schema)) {
+    return undefined;
+  }
+  const compiled =
+    direction === "input"
+      ? schema["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+      : schema["~standard"].jsonSchema.output({ target: "draft-2020-12" });
   return {
     ...compiled,
     $schema:
@@ -200,34 +332,22 @@ export function compileZodSchema(
   };
 }
 
-export function defineSettings<TShape extends z.ZodRawShape>(
-  schema: z.ZodObject<TShape>,
-  uiMeta?: SettingsUiMeta<TShape>,
-): SettingsDefinition<TShape> {
-  const raw = compileZodSchema(schema);
-  const baseProp = toJsonSchemaProperty(raw);
-  const properties: Record<string, JsonSchemaProperty> = {
-    ...(baseProp.properties ?? {}),
-  };
+export function compileSettingsSchema(
+  schema: SettingsSchema,
+): JsonSchemaObject {
+  const raw: Record<string, unknown> = isStandardJsonSchema(schema)
+    ? schema["~standard"].jsonSchema.output({ target: "draft-2020-12" })
+    : { ...schema };
 
-  const normalizedMeta: SettingsUiMeta<TShape> = {};
+  const baseProp = normalizeProperty(raw);
+  const properties: Record<string, JsonSchemaProperty> = {};
 
-  if (uiMeta !== undefined) {
-    for (const [fieldName, hints] of Object.entries(uiMeta)) {
-      if (hints === undefined) continue;
-      const existingProp = properties[fieldName];
-      if (existingProp === undefined) {
-        throw new Error(
-          `Unknown settings field "${fieldName}" in uiMeta: field does not exist on schema`,
-        );
-      }
-      const mergedHints = mergeMoonrakeHints(existingProp["x-moonrake"], hints);
-      properties[fieldName] = {
-        ...existingProp,
-        "x-moonrake": mergedHints,
-      };
+  if (isPlainRecord(raw.properties)) {
+    let idx = 0;
+    for (const [key, propVal] of Object.entries(raw.properties)) {
+      properties[key] = normalizeProperty(propVal, idx);
+      idx += 1;
     }
-    Object.assign(normalizedMeta, uiMeta);
   }
 
   const jsonSchema: JsonSchemaObject = {
@@ -242,9 +362,42 @@ export function defineSettings<TShape extends z.ZodRawShape>(
     jsonSchema.required = [...baseProp.required];
   }
 
-  return {
-    schema,
-    uiMeta: normalizedMeta,
-    jsonSchema,
-  };
+  return jsonSchema;
+}
+
+export async function validateWithStandardSchema<
+  TSchema extends StandardSchemaV1,
+>(
+  schema: TSchema,
+  value: unknown,
+): Promise<StandardSchemaV1.Result<StandardSchemaV1.InferOutput<TSchema>>> {
+  return await schema["~standard"].validate(value);
+}
+
+export function formatStandardIssues(
+  issues: readonly StandardSchemaV1.Issue[],
+): string {
+  if (issues.length === 0) {
+    return "Validation failed";
+  }
+  return issues
+    .map((issue) => {
+      if (issue.path === undefined || issue.path.length === 0) {
+        return issue.message;
+      }
+      const pathStr = issue.path
+        .map((segment) => {
+          if (
+            typeof segment === "object" &&
+            segment !== null &&
+            "key" in segment
+          ) {
+            return String(segment.key);
+          }
+          return String(segment);
+        })
+        .join(".");
+      return `${pathStr}: ${issue.message}`;
+    })
+    .join("; ");
 }

@@ -1,23 +1,122 @@
-import { z } from "zod";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
-  type AnySettingsDefinition,
-  defineSettings,
-  type SettingsDefinition,
+  compileSettingsSchema,
+  formatStandardIssues,
+  type InferSettingsOutput,
+  isStandardSchema,
+  type JsonSchemaObject,
+  type SettingsSchema,
+  validateWithStandardSchema,
 } from "./settings.js";
 
 export type ActionRole = "viewer" | "deployer" | "editor" | "admin";
+
+export type ActionKind = "query" | "mutation" | "stream";
+
+export type PluginErrorCode =
+  | "BAD_REQUEST"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "CONFLICT"
+  | "PRECONDITION_FAILED"
+  | "UNAVAILABLE"
+  | "INTERNAL";
+
+export interface PluginErrorArgs {
+  readonly code: PluginErrorCode;
+  readonly message: string;
+  readonly cause?: unknown;
+}
+
+export class PluginError extends Error {
+  readonly code: PluginErrorCode;
+
+  constructor(args: PluginErrorArgs);
+  constructor(
+    code: PluginErrorCode,
+    message: string,
+    options?: { readonly cause?: unknown },
+  );
+  constructor(
+    codeOrArgs: PluginErrorCode | PluginErrorArgs,
+    message?: string,
+    options?: { readonly cause?: unknown },
+  ) {
+    if (typeof codeOrArgs === "string") {
+      super(message ?? codeOrArgs, options);
+      this.name = "PluginError";
+      this.code = codeOrArgs;
+    } else {
+      super(
+        codeOrArgs.message,
+        codeOrArgs.cause !== undefined
+          ? { cause: codeOrArgs.cause }
+          : undefined,
+      );
+      this.name = "PluginError";
+      this.code = codeOrArgs.code;
+    }
+  }
+}
 
 export type ActionValidationPhase = "input" | "output";
 
 export class ActionValidationError extends Error {
   readonly phase: ActionValidationPhase;
-  readonly issues: readonly z.core.$ZodIssue[];
+  readonly issues: readonly StandardSchemaV1.Issue[];
 
-  constructor(phase: ActionValidationPhase, error: z.ZodError) {
-    super(`Invalid action ${phase}: ${z.prettifyError(error)}`);
+  constructor(
+    phase: ActionValidationPhase,
+    issues: readonly StandardSchemaV1.Issue[],
+  ) {
+    super(`Invalid action ${phase}: ${formatStandardIssues(issues)}`);
     this.name = "ActionValidationError";
     this.phase = phase;
-    this.issues = error.issues;
+    this.issues = issues;
+  }
+}
+
+const DNS_1035_LABEL_RE = /^[a-z]([-a-z0-9]*[a-z0-9])?$/;
+
+export function toActionId(path: readonly string[]): string {
+  return path
+    .map((segment) =>
+      segment
+        .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+        .replace(/[_\s]+/g, "-")
+        .toLowerCase(),
+    )
+    .filter((segment) => segment.length > 0)
+    .join("-");
+}
+
+function humanizeIdentifier(value: string): string {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[-_]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function humanizeActionPath(path: readonly string[]): string {
+  return path.map(humanizeIdentifier).join(" ");
+}
+
+function assertDns1035(value: string, label: string, maxLength = 63): void {
+  if (
+    value.length === 0 ||
+    value.length > maxLength ||
+    !DNS_1035_LABEL_RE.test(value)
+  ) {
+    throw new Error(
+      `Invalid ${label} "${value}": must be a DNS-1035 label (lowercase letters, digits, '-', starting with a letter, ending with a letter or digit, max ${maxLength} chars)`,
+    );
   }
 }
 
@@ -30,12 +129,13 @@ export type OutputSource =
       readonly path?: string;
     };
 
-export interface DefineOutputArgs {
-  readonly name: string;
+export interface OutputEntrySpec {
+  readonly source: OutputSource;
   readonly description?: string;
   readonly sensitive?: boolean;
-  readonly source: OutputSource;
 }
+
+export type OutputSpec = OutputSource | OutputEntrySpec;
 
 export interface OutputDefinition {
   readonly name: string;
@@ -44,89 +144,67 @@ export interface OutputDefinition {
   readonly source: OutputSource;
 }
 
-export function defineOutput(args: DefineOutputArgs): OutputDefinition {
-  return {
-    name: args.name,
-    description: args.description,
-    sensitive: args.sensitive ?? false,
-    source: args.source,
-  };
+function isOutputEntrySpec(spec: OutputSpec): spec is OutputEntrySpec {
+  return typeof spec === "object" && spec !== null && "source" in spec;
 }
 
-export interface DefineComponentTypeArgs<
-  TSettingsShape extends z.ZodRawShape = z.ZodRawShape,
-> {
-  readonly id: string;
-  readonly displayName: string;
-  readonly description?: string;
-  readonly icon?: string;
-  readonly schemaVersion?: number;
-  readonly settings?: SettingsDefinition<TSettingsShape>;
-  readonly chart: string;
-  readonly outputs?: readonly (OutputDefinition | DefineOutputArgs)[];
+function normalizeOutputsRecord(
+  outputs: Readonly<Record<string, OutputSpec>> | undefined,
+): readonly OutputDefinition[] {
+  if (outputs === undefined) {
+    return [];
+  }
+  const result: OutputDefinition[] = [];
+  for (const [name, spec] of Object.entries(outputs)) {
+    if (isOutputEntrySpec(spec)) {
+      result.push({
+        name,
+        description: spec.description,
+        sensitive: spec.sensitive ?? false,
+        source: spec.source,
+      });
+    } else {
+      result.push({
+        name,
+        sensitive: false,
+        source: spec,
+      });
+    }
+  }
+  return result;
 }
 
-export interface AnyComponentTypeDefinition {
-  readonly id: string;
-  readonly displayName: string;
-  readonly description?: string;
-  readonly icon?: string;
-  readonly schemaVersion: number;
-  readonly settings: AnySettingsDefinition;
-  readonly chart: string;
-  readonly outputs: readonly OutputDefinition[];
-}
-
-export interface ComponentTypeDefinition<
-  TSettingsShape extends z.ZodRawShape = z.ZodRawShape,
-> extends AnyComponentTypeDefinition {
-  readonly settings: SettingsDefinition<TSettingsShape>;
-}
-
-const emptySettings = defineSettings(z.object({}));
-
-export function defineComponentType<TSettingsShape extends z.ZodRawShape>(
-  args: DefineComponentTypeArgs<TSettingsShape> & {
-    readonly settings: SettingsDefinition<TSettingsShape>;
-  },
-): ComponentTypeDefinition<TSettingsShape>;
-export function defineComponentType(
-  args: Omit<DefineComponentTypeArgs<z.ZodRawShape>, "settings"> & {
-    readonly settings?: undefined;
-  },
-): ComponentTypeDefinition<Record<string, never>>;
-export function defineComponentType(
-  args: DefineComponentTypeArgs,
-): AnyComponentTypeDefinition {
-  return {
-    id: args.id,
-    displayName: args.displayName,
-    description: args.description,
-    icon: args.icon,
-    schemaVersion: args.schemaVersion ?? 1,
-    settings: args.settings ?? emptySettings,
-    chart: args.chart,
-    outputs: (args.outputs ?? []).map((output) => defineOutput(output)),
-  };
-}
+export type InferOutputs<TOutputsDef extends Record<string, OutputSpec>> = [
+  Extract<keyof TOutputsDef, string>,
+] extends [never]
+  ? Readonly<Record<string, string>>
+  : Readonly<Record<Extract<keyof TOutputsDef, string>, string>>;
 
 export interface ActionActorInfo {
   readonly user: string;
   readonly groups: readonly string[];
 }
 
-export interface ActionHandlerContext {
+export interface BaseActionContext<
+  TSettings = Readonly<Record<string, unknown>>,
+  TOutputs = Readonly<Record<string, string>>,
+> {
   readonly project: string;
   readonly environment: string;
   readonly namespace: string;
   readonly component: string;
   readonly componentType: string;
   readonly actor: ActionActorInfo;
-  readonly settings: Readonly<Record<string, unknown>>;
+  readonly settings: TSettings;
   readonly variables: Readonly<Record<string, string>>;
-  readonly outputs: Readonly<Record<string, string>>;
+  readonly outputs: TOutputs;
   readonly signal: AbortSignal;
 }
+
+export type ActionHandlerContext = BaseActionContext<
+  Readonly<Record<string, unknown>>,
+  Readonly<Record<string, string>>
+>;
 
 export interface StreamActionEvent<TData = unknown> {
   readonly event: string;
@@ -134,246 +212,1086 @@ export interface StreamActionEvent<TData = unknown> {
   readonly binaryChunk?: Uint8Array;
 }
 
-export type UnaryActionHandler<TInput, TOutput> = (
-  ctx: ActionHandlerContext,
-  input: TInput,
-) => Promise<TOutput> | TOutput;
+const middlewareResultSymbol: unique symbol = Symbol(
+  "moonrake.middlewareResult",
+);
 
-export type StreamingActionHandler<TInput, TData = unknown> = (
-  ctx: ActionHandlerContext,
-  input: TInput,
-) => AsyncIterable<StreamActionEvent<TData>>;
-
-interface BaseDefineActionArgs<
-  TInputSchema extends z.ZodType,
-  TOutputSchema extends z.ZodType | undefined,
+export interface MiddlewareResult<
+  TExtra extends Record<string, unknown> = Record<string, never>,
 > {
-  readonly id: string;
+  readonly [middlewareResultSymbol]: true;
+  readonly _extra?: TExtra;
+  readonly value: unknown;
+}
+
+export interface MiddlewareNextFn {
+  (): Promise<MiddlewareResult<Record<string, never>>>;
+  <TExtra extends Record<string, unknown>>(
+    extra: TExtra,
+  ): Promise<MiddlewareResult<TExtra>>;
+}
+
+export interface MiddlewareArgs<TCtx> {
+  readonly ctx: TCtx;
+  readonly next: MiddlewareNextFn;
+}
+
+export type ActionMiddleware<
+  TCtx,
+  TExtra extends Record<string, unknown> = Record<string, never>,
+> = (args: MiddlewareArgs<TCtx>) => Promise<MiddlewareResult<TExtra>>;
+
+type ContextRunner<TCtx> = (
+  baseCtx: ActionHandlerContext,
+  invoke: (ctx: TCtx) => Promise<unknown>,
+) => Promise<unknown>;
+
+function narrowContext<TCtx>(ctx: ActionHandlerContext): TCtx;
+function narrowContext(ctx: unknown): unknown {
+  return ctx;
+}
+
+function mergeContext<TCtx, TExtra>(ctx: TCtx, extra: unknown): TCtx & TExtra;
+function mergeContext(ctx: unknown, extra: unknown): unknown {
+  if (
+    typeof ctx === "object" &&
+    ctx !== null &&
+    typeof extra === "object" &&
+    extra !== null
+  ) {
+    return { ...ctx, ...extra };
+  }
+  return ctx;
+}
+
+function createNextFn(
+  onNext: (extra: unknown) => Promise<unknown>,
+): MiddlewareNextFn {
+  async function next(): Promise<MiddlewareResult<Record<string, never>>>;
+  async function next<TExtra extends Record<string, unknown>>(
+    extra: TExtra,
+  ): Promise<MiddlewareResult<TExtra>>;
+  async function next(
+    extra?: Record<string, unknown>,
+  ): Promise<MiddlewareResult<Record<string, unknown>>> {
+    const value = await onNext(extra);
+    return {
+      [middlewareResultSymbol]: true,
+      value,
+    };
+  }
+  return next;
+}
+
+function composeRunner<TCtx, TExtra extends Record<string, unknown>>(
+  prev: ContextRunner<TCtx>,
+  middleware: ActionMiddleware<TCtx, TExtra>,
+): ContextRunner<TCtx & TExtra> {
+  return (baseCtx, invoke) =>
+    prev(baseCtx, async (ctx) => {
+      const next = createNextFn(async (extra) => {
+        const merged = mergeContext<TCtx, TExtra>(ctx, extra);
+        return await invoke(merged);
+      });
+      const result = await middleware({ ctx, next });
+      return result.value;
+    });
+}
+
+const COMPONENT_REF_BRAND: unique symbol = Symbol("moonrake.componentRef");
+
+interface ComponentIdentity {
+  readonly [COMPONENT_REF_BRAND]: true;
   readonly displayName: string;
-  readonly description?: string;
-  readonly componentTypes: readonly string[];
+  readonly settingsSchema: SettingsSchema;
+}
+
+type ActionTargetRef =
+  | { readonly kind: "component"; readonly ref: ComponentIdentity }
+  | { readonly kind: "explicit"; readonly targets: readonly string[] };
+
+const ACTION_PROCEDURE_BRAND: unique symbol = Symbol(
+  "moonrake.actionProcedure",
+);
+
+export interface ActionProcedure<
+  TKind extends ActionKind = ActionKind,
+  TCallInput = unknown,
+  TCallOutput = unknown,
+> {
+  readonly [ACTION_PROCEDURE_BRAND]: true;
+  readonly _types?: {
+    readonly kind: TKind;
+    readonly input: TCallInput;
+    readonly output: TCallOutput;
+  };
+  readonly kind: TKind;
   readonly role: ActionRole;
   readonly mutating: boolean;
-  readonly input: TInputSchema;
-  readonly output?: TOutputSchema;
-}
-
-export interface DefineUnaryActionArgs<
-  TInputSchema extends z.ZodType = z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
-> extends BaseDefineActionArgs<TInputSchema, TOutputSchema> {
-  readonly streaming?: false;
-  readonly handler: UnaryActionHandler<
-    z.output<TInputSchema>,
-    TOutputSchema extends z.ZodType ? z.input<TOutputSchema> : unknown
-  >;
-}
-
-export interface DefineStreamingActionArgs<
-  TInputSchema extends z.ZodType = z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
-> extends BaseDefineActionArgs<TInputSchema, TOutputSchema> {
-  readonly streaming: true;
-  readonly handler: StreamingActionHandler<
-    z.output<TInputSchema>,
-    TOutputSchema extends z.ZodType ? z.input<TOutputSchema> : unknown
-  >;
-}
-
-export type DefineActionArgs<
-  TInputSchema extends z.ZodType = z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
-> =
-  | DefineUnaryActionArgs<TInputSchema, TOutputSchema>
-  | DefineStreamingActionArgs<TInputSchema, TOutputSchema>;
-
-export interface BaseActionDefinition {
-  readonly id: string;
-  readonly displayName: string;
+  readonly streaming: TKind extends "stream" ? true : false;
+  readonly displayName?: string;
   readonly description?: string;
-  readonly componentTypes: readonly string[];
-  readonly role: ActionRole;
-  readonly mutating: boolean;
-  readonly input: z.core.$ZodType;
-  readonly output?: z.core.$ZodType;
-}
-
-export interface AnyUnaryActionDefinition extends BaseActionDefinition {
-  readonly streaming: false;
-  readonly execute: (
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly target: ActionTargetRef;
+  readonly execute?: (
     ctx: ActionHandlerContext,
     rawInput: unknown,
   ) => Promise<unknown>;
-}
-
-export interface AnyStreamingActionDefinition extends BaseActionDefinition {
-  readonly streaming: true;
-  readonly executeStream: (
+  readonly executeStream?: (
     ctx: ActionHandlerContext,
     rawInput: unknown,
   ) => AsyncIterable<StreamActionEvent<unknown>>;
 }
 
-export type AnyActionDefinition =
-  | AnyUnaryActionDefinition
-  | AnyStreamingActionDefinition;
+export type AnyActionProcedure =
+  | ActionProcedure<"query", unknown, unknown>
+  | ActionProcedure<"mutation", unknown, unknown>
+  | ActionProcedure<"stream", unknown, unknown>;
 
-export interface UnaryActionDefinition<
-  TInputSchema extends z.ZodType = z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
-> extends AnyUnaryActionDefinition {
-  readonly input: TInputSchema;
-  readonly output?: TOutputSchema;
-  readonly handler: UnaryActionHandler<
-    z.output<TInputSchema>,
-    TOutputSchema extends z.ZodType ? z.input<TOutputSchema> : unknown
-  >;
+export function isActionProcedure(value: unknown): value is AnyActionProcedure {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    ACTION_PROCEDURE_BRAND in value
+  );
 }
 
-export interface StreamingActionDefinition<
-  TInputSchema extends z.ZodType = z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
-> extends AnyStreamingActionDefinition {
-  readonly input: TInputSchema;
-  readonly output?: TOutputSchema;
-  readonly handler: StreamingActionHandler<
-    z.output<TInputSchema>,
-    TOutputSchema extends z.ZodType ? z.input<TOutputSchema> : unknown
-  >;
+type InferSchemaCallInput<TSchema> =
+  TSchema extends StandardSchemaV1<infer TIn, unknown> ? TIn : undefined;
+
+type InferSchemaHandlerInput<TSchema> =
+  TSchema extends StandardSchemaV1<unknown, infer TOut> ? TOut : undefined;
+
+type InferSchemaHandlerOutput<TSchema> =
+  TSchema extends StandardSchemaV1<infer TIn, unknown> ? TIn : unknown;
+
+type InferSchemaCallOutput<TSchema, TFallback> =
+  TSchema extends StandardSchemaV1<unknown, infer TOut> ? TOut : TFallback;
+
+interface AsyncChannel<T> {
+  readonly push: (item: T) => Promise<boolean>;
+  readonly close: () => void;
+  readonly fail: (err: unknown) => void;
+  readonly iterable: AsyncIterable<T>;
 }
 
-export type ActionDefinition<
-  TInputSchema extends z.ZodType = z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
-> =
-  | UnaryActionDefinition<TInputSchema, TOutputSchema>
-  | StreamingActionDefinition<TInputSchema, TOutputSchema>;
+function createAsyncChannel<T>(
+  onAbort?: () => void,
+  waitForCompletion?: () => Promise<void>,
+): AsyncChannel<T> {
+  let closed = false;
+  let aborted = false;
+  let failure: { readonly error: unknown } | null = null;
+  let pendingValue: {
+    readonly value: T;
+    readonly resolvePush: (accepted: boolean) => void;
+  } | null = null;
+  let pendingPull: {
+    readonly resolve: (result: IteratorResult<T>) => void;
+    readonly reject: (err: unknown) => void;
+  } | null = null;
 
-export function defineAction<
-  TInputSchema extends z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
->(
-  args: DefineUnaryActionArgs<TInputSchema, TOutputSchema>,
-): UnaryActionDefinition<TInputSchema, TOutputSchema>;
-export function defineAction<
-  TInputSchema extends z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
->(
-  args: DefineStreamingActionArgs<TInputSchema, TOutputSchema>,
-): StreamingActionDefinition<TInputSchema, TOutputSchema>;
-export function defineAction<
-  TInputSchema extends z.ZodType,
-  TOutputSchema extends z.ZodType | undefined = undefined,
->(
-  args: DefineActionArgs<TInputSchema, TOutputSchema>,
-): ActionDefinition<TInputSchema, TOutputSchema> {
-  if (args.streaming === true) {
-    const streaming: true = true;
-    const executeStream = async function* (
-      ctx: ActionHandlerContext,
-      rawInput: unknown,
-    ): AsyncIterable<StreamActionEvent<unknown>> {
-      const parsedInput = args.input.safeParse(rawInput);
-      if (!parsedInput.success) {
-        throw new ActionValidationError("input", parsedInput.error);
+  const push = (item: T): Promise<boolean> => {
+    if (closed || aborted || failure !== null) {
+      return Promise.resolve(false);
+    }
+    if (pendingPull !== null) {
+      const pull = pendingPull;
+      pendingPull = null;
+      pull.resolve({ value: item, done: false });
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolvePush) => {
+      pendingValue = { value: item, resolvePush };
+    });
+  };
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    if (pendingPull !== null) {
+      const pull = pendingPull;
+      pendingPull = null;
+      pull.resolve({ value: undefined, done: true });
+    }
+  };
+
+  const fail = (err: unknown): void => {
+    if (closed || failure !== null) return;
+    failure = { error: err };
+    closed = true;
+    if (pendingValue !== null) {
+      const val = pendingValue;
+      pendingValue = null;
+      val.resolvePush(false);
+    }
+    if (pendingPull !== null) {
+      const pull = pendingPull;
+      pendingPull = null;
+      pull.reject(err);
+    }
+  };
+
+  const iterator: AsyncIterator<T> = {
+    next(): Promise<IteratorResult<T>> {
+      if (pendingValue !== null) {
+        const val = pendingValue;
+        pendingValue = null;
+        val.resolvePush(true);
+        return Promise.resolve({ value: val.value, done: false });
       }
-
-      for await (const chunk of args.handler(ctx, parsedInput.data)) {
-        if (args.output !== undefined && chunk.data !== undefined) {
-          const parsedOutput = args.output.safeParse(chunk.data);
-          if (!parsedOutput.success) {
-            throw new ActionValidationError("output", parsedOutput.error);
-          }
-          yield {
-            event: chunk.event,
-            data: parsedOutput.data,
-            binaryChunk: chunk.binaryChunk,
-          };
-        } else {
-          yield chunk;
-        }
+      if (failure !== null) {
+        const err = failure.error;
+        failure = null;
+        return Promise.reject(err);
       }
-    };
+      if (closed) {
+        return Promise.resolve({ value: undefined, done: true });
+      }
+      return new Promise<IteratorResult<T>>((resolve, reject) => {
+        pendingPull = { resolve, reject };
+      });
+    },
+    async return(): Promise<IteratorResult<T>> {
+      aborted = true;
+      closed = true;
+      if (pendingValue !== null) {
+        const val = pendingValue;
+        pendingValue = null;
+        val.resolvePush(false);
+      }
+      onAbort?.();
+      if (waitForCompletion !== undefined) {
+        await waitForCompletion();
+      }
+      return { value: undefined, done: true };
+    },
+  };
 
-    return {
-      id: args.id,
-      displayName: args.displayName,
-      description: args.description,
-      componentTypes: [...args.componentTypes],
-      role: args.role,
-      mutating: args.mutating,
-      streaming,
-      input: args.input,
-      output: args.output,
-      handler: args.handler,
-      executeStream,
-    };
+  const iterable: AsyncIterable<T> = {
+    [Symbol.asyncIterator]() {
+      return iterator;
+    },
+  };
+
+  return { push, close, fail, iterable };
+}
+
+interface ActionBuilderState<TCtx> {
+  readonly kind: ActionKind;
+  readonly role: ActionRole;
+  readonly mutating: boolean;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly target: ActionTargetRef;
+  readonly runner: ContextRunner<TCtx>;
+}
+
+export interface UnaryActionBuilder<
+  TCtx,
+  TKind extends "query" | "mutation",
+  TInputSchema extends StandardSchemaV1 | undefined = undefined,
+  TOutputSchema extends StandardSchemaV1 | undefined = undefined,
+> {
+  readonly role: (
+    role: ActionRole,
+  ) => UnaryActionBuilder<TCtx, TKind, TInputSchema, TOutputSchema>;
+  readonly displayName: (
+    name: string,
+  ) => UnaryActionBuilder<TCtx, TKind, TInputSchema, TOutputSchema>;
+  readonly description: (
+    desc: string,
+  ) => UnaryActionBuilder<TCtx, TKind, TInputSchema, TOutputSchema>;
+  readonly input: <TNewInput extends StandardSchemaV1>(
+    schema: TNewInput,
+  ) => UnaryActionBuilder<TCtx, TKind, TNewInput, TOutputSchema>;
+  readonly output: <TNewOutput extends StandardSchemaV1>(
+    schema: TNewOutput,
+  ) => UnaryActionBuilder<TCtx, TKind, TInputSchema, TNewOutput>;
+  readonly use: <TExtra extends Record<string, unknown>>(
+    middleware: ActionMiddleware<TCtx, TExtra>,
+  ) => UnaryActionBuilder<TCtx & TExtra, TKind, TInputSchema, TOutputSchema>;
+  readonly handler: TOutputSchema extends StandardSchemaV1
+    ? (
+        fn: (args: {
+          readonly ctx: TCtx;
+          readonly input: InferSchemaHandlerInput<TInputSchema>;
+        }) =>
+          | Promise<InferSchemaHandlerOutput<TOutputSchema>>
+          | InferSchemaHandlerOutput<TOutputSchema>,
+      ) => ActionProcedure<
+        TKind,
+        InferSchemaCallInput<TInputSchema>,
+        InferSchemaCallOutput<TOutputSchema, unknown>
+      >
+    : <TReturn>(
+        fn: (args: {
+          readonly ctx: TCtx;
+          readonly input: InferSchemaHandlerInput<TInputSchema>;
+        }) => Promise<TReturn> | TReturn,
+      ) => ActionProcedure<
+        TKind,
+        InferSchemaCallInput<TInputSchema>,
+        Awaited<TReturn>
+      >;
+}
+
+export interface StreamActionBuilder<
+  TCtx,
+  TInputSchema extends StandardSchemaV1 | undefined = undefined,
+  TOutputSchema extends StandardSchemaV1 | undefined = undefined,
+> {
+  readonly role: (
+    role: ActionRole,
+  ) => StreamActionBuilder<TCtx, TInputSchema, TOutputSchema>;
+  readonly displayName: (
+    name: string,
+  ) => StreamActionBuilder<TCtx, TInputSchema, TOutputSchema>;
+  readonly description: (
+    desc: string,
+  ) => StreamActionBuilder<TCtx, TInputSchema, TOutputSchema>;
+  readonly input: <TNewInput extends StandardSchemaV1>(
+    schema: TNewInput,
+  ) => StreamActionBuilder<TCtx, TNewInput, TOutputSchema>;
+  readonly output: <TNewOutput extends StandardSchemaV1>(
+    schema: TNewOutput,
+  ) => StreamActionBuilder<TCtx, TInputSchema, TNewOutput>;
+  readonly use: <TExtra extends Record<string, unknown>>(
+    middleware: ActionMiddleware<TCtx, TExtra>,
+  ) => StreamActionBuilder<TCtx & TExtra, TInputSchema, TOutputSchema>;
+  readonly handler: TOutputSchema extends StandardSchemaV1
+    ? (
+        fn: (args: {
+          readonly ctx: TCtx;
+          readonly input: InferSchemaHandlerInput<TInputSchema>;
+        }) => AsyncIterable<
+          StreamActionEvent<InferSchemaHandlerOutput<TOutputSchema>>
+        >,
+      ) => ActionProcedure<
+        "stream",
+        InferSchemaCallInput<TInputSchema>,
+        InferSchemaCallOutput<TOutputSchema, unknown>
+      >
+    : <TEvent extends StreamActionEvent<unknown>>(
+        fn: (args: {
+          readonly ctx: TCtx;
+          readonly input: InferSchemaHandlerInput<TInputSchema>;
+        }) => AsyncIterable<TEvent>,
+      ) => ActionProcedure<
+        "stream",
+        InferSchemaCallInput<TInputSchema>,
+        TEvent extends { readonly data?: infer TData }
+          ? Exclude<TData, undefined>
+          : unknown
+      >;
+}
+
+async function resolveSettingsForContext(
+  target: ActionTargetRef,
+  baseCtx: ActionHandlerContext,
+): Promise<ActionHandlerContext> {
+  if (
+    target.kind === "component" &&
+    isStandardSchema(target.ref.settingsSchema)
+  ) {
+    const validated = await validateWithStandardSchema(
+      target.ref.settingsSchema,
+      baseCtx.settings,
+    );
+    if (
+      validated.issues === undefined &&
+      typeof validated.value === "object" &&
+      validated.value !== null &&
+      !Array.isArray(validated.value)
+    ) {
+      return {
+        ...baseCtx,
+        settings: { ...validated.value },
+      };
+    }
   }
+  return baseCtx;
+}
 
-  const streaming: false = false;
-  const execute = async (
+function createUnaryActionBuilder<
+  TCtx,
+  TKind extends "query" | "mutation",
+  TInputSchema extends StandardSchemaV1 | undefined = undefined,
+  TOutputSchema extends StandardSchemaV1 | undefined = undefined,
+>(
+  state: ActionBuilderState<TCtx> & { readonly kind: TKind },
+): UnaryActionBuilder<TCtx, TKind, TInputSchema, TOutputSchema> {
+  const buildHandler = (
+    fn: (args: {
+      readonly ctx: TCtx;
+      readonly input: InferSchemaHandlerInput<TInputSchema>;
+    }) => unknown,
+  ): ActionProcedure<
+    TKind,
+    InferSchemaCallInput<TInputSchema>,
+    InferSchemaCallOutput<TOutputSchema, unknown>
+  > => {
+    const execute = async (
+      baseCtx: ActionHandlerContext,
+      rawInput: unknown,
+    ): Promise<unknown> => {
+      let validatedInput: unknown;
+      if (state.inputSchema !== undefined) {
+        const result = await validateWithStandardSchema(
+          state.inputSchema,
+          rawInput,
+        );
+        if (result.issues !== undefined) {
+          throw new ActionValidationError("input", result.issues);
+        }
+        validatedInput = result.value;
+      }
+
+      const resolvedCtx = await resolveSettingsForContext(
+        state.target,
+        baseCtx,
+      );
+
+      const rawOutput = await state.runner(resolvedCtx, async (ctx) =>
+        invokeUnaryHandler(fn, ctx, validatedInput),
+      );
+
+      if (state.outputSchema !== undefined) {
+        const outResult = await validateWithStandardSchema(
+          state.outputSchema,
+          rawOutput,
+        );
+        if (outResult.issues !== undefined) {
+          throw new ActionValidationError("output", outResult.issues);
+        }
+        return outResult.value;
+      }
+
+      return rawOutput;
+    };
+
+    return makeUnaryProcedure<
+      TKind,
+      InferSchemaCallInput<TInputSchema>,
+      InferSchemaCallOutput<TOutputSchema, unknown>
+    >({
+      kind: state.kind,
+      role: state.role,
+      mutating: state.mutating,
+      displayName: state.displayName,
+      description: state.description,
+      inputSchema: state.inputSchema,
+      outputSchema: state.outputSchema,
+      target: state.target,
+      execute,
+    });
+  };
+
+  return {
+    role(role) {
+      return createUnaryActionBuilder({ ...state, role });
+    },
+    displayName(name) {
+      return createUnaryActionBuilder({ ...state, displayName: name });
+    },
+    description(desc) {
+      return createUnaryActionBuilder({ ...state, description: desc });
+    },
+    input<TNewInput extends StandardSchemaV1>(schema: TNewInput) {
+      return createUnaryActionBuilder<TCtx, TKind, TNewInput, TOutputSchema>({
+        ...state,
+        inputSchema: schema,
+      });
+    },
+    output<TNewOutput extends StandardSchemaV1>(schema: TNewOutput) {
+      return createUnaryActionBuilder<TCtx, TKind, TInputSchema, TNewOutput>({
+        ...state,
+        outputSchema: schema,
+      });
+    },
+    use<TExtra extends Record<string, unknown>>(
+      middleware: ActionMiddleware<TCtx, TExtra>,
+    ) {
+      return createUnaryActionBuilder<
+        TCtx & TExtra,
+        TKind,
+        TInputSchema,
+        TOutputSchema
+      >({
+        ...state,
+        runner: composeRunner(state.runner, middleware),
+      });
+    },
+    handler: wrapUnaryHandlerBuilder(buildHandler),
+  };
+}
+
+function invokeUnaryHandler<TCtx, TIn>(
+  fn: (args: { readonly ctx: TCtx; readonly input: TIn }) => unknown,
+  ctx: TCtx,
+  input: unknown,
+): unknown;
+function invokeUnaryHandler(
+  fn: (args: { readonly ctx: unknown; readonly input: unknown }) => unknown,
+  ctx: unknown,
+  input: unknown,
+): unknown {
+  return fn({ ctx, input });
+}
+
+function makeUnaryProcedure<
+  TKind extends "query" | "mutation",
+  TCallInput,
+  TCallOutput,
+>(spec: {
+  readonly kind: TKind;
+  readonly role: ActionRole;
+  readonly mutating: boolean;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly target: ActionTargetRef;
+  readonly execute: (
     ctx: ActionHandlerContext,
     rawInput: unknown,
-  ): Promise<unknown> => {
-    const parsedInput = args.input.safeParse(rawInput);
-    if (!parsedInput.success) {
-      throw new ActionValidationError("input", parsedInput.error);
-    }
+  ) => Promise<unknown>;
+}): ActionProcedure<TKind, TCallInput, TCallOutput>;
+function makeUnaryProcedure(spec: {
+  readonly kind: "query" | "mutation";
+  readonly role: ActionRole;
+  readonly mutating: boolean;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly target: ActionTargetRef;
+  readonly execute: (
+    ctx: ActionHandlerContext,
+    rawInput: unknown,
+  ) => Promise<unknown>;
+}): unknown {
+  return {
+    [ACTION_PROCEDURE_BRAND]: true,
+    kind: spec.kind,
+    role: spec.role,
+    mutating: spec.mutating,
+    streaming: false,
+    displayName: spec.displayName,
+    description: spec.description,
+    inputSchema: spec.inputSchema,
+    outputSchema: spec.outputSchema,
+    target: spec.target,
+    execute: spec.execute,
+  };
+}
 
-    const rawResult = await args.handler(ctx, parsedInput.data);
-    if (args.output !== undefined) {
-      const parsedOutput = args.output.safeParse(rawResult);
-      if (!parsedOutput.success) {
-        throw new ActionValidationError("output", parsedOutput.error);
-      }
-      return parsedOutput.data;
-    }
-    return rawResult;
+function wrapUnaryHandlerBuilder<T>(fn: (...args: never[]) => unknown): T;
+function wrapUnaryHandlerBuilder(fn: unknown): unknown {
+  return fn;
+}
+
+function createStreamActionBuilder<
+  TCtx,
+  TInputSchema extends StandardSchemaV1 | undefined = undefined,
+  TOutputSchema extends StandardSchemaV1 | undefined = undefined,
+>(
+  state: ActionBuilderState<TCtx> & { readonly kind: "stream" },
+): StreamActionBuilder<TCtx, TInputSchema, TOutputSchema> {
+  const buildHandler = (
+    fn: (args: {
+      readonly ctx: TCtx;
+      readonly input: InferSchemaHandlerInput<TInputSchema>;
+    }) => AsyncIterable<StreamActionEvent<unknown>>,
+  ): ActionProcedure<
+    "stream",
+    InferSchemaCallInput<TInputSchema>,
+    InferSchemaCallOutput<TOutputSchema, unknown>
+  > => {
+    const executeStream = (
+      baseCtx: ActionHandlerContext,
+      rawInput: unknown,
+    ): AsyncIterable<StreamActionEvent<unknown>> => {
+      let streamAborted = false;
+      let runPromise: Promise<void> | undefined;
+
+      const channel = createAsyncChannel<StreamActionEvent<unknown>>(
+        () => {
+          streamAborted = true;
+        },
+        async () => {
+          if (runPromise !== undefined) {
+            await runPromise.catch(() => {});
+          }
+        },
+      );
+
+      runPromise = (async () => {
+        try {
+          let validatedInput: unknown;
+          if (state.inputSchema !== undefined) {
+            const result = await validateWithStandardSchema(
+              state.inputSchema,
+              rawInput,
+            );
+            if (result.issues !== undefined) {
+              throw new ActionValidationError("input", result.issues);
+            }
+            validatedInput = result.value;
+          }
+
+          const resolvedCtx = await resolveSettingsForContext(
+            state.target,
+            baseCtx,
+          );
+
+          await state.runner(resolvedCtx, async (ctx) => {
+            const iterable = invokeStreamHandler(fn, ctx, validatedInput);
+            for await (const chunk of iterable) {
+              if (streamAborted || resolvedCtx.signal.aborted) {
+                break;
+              }
+              let outChunk: StreamActionEvent<unknown> = chunk;
+              if (
+                state.outputSchema !== undefined &&
+                chunk.data !== undefined
+              ) {
+                const outResult = await validateWithStandardSchema(
+                  state.outputSchema,
+                  chunk.data,
+                );
+                if (outResult.issues !== undefined) {
+                  throw new ActionValidationError("output", outResult.issues);
+                }
+                outChunk = {
+                  event: chunk.event,
+                  data: outResult.value,
+                  binaryChunk: chunk.binaryChunk,
+                };
+              }
+              const accepted = await channel.push(outChunk);
+              if (!accepted) {
+                break;
+              }
+            }
+          });
+
+          channel.close();
+        } catch (err) {
+          channel.fail(err);
+        }
+      })();
+
+      return channel.iterable;
+    };
+
+    return makeStreamProcedure<
+      InferSchemaCallInput<TInputSchema>,
+      InferSchemaCallOutput<TOutputSchema, unknown>
+    >({
+      role: state.role,
+      mutating: state.mutating,
+      displayName: state.displayName,
+      description: state.description,
+      inputSchema: state.inputSchema,
+      outputSchema: state.outputSchema,
+      target: state.target,
+      executeStream,
+    });
   };
 
   return {
-    id: args.id,
+    role(role) {
+      return createStreamActionBuilder({ ...state, role });
+    },
+    displayName(name) {
+      return createStreamActionBuilder({ ...state, displayName: name });
+    },
+    description(desc) {
+      return createStreamActionBuilder({ ...state, description: desc });
+    },
+    input<TNewInput extends StandardSchemaV1>(schema: TNewInput) {
+      return createStreamActionBuilder<TCtx, TNewInput, TOutputSchema>({
+        ...state,
+        inputSchema: schema,
+      });
+    },
+    output<TNewOutput extends StandardSchemaV1>(schema: TNewOutput) {
+      return createStreamActionBuilder<TCtx, TInputSchema, TNewOutput>({
+        ...state,
+        outputSchema: schema,
+      });
+    },
+    use<TExtra extends Record<string, unknown>>(
+      middleware: ActionMiddleware<TCtx, TExtra>,
+    ) {
+      return createStreamActionBuilder<
+        TCtx & TExtra,
+        TInputSchema,
+        TOutputSchema
+      >({
+        ...state,
+        runner: composeRunner(state.runner, middleware),
+      });
+    },
+    handler: wrapUnaryHandlerBuilder(buildHandler),
+  };
+}
+
+function invokeStreamHandler<TCtx, TIn>(
+  fn: (args: {
+    readonly ctx: TCtx;
+    readonly input: TIn;
+  }) => AsyncIterable<StreamActionEvent<unknown>>,
+  ctx: TCtx,
+  input: unknown,
+): AsyncIterable<StreamActionEvent<unknown>>;
+function invokeStreamHandler(
+  fn: (args: {
+    readonly ctx: unknown;
+    readonly input: unknown;
+  }) => AsyncIterable<StreamActionEvent<unknown>>,
+  ctx: unknown,
+  input: unknown,
+): AsyncIterable<StreamActionEvent<unknown>> {
+  return fn({ ctx, input });
+}
+
+function makeStreamProcedure<TCallInput, TCallOutput>(spec: {
+  readonly role: ActionRole;
+  readonly mutating: boolean;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly target: ActionTargetRef;
+  readonly executeStream: (
+    ctx: ActionHandlerContext,
+    rawInput: unknown,
+  ) => AsyncIterable<StreamActionEvent<unknown>>;
+}): ActionProcedure<"stream", TCallInput, TCallOutput>;
+function makeStreamProcedure(spec: {
+  readonly role: ActionRole;
+  readonly mutating: boolean;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly target: ActionTargetRef;
+  readonly executeStream: (
+    ctx: ActionHandlerContext,
+    rawInput: unknown,
+  ) => AsyncIterable<StreamActionEvent<unknown>>;
+}): unknown {
+  return {
+    [ACTION_PROCEDURE_BRAND]: true,
+    kind: "stream",
+    role: spec.role,
+    mutating: spec.mutating,
+    streaming: true,
+    displayName: spec.displayName,
+    description: spec.description,
+    inputSchema: spec.inputSchema,
+    outputSchema: spec.outputSchema,
+    target: spec.target,
+    executeStream: spec.executeStream,
+  };
+}
+
+const EMPTY_SETTINGS_SCHEMA: JsonSchemaObject = {
+  type: "object",
+  properties: {},
+};
+
+export interface DefineComponentArgs<
+  TSettingsSchema extends SettingsSchema = JsonSchemaObject,
+  TOutputsDef extends Record<string, OutputSpec> = Record<string, never>,
+  TExtra extends Record<string, unknown> = Record<string, never>,
+> {
+  readonly displayName: string;
+  readonly icon?: string;
+  readonly description?: string;
+  readonly chart: string;
+  readonly settings?: TSettingsSchema;
+  readonly outputs?: TOutputsDef;
+  readonly use?: ActionMiddleware<
+    BaseActionContext<
+      InferSettingsOutput<TSettingsSchema>,
+      InferOutputs<TOutputsDef>
+    >,
+    TExtra
+  >;
+}
+
+const COMPONENT_HANDLE_BRAND: unique symbol = Symbol("moonrake.component");
+
+export interface ComponentHandle<
+  TSettings = Record<string, unknown>,
+  TOutputs = Readonly<Record<string, string>>,
+  TExtra extends Record<string, unknown> = Record<string, never>,
+> {
+  readonly [COMPONENT_HANDLE_BRAND]: true;
+  readonly _componentRef: ComponentIdentity;
+  readonly displayName: string;
+  readonly icon?: string;
+  readonly description?: string;
+  readonly chart: string;
+  readonly settings: SettingsSchema;
+  readonly settingsJsonSchema: JsonSchemaObject;
+  readonly outputs: readonly OutputDefinition[];
+  readonly _types?: {
+    readonly settings: TSettings;
+    readonly outputs: TOutputs;
+    readonly extra: TExtra;
+  };
+  readonly query: UnaryActionBuilder<
+    BaseActionContext<TSettings, TOutputs> & TExtra,
+    "query"
+  >;
+  readonly mutation: UnaryActionBuilder<
+    BaseActionContext<TSettings, TOutputs> & TExtra,
+    "mutation"
+  >;
+  readonly stream: StreamActionBuilder<
+    BaseActionContext<TSettings, TOutputs> & TExtra
+  >;
+  readonly use: <TAdded extends Record<string, unknown>>(
+    middleware: ActionMiddleware<
+      BaseActionContext<TSettings, TOutputs> & TExtra,
+      TAdded
+    >,
+  ) => ComponentHandle<TSettings, TOutputs, TExtra & TAdded>;
+}
+
+export interface AnyComponentHandle {
+  readonly [COMPONENT_HANDLE_BRAND]: true;
+  readonly _componentRef: ComponentIdentity;
+  readonly displayName: string;
+  readonly icon?: string;
+  readonly description?: string;
+  readonly chart: string;
+  readonly settings: SettingsSchema;
+  readonly settingsJsonSchema: JsonSchemaObject;
+  readonly outputs: readonly OutputDefinition[];
+}
+
+function buildComponentHandle<
+  TSettings,
+  TOutputs,
+  TExtra extends Record<string, unknown>,
+>(spec: {
+  readonly componentRef: ComponentIdentity;
+  readonly displayName: string;
+  readonly icon?: string;
+  readonly description?: string;
+  readonly chart: string;
+  readonly settings: SettingsSchema;
+  readonly settingsJsonSchema: JsonSchemaObject;
+  readonly outputs: readonly OutputDefinition[];
+  readonly runner: ContextRunner<
+    BaseActionContext<TSettings, TOutputs> & TExtra
+  >;
+}): ComponentHandle<TSettings, TOutputs, TExtra> {
+  const target: ActionTargetRef = {
+    kind: "component",
+    ref: spec.componentRef,
+  };
+
+  return {
+    [COMPONENT_HANDLE_BRAND]: true,
+    _componentRef: spec.componentRef,
+    displayName: spec.displayName,
+    icon: spec.icon,
+    description: spec.description,
+    chart: spec.chart,
+    settings: spec.settings,
+    settingsJsonSchema: spec.settingsJsonSchema,
+    outputs: spec.outputs,
+    query: createUnaryActionBuilder({
+      kind: "query",
+      role: "viewer",
+      mutating: false,
+      target,
+      runner: spec.runner,
+    }),
+    mutation: createUnaryActionBuilder({
+      kind: "mutation",
+      role: "editor",
+      mutating: true,
+      target,
+      runner: spec.runner,
+    }),
+    stream: createStreamActionBuilder({
+      kind: "stream",
+      role: "viewer",
+      mutating: false,
+      target,
+      runner: spec.runner,
+    }),
+    use<TAdded extends Record<string, unknown>>(
+      middleware: ActionMiddleware<
+        BaseActionContext<TSettings, TOutputs> & TExtra,
+        TAdded
+      >,
+    ): ComponentHandle<TSettings, TOutputs, TExtra & TAdded> {
+      return buildComponentHandle<TSettings, TOutputs, TExtra & TAdded>({
+        ...spec,
+        runner: composeRunner(spec.runner, middleware),
+      });
+    },
+  };
+}
+
+export function defineComponent<
+  TSettingsSchema extends SettingsSchema = JsonSchemaObject,
+  TOutputsDef extends Record<string, OutputSpec> = Record<string, never>,
+  TExtra extends Record<string, unknown> = Record<string, never>,
+>(
+  args: DefineComponentArgs<TSettingsSchema, TOutputsDef, TExtra>,
+): ComponentHandle<
+  InferSettingsOutput<TSettingsSchema>,
+  InferOutputs<TOutputsDef>,
+  TExtra
+> {
+  const settingsSchema: SettingsSchema = args.settings ?? EMPTY_SETTINGS_SCHEMA;
+  const compiledSettings = compileSettingsSchema(settingsSchema);
+  const normalizedOutputs = normalizeOutputsRecord(args.outputs);
+
+  const componentRef: ComponentIdentity = {
+    [COMPONENT_REF_BRAND]: true,
     displayName: args.displayName,
-    description: args.description,
-    componentTypes: [...args.componentTypes],
-    role: args.role,
-    mutating: args.mutating,
-    streaming,
-    input: args.input,
-    output: args.output,
-    handler: args.handler,
-    execute,
+    settingsSchema,
   };
-}
 
-export interface DefinePanelArgs {
-  readonly id: string;
-  readonly title: string;
-  readonly icon?: string;
-  readonly componentTypes: readonly string[];
-  readonly entrypoint: string;
-  readonly requiredAction?: string;
-}
+  const baseRunner: ContextRunner<
+    BaseActionContext<
+      InferSettingsOutput<TSettingsSchema>,
+      InferOutputs<TOutputsDef>
+    >
+  > = (baseCtx, invoke) =>
+    invoke(
+      narrowContext<
+        BaseActionContext<
+          InferSettingsOutput<TSettingsSchema>,
+          InferOutputs<TOutputsDef>
+        >
+      >(baseCtx),
+    );
 
-export interface PanelDefinition {
-  readonly id: string;
-  readonly title: string;
-  readonly icon?: string;
-  readonly componentTypes: readonly string[];
-  readonly entrypoint: string;
-  readonly requiredAction?: string;
-}
+  const runner: ContextRunner<
+    BaseActionContext<
+      InferSettingsOutput<TSettingsSchema>,
+      InferOutputs<TOutputsDef>
+    > &
+      TExtra
+  > =
+    args.use !== undefined
+      ? composeRunner(baseRunner, args.use)
+      : narrowRunner<
+          BaseActionContext<
+            InferSettingsOutput<TSettingsSchema>,
+            InferOutputs<TOutputsDef>
+          > &
+            TExtra
+        >(baseRunner);
 
-export function definePanel(args: DefinePanelArgs): PanelDefinition {
-  return {
-    id: args.id,
-    title: args.title,
+  return buildComponentHandle({
+    componentRef,
+    displayName: args.displayName,
     icon: args.icon,
-    componentTypes: [...args.componentTypes],
-    entrypoint: args.entrypoint,
-    requiredAction: args.requiredAction,
+    description: args.description,
+    chart: args.chart,
+    settings: settingsSchema,
+    settingsJsonSchema: compiledSettings,
+    outputs: normalizedOutputs,
+    runner,
+  });
+}
+
+function narrowRunner<TTo, TFrom = unknown>(
+  runner: ContextRunner<TFrom>,
+): ContextRunner<TTo>;
+function narrowRunner(runner: unknown): unknown {
+  return runner;
+}
+
+export interface TargetHandle<
+  TExtra extends Record<string, unknown> = Record<string, never>,
+> {
+  readonly targets: readonly string[];
+  readonly query: UnaryActionBuilder<ActionHandlerContext & TExtra, "query">;
+  readonly mutation: UnaryActionBuilder<
+    ActionHandlerContext & TExtra,
+    "mutation"
+  >;
+  readonly stream: StreamActionBuilder<ActionHandlerContext & TExtra>;
+  readonly use: <TAdded extends Record<string, unknown>>(
+    middleware: ActionMiddleware<ActionHandlerContext & TExtra, TAdded>,
+  ) => TargetHandle<TExtra & TAdded>;
+}
+
+function buildTargetHandle<TExtra extends Record<string, unknown>>(
+  targets: readonly string[],
+  runner: ContextRunner<ActionHandlerContext & TExtra>,
+): TargetHandle<TExtra> {
+  const target: ActionTargetRef = { kind: "explicit", targets };
+  return {
+    targets,
+    query: createUnaryActionBuilder({
+      kind: "query",
+      role: "viewer",
+      mutating: false,
+      target,
+      runner,
+    }),
+    mutation: createUnaryActionBuilder({
+      kind: "mutation",
+      role: "editor",
+      mutating: true,
+      target,
+      runner,
+    }),
+    stream: createStreamActionBuilder({
+      kind: "stream",
+      role: "viewer",
+      mutating: false,
+      target,
+      runner,
+    }),
+    use<TAdded extends Record<string, unknown>>(
+      middleware: ActionMiddleware<ActionHandlerContext & TExtra, TAdded>,
+    ): TargetHandle<TExtra & TAdded> {
+      return buildTargetHandle<TExtra & TAdded>(
+        targets,
+        composeRunner(runner, middleware),
+      );
+    },
   };
 }
+
+export function defineTarget(
+  target: string | readonly string[],
+): TargetHandle<Record<string, never>> {
+  const targets = typeof target === "string" ? [target] : [...target];
+  if (targets.length === 0) {
+    throw new Error("defineTarget requires at least one component target");
+  }
+  const baseRunner: ContextRunner<ActionHandlerContext> = (baseCtx, invoke) =>
+    invoke(baseCtx);
+  return buildTargetHandle<Record<string, never>>(
+    targets,
+    narrowRunner<ActionHandlerContext & Record<string, never>>(baseRunner),
+  );
+}
+
+export type ActionTree = {
+  readonly [key: string]: AnyActionProcedure | ActionTree;
+};
+
+export type ComponentsRecord = Readonly<Record<string, AnyComponentHandle>>;
 
 export interface PluginPolicyRule {
   readonly apiGroups: readonly string[];
@@ -383,82 +1301,195 @@ export interface PluginPolicyRule {
 }
 
 export interface PluginBackendConfig {
-  readonly chart: string;
-  readonly port: number;
+  readonly image?: string;
+  readonly port?: number;
+  readonly healthPath?: string;
 }
 
-export interface SettingsMigration {
-  readonly from: number;
-  readonly to: number;
-  readonly up: (
-    settings: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
-}
-
-export type SettingsMigrationsByComponentType = Readonly<
-  Record<string, readonly SettingsMigration[]>
->;
-
-export function defineMigration(args: SettingsMigration): SettingsMigration {
-  return {
-    from: args.from,
-    to: args.to,
-    up: args.up,
-  };
-}
-
-export interface DefinePluginArgs {
-  readonly name: string;
+export interface ResolvedComponent {
+  readonly id: string;
   readonly displayName: string;
   readonly description?: string;
+  readonly icon?: string;
+  readonly chart: string;
+  readonly settings: SettingsSchema;
+  readonly settingsJsonSchema: JsonSchemaObject;
+  readonly outputs: readonly OutputDefinition[];
+}
+
+export interface ResolvedAction {
+  readonly id: string;
+  readonly path: readonly string[];
+  readonly kind: ActionKind;
+  readonly displayName: string;
+  readonly description?: string;
+  readonly componentTypes: readonly string[];
+  readonly role: ActionRole;
+  readonly mutating: boolean;
+  readonly streaming: boolean;
+  readonly inputSchema?: StandardSchemaV1;
+  readonly outputSchema?: StandardSchemaV1;
+  readonly execute?: (
+    ctx: ActionHandlerContext,
+    rawInput: unknown,
+  ) => Promise<unknown>;
+  readonly executeStream?: (
+    ctx: ActionHandlerContext,
+    rawInput: unknown,
+  ) => AsyncIterable<StreamActionEvent<unknown>>;
+}
+
+export interface DefinePluginArgs<
+  TComponents extends ComponentsRecord = Record<string, never>,
+  TActions extends ActionTree = Record<string, never>,
+> {
+  readonly name: string;
+  readonly displayName?: string;
   readonly version: string;
+  readonly description?: string;
   readonly icon?: string;
   readonly homepage?: string;
   readonly repository?: string;
-  readonly componentTypes?: readonly AnyComponentTypeDefinition[];
-  readonly panels?: readonly PanelDefinition[];
-  readonly actions?: readonly AnyActionDefinition[];
-  readonly migrations?: SettingsMigrationsByComponentType;
+  readonly components?: TComponents;
+  readonly actions?: TActions;
   readonly permissions?: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
 
-export interface PluginDefinition {
+export interface PluginDefinition<
+  TComponents extends ComponentsRecord = ComponentsRecord,
+  TActions extends ActionTree = ActionTree,
+> {
   readonly name: string;
   readonly displayName: string;
-  readonly description?: string;
   readonly version: string;
+  readonly description?: string;
   readonly icon?: string;
   readonly homepage?: string;
   readonly repository?: string;
-  readonly componentTypes: readonly AnyComponentTypeDefinition[];
-  readonly panels: readonly PanelDefinition[];
-  readonly actions: readonly AnyActionDefinition[];
-  readonly migrations: SettingsMigrationsByComponentType;
+  readonly components: TComponents;
+  readonly actions: TActions;
+  readonly resolvedComponents: readonly ResolvedComponent[];
+  readonly resolvedActions: readonly ResolvedAction[];
   readonly permissions: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
 
-export function definePlugin(args: DefinePluginArgs): PluginDefinition {
-  const migrations: Record<string, readonly SettingsMigration[]> = {};
-  if (args.migrations !== undefined) {
-    for (const [componentType, steps] of Object.entries(args.migrations)) {
-      migrations[componentType] = [...steps];
+export type AnyPluginDefinition = PluginDefinition<
+  ComponentsRecord,
+  ActionTree
+>;
+
+function flattenActions(
+  tree: ActionTree,
+  componentIdByRef: ReadonlyMap<ComponentIdentity, string>,
+  prefix: readonly string[],
+  seenIds: Set<string>,
+  out: ResolvedAction[],
+): void {
+  for (const [key, entry] of Object.entries(tree)) {
+    const nextPath = [...prefix, key];
+    if (isActionProcedure(entry)) {
+      const id = toActionId(nextPath);
+      assertDns1035(id, `action id (from "${nextPath.join(".")}")`);
+      if (seenIds.has(id)) {
+        throw new Error(
+          `Duplicate flattened action id "${id}" (from "${nextPath.join(".")}")`,
+        );
+      }
+      seenIds.add(id);
+
+      let componentTypes: readonly string[];
+      if (entry.target.kind === "component") {
+        const componentId = componentIdByRef.get(entry.target.ref);
+        if (componentId === undefined) {
+          throw new Error(
+            `Action "${nextPath.join(".")}" belongs to component "${entry.target.ref.displayName}", which is not registered in plugin.components`,
+          );
+        }
+        componentTypes = [componentId];
+      } else {
+        componentTypes = [...entry.target.targets];
+      }
+
+      out.push({
+        id,
+        path: nextPath,
+        kind: entry.kind,
+        displayName: entry.displayName ?? humanizeActionPath(nextPath),
+        description: entry.description,
+        componentTypes,
+        role: entry.role,
+        mutating: entry.mutating,
+        streaming: entry.streaming,
+        inputSchema: entry.inputSchema,
+        outputSchema: entry.outputSchema,
+        execute: entry.execute,
+        executeStream: entry.executeStream,
+      });
+    } else if (typeof entry === "object" && entry !== null) {
+      flattenActions(entry, componentIdByRef, nextPath, seenIds, out);
     }
   }
+}
+
+export function definePlugin<
+  TComponents extends ComponentsRecord = Record<string, never>,
+  TActions extends ActionTree = Record<string, never>,
+>(
+  args: DefinePluginArgs<TComponents, TActions>,
+): PluginDefinition<TComponents, TActions> {
+  const emptyComponents = createEmptyRecord<TComponents>();
+  const emptyActions = createEmptyRecord<TActions>();
+
+  const components = args.components ?? emptyComponents;
+  const actions = args.actions ?? emptyActions;
+
+  const componentIdByRef = new Map<ComponentIdentity, string>();
+  const resolvedComponents: ResolvedComponent[] = [];
+
+  for (const [id, handle] of Object.entries(components)) {
+    assertDns1035(id, "componentType id");
+    if (componentIdByRef.has(handle._componentRef)) {
+      throw new Error(
+        `Component "${handle.displayName}" is registered under multiple keys in plugin.components`,
+      );
+    }
+    componentIdByRef.set(handle._componentRef, id);
+    resolvedComponents.push({
+      id,
+      displayName: handle.displayName,
+      description: handle.description,
+      icon: handle.icon,
+      chart: handle.chart,
+      settings: handle.settings,
+      settingsJsonSchema: handle.settingsJsonSchema,
+      outputs: handle.outputs,
+    });
+  }
+
+  const seenActionIds = new Set<string>();
+  const resolvedActions: ResolvedAction[] = [];
+  flattenActions(actions, componentIdByRef, [], seenActionIds, resolvedActions);
+
   return {
     name: args.name,
-    displayName: args.displayName,
-    description: args.description,
+    displayName: args.displayName ?? humanizeIdentifier(args.name),
     version: args.version,
+    description: args.description,
     icon: args.icon,
     homepage: args.homepage,
     repository: args.repository,
-    componentTypes: [...(args.componentTypes ?? [])],
-    panels: [...(args.panels ?? [])],
-    actions: [...(args.actions ?? [])],
-    migrations,
+    components,
+    actions,
+    resolvedComponents,
+    resolvedActions,
     permissions: [...(args.permissions ?? [])],
     backend: args.backend,
   };
+}
+
+function createEmptyRecord<T>(): T;
+function createEmptyRecord(): Record<string, never> {
+  return {};
 }

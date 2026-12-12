@@ -1,11 +1,15 @@
 import type {
   ActionRole,
+  AnyPluginDefinition,
   OutputSource,
   PluginBackendConfig,
-  PluginDefinition,
   PluginPolicyRule,
 } from "./define.js";
-import { compileZodSchema, type JsonSchemaObject } from "./settings.js";
+import {
+  compileSettingsSchema,
+  compileStandardJsonSchema,
+  type JsonSchemaObject,
+} from "./settings.js";
 
 export const PLUGIN_API_VERSION = "0.1.0";
 
@@ -46,8 +50,6 @@ export interface ManifestPanel {
   readonly title: string;
   readonly icon?: string;
   readonly componentTypes: readonly string[];
-  readonly entrypoint: string;
-  readonly requiredAction?: string;
 }
 
 export interface ManifestAction {
@@ -58,7 +60,7 @@ export interface ManifestAction {
   readonly role: ActionRole;
   readonly mutating: boolean;
   readonly streaming: boolean;
-  readonly inputSchema: Record<string, unknown>;
+  readonly inputSchema?: Record<string, unknown>;
   readonly outputSchema?: Record<string, unknown>;
 }
 
@@ -72,11 +74,30 @@ export interface PluginManifest {
   readonly icon?: string;
   readonly homepage?: string;
   readonly repository?: string;
+  readonly uiEntry?: string;
   readonly componentTypes: readonly ManifestComponentType[];
   readonly panels: readonly ManifestPanel[];
   readonly actions: readonly ManifestAction[];
   readonly declaredPermissions?: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
+}
+
+export interface SerializeManifestArgs {
+  readonly panels?: readonly ManifestPanel[];
+  readonly uiEntry?: string;
+  readonly schemaVersions?: Readonly<Record<string, number>>;
+  readonly pluginApiVersion?: string;
+}
+
+export function toManifestPanels(
+  panels: readonly ManifestPanel[],
+): readonly ManifestPanel[] {
+  return panels.map((panel) => ({
+    id: panel.id,
+    title: panel.title,
+    ...(panel.icon !== undefined ? { icon: panel.icon } : {}),
+    componentTypes: [...panel.componentTypes],
+  }));
 }
 
 function assertDns1035Label(
@@ -121,7 +142,7 @@ function assertComponentTypeTarget(
   assertDns1035Label(target, `${ownerLabel} target componentType`);
   if (!localComponentTypeIds.has(target)) {
     throw new Error(
-      `Unknown local componentType "${target}" on ${ownerLabel}: declare it in plugin.componentTypes or qualify it as "<plugin>/<componentType>"`,
+      `Unknown local componentType "${target}" on ${ownerLabel}: declare it in plugin.components or qualify it as "<plugin>/<componentType>"`,
     );
   }
 }
@@ -166,28 +187,26 @@ function assertPolicyRule(rule: PluginPolicyRule, index: number): void {
   }
 }
 
-function assertRelativeEntrypoint(entrypoint: string, panelId: string): void {
-  const trimmed = entrypoint.trim();
+function assertRelativeEntry(entry: string, label: string): void {
+  const trimmed = entry.trim();
   if (trimmed.length === 0) {
-    throw new Error(`Panel "${panelId}" entrypoint must be non-empty`);
+    throw new Error(`${label} must be non-empty`);
   }
   if (trimmed.startsWith("/") || trimmed.startsWith("\\")) {
-    throw new Error(
-      `Panel "${panelId}" entrypoint "${entrypoint}" must be a relative path`,
-    );
+    throw new Error(`${label} "${entry}" must be a relative path`);
   }
   const segments = trimmed.split(/[\\/]+/);
   if (segments.includes("..")) {
-    throw new Error(
-      `Panel "${panelId}" entrypoint "${entrypoint}" must not traverse parent directories`,
-    );
+    throw new Error(`${label} "${entry}" must not traverse parent directories`);
   }
 }
 
 export function serializeManifest(
-  plugin: PluginDefinition,
-  pluginApiVersion: string = PLUGIN_API_VERSION,
+  plugin: AnyPluginDefinition,
+  opts?: SerializeManifestArgs,
 ): PluginManifest {
+  const pluginApiVersion = opts?.pluginApiVersion ?? PLUGIN_API_VERSION;
+
   assertDns1035Label(plugin.name, "plugin name", 47);
 
   if (plugin.displayName.trim().length === 0) {
@@ -202,10 +221,14 @@ export function serializeManifest(
     throw new Error("pluginApiVersion must be non-empty");
   }
 
+  if (opts?.uiEntry !== undefined) {
+    assertRelativeEntry(opts.uiEntry, "Plugin uiEntry");
+  }
+
   const componentTypeIds = new Set<string>();
   const componentTypes: ManifestComponentType[] = [];
 
-  for (const ct of plugin.componentTypes) {
+  for (const ct of plugin.resolvedComponents) {
     assertDns1035Label(ct.id, "componentType id");
     if (componentTypeIds.has(ct.id)) {
       throw new Error(`Duplicate componentType id "${ct.id}"`);
@@ -215,7 +238,9 @@ export function serializeManifest(
     if (ct.displayName.trim().length === 0) {
       throw new Error(`componentType "${ct.id}" displayName must be non-empty`);
     }
-    if (!Number.isInteger(ct.schemaVersion) || ct.schemaVersion < 1) {
+
+    const schemaVersion = opts?.schemaVersions?.[ct.id] ?? 1;
+    if (!Number.isInteger(schemaVersion) || schemaVersion < 1) {
       throw new Error(
         `componentType "${ct.id}" schemaVersion must be a positive integer`,
       );
@@ -253,9 +278,9 @@ export function serializeManifest(
       displayName: ct.displayName,
       ...(ct.description !== undefined ? { description: ct.description } : {}),
       ...(ct.icon !== undefined ? { icon: ct.icon } : {}),
-      schemaVersion: ct.schemaVersion,
+      schemaVersion,
       chart: ct.chart,
-      settingsSchema: ct.settings.jsonSchema,
+      settingsSchema: compileSettingsSchema(ct.settings),
       outputs,
     });
   }
@@ -263,7 +288,7 @@ export function serializeManifest(
   const actionIds = new Set<string>();
   const actions: ManifestAction[] = [];
 
-  for (const action of plugin.actions) {
+  for (const action of plugin.resolvedActions) {
     assertDns1035Label(action.id, "action id");
     if (actionIds.has(action.id)) {
       throw new Error(`Duplicate action id "${action.id}"`);
@@ -288,6 +313,15 @@ export function serializeManifest(
       );
     }
 
+    const inputSchema =
+      action.inputSchema !== undefined
+        ? compileStandardJsonSchema(action.inputSchema, "input")
+        : undefined;
+    const outputSchema =
+      action.outputSchema !== undefined
+        ? compileStandardJsonSchema(action.outputSchema, "output")
+        : undefined;
+
     actions.push({
       id: action.id,
       displayName: action.displayName,
@@ -298,17 +332,15 @@ export function serializeManifest(
       role: action.role,
       mutating: action.mutating,
       streaming: action.streaming,
-      inputSchema: compileZodSchema(action.input),
-      ...(action.output !== undefined
-        ? { outputSchema: compileZodSchema(action.output) }
-        : {}),
+      ...(inputSchema !== undefined ? { inputSchema } : {}),
+      ...(outputSchema !== undefined ? { outputSchema } : {}),
     });
   }
 
   const panelIds = new Set<string>();
   const panels: ManifestPanel[] = [];
 
-  for (const panel of plugin.panels) {
+  for (const panel of opts?.panels ?? []) {
     assertDns1035Label(panel.id, "panel id");
     if (panelIds.has(panel.id)) {
       throw new Error(`Duplicate panel id "${panel.id}"`);
@@ -318,7 +350,6 @@ export function serializeManifest(
     if (panel.title.trim().length === 0) {
       throw new Error(`Panel "${panel.id}" title must be non-empty`);
     }
-    assertRelativeEntrypoint(panel.entrypoint, panel.id);
     if (panel.componentTypes.length === 0) {
       throw new Error(
         `Panel "${panel.id}" must target at least one componentType`,
@@ -331,24 +362,12 @@ export function serializeManifest(
         `panel "${panel.id}"`,
       );
     }
-    if (
-      panel.requiredAction !== undefined &&
-      !actionIds.has(panel.requiredAction)
-    ) {
-      throw new Error(
-        `Panel "${panel.id}" references unknown requiredAction "${panel.requiredAction}"`,
-      );
-    }
 
     panels.push({
       id: panel.id,
       title: panel.title,
       ...(panel.icon !== undefined ? { icon: panel.icon } : {}),
       componentTypes: [...panel.componentTypes],
-      entrypoint: panel.entrypoint,
-      ...(panel.requiredAction !== undefined
-        ? { requiredAction: panel.requiredAction }
-        : {}),
     });
   }
 
@@ -359,19 +378,37 @@ export function serializeManifest(
     }
   }
 
+  let serializedBackend: PluginBackendConfig | undefined;
   if (plugin.backend !== undefined) {
-    if (plugin.backend.chart.trim().length === 0) {
-      throw new Error("Plugin backend.chart must be non-empty");
+    if (
+      plugin.backend.image !== undefined &&
+      plugin.backend.image.trim().length === 0
+    ) {
+      throw new Error("Plugin backend.image must be non-empty");
     }
     if (
-      !Number.isInteger(plugin.backend.port) ||
-      plugin.backend.port < 1 ||
-      plugin.backend.port > 65535
+      plugin.backend.port !== undefined &&
+      (!Number.isInteger(plugin.backend.port) ||
+        plugin.backend.port < 1 ||
+        plugin.backend.port > 65535)
     ) {
       throw new Error(
         `Invalid plugin backend.port "${plugin.backend.port}": must be an integer between 1 and 65535`,
       );
     }
+    if (
+      plugin.backend.healthPath !== undefined &&
+      plugin.backend.healthPath.trim().length === 0
+    ) {
+      throw new Error("Plugin backend.healthPath must be non-empty");
+    }
+    serializedBackend = {
+      ...(plugin.backend.image !== undefined
+        ? { image: plugin.backend.image.trim() }
+        : {}),
+      port: plugin.backend.port ?? 8080,
+      healthPath: plugin.backend.healthPath?.trim() ?? "/healthz",
+    };
   }
 
   const schemaVersion: 1 = 1;
@@ -390,12 +427,13 @@ export function serializeManifest(
     ...(plugin.repository !== undefined
       ? { repository: plugin.repository }
       : {}),
+    ...(opts?.uiEntry !== undefined ? { uiEntry: opts.uiEntry } : {}),
     componentTypes,
     panels,
     actions,
     ...(plugin.permissions.length > 0
       ? { declaredPermissions: plugin.permissions.map((r) => ({ ...r })) }
       : {}),
-    ...(plugin.backend !== undefined ? { backend: { ...plugin.backend } } : {}),
+    ...(serializedBackend !== undefined ? { backend: serializedBackend } : {}),
   };
 }
