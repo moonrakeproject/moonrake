@@ -7,6 +7,8 @@ import {
   type ActionTree,
   type AnyActionProcedure,
   type AnyPluginDefinition,
+  createRequireOutput,
+  formatServiceHost,
   isActionProcedure,
   type ResolvedAction,
   type StreamActionEvent,
@@ -82,16 +84,23 @@ function buildActionContext(
     plugin.resolvedComponents[0]?.id ?? "test-component-type";
   const project = overrides?.project ?? "test-project";
   const environment = overrides?.environment ?? "test";
+  const namespace = overrides?.namespace ?? `${project}-${environment}`;
+  const component = overrides?.component ?? "test-component";
+  const outputs: Readonly<Record<string, string>> = {
+    ...(overrides?.outputs ?? {}),
+  };
   return {
     project,
     environment,
-    namespace: overrides?.namespace ?? `${project}-${environment}`,
-    component: overrides?.component ?? "test-component",
+    namespace,
+    component,
     componentType: overrides?.componentType ?? defaultComponentType,
+    serviceHost: formatServiceHost(component, namespace),
     actor: overrides?.actor ?? { user: "test-user", groups: [] },
     settings: { ...(overrides?.settings ?? {}) },
     variables: { ...(overrides?.variables ?? {}) },
-    outputs: { ...(overrides?.outputs ?? {}) },
+    outputs,
+    requireOutput: createRequireOutput(outputs),
     signal: overrides?.signal ?? new AbortController().signal,
   };
 }

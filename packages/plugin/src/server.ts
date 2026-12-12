@@ -12,6 +12,8 @@ import {
   type ActionHandlerContext,
   ActionValidationError,
   type AnyPluginDefinition,
+  createRequireOutput,
+  formatServiceHost,
   PluginError,
   type PluginErrorCode,
   type ResolvedAction,
@@ -101,19 +103,27 @@ function toActionHandlerContext(
     }
   }
 
+  const namespace = protoCtx?.namespace ?? "";
+  const component = protoCtx?.component ?? "";
+  const outputs: Readonly<Record<string, string>> = {
+    ...(protoCtx?.outputs ?? {}),
+  };
+
   return {
     project: protoCtx?.project ?? "",
     environment: protoCtx?.environment ?? "",
-    namespace: protoCtx?.namespace ?? "",
-    component: protoCtx?.component ?? "",
+    namespace,
+    component,
     componentType: protoCtx?.componentType ?? "",
+    serviceHost: formatServiceHost(component, namespace),
     actor: {
       user: protoCtx?.actor?.user ?? "",
       groups: [...(protoCtx?.actor?.groups ?? [])],
     },
     settings,
     variables: { ...(protoCtx?.variables ?? {}) },
-    outputs: { ...(protoCtx?.outputs ?? {}) },
+    outputs,
+    requireOutput: createRequireOutput(outputs),
     signal,
   };
 }

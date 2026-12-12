@@ -29,6 +29,123 @@ export interface PluginErrorArgs {
   readonly cause?: unknown;
 }
 
+const NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ECONNRESET",
+  "EAI_AGAIN",
+]);
+
+function mapHttpStatusToPluginErrorCode(status: number): PluginErrorCode {
+  switch (status) {
+    case 400:
+    case 422:
+      return "BAD_REQUEST";
+    case 401:
+      return "UNAUTHORIZED";
+    case 403:
+      return "FORBIDDEN";
+    case 404:
+      return "NOT_FOUND";
+    case 409:
+      return "CONFLICT";
+    case 412:
+      return "PRECONDITION_FAILED";
+    case 429:
+    case 502:
+    case 503:
+    case 504:
+      return "UNAVAILABLE";
+    default:
+      return "INTERNAL";
+  }
+}
+
+function getStringCode(value: unknown): string | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    typeof value.code === "string"
+  ) {
+    return value.code;
+  }
+  return undefined;
+}
+
+function isNetworkError(err: unknown): boolean {
+  const directCode = getStringCode(err);
+  if (directCode !== undefined && NETWORK_ERROR_CODES.has(directCode)) {
+    return true;
+  }
+  if (typeof err === "object" && err !== null && "cause" in err) {
+    const causeCode = getStringCode(err.cause);
+    if (causeCode !== undefined && NETWORK_ERROR_CODES.has(causeCode)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractHttpStatus(err: unknown): number | undefined {
+  if (typeof err !== "object" || err === null) {
+    return undefined;
+  }
+  if (
+    "status" in err &&
+    typeof err.status === "number" &&
+    Number.isFinite(err.status)
+  ) {
+    return err.status;
+  }
+  if (
+    "statusCode" in err &&
+    typeof err.statusCode === "number" &&
+    Number.isFinite(err.statusCode)
+  ) {
+    return err.statusCode;
+  }
+  if (
+    "httpStatus" in err &&
+    typeof err.httpStatus === "number" &&
+    Number.isFinite(err.httpStatus)
+  ) {
+    return err.httpStatus;
+  }
+  if (
+    "$metadata" in err &&
+    typeof err.$metadata === "object" &&
+    err.$metadata !== null &&
+    "httpStatusCode" in err.$metadata &&
+    typeof err.$metadata.httpStatusCode === "number" &&
+    Number.isFinite(err.$metadata.httpStatusCode)
+  ) {
+    return err.$metadata.httpStatusCode;
+  }
+  return undefined;
+}
+
+function extractErrorMessage(err: unknown): string | undefined {
+  if (err instanceof Error && err.message.length > 0) {
+    return err.message;
+  }
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof err.message === "string" &&
+    err.message.length > 0
+  ) {
+    return err.message;
+  }
+  if (typeof err === "string" && err.length > 0) {
+    return err;
+  }
+  return undefined;
+}
+
 export class PluginError extends Error {
   readonly code: PluginErrorCode;
 
@@ -57,6 +174,34 @@ export class PluginError extends Error {
       this.name = "PluginError";
       this.code = codeOrArgs.code;
     }
+  }
+
+  static fromHttpStatus(
+    status: number,
+    message: string,
+    opts?: { readonly cause?: unknown },
+  ): PluginError {
+    return new PluginError(
+      mapHttpStatusToPluginErrorCode(status),
+      message,
+      opts,
+    );
+  }
+
+  static fromError(err: unknown, fallbackMessage?: string): PluginError {
+    if (err instanceof PluginError) {
+      return err;
+    }
+    const message =
+      extractErrorMessage(err) ?? fallbackMessage ?? "Unexpected plugin error";
+    if (isNetworkError(err)) {
+      return new PluginError("UNAVAILABLE", message, { cause: err });
+    }
+    const httpStatus = extractHttpStatus(err);
+    if (httpStatus !== undefined) {
+      return PluginError.fromHttpStatus(httpStatus, message, { cause: err });
+    }
+    return new PluginError("INTERNAL", message, { cause: err });
   }
 }
 
@@ -185,6 +330,33 @@ export interface ActionActorInfo {
   readonly groups: readonly string[];
 }
 
+export function formatServiceHost(
+  component: string,
+  namespace: string,
+): string {
+  const trimmedComponent = component.trim();
+  const trimmedNamespace = namespace.trim();
+  return trimmedComponent.length > 0 && trimmedNamespace.length > 0
+    ? `${trimmedComponent}.${trimmedNamespace}.svc`
+    : "";
+}
+
+export function createRequireOutput(
+  outputs: Readonly<Record<string, string>>,
+): (key: string) => string {
+  return (key: string): string => {
+    const raw = Object.hasOwn(outputs, key) ? outputs[key] : undefined;
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (value.length > 0) {
+      return value;
+    }
+    throw new PluginError(
+      "PRECONDITION_FAILED",
+      `Component output "${key}" is not ready yet`,
+    );
+  };
+}
+
 export interface BaseActionContext<
   TSettings = Readonly<Record<string, unknown>>,
   TOutputs = Readonly<Record<string, string>>,
@@ -194,10 +366,12 @@ export interface BaseActionContext<
   readonly namespace: string;
   readonly component: string;
   readonly componentType: string;
+  readonly serviceHost: string;
   readonly actor: ActionActorInfo;
   readonly settings: TSettings;
   readonly variables: Readonly<Record<string, string>>;
   readonly outputs: TOutputs;
+  readonly requireOutput: (key: Extract<keyof TOutputs, string>) => string;
   readonly signal: AbortSignal;
 }
 

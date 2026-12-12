@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { z } from "zod";
 import {
   ActionValidationError,
@@ -13,13 +14,14 @@ import {
   type JsonSchemaObject,
   PLUGIN_API_VERSION,
   PluginError,
+  type PluginErrorCode,
   type StandardSchemaWithJson,
   serializeManifest,
   toActionId,
   toManifestPanels,
   validateWithStandardSchema,
 } from "../dist/index.js";
-import { createTestCaller } from "../dist/test.js";
+import { createTestCaller, createTestServer } from "../dist/test.js";
 
 describe("settings compilation and Standard Schema support", () => {
   it("compiles a Zod 4 schema via Standard JSON Schema with .meta(), declaration order, and standard keywords", () => {
@@ -623,5 +625,237 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
         ),
       /rbac\.authorization\.k8s\.io/,
     );
+  });
+});
+
+describe("PluginError static helpers", () => {
+  it("maps HTTP statuses with PluginError.fromHttpStatus", () => {
+    const cases: readonly (readonly [number, PluginErrorCode])[] = [
+      [400, "BAD_REQUEST"],
+      [422, "BAD_REQUEST"],
+      [401, "UNAUTHORIZED"],
+      [403, "FORBIDDEN"],
+      [404, "NOT_FOUND"],
+      [409, "CONFLICT"],
+      [412, "PRECONDITION_FAILED"],
+      [429, "UNAVAILABLE"],
+      [502, "UNAVAILABLE"],
+      [503, "UNAVAILABLE"],
+      [504, "UNAVAILABLE"],
+      [500, "INTERNAL"],
+      [418, "INTERNAL"],
+    ];
+
+    for (const [status, expectedCode] of cases) {
+      const cause = new Error(`http-${status}`);
+      const err = PluginError.fromHttpStatus(status, `HTTP ${status}`, {
+        cause,
+      });
+      assert.ok(err instanceof PluginError);
+      assert.equal(err.code, expectedCode);
+      assert.equal(err.message, `HTTP ${status}`);
+      assert.equal(err.cause, cause);
+    }
+  });
+
+  it("normalizes unknown errors with PluginError.fromError", () => {
+    // 1. Preserves existing PluginError instance directly
+    const existing = new PluginError("FORBIDDEN", "Access denied");
+    assert.strictEqual(PluginError.fromError(existing, "fallback"), existing);
+
+    // 2. Maps network error codes to UNAVAILABLE
+    const networkCodes = [
+      "ECONNREFUSED",
+      "ENOTFOUND",
+      "ETIMEDOUT",
+      "EHOSTUNREACH",
+      "ECONNRESET",
+      "EAI_AGAIN",
+    ];
+    for (const code of networkCodes) {
+      const raw = Object.assign(new Error(`net ${code}`), { code });
+      const err = PluginError.fromError(raw, "Network failure");
+      assert.equal(err.code, "UNAVAILABLE");
+      assert.equal(err.message, `net ${code}`);
+      assert.equal(err.cause, raw);
+    }
+
+    // Also handles fetch-style nested cause network errors
+    const nestedNetErr = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    const mappedNested = PluginError.fromError(nestedNetErr);
+    assert.equal(mappedNested.code, "UNAVAILABLE");
+    assert.equal(mappedNested.message, "fetch failed");
+    assert.equal(mappedNested.cause, nestedNetErr);
+
+    // 3. Maps HTTP status / statusCode / httpStatus / $metadata.httpStatusCode
+    const statusErr = { status: 404, message: "Bucket not found" };
+    const mappedStatus = PluginError.fromError(statusErr);
+    assert.equal(mappedStatus.code, "NOT_FOUND");
+    assert.equal(mappedStatus.message, "Bucket not found");
+    assert.equal(mappedStatus.cause, statusErr);
+
+    const statusCodeErr = { statusCode: 409, message: "Index exists" };
+    const mappedStatusCode = PluginError.fromError(statusCodeErr);
+    assert.equal(mappedStatusCode.code, "CONFLICT");
+    assert.equal(mappedStatusCode.message, "Index exists");
+    assert.equal(mappedStatusCode.cause, statusCodeErr);
+
+    const httpStatusErr = { httpStatus: 422, message: "Invalid payload" };
+    const mappedHttpStatus = PluginError.fromError(httpStatusErr);
+    assert.equal(mappedHttpStatus.code, "BAD_REQUEST");
+    assert.equal(mappedHttpStatus.message, "Invalid payload");
+    assert.equal(mappedHttpStatus.cause, httpStatusErr);
+
+    const awsErr = {
+      $metadata: { httpStatusCode: 403 },
+      message: "AccessDenied",
+    };
+    const mappedAws = PluginError.fromError(awsErr);
+    assert.equal(mappedAws.code, "FORBIDDEN");
+    assert.equal(mappedAws.message, "AccessDenied");
+    assert.equal(mappedAws.cause, awsErr);
+
+    // Uses fallbackMessage when error object has no message
+    const bareStatusErr = { status: 503 };
+    const mappedBare = PluginError.fromError(
+      bareStatusErr,
+      "Service unavailable",
+    );
+    assert.equal(mappedBare.code, "UNAVAILABLE");
+    assert.equal(mappedBare.message, "Service unavailable");
+    assert.equal(mappedBare.cause, bareStatusErr);
+
+    // 4. Falls back to INTERNAL for unknown errors
+    const generic = new Error("boom");
+    const mappedGeneric = PluginError.fromError(generic, "fallback");
+    assert.equal(mappedGeneric.code, "INTERNAL");
+    assert.equal(mappedGeneric.message, "boom");
+    assert.equal(mappedGeneric.cause, generic);
+
+    const nonError = { detail: 42 };
+    const mappedFallback = PluginError.fromError(nonError, "Fallback failure");
+    assert.equal(mappedFallback.code, "INTERNAL");
+    assert.equal(mappedFallback.message, "Fallback failure");
+    assert.equal(mappedFallback.cause, nonError);
+
+    const mappedNull = PluginError.fromError(null);
+    assert.equal(mappedNull.code, "INTERNAL");
+    assert.equal(mappedNull.message, "Unexpected plugin error");
+    assert.equal(mappedNull.cause, null);
+  });
+});
+
+describe("action context helpers (serviceHost and requireOutput)", () => {
+  const buildPlugin = () => {
+    const cache = defineComponent({
+      displayName: "Cache",
+      chart: "charts/cache",
+      outputs: {
+        endpoint: "service:host",
+        password: {
+          source: { kind: "secret", name: "cache-auth", key: "password" },
+          sensitive: true,
+        },
+      },
+    });
+
+    return definePlugin({
+      name: "cache-helper-test",
+      version: "1.0.0",
+      components: { cache },
+      actions: {
+        inspect: cache.query.handler(({ ctx }) => ({
+          serviceHost: ctx.serviceHost,
+          endpoint: ctx.requireOutput("endpoint"),
+        })),
+        getHostOnly: cache.query.handler(({ ctx }) => ({
+          serviceHost: ctx.serviceHost,
+        })),
+        getPassword: cache.query.handler(({ ctx }) => ({
+          password: ctx.requireOutput("password"),
+        })),
+      },
+    });
+  };
+
+  it("populates serviceHost and requireOutput in createTestCaller", async () => {
+    const plugin = buildPlugin();
+
+    const caller = createTestCaller(plugin, {
+      namespace: "acme-prod",
+      component: "redis-main",
+      outputs: {
+        endpoint: "  redis-main.acme-prod.svc:6379  ",
+        password: "   ",
+      },
+    });
+
+    assert.deepEqual(await caller.inspect(), {
+      serviceHost: "redis-main.acme-prod.svc",
+      endpoint: "redis-main.acme-prod.svc:6379",
+    });
+
+    // Whitespace-only output throws PRECONDITION_FAILED
+    await assert.rejects(
+      () => caller.getPassword(),
+      (err: unknown) =>
+        err instanceof PluginError &&
+        err.code === "PRECONDITION_FAILED" &&
+        err.message === 'Component output "password" is not ready yet',
+    );
+
+    // Missing component or namespace yields empty serviceHost; missing output throws PRECONDITION_FAILED
+    const emptyCaller = createTestCaller(plugin, {
+      namespace: "acme-prod",
+      component: "",
+      outputs: {},
+    });
+    assert.deepEqual(await emptyCaller.getHostOnly(), { serviceHost: "" });
+    await assert.rejects(
+      () => emptyCaller.inspect(),
+      (err: unknown) =>
+        err instanceof PluginError &&
+        err.code === "PRECONDITION_FAILED" &&
+        err.message === 'Component output "endpoint" is not ready yet',
+    );
+
+    const emptyNsCaller = createTestCaller(plugin, {
+      namespace: "",
+      component: "redis-main",
+    });
+    assert.deepEqual(await emptyNsCaller.getHostOnly(), { serviceHost: "" });
+  });
+
+  it("populates serviceHost and requireOutput in ConnectRPC plugin server", async () => {
+    const plugin = buildPlugin();
+
+    const srv = await createTestServer(plugin, {
+      context: {
+        namespace: "demo-staging",
+        component: "valkey",
+        outputs: { endpoint: " valkey.demo-staging.svc:6379 " },
+      },
+    });
+
+    try {
+      assert.deepEqual(await srv.caller.inspect(), {
+        serviceHost: "valkey.demo-staging.svc",
+        endpoint: "valkey.demo-staging.svc:6379",
+      });
+
+      await assert.rejects(
+        () => srv.caller.getPassword(),
+        (err: unknown) =>
+          err instanceof ConnectError &&
+          err.code === Code.FailedPrecondition &&
+          err.rawMessage === 'Component output "password" is not ready yet',
+      );
+    } finally {
+      await srv[Symbol.asyncDispose]();
+    }
   });
 });
