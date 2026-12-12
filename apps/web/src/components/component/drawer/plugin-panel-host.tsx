@@ -22,13 +22,6 @@ import { decodeBase64 } from "@/lib/api/actions";
 import { hostRuntime } from "@/lib/plugins/host-runtime";
 import { pluginPanels } from "@/lib/plugins/panels";
 
-const DEGRADED_PHASES = new Set([
-  "Degraded",
-  "Failed",
-  "Incompatible",
-  "Removing",
-]);
-
 function degradedPluginMessage(plugin: api.Plugin): string {
   const cond = plugin.status.conditions?.find(
     (c) =>
@@ -82,6 +75,9 @@ export function useLoadedPluginEntries(
         })
         .then((panels) => {
           if (cancelled) return;
+          if (pluginPanels.getResolvedPluginEntry(cacheKey) === undefined) {
+            return;
+          }
           setAsyncEntries((prev) => {
             if (prev.get(cacheKey) === panels) return prev;
             const next = new Map(prev);
@@ -332,7 +328,7 @@ export function PluginPanelHost({
     useState<ScopedUnavailableState | null>(null);
 
   const pluginDisabled = !plugin.enabled;
-  const pluginDegraded = DEGRADED_PHASES.has(plugin.status.phase);
+  const pluginDegraded = pluginPanels.isPluginDegraded(plugin);
   const canLoadChunk = active && !pluginDisabled && !pluginDegraded;
 
   const panelCacheKey = `${entryCacheKey}:${panel.id}`;
@@ -432,6 +428,12 @@ export function PluginPanelHost({
     [project, env, component.name, plugin.name, reportUnavailable],
   );
 
+  const allowedActionsKey = Array.from(allowedActions).sort().join("\0");
+  const stableAllowedActions = useMemo<ReadonlySet<string>>(
+    () => new Set(allowedActionsKey ? allowedActionsKey.split("\0") : []),
+    [allowedActionsKey],
+  );
+
   const bridge = useMemo<PluginHostBridge>(
     () => ({
       project,
@@ -442,7 +444,7 @@ export function PluginPanelHost({
       settings,
       outputs,
       variables,
-      allowedActions,
+      allowedActions: stableAllowedActions,
       invokeAction,
       streamAction,
     }),
@@ -455,7 +457,7 @@ export function PluginPanelHost({
       settings,
       outputs,
       variables,
-      allowedActions,
+      stableAllowedActions,
       invokeAction,
       streamAction,
     ],

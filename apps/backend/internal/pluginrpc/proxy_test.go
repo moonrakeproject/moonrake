@@ -385,3 +385,26 @@ func TestProxyTimeoutsAndCallerCancellation(t *testing.T) {
 		t.Fatalf("state after 2 timeouts = %s, want open", state)
 	}
 }
+
+func TestProxyRejectsOversizedResponse(t *testing.T) {
+	huge := `"` + string(bytes.Repeat([]byte("a"), pluginrpc.DefaultMaxResponseBytes+1024)) + `"`
+	svc := &mockPluginService{
+		invokeFn: func(_ context.Context, _ *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error) {
+			return connect.NewResponse(&pluginv1.InvokeActionResponse{ResultJson: huge}), nil
+		},
+	}
+	srv := startMockPluginServer(t, svc)
+
+	proxy := pluginrpc.NewProxy(nil)
+	_, err := proxy.Invoke(context.Background(), pluginrpc.InvokeArgs{
+		Plugin:   "bloated",
+		Endpoint: srv.URL,
+		Action:   "dump",
+	})
+	if err == nil {
+		t.Fatal("expected error for oversized ConnectRPC response, got nil")
+	}
+	if connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("oversized response code = %v (err=%v), want CodeResourceExhausted", connect.CodeOf(err), err)
+	}
+}

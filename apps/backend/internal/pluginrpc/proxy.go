@@ -45,6 +45,9 @@ const (
 	// DefaultStreamIdleTimeout cancels a StreamAction call if no event is
 	// received within this duration.
 	DefaultStreamIdleTimeout = 5 * time.Minute
+	// DefaultMaxResponseBytes caps ConnectRPC response message sizes from
+	// plugin backends so a misbehaving plugin cannot OOM the backend.
+	DefaultMaxResponseBytes = 16 * 1024 * 1024
 )
 
 // ErrPluginUnavailable indicates the target plugin backend is unreachable,
@@ -201,7 +204,11 @@ func (p *Proxy) Invoke(ctx context.Context, args InvokeArgs) ([]byte, error) {
 		return nil, err
 	}
 
-	rpcClient := pluginv1connect.NewPluginServiceClient(p.httpClient, args.Endpoint)
+	rpcClient := pluginv1connect.NewPluginServiceClient(
+		p.httpClient,
+		args.Endpoint,
+		connect.WithReadMaxBytes(DefaultMaxResponseBytes),
+	)
 	req := connect.NewRequest(&pluginv1.InvokeActionRequest{
 		Action:      args.Action,
 		Context:     args.Context,
@@ -246,7 +253,11 @@ func (p *Proxy) Stream(ctx context.Context, args InvokeArgs, onEvent func(*plugi
 	})
 	defer idleTimer.Stop()
 
-	rpcClient := pluginv1connect.NewPluginServiceClient(p.httpClient, args.Endpoint)
+	rpcClient := pluginv1connect.NewPluginServiceClient(
+		p.httpClient,
+		args.Endpoint,
+		connect.WithReadMaxBytes(DefaultMaxResponseBytes),
+	)
 	req := connect.NewRequest(&pluginv1.InvokeActionRequest{
 		Action:      args.Action,
 		Context:     args.Context,

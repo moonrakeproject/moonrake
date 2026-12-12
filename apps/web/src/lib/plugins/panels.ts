@@ -189,6 +189,21 @@ function resolvePluginEntryUrl(plugin: Plugin): string | null {
   return resolvePluginAssetUrl(plugin, uiEntry);
 }
 
+const DEGRADED_PLUGIN_PHASES: ReadonlySet<string> = new Set([
+  "Degraded",
+  "Failed",
+  "Incompatible",
+  "Removing",
+]);
+
+function isPluginDegraded(plugin: Plugin): boolean {
+  return DEGRADED_PLUGIN_PHASES.has(plugin.status.phase);
+}
+
+function isPluginDegradedOrDisabled(plugin: Plugin): boolean {
+  return !plugin.enabled || isPluginDegraded(plugin);
+}
+
 function isPluginEntryReady(plugin: Plugin): boolean {
   if (!plugin.enabled) return false;
   if (!plugin.status.uiEntry?.trim()) return false;
@@ -260,26 +275,25 @@ function loadPluginEntry({
   }
 
   const promise = (async (): Promise<readonly DefinedPanel[]> => {
-    try {
-      beforeImport?.();
-      const moduleValue = await importer(url);
-      const panels = parsePluginEntryPanels({
-        moduleValue,
-        pluginName: plugin.name,
-        url,
-        warn,
-      });
-      resolvedCache.set(cacheKey, panels);
-      return panels;
-    } catch (err: unknown) {
-      warn(
-        `[moonrake] Failed to load plugin UI entry for "${plugin.name}" (${url}); skipping its panels.`,
-        err,
-      );
-      resolvedCache.set(cacheKey, []);
-      return [];
-    }
-  })();
+    beforeImport?.();
+    const moduleValue = await importer(url);
+    const panels = parsePluginEntryPanels({
+      moduleValue,
+      pluginName: plugin.name,
+      url,
+      warn,
+    });
+    resolvedCache.set(cacheKey, panels);
+    return panels;
+  })().catch((err: unknown): readonly DefinedPanel[] => {
+    warn(
+      `[moonrake] Failed to load plugin UI entry for "${plugin.name}" (${url}); skipping its panels.`,
+      err,
+    );
+    cache.delete(cacheKey);
+    resolvedCache.delete(cacheKey);
+    return [];
+  });
 
   cache.set(cacheKey, promise);
   return promise;
@@ -513,7 +527,81 @@ function resolveDrawerPluginPanels({
   const matchedComponentPanels: ResolvedDrawerPluginPanel[] = [];
   const matchedSharedPanels: ResolvedDrawerPluginPanel[] = [];
 
+  const pushDegradedPanel = (
+    plugin: Plugin,
+    panel: DefinedPanel,
+    placement: PanelPlacement,
+    allowedActions: ReadonlySet<string>,
+  ) => {
+    const entryCacheKey =
+      getPluginEntryCacheKey(plugin) ?? `${plugin.name}@${plugin.status.phase}`;
+    const entry: ResolvedDrawerPluginPanel = {
+      tabId: `plugin:${plugin.name}:${panel.id}`,
+      prefKey: `${plugin.name}/${panel.id}`,
+      entryCacheKey,
+      plugin,
+      panel,
+      placement,
+      allowedActions,
+    };
+    if (placement === "component") {
+      matchedComponentPanels.push(entry);
+    } else {
+      matchedSharedPanels.push(entry);
+    }
+  };
+
   for (const plugin of plugins) {
+    if (isPluginDegradedOrDisabled(plugin)) {
+      const allowedActions = extractAllowedActionsForPlugin({
+        actions: actionCapabilities,
+        pluginName: plugin.name,
+      });
+      const staticPanels = plugin.status.panels ?? [];
+      let matchedAny = false;
+      for (const sp of staticPanels) {
+        const placement = classifyPanelForComponent({
+          componentTypes: sp.componentTypes,
+          pluginName: plugin.name,
+          component,
+        });
+        if (placement === null) continue;
+        matchedAny = true;
+        pushDegradedPanel(
+          plugin,
+          {
+            id: sp.id,
+            title: sp.title,
+            icon: sp.icon,
+            componentTypes: sp.componentTypes,
+            component: () =>
+              Promise.reject(
+                new Error(`Plugin "${plugin.name}" is unavailable.`),
+              ),
+          },
+          placement,
+          allowedActions,
+        );
+      }
+      if (!matchedAny && component.spec.plugin === plugin.name) {
+        pushDegradedPanel(
+          plugin,
+          {
+            id: "plugin-status",
+            title: plugin.enabled ? "Plugin unavailable" : "Plugin disabled",
+            componentTypes: [component.spec.componentType ?? "app"],
+            component: () =>
+              Promise.reject(
+                new Error(`Plugin "${plugin.name}" is unavailable.`),
+              ),
+          },
+          "component",
+          allowedActions,
+        );
+      }
+      continue;
+    }
+
     if (!isPluginEntryReady(plugin)) continue;
     const entryCacheKey = getPluginEntryCacheKey(plugin);
     if (!entryCacheKey) continue;
@@ -610,6 +698,8 @@ export const pluginPanels = {
   isPanelComponent,
   isDefinedPanel,
   isDevTunnelPlugin,
+  isPluginDegraded,
+  isPluginDegradedOrDisabled,
   isPluginEntryReady,
   resolvePluginAssetUrl,
   resolvePluginEntryUrl,

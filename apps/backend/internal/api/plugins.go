@@ -607,6 +607,12 @@ func (h *Handler) servePluginUIAsset(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
+	if plugin.Spec.Enabled != nil && !*plugin.Spec.Enabled {
+		return apierr.NotFound(fmt.Sprintf("plugin %q is disabled", plugin.Name))
+	}
+	if plugin.Status.Phase != moonrakev1alpha1.PluginPhaseReady {
+		return apierr.NotFound(fmt.Sprintf("plugin %q is not ready", plugin.Name))
+	}
 	digest := r.PathValue("digest")
 	if plugin.Status.ResolvedDigest == "" || digest != plugin.Status.ResolvedDigest {
 		return apierr.NotFound("plugin digest not found")

@@ -17,7 +17,11 @@ interface HostShimSpec {
 
 function readCjsExports(specifier: string): string[] {
   const mod: unknown = nodeRequire(specifier);
-  if (typeof mod !== "object" || mod === null) return [];
+  if (typeof mod !== "object" || mod === null) {
+    throw new Error(
+      `Unable to read exports from CommonJS host module "${specifier}" for Moonrake plugin shims.`,
+    );
+  }
   return Object.keys(mod)
     .filter(
       (key) =>
@@ -27,7 +31,11 @@ function readCjsExports(specifier: string): string[] {
 }
 
 function readEsmFileExports(filePath: string): string[] {
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath)) {
+    throw new Error(
+      `Missing built workspace entry "${filePath}" required for Moonrake plugin host shims. Build @moonrake/ui and @moonrake/plugin before building apps/web.`,
+    );
+  }
   const source = fs.readFileSync(filePath, "utf8");
   const names = new Set<string>();
 
@@ -121,6 +129,11 @@ const HOST_SHIMS: readonly HostShimSpec[] = [
 
 function renderShimModule(spec: HostShimSpec): string {
   const exports = spec.readExports();
+  if (!spec.includeDefault && exports.length === 0) {
+    throw new Error(
+      `No named exports discovered for Moonrake plugin host shim "${spec.specifier}".`,
+    );
+  }
   const lines = [
     `const mod = globalThis.__MOONRAKE_HOST_MODULES__?.[${JSON.stringify(spec.specifier)}];`,
     `if (!mod) {`,

@@ -64,6 +64,9 @@ jobs:
                 exit 0
                 ;;
             esac
+          elif [ "${GITHUB_REF_NAME}" != "main" ]; then
+            echo "Refusing to push non-main branch '${GITHUB_REF_NAME}' to refs/heads/main." >&2
+            exit 1
           fi
 
           split_sha="$(git subtree split --prefix="plugins/${PLUGIN_NAME}")"
@@ -71,6 +74,6 @@ jobs:
 
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             git push "${remote_url}" "${split_sha}:refs/tags/${target_tag}"
-          else
+          elif [ "${GITHUB_REF_NAME}" = "main" ]; then
             git push "${remote_url}" "${split_sha}:refs/heads/main"
           fi

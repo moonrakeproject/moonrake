@@ -150,6 +150,20 @@ func startActionPluginServer(t *testing.T, backend pluginv1connect.PluginService
 func strPtr(s string) *string { return &s }
 func boolPtr(b bool) *bool    { return &b }
 
+func pluginComponent(project, name, pluginName, componentType string) *moonrakev1alpha1.Component {
+	return &moonrakev1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: project,
+			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: pluginName},
+		},
+		Spec: moonrakev1alpha1.ComponentSpec{
+			Plugin:        pluginName,
+			ComponentType: componentType,
+		},
+	}
+}
+
 func readyPostgresPlugin(endpoint string) *moonrakev1alpha1.Plugin {
 	return &moonrakev1alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{Name: "postgres"},
@@ -216,6 +230,7 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 			Settings:  &apiextensionsv1.JSON{Raw: []byte(`{"storage":{"sizeGb":50}}`)},
 			Env: []moonrakev1alpha1.EnvVar{
 				{Name: "INSTANCE_FLAG", Value: strPtr("enabled")},
+				{Name: "PGPASSWORD", Value: strPtr("user-env-must-not-be-overwritten")},
 			},
 		},
 		Status: moonrakev1alpha1.InstanceStatus{
@@ -329,14 +344,16 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 	if settings["version"] != "16" || storage["sizeGb"] != float64(50) || storage["class"] != "gp3" {
 		t.Fatalf("unexpected merged settings: %+v", settings)
 	}
-	// Variables merged with precedence + componentRef + sensitive outputs.
+	// Variables contain strictly environment variables (never overwritten by Outputs).
 	vars := actx.GetVariables()
 	if vars["SHARED"] != "from-project" || vars["ENV_ONLY"] != "staging" ||
 		vars["OVERRIDE_ME"] != "component-val" || vars["INSTANCE_FLAG"] != "enabled" ||
 		vars["API_HOST"] != "api.demo-staging.svc" ||
-		vars["PGPASSWORD"] != "super-secret-pg-pass" ||
-		vars["DATABASE_URL"] != "postgres://app:super-secret-pg-pass@db.demo-staging.svc:5432/appdb" {
+		vars["PGPASSWORD"] != "user-env-must-not-be-overwritten" {
 		t.Fatalf("unexpected variables: %+v", vars)
+	}
+	if _, leaked := vars["DATABASE_URL"]; leaked {
+		t.Fatalf("outputs must not leak into variables: %+v", vars)
 	}
 	// Outputs include status.outputs, non-sensitive componentOutputs, and <instance>-outputs Secret.
 	outs := actx.GetOutputs()
@@ -398,7 +415,7 @@ func TestPluginActionStreamSSERoundTrip(t *testing.T) {
 	}
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		component("demo", "db"),
+		pluginComponent("demo", "db", "postgres", "postgres"),
 		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		tokenSecret,
 		readyPostgresPlugin(srv.URL),
@@ -562,7 +579,7 @@ func TestPluginActionFaultIsolationCircuitBreakerAndErrorMapping(t *testing.T) {
 
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		component("demo", "db"),
+		pluginComponent("demo", "db", "postgres", "postgres"),
 		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		readyPostgresPlugin(srv.URL),
 	}
@@ -789,7 +806,7 @@ func TestPluginActionValidationEdgeCases(t *testing.T) {
 
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		component("demo", "db"),
+		pluginComponent("demo", "db", "postgres", "postgres"),
 		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		readyPostgresPlugin(srv.URL),
 		outOfScope,
@@ -815,5 +832,213 @@ func TestPluginActionValidationEdgeCases(t *testing.T) {
 	s.mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid JSON = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPluginActionTargetMatchingAndCrossPluginSecretIsolation(t *testing.T) {
+	backend := &testPluginBackend{}
+	srv := startActionPluginServer(t, backend)
+
+	crossPlugin := &moonrakev1alpha1.Plugin{
+		ObjectMeta: metav1.ObjectMeta{Name: "inspector"},
+		Spec: moonrakev1alpha1.PluginSpec{
+			Ref:     "ghcr.io/moonrakeproject/plugin-inspector:1.0.0",
+			Scope:   moonrakev1alpha1.PluginScope{Type: moonrakev1alpha1.PluginScopeCluster},
+			Enabled: boolPtr(true),
+		},
+		Status: moonrakev1alpha1.PluginStatus{
+			Phase:           moonrakev1alpha1.PluginPhaseReady,
+			BackendEndpoint: srv.URL,
+			Actions: []moonrakev1alpha1.PluginActionSummary{
+				{ID: "bare-pg", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+				{ID: "qualified-pg", ComponentTypes: []string{"postgres/postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+				{ID: "any-metrics", ComponentTypes: []string{"*"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+				{ID: "own-cache", ComponentTypes: []string{"cache"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+			},
+		},
+	}
+
+	pgComp := pluginComponent("demo", "db", "postgres", "postgres")
+	pgInst := instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{
+		Outputs: &moonrakev1alpha1.Outputs{Host: "db.demo-staging.svc", Port: 5432},
+		ComponentOutputs: map[string]moonrakev1alpha1.OutputValue{
+			"database": {Value: "appdb"},
+			"password": {Sensitive: true},
+		},
+	})
+	pgSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "db" + moonrakev1alpha1.OutputsSecretSuffix,
+			Namespace: "demo-staging",
+			Labels:    map[string]string{moonrakev1alpha1.LabelManagedBy: moonrakev1alpha1.ManagedByValue},
+		},
+		Data: map[string][]byte{"PGPASSWORD": []byte("top-secret-pg")},
+	}
+
+	ownComp := pluginComponent("demo", "cache", "inspector", "cache")
+	ownInst := instance("demo", "staging", "cache", moonrakev1alpha1.InstanceStatus{})
+	ownSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cache" + moonrakev1alpha1.OutputsSecretSuffix,
+			Namespace: "demo-staging",
+			Labels:    map[string]string{moonrakev1alpha1.LabelManagedBy: moonrakev1alpha1.ManagedByValue},
+		},
+		Data: map[string][]byte{"CACHE_TOKEN": []byte("own-cache-secret")},
+	}
+
+	legacyComp := component("demo", "web")
+	legacyInst := instance("demo", "staging", "web", moonrakev1alpha1.InstanceStatus{
+		Outputs: &moonrakev1alpha1.Outputs{Host: "web.demo-staging.svc"},
+	})
+
+	objs := []client.Object{
+		project("demo"), environment("demo", "staging"),
+		pgComp, pgInst, pgSecret,
+		ownComp, ownInst, ownSecret,
+		legacyComp, legacyInst,
+		readyPostgresPlugin(srv.URL),
+		crossPlugin,
+	}
+	proxy := pluginrpc.NewProxy(nil)
+	s := newTestServerWithOpts(t, admin, adminPolicy, []api.Option{api.WithActionProxy(proxy)}, objs...)
+
+	// 1. Bare "postgres" target on plugin "inspector" MUST reject postgres-owned component with 400.
+	rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/inspector/bare-pg", map[string]any{})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("cross-plugin bare target = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if atomic.LoadInt32(&backend.calls) != 0 {
+		t.Fatalf("backend called on cross-plugin bare mismatch: %d", atomic.LoadInt32(&backend.calls))
+	}
+
+	// 2. Bare "postgres" target on plugin "postgres" MUST reject legacy app component with 400.
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/web/actions/postgres/query", map[string]any{})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("postgres action on legacy app = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// 3. Qualified "postgres/postgres" matches postgres component, but MUST NOT receive postgres's sensitive outputs Secret.
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/inspector/qualified-pg", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("qualified target = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	backend.mu.Lock()
+	qualOuts := backend.lastReq.GetContext().GetOutputs()
+	backend.mu.Unlock()
+	if qualOuts["host"] != "db.demo-staging.svc" || qualOuts["database"] != "appdb" {
+		t.Fatalf("expected non-sensitive outputs for qualified target, got %+v", qualOuts)
+	}
+	if _, leaked := qualOuts["PGPASSWORD"]; leaked {
+		t.Fatalf("qualified cross-plugin action leaked sensitive outputs secret: %+v", qualOuts)
+	}
+
+	// 4. Wildcard "*" matches postgres component AND legacy component, never leaking sensitive outputs Secret.
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/inspector/any-metrics", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wildcard on postgres = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	backend.mu.Lock()
+	wildOuts := backend.lastReq.GetContext().GetOutputs()
+	backend.mu.Unlock()
+	if _, leaked := wildOuts["PGPASSWORD"]; leaked {
+		t.Fatalf("wildcard cross-plugin action leaked sensitive outputs secret: %+v", wildOuts)
+	}
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/web/actions/inspector/any-metrics", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wildcard on legacy app = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	// 5. Bare "cache" on inspector's OWN component succeeds AND receives its own outputs Secret.
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/cache/actions/inspector/own-cache", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("own component action = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	backend.mu.Lock()
+	ownOuts := backend.lastReq.GetContext().GetOutputs()
+	backend.mu.Unlock()
+	if ownOuts["CACHE_TOKEN"] != "own-cache-secret" {
+		t.Fatalf("expected own sensitive outputs secret, got %+v", ownOuts)
+	}
+}
+
+func TestPluginActionUnaryIgnoresEventStreamAcceptAndMidStreamCancelIsClean(t *testing.T) {
+	audits := installAuditCapture(t)
+
+	var invokeCalls, streamCalls atomic.Int32
+	firstSent := make(chan struct{})
+	backend := &testPluginBackend{
+		invokeResp: func(_ context.Context, _ *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error) {
+			invokeCalls.Add(1)
+			return connect.NewResponse(&pluginv1.InvokeActionResponse{ResultJson: `{"unary":true}`}), nil
+		},
+		streamResp: func(ctx context.Context, _ *connect.Request[pluginv1.InvokeActionRequest], stream *connect.ServerStream[pluginv1.StreamActionResponse]) error {
+			streamCalls.Add(1)
+			if err := stream.Send(&pluginv1.StreamActionResponse{Event: "started", DataJson: `{"ok":true}`}); err != nil {
+				return err
+			}
+			close(firstSent)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	srv := startActionPluginServer(t, backend)
+
+	objs := []client.Object{
+		project("demo"), environment("demo", "staging"),
+		pluginComponent("demo", "db", "postgres", "postgres"),
+		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
+		readyPostgresPlugin(srv.URL),
+	}
+	proxy := pluginrpc.NewProxy(nil)
+	s := newTestServerWithOpts(t, admin, adminPolicy, []api.Option{api.WithActionProxy(proxy)}, objs...)
+
+	// 1. Unary action with Accept: text/event-stream MUST still call InvokeAction, NOT StreamAction.
+	req := httptest.NewRequest(http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/postgres/query", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unary with event-stream accept = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if invokeCalls.Load() != 1 || streamCalls.Load() != 0 {
+		t.Fatalf("invokeCalls=%d streamCalls=%d, want 1 and 0", invokeCalls.Load(), streamCalls.Load())
+	}
+	if !strings.Contains(rec.Body.String(), `"unary":true`) {
+		t.Fatalf("unexpected unary body: %s", rec.Body.String())
+	}
+
+	// 2. Mid-stream client cancel must exit cleanly without synthetic event: error or status 500 audit.
+	ctx, cancel := context.WithCancel(context.Background())
+	streamReq := httptest.NewRequest(http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/postgres/dump", strings.NewReader(`{}`)).WithContext(ctx)
+	streamReq.Header.Set("Content-Type", "application/json")
+	streamRec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.mux.ServeHTTP(streamRec, streamReq)
+	}()
+
+	select {
+	case <-firstSent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first SSE event")
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for cancelled stream handler to exit")
+	}
+
+	if strings.Contains(streamRec.Body.String(), "event: error") {
+		t.Fatalf("mid-stream cancel emitted synthetic error event: %s", streamRec.Body.String())
+	}
+	for _, entry := range audits.pluginActionAudits() {
+		if entry["action"] == "dump" && entry["status"] == int64(http.StatusInternalServerError) {
+			t.Fatalf("mid-stream cancel audited status 500: %+v", entry)
+		}
 	}
 }

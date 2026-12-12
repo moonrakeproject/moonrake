@@ -815,7 +815,7 @@ function InspectComponentDrawer({
           content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <PluginSettingsTab
-                key={`${component.name}-${component.status.observedGeneration ?? 0}-${instance?.status.observedGeneration ?? 0}`}
+                key={`${env}-${component.name}-${component.status.observedGeneration ?? 0}-${instance?.status.observedGeneration ?? 0}`}
                 project={project}
                 env={env}
                 component={component}

@@ -586,6 +586,158 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 	if rec := s.do(t, http.MethodGet, "/api/plugins/postgres/"+digest+"/ui/panels/missing.js", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("missing ui file = %d, want 404", rec.Code)
 	}
+
+	// Disabled plugin must NOT serve UI bundles even when Ready and digest matches.
+	disabled := false
+	disabledPlugin := &moonrakev1alpha1.Plugin{
+		ObjectMeta: metav1.ObjectMeta{Name: "postgres-disabled"},
+		Spec:       moonrakev1alpha1.PluginSpec{Ref: ref, Enabled: &disabled},
+		Status: moonrakev1alpha1.PluginStatus{
+			Phase:          moonrakev1alpha1.PluginPhaseReady,
+			ResolvedDigest: digest,
+			UIEntry:        "entry.js",
+		},
+	}
+	if err := s.cl.Create(context.Background(), disabledPlugin); err != nil {
+		t.Fatalf("create disabled plugin: %v", err)
+	}
+	if rec := s.do(t, http.MethodGet, "/api/plugins/postgres-disabled/"+digest+"/ui/entry.js", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("disabled plugin ui = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+
+	// Non-Ready plugin (e.g. PendingApproval or Degraded) must NOT serve UI bundles.
+	for _, phase := range []moonrakev1alpha1.PluginPhase{
+		moonrakev1alpha1.PluginPhasePendingApproval,
+		moonrakev1alpha1.PluginPhaseDegraded,
+		moonrakev1alpha1.PluginPhasePending,
+	} {
+		pName := "postgres-phase-" + strings.ToLower(string(phase))
+		unready := &moonrakev1alpha1.Plugin{
+			ObjectMeta: metav1.ObjectMeta{Name: pName},
+			Spec:       moonrakev1alpha1.PluginSpec{Ref: ref},
+			Status: moonrakev1alpha1.PluginStatus{
+				Phase:          phase,
+				ResolvedDigest: digest,
+				UIEntry:        "entry.js",
+			},
+		}
+		if err := s.cl.Create(context.Background(), unready); err != nil {
+			t.Fatalf("create %s plugin: %v", phase, err)
+		}
+		if rec := s.do(t, http.MethodGet, "/api/plugins/"+pName+"/"+digest+"/ui/entry.js", nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("phase %s plugin ui = %d %s, want 404", phase, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestProjectScopedViewerCanLoadPluginSchemasAndUIBundles(t *testing.T) {
+	_, regHost, puller := startPluginTestRegistry(t, "")
+	ref := regHost + "/moonrake/plugin-pg:1.0.0"
+
+	uiTar, err := oci.BuildTarGz(map[string][]byte{
+		"entry.js":                 []byte("export default [];"),
+		"assets/backups-abc123.js": []byte("export const panel = 'backups';"),
+	})
+	if err != nil {
+		t.Fatalf("BuildTarGz: %v", err)
+	}
+	digest, err := oci.Push(context.Background(), ref, oci.ArtifactInput{
+		Manifest: testPluginManifest("postgres", "1.0.0", "1.0", nil),
+		UI:       uiTar,
+	}, oci.PushOptions{Insecure: true})
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+
+	objs := []client.Object{
+		project("acme"),
+		project("other"),
+		&moonrakev1alpha1.Plugin{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster-pg"},
+			Spec: moonrakev1alpha1.PluginSpec{
+				Ref:   ref,
+				Scope: moonrakev1alpha1.PluginScope{Type: moonrakev1alpha1.PluginScopeCluster},
+			},
+			Status: moonrakev1alpha1.PluginStatus{
+				Phase:          moonrakev1alpha1.PluginPhaseReady,
+				ResolvedDigest: digest,
+				UIEntry:        "entry.js",
+			},
+		},
+		&moonrakev1alpha1.Plugin{
+			ObjectMeta: metav1.ObjectMeta{Name: "acme-pg"},
+			Spec: moonrakev1alpha1.PluginSpec{
+				Ref:   ref,
+				Scope: moonrakev1alpha1.PluginScope{Type: moonrakev1alpha1.PluginScopeProjects, Projects: []string{"acme"}},
+			},
+			Status: moonrakev1alpha1.PluginStatus{
+				Phase:          moonrakev1alpha1.PluginPhaseReady,
+				ResolvedDigest: digest,
+				UIEntry:        "entry.js",
+			},
+		},
+		&moonrakev1alpha1.Plugin{
+			ObjectMeta: metav1.ObjectMeta{Name: "other-pg"},
+			Spec: moonrakev1alpha1.PluginSpec{
+				Ref:   ref,
+				Scope: moonrakev1alpha1.PluginScope{Type: moonrakev1alpha1.PluginScopeProjects, Projects: []string{"other"}},
+			},
+			Status: moonrakev1alpha1.PluginStatus{
+				Phase:          moonrakev1alpha1.PluginPhaseReady,
+				ResolvedDigest: digest,
+				UIEntry:        "entry.js",
+			},
+		},
+	}
+
+	// Alice is ONLY a project viewer of "acme" (zero cluster plugin RBAC).
+	viewerPolicy := authztest.Policy{
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "acme"},
+	}
+	s := newTestServerWithOpts(t, alice, viewerPolicy, []api.Option{api.WithPluginRegistry(puller)}, objs...)
+
+	// Cluster-scoped and acme-scoped schemas & UI bundles succeed with or without ?project=acme.
+	for _, path := range []string{
+		"/api/plugins/cluster-pg/schemas/postgres",
+		"/api/plugins/cluster-pg/schemas/postgres?project=acme",
+		"/api/plugins/acme-pg/schemas/postgres",
+		"/api/plugins/acme-pg/schemas/postgres?project=acme",
+		"/api/plugins/cluster-pg/" + digest + "/ui/entry.js",
+		"/api/plugins/cluster-pg/" + digest + "/ui/assets/backups-abc123.js",
+		"/api/plugins/acme-pg/" + digest + "/ui/entry.js?project=acme",
+	} {
+		rec := s.do(t, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s as acme viewer = %d %s, want 200", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Plugin scoped exclusively to "other" is forbidden for acme-only viewer.
+	for _, path := range []string{
+		"/api/plugins/other-pg/schemas/postgres",
+		"/api/plugins/other-pg/schemas/postgres?project=acme",
+		"/api/plugins/other-pg/" + digest + "/ui/entry.js",
+		"/api/plugins/other-pg/" + digest + "/ui/entry.js?project=acme",
+	} {
+		rec := s.do(t, http.MethodGet, path, nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s as acme viewer = %d %s, want 403", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Asking with ?project=other returns 404 because alice cannot view "other".
+	if rec := s.do(t, http.MethodGet, "/api/plugins/other-pg/schemas/postgres?project=other", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET other-pg schema ?project=other = %d, want 404", rec.Code)
+	}
+
+	// User with NO project access at all gets 403.
+	noAccess := newTestServerWithOpts(t, alice, nil, []api.Option{api.WithPluginRegistry(puller)}, objs...)
+	if rec := noAccess.do(t, http.MethodGet, "/api/plugins/cluster-pg/schemas/postgres", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("GET schema without project access = %d, want 403", rec.Code)
+	}
+	if rec := noAccess.do(t, http.MethodGet, "/api/plugins/cluster-pg/"+digest+"/ui/entry.js", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("GET ui without project access = %d, want 403", rec.Code)
+	}
 }
 
 func TestListPluginsProjectScopeFilteringAndCapabilities(t *testing.T) {

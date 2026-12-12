@@ -213,9 +213,8 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 	}
 
 	componentType := resolveActionComponentType(comp, &inst, componentTypes, actionDef)
-	explicitComponentType := firstNonEmpty(comp.Spec.ComponentType, comp.Labels[labelComponentType], inst.Labels[labelComponentType])
-	if explicitComponentType != "" && len(actionDef.ComponentTypes) > 0 && !slices.Contains(actionDef.ComponentTypes, explicitComponentType) {
-		return fail(apierr.BadRequest(fmt.Sprintf("action %q does not apply to component type %q", actionName, explicitComponentType)))
+	if !actionMatchesComponent(pluginName, actionDef, comp, &inst) {
+		return fail(apierr.BadRequest(fmt.Sprintf("action %q on plugin %q does not apply to component %q", actionName, pluginName, componentName)))
 	}
 
 	payloadJSON, err := readActionPayload(r.Body)
@@ -223,12 +222,12 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 		return fail(err)
 	}
 
-	actionCtx, err := h.buildActionContext(r, id, proj, envObj, comp, &inst, componentType)
+	actionCtx, err := h.buildActionContext(r, id, proj, envObj, comp, &inst, pluginName, componentType)
 	if err != nil {
 		return fail(err)
 	}
 
-	if actionDef.Streaming || acceptsEventStream(r) {
+	if actionDef.Streaming {
 		var runStream func(func(*pluginv1.StreamActionResponse) error) error
 		if devSess != nil {
 			runStream = func(onEvent func(*pluginv1.StreamActionResponse) error) error {
@@ -246,7 +245,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 				return h.actionProxy.Stream(r.Context(), invokeArgs, onEvent)
 			}
 		}
-		return h.streamPluginAction(w, pluginName, runStream, &status)
+		return h.streamPluginAction(w, r, pluginName, runStream, &status)
 	}
 
 	var result []byte
@@ -275,6 +274,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 
 func (h *Handler) streamPluginAction(
 	w http.ResponseWriter,
+	r *http.Request,
 	pluginName string,
 	runStream func(func(*pluginv1.StreamActionResponse) error) error,
 	status *int,
@@ -307,6 +307,9 @@ func (h *Handler) streamPluginAction(
 		return nil
 	})
 	if err != nil {
+		if r.Context().Err() != nil {
+			return nil
+		}
 		if !started {
 			return mapPluginActionError(w, pluginName, err, status)
 		}
@@ -404,6 +407,7 @@ func (h *Handler) buildActionContext(
 	envObj *moonrakev1alpha1.Environment,
 	comp *moonrakev1alpha1.Component,
 	inst *moonrakev1alpha1.Instance,
+	pluginName string,
 	componentType string,
 ) (*pluginv1.ActionContext, error) {
 	ctx := r.Context()
@@ -538,14 +542,13 @@ func (h *Handler) buildActionContext(
 		}
 	}
 
-	if h.outputs != nil {
+	if h.outputs != nil && comp.Spec.Plugin != "" && comp.Spec.Plugin == pluginName {
 		sensitiveOutputs, err := h.outputs.ReadInstanceOutputs(ctx, envNS, comp.Name)
 		if err != nil {
 			return nil, apierr.Internal(fmt.Errorf("read instance outputs: %w", err))
 		}
 		for k, v := range sensitiveOutputs {
 			outputs[k] = v
-			variables[k] = v
 		}
 	}
 
@@ -610,6 +613,36 @@ func deepMergeMap(dst, src map[string]any) {
 	}
 }
 
+func actionMatchesComponent(
+	pluginName string,
+	action moonrakev1alpha1.PluginActionSummary,
+	comp *moonrakev1alpha1.Component,
+	inst *moonrakev1alpha1.Instance,
+) bool {
+	compPlugin := comp.Spec.Plugin
+	compType := firstNonEmpty(comp.Spec.ComponentType, comp.Labels[labelComponentType], inst.Labels[labelComponentType])
+
+	if len(action.ComponentTypes) == 0 {
+		return compPlugin != "" && compPlugin == pluginName
+	}
+
+	for _, target := range action.ComponentTypes {
+		if target == "*" {
+			return true
+		}
+		if targetPlugin, targetType, qualified := strings.Cut(target, "/"); qualified {
+			if compPlugin == targetPlugin && compType == targetType {
+				return true
+			}
+			continue
+		}
+		if compPlugin == pluginName && compType == target {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveActionComponentType(
 	comp *moonrakev1alpha1.Component,
 	inst *moonrakev1alpha1.Instance,
@@ -619,7 +652,10 @@ func resolveActionComponentType(
 	if ct := firstNonEmpty(comp.Spec.ComponentType, comp.Labels[labelComponentType], inst.Labels[labelComponentType]); ct != "" {
 		return ct
 	}
-	if len(action.ComponentTypes) > 0 {
+	if comp.Spec.Plugin == "" {
+		return "app"
+	}
+	if len(action.ComponentTypes) > 0 && action.ComponentTypes[0] != "*" {
 		return action.ComponentTypes[0]
 	}
 	if len(componentTypes) > 0 {
@@ -656,10 +692,6 @@ func readActionPayload(body io.Reader) (string, error) {
 		return "", apierr.BadRequest("invalid JSON body")
 	}
 	return string(trimmed), nil
-}
-
-func acceptsEventStream(r *http.Request) bool {
-	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
 }
 
 func sanitizeSSEEvent(ev string) string {

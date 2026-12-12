@@ -148,17 +148,28 @@ func (h *Handler) evaluatePluginActions(ctx context.Context, id authz.Identity, 
 	}
 
 	type actionCheck struct {
-		key   string
-		check authz.Check
+		key      string
+		check    authz.Check
+		fallback *authz.Check
 	}
 	envNS := moonrakev1alpha1.EnvironmentNamespace(project, env)
 	var checks []actionCheck
+	installedPlugins := make(map[string]struct{}, len(list.Items))
+	for i := range list.Items {
+		installedPlugins[list.Items[i].Name] = struct{}{}
+	}
 	devPlugins := make(map[string]struct{})
 	for _, devSess := range h.devTunnels.listForUser(id.User) {
 		devPlugins[devSess.pluginName] = struct{}{}
+		_, installed := installedPlugins[devSess.pluginName]
 		for _, a := range devSess.summaries.Actions {
 			if a.ID == "" {
 				continue
+			}
+			var fallback *authz.Check
+			if !installed {
+				fb := devPluginActionRoleCheck(a.Role, envNS)
+				fallback = &fb
 			}
 			checks = append(checks, actionCheck{
 				key: devSess.pluginName + "." + a.ID,
@@ -169,6 +180,7 @@ func (h *Handler) evaluatePluginActions(ctx context.Context, id authz.Identity, 
 					Subresource: pluginActionSubresource(devSess.pluginName, a.ID),
 					Namespace:   envNS,
 				},
+				fallback: fallback,
 			})
 		}
 	}
@@ -218,6 +230,9 @@ func (h *Handler) evaluatePluginActions(ctx context.Context, id authz.Identity, 
 		wg.Go(func() {
 			defer func() { <-sem }()
 			ok, err := h.az.Allowed(ctx, id, ac.check)
+			if err == nil && !ok && ac.fallback != nil {
+				ok, err = h.az.Allowed(ctx, id, *ac.fallback)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil && firstErr == nil {

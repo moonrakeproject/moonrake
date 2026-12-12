@@ -511,3 +511,212 @@ func TestDevTunnelRegisterAcceptsTopLevelUIEntryFallback(t *testing.T) {
 		t.Fatalf("got dev plugin = %+v", got)
 	}
 }
+
+func TestDevTunnelOwnerAuthzWithoutClusterRoleAndSlowStreamIsolation(t *testing.T) {
+	aliceID := authz.Identity{User: "oidc:alice", Groups: []string{authz.GroupAuthenticated}, Method: "oidc"}
+	bobID := authz.Identity{User: "oidc:bob", Groups: []string{authz.GroupAuthenticated}, Method: "oidc"}
+
+	proj := project("demo")
+	envObj := environment("demo", "staging")
+	otherProj := project("secret")
+	otherEnv := environment("secret", "prod")
+	comp := pluginComponent("demo", "db", "dev-only", "postgres")
+	inst := instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{})
+	otherComp := pluginComponent("secret", "db", "dev-only", "postgres")
+	otherInst := instance("secret", "prod", "db", moonrakev1alpha1.InstanceStatus{})
+
+	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).
+		WithObjects(proj, envObj, otherProj, otherEnv, comp, inst, otherComp, otherInst).
+		Build()
+	cs := k8sfake.NewClientset()
+	// Alice has NO execute instances/plugin.dev-only.* SAR rules (no Plugin CR/ClusterRole exists yet),
+	// only create plugins + environment viewer/editor access in demo-staging.
+	policy := authztest.Policy{
+		{Subject: aliceID.User, Verb: "create", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "demo"},
+		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+		{Subject: aliceID.User, Verb: "patch", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+		// Bob also has editor access in demo-staging, but does NOT own Alice's dev tunnel.
+		{Subject: bobID.User, Verb: "list", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+		{Subject: bobID.User, Verb: "patch", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+	}
+	authztest.Install(cs, policy)
+
+	users := kube.UserClientFunc(func(_ context.Context, _ authz.Identity) (*kube.UserClient, error) {
+		return &kube.UserClient{Client: cl, Clientset: cs}, nil
+	})
+	mux := http.NewServeMux()
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := aliceID
+			if r.Header.Get("X-Test-User") == "bob" {
+				id = bobID
+			}
+			next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), id)))
+		})
+	}
+	api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, authMW)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/dev/plugins/tunnel"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"X-Test-User": {"alice"}},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+
+	manifest := &oci.Manifest{
+		Name:             "dev-only",
+		Version:          "0.0.1-dev",
+		PluginAPIVersion: "1.0",
+		UIEntry:          "entry.js",
+		Actions: []oci.ActionManifest{
+			{ID: "inspect", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+			{ID: "mutate", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleEditor, Mutating: true},
+			{ID: "nuke", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleAdmin, Mutating: true},
+			{ID: "flood", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer, Streaming: true},
+		},
+	}
+	manifestBytes, _ := json.Marshal(manifest)
+	if err := wsjson.Write(ctx, conn, tunnelWireFrame{
+		Type:     "register",
+		Plugin:   "dev-only",
+		Manifest: manifestBytes,
+	}); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+	var ack tunnelWireFrame
+	if err := wsjson.Read(ctx, conn, &ack); err != nil {
+		t.Fatalf("read ack: %v", err)
+	}
+
+	var writeMu sync.Mutex
+	writeFrame := func(f tunnelWireFrame) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return wsjson.Write(ctx, conn, f)
+	}
+
+	floodStarted := make(chan struct{})
+	go func() {
+		for {
+			var frame tunnelWireFrame
+			if err := wsjson.Read(ctx, conn, &frame); err != nil {
+				return
+			}
+			switch frame.Type {
+			case "http_request":
+				_ = writeFrame(tunnelWireFrame{
+					Type:       "http_response",
+					ID:         frame.ID,
+					Status:     http.StatusOK,
+					BodyBase64: base64.StdEncoding.EncodeToString([]byte("ok-not-deadlocked")),
+				})
+			case "action_request":
+				if frame.Action == "flood" {
+					go func(id string) {
+						for range 120 {
+							if err := writeFrame(tunnelWireFrame{
+								Type:     "action_event",
+								ID:       id,
+								Event:    "tick",
+								DataJSON: `{"n":1}`,
+							}); err != nil {
+								return
+							}
+						}
+						close(floodStarted)
+					}(frame.ID)
+				} else {
+					_ = writeFrame(tunnelWireFrame{
+						Type:       "action_response",
+						ID:         frame.ID,
+						ResultJSON: `{"ok":true}`,
+					})
+				}
+			}
+		}
+	}()
+
+	doAs := func(reqCtx context.Context, user, method, path, body string) *http.Response {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(reqCtx, method, srv.URL+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Test-User", user)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 1. Capabilities endpoint matches dev-only owner role checks.
+	capResp := doAs(ctx, "alice", http.MethodGet, "/api/projects/demo/capabilities?environment=staging", "")
+	var caps api.CapabilitiesResponse
+	if err := json.NewDecoder(capResp.Body).Decode(&caps); err != nil {
+		t.Fatalf("decode caps: %v", err)
+	}
+	_ = capResp.Body.Close()
+	if !caps.Actions["dev-only.inspect"] || !caps.Actions["dev-only.mutate"] || caps.Actions["dev-only.nuke"] {
+		t.Fatalf("unexpected dev-only caps: %+v", caps.Actions)
+	}
+
+	// 2. Owner Alice can invoke viewer & editor actions without a generated ClusterRole,
+	//    but is denied admin action and environments she cannot access.
+	for _, tc := range []struct {
+		user   string
+		path   string
+		status int
+	}{
+		{"alice", "/api/projects/demo/environments/staging/components/db/actions/dev-only/inspect", http.StatusOK},
+		{"alice", "/api/projects/demo/environments/staging/components/db/actions/dev-only/mutate", http.StatusOK},
+		{"alice", "/api/projects/demo/environments/staging/components/db/actions/dev-only/nuke", http.StatusForbidden},
+		{"alice", "/api/projects/secret/environments/prod/components/db/actions/dev-only/inspect", http.StatusForbidden},
+		{"bob", "/api/projects/demo/environments/staging/components/db/actions/dev-only/inspect", http.StatusForbidden},
+	} {
+		resp := doAs(ctx, tc.user, http.MethodPost, tc.path, `{}`)
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.status {
+			t.Fatalf("%s POST %s = %d %s, want %d", tc.user, tc.path, resp.StatusCode, string(b), tc.status)
+		}
+	}
+
+	// 3. Slow SSE consumer must NOT deadlock the WebSocket reader goroutine for other requests.
+	slowCtx, slowCancel := context.WithCancel(ctx)
+	defer slowCancel()
+	slowResp := doAs(slowCtx, "alice", http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/dev-only/flood", `{}`)
+	defer func() { _ = slowResp.Body.Close() }()
+	// Intentionally DO NOT read slowResp.Body while the plugin floods 120 events (>64 channel cap).
+	select {
+	case <-floodStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("plugin flood blocked; WebSocket reader goroutine deadlocked")
+	}
+
+	// A concurrent UI asset request on the same tunnel must succeed promptly.
+	uiCtx, uiCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer uiCancel()
+	uiResp := doAs(uiCtx, "alice", http.MethodGet, "/api/plugins/dev-only/dev/ui/entry.js", "")
+	uiBody, _ := io.ReadAll(uiResp.Body)
+	_ = uiResp.Body.Close()
+	if uiResp.StatusCode != http.StatusOK || string(uiBody) != "ok-not-deadlocked" {
+		t.Fatalf("concurrent dev ui while slow stream stalled = %d %q", uiResp.StatusCode, string(uiBody))
+	}
+}

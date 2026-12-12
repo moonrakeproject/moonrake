@@ -33,6 +33,7 @@ const (
 	devTunnelHTTPTimeout     = 30 * time.Second
 	devTunnelUnaryTimeout    = 30 * time.Second
 	devTunnelStreamTimeout   = 5 * time.Minute
+	devTunnelDispatchTimeout = 100 * time.Millisecond
 	devTunnelMaxMessageBytes = 16 << 20 // 16 MiB
 )
 
@@ -100,6 +101,11 @@ type devTunnelFrame struct {
 	ErrorCode    string `json:"errorCode,omitempty"`
 }
 
+type devPendingRequest struct {
+	ch     chan devTunnelFrame
+	cancel context.CancelFunc
+}
+
 type devTunnelSession struct {
 	user       string
 	pluginName string
@@ -112,7 +118,7 @@ type devTunnelSession struct {
 	writeMu sync.Mutex
 
 	pendingMu sync.Mutex
-	pending   map[string]chan devTunnelFrame
+	pending   map[string]*devPendingRequest
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -127,7 +133,7 @@ func newDevTunnelSession(user, pluginName string, manifest *oci.Manifest, uiBase
 		uiBaseURL:  uiBaseURL,
 		connected:  time.Now().UTC(),
 		conn:       conn,
-		pending:    make(map[string]chan devTunnelFrame),
+		pending:    make(map[string]*devPendingRequest),
 		closed:     make(chan struct{}),
 	}
 }
@@ -147,17 +153,22 @@ func (s *devTunnelSession) sendFrame(ctx context.Context, frame devTunnelFrame) 
 	return wsjson.Write(ctx, s.conn, frame)
 }
 
-func (s *devTunnelSession) registerPending(id string) (chan devTunnelFrame, func()) {
-	ch := make(chan devTunnelFrame, 64)
+func (s *devTunnelSession) registerPending(id string, cancel context.CancelFunc) (chan devTunnelFrame, func()) {
+	req := &devPendingRequest{
+		ch:     make(chan devTunnelFrame, 64),
+		cancel: cancel,
+	}
 	s.pendingMu.Lock()
-	s.pending[id] = ch
+	s.pending[id] = req
 	s.pendingMu.Unlock()
 	cleanup := func() {
 		s.pendingMu.Lock()
-		delete(s.pending, id)
+		if s.pending[id] == req {
+			delete(s.pending, id)
+		}
 		s.pendingMu.Unlock()
 	}
-	return ch, cleanup
+	return req.ch, cleanup
 }
 
 func (s *devTunnelSession) dispatch(frame devTunnelFrame) {
@@ -165,14 +176,33 @@ func (s *devTunnelSession) dispatch(frame devTunnelFrame) {
 		return
 	}
 	s.pendingMu.Lock()
-	ch := s.pending[frame.ID]
+	req := s.pending[frame.ID]
 	s.pendingMu.Unlock()
-	if ch == nil {
+	if req == nil {
 		return
 	}
 	select {
-	case ch <- frame:
+	case req.ch <- frame:
+		return
 	case <-s.closed:
+		return
+	default:
+	}
+
+	timer := time.NewTimer(devTunnelDispatchTimeout)
+	defer timer.Stop()
+	select {
+	case req.ch <- frame:
+	case <-s.closed:
+	case <-timer.C:
+		s.pendingMu.Lock()
+		if s.pending[frame.ID] == req {
+			delete(s.pending, frame.ID)
+		}
+		s.pendingMu.Unlock()
+		if req.cancel != nil {
+			req.cancel()
+		}
 	}
 }
 
@@ -214,7 +244,7 @@ func (s *devTunnelSession) roundTripHTTP(ctx context.Context, method, path strin
 	defer cancel()
 
 	reqID := uuid.NewString()
-	ch, cleanup := s.registerPending(reqID)
+	ch, cleanup := s.registerPending(reqID, cancel)
 	defer cleanup()
 
 	frame := devTunnelFrame{
@@ -254,7 +284,7 @@ func (s *devTunnelSession) invokeAction(ctx context.Context, action string, acti
 	}
 
 	reqID := uuid.NewString()
-	ch, cleanup := s.registerPending(reqID)
+	ch, cleanup := s.registerPending(reqID, cancel)
 	defer cleanup()
 
 	frame := devTunnelFrame{
@@ -308,7 +338,7 @@ func (s *devTunnelSession) streamAction(
 	}
 
 	reqID := uuid.NewString()
-	ch, cleanup := s.registerPending(reqID)
+	ch, cleanup := s.registerPending(reqID, cancel)
 	defer cleanup()
 
 	frame := devTunnelFrame{
@@ -324,6 +354,12 @@ func (s *devTunnelSession) streamAction(
 	}
 
 	for {
+		if callCtx.Err() != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("%w: dev tunnel action stream cancelled: %w", pluginrpc.ErrPluginUnavailable, callCtx.Err())
+		}
 		select {
 		case resp := <-ch:
 			switch resp.Type {
@@ -366,6 +402,9 @@ func (s *devTunnelSession) streamAction(
 		case <-s.closed:
 			return fmt.Errorf("%w: dev tunnel disconnected", pluginrpc.ErrPluginUnavailable)
 		case <-callCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return fmt.Errorf("%w: dev tunnel action stream timed out: %w", pluginrpc.ErrPluginUnavailable, callCtx.Err())
 		}
 	}

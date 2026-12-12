@@ -12,6 +12,8 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/kube"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/apierr"
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	moonrakev1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 )
@@ -170,6 +172,9 @@ type route struct {
 	// allowProjectQueryViewer lets viewers of ?project=<name> access the route
 	// when the query parameter is present instead of requiring cluster rules.
 	allowProjectQueryViewer bool
+	// allowPluginProjectViewer lets project-scoped viewers access plugin
+	// schemas and UI bundles for plugins in scope of a project they can view.
+	allowPluginProjectViewer bool
 	// mutating routes are audit logged.
 	mutating bool
 	// pluginAction routes emit dedicated plugin_action audit entries on both
@@ -248,9 +253,9 @@ func (h *Handler) Routes() []route {
 		{pattern: "PATCH /api/plugins/{name}", handler: h.patchPlugin, rules: []rule{patchPlugin}, mutating: true},
 		{pattern: "DELETE /api/plugins/{name}", handler: h.deletePlugin, rules: []rule{deletePlugin}, mutating: true},
 		{pattern: "GET /api/plugins/{name}/dependents", handler: h.getPluginDependents, rules: []rule{getPlugin}},
-		{pattern: "GET /api/plugins/{name}/schemas/{componentType}", handler: h.getPluginSchema, rules: []rule{getPlugin}},
+		{pattern: "GET /api/plugins/{name}/schemas/{componentType}", handler: h.getPluginSchema, rules: []rule{getPlugin}, allowPluginProjectViewer: true},
 		{pattern: "GET /api/plugins/{name}/dev/ui/{path...}", handler: h.serveDevPluginUIAsset, rules: []rule{getPlugin}},
-		{pattern: "GET /api/plugins/{name}/{digest}/ui/{path...}", handler: h.servePluginUIAsset, rules: []rule{getPlugin}},
+		{pattern: "GET /api/plugins/{name}/{digest}/ui/{path...}", handler: h.servePluginUIAsset, rules: []rule{getPlugin}, allowPluginProjectViewer: true},
 		{pattern: "GET /api/dev/plugins/tunnel", handler: h.handleDevPluginTunnel, rules: []rule{createPlugins}},
 	}
 }
@@ -308,8 +313,50 @@ func (h *Handler) authorize(r *http.Request, rt route, id authz.Identity) error 
 			return nil
 		}
 	}
+	if rt.allowPluginProjectViewer {
+		if project := strings.TrimSpace(r.URL.Query().Get("project")); project != "" {
+			ok, err := h.canViewProject(r.Context(), id, project)
+			if err != nil {
+				return err
+			}
+			if ok {
+				allowed, err := h.pluginInProjectScope(r.Context(), id, r.PathValue("name"), project)
+				if err != nil {
+					return err
+				}
+				if allowed {
+					return nil
+				}
+			} else {
+				for _, rl := range rt.rules {
+					if err := h.require(r.Context(), id, rl.check(r, h.operatorNS)); err != nil {
+						return apierr.NotFound(fmt.Sprintf("project %q not found", project))
+					}
+				}
+				return nil
+			}
+		}
+	}
 	for _, rl := range rt.rules {
 		if err := h.require(r.Context(), id, rl.check(r, h.operatorNS)); err != nil {
+			if rt.allowPluginProjectViewer && strings.TrimSpace(r.URL.Query().Get("project")) == "" {
+				ok, viewErr := h.canViewPluginInAnyProject(r.Context(), id, r.PathValue("name"))
+				if viewErr != nil {
+					return viewErr
+				}
+				if ok {
+					return nil
+				}
+			}
+			if rt.pluginAction {
+				ok, devErr := h.canExecuteDevOnlyPluginAction(r, id)
+				if devErr != nil {
+					return devErr
+				}
+				if ok {
+					return nil
+				}
+			}
 			return err
 		}
 	}
@@ -363,4 +410,109 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func (h *Handler) pluginInProjectScope(ctx context.Context, id authz.Identity, pluginName, project string) (bool, error) {
+	if h.devTunnels != nil && h.devTunnels.get(id.User, pluginName) != nil {
+		return true, nil
+	}
+	if h.discovery == nil || pluginName == "" {
+		return false, nil
+	}
+	var plugin moonrakev1alpha1.Plugin
+	if err := h.discovery.Get(ctx, client.ObjectKey{Name: pluginName}, &plugin); err != nil {
+		if k8serrors.IsNotFound(err) {
+			// Let the handler return 404 plugin not found for project viewers.
+			return true, nil
+		}
+		return false, apierr.FromKube(err)
+	}
+	return pluginAllowsProject(plugin.Spec.Scope, project), nil
+}
+
+func (h *Handler) canViewPluginInAnyProject(ctx context.Context, id authz.Identity, pluginName string) (bool, error) {
+	if h.devTunnels != nil && h.devTunnels.get(id.User, pluginName) != nil {
+		return true, nil
+	}
+	if h.discovery == nil || pluginName == "" {
+		return false, nil
+	}
+	var plugin moonrakev1alpha1.Plugin
+	if err := h.discovery.Get(ctx, client.ObjectKey{Name: pluginName}, &plugin); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, apierr.FromKube(err)
+	}
+	if plugin.Spec.Scope.Type == moonrakev1alpha1.PluginScopeProjects {
+		for _, proj := range plugin.Spec.Scope.Projects {
+			ok, err := h.canViewProject(ctx, id, proj)
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	var projects moonrakev1alpha1.ProjectList
+	if err := h.discovery.List(ctx, &projects); err != nil {
+		return false, apierr.FromKube(err)
+	}
+	for i := range projects.Items {
+		ok, err := h.canViewProject(ctx, id, projects.Items[i].Name)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func devPluginActionRoleCheck(role moonrakev1alpha1.PluginActionRole, envNS string) authz.Check {
+	switch role {
+	case moonrakev1alpha1.PluginActionRoleAdmin:
+		return authz.Check{Verb: "create", Group: groupRBAC, Resource: "rolebindings", Namespace: envNS}
+	case moonrakev1alpha1.PluginActionRoleEditor:
+		return authz.Check{Verb: "patch", Group: groupMoonrake, Resource: "instances", Namespace: envNS}
+	case moonrakev1alpha1.PluginActionRoleDeployer:
+		return authz.Check{Verb: "update", Group: groupMoonrake, Resource: "instances", Subresource: "deploy", Namespace: envNS}
+	default:
+		return authz.Check{Verb: "list", Group: groupMoonrake, Resource: "instances", Namespace: envNS}
+	}
+}
+
+// canExecuteDevOnlyPluginAction allows the authenticated owner of an active
+// dev-only plugin tunnel (no Plugin CR installed in-cluster yet) to invoke
+// actions when they have the corresponding environment access, instead of
+// failing SAR on a non-existent generated ClusterRole.
+func (h *Handler) canExecuteDevOnlyPluginAction(r *http.Request, id authz.Identity) (bool, error) {
+	if h.devTunnels == nil || h.discovery == nil {
+		return false, nil
+	}
+	pluginName := r.PathValue("plugin")
+	actionName := r.PathValue("action")
+	devSess := h.devTunnels.get(id.User, pluginName)
+	if devSess == nil {
+		return false, nil
+	}
+	var existing moonrakev1alpha1.Plugin
+	if err := h.discovery.Get(r.Context(), client.ObjectKey{Name: pluginName}, &existing); err == nil {
+		return false, nil
+	} else if !k8serrors.IsNotFound(err) {
+		return false, apierr.FromKube(err)
+	}
+	actionDef, ok := findPluginAction(devSess.summaries.Actions, actionName)
+	if !ok {
+		return false, nil
+	}
+	envNS := moonrakev1alpha1.EnvironmentNamespace(r.PathValue("project"), r.PathValue("env"))
+	allowed, err := h.az.Allowed(r.Context(), id, devPluginActionRoleCheck(actionDef.Role, envNS))
+	if err != nil {
+		return false, wrapAuthz(err)
+	}
+	return allowed, nil
 }

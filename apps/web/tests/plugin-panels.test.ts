@@ -565,3 +565,139 @@ test("uniform tab ordering places component tabs, core tabs, divider, and shared
     false,
   );
 });
+
+test("loadPluginEntry evicts cache on transient failure so subsequent retry recovers", async () => {
+  const cache = new Map<string, Promise<readonly DefinedPanel[]>>();
+  const resolvedCache = new Map<string, readonly DefinedPanel[]>();
+  const warnings: string[] = [];
+  let attempts = 0;
+
+  const pgPlugin = makePlugin({ name: "flaky-pg" });
+  const cacheKey = pluginPanels.getPluginEntryCacheKey(pgPlugin);
+  assert.ok(cacheKey);
+
+  const pgPanel = makePanel({ id: "query", title: "Query" });
+  const importer = async (): Promise<unknown> => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error("503 Service Unavailable");
+    }
+    return { default: [pgPanel] };
+  };
+
+  const first = await pluginPanels.loadPluginEntry({
+    plugin: pgPlugin,
+    importer,
+    cache,
+    resolvedCache,
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(first, []);
+  assert.equal(warnings.length, 1);
+  // Transient failure must evict both caches so retry works without full page reload.
+  assert.equal(cache.has(cacheKey), false);
+  assert.equal(resolvedCache.has(cacheKey), false);
+
+  const second = await pluginPanels.loadPluginEntry({
+    plugin: pgPlugin,
+    importer,
+    cache,
+    resolvedCache,
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.equal(attempts, 2);
+  assert.equal(second.length, 1);
+  assert.equal(second[0]?.id, "query");
+  assert.equal(resolvedCache.get(cacheKey), second);
+});
+
+test("resolveDrawerPluginPanels keeps degraded and disabled plugin panels reachable from static metadata", () => {
+  const component = makeComponent("primary-db", {
+    plugin: "postgres",
+    componentType: "postgres",
+  });
+
+  // 1. Degraded plugin with static status.panels metadata exposes its tabs without loading JS.
+  const degradedPg = makePlugin({
+    name: "postgres",
+    enabled: true,
+    status: {
+      phase: "Degraded",
+      resolvedDigest: "sha256:dead",
+      uiEntry: "entry.js",
+      panels: [
+        { id: "query", title: "Query", componentTypes: ["postgres"] },
+        { id: "backups", title: "Backups", componentTypes: ["postgres"] },
+      ],
+    },
+  });
+  const disabledMonitor = makePlugin({
+    name: "monitor",
+    enabled: false,
+    status: {
+      phase: "Ready",
+      resolvedDigest: "sha256:beef",
+      uiEntry: "entry.js",
+      panels: [{ id: "metrics", title: "Metrics", componentTypes: ["*"] }],
+    },
+  });
+  const pendingApproval = makePlugin({
+    name: "unapproved",
+    enabled: true,
+    status: {
+      phase: "PendingApproval",
+      resolvedDigest: "sha256:cafe",
+      uiEntry: "entry.js",
+      panels: [{ id: "secret", title: "Secret", componentTypes: ["*"] }],
+    },
+  });
+
+  const resolved = pluginPanels.resolveDrawerPluginPanels({
+    plugins: [degradedPg, disabledMonitor, pendingApproval],
+    loadedEntries: new Map(),
+    component,
+    project: "acme",
+    environment: "prod",
+    settings: {},
+    actionCapabilities: {},
+    isPanelHidden: () => false,
+  });
+
+  assert.deepEqual(
+    resolved.visibleComponentPanels.map((p) => p.tabId),
+    ["plugin:postgres:query", "plugin:postgres:backups"],
+  );
+  assert.deepEqual(
+    resolved.visibleSharedPanels.map((p) => p.tabId),
+    ["plugin:monitor:metrics"],
+  );
+
+  // 2. Component's own degraded/disabled plugin with empty static panels still surfaces a status notice tab.
+  const degradedNoPanels = makePlugin({
+    name: "postgres",
+    enabled: false,
+    status: {
+      phase: "Failed",
+      panels: [],
+    },
+  });
+  const fallbackResolved = pluginPanels.resolveDrawerPluginPanels({
+    plugins: [degradedNoPanels],
+    loadedEntries: new Map(),
+    component,
+    project: "acme",
+    environment: "prod",
+    settings: {},
+    actionCapabilities: {},
+    isPanelHidden: () => false,
+  });
+  assert.equal(fallbackResolved.visibleComponentPanels.length, 1);
+  assert.equal(
+    fallbackResolved.visibleComponentPanels[0]?.tabId,
+    "plugin:postgres:plugin-status",
+  );
+  assert.equal(
+    fallbackResolved.visibleComponentPanels[0]?.panel.title,
+    "Plugin disabled",
+  );
+});
