@@ -6,9 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseCommandArgs } from "../args.ts";
 import {
   ANNOTATION_COMPONENT_TYPE,
@@ -30,68 +28,19 @@ import {
   readNumber,
   readString,
 } from "../types.ts";
+import {
+  PLUGIN_SHIM_PATHS,
+  PLUGIN_UI_EXTERNALS,
+  viteLoader,
+} from "../vite_loader.ts";
 
-export const PLUGIN_UI_EXTERNALS: readonly string[] = [
-  "react",
-  "react-dom",
-  "react/jsx-runtime",
-  "@moonrake/ui",
-  "@moonrake/plugin",
-  "@moonrake/plugin/react",
-];
+export { PLUGIN_SHIM_PATHS, PLUGIN_UI_EXTERNALS };
 
 export const OCI_INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json";
 
 export interface BuildCommandArgs {
   argv: readonly string[];
   runtime: CliRuntime;
-}
-
-type ViteBuildFunction = (
-  inlineConfig: Record<string, unknown>,
-) => Promise<unknown>;
-
-function isViteBuildFn(value: unknown): value is ViteBuildFunction {
-  return typeof value === "function";
-}
-
-async function tryLoadViteBuild(
-  pluginDir: string,
-): Promise<ViteBuildFunction | undefined> {
-  try {
-    const req = createRequire(join(pluginDir, "package.json"));
-    const viteEntry = req.resolve("vite");
-    const mod: unknown = await import(pathToFileURL(viteEntry).href);
-    if (isRecord(mod) && isViteBuildFn(mod["build"])) {
-      return mod["build"];
-    }
-  } catch {
-    // Fall through to parent directory lookup.
-  }
-
-  let cursor = resolve(pluginDir);
-  while (true) {
-    const candidate = join(cursor, "node_modules", "vite", "package.json");
-    if (existsSync(candidate)) {
-      try {
-        const req = createRequire(candidate);
-        const viteEntry = req.resolve("vite");
-        const mod: unknown = await import(pathToFileURL(viteEntry).href);
-        if (isRecord(mod) && isViteBuildFn(mod["build"])) {
-          return mod["build"];
-        }
-      } catch {
-        // Keep searching upward.
-      }
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) {
-      break;
-    }
-    cursor = parent;
-  }
-
-  return undefined;
 }
 
 function copyJsPanelSiblings(srcPanelsDir: string, outPanelsDir: string): void {
@@ -123,7 +72,7 @@ async function bundleUiEntry(args: {
   rmSync(uiOutDir, { recursive: true, force: true });
   mkdirSync(uiOutDir, { recursive: true });
 
-  const viteBuild = await tryLoadViteBuild(args.pluginDir);
+  const viteBuild = await viteLoader.tryLoadViteBuild(args.pluginDir);
   if (viteBuild) {
     await viteBuild({
       root: args.pluginDir,
@@ -133,19 +82,10 @@ async function bundleUiEntry(args: {
         outDir: uiOutDir,
         emptyOutDir: true,
         sourcemap: false,
-        rollupOptions: {
-          input: {
-            entry: args.panelsEntryPath,
-          },
-          preserveEntrySignatures: "exports-only",
-          external: [...PLUGIN_UI_EXTERNALS],
-          output: {
-            format: "es",
-            entryFileNames: "[name].js",
-            chunkFileNames: "chunks/[name]-[hash].js",
-            assetFileNames: "assets/[name]-[hash][extname]",
-          },
-        },
+        modulePreload: false,
+        rollupOptions: viteLoader.createPluginUiRollupOptions({
+          panelsEntryPath: args.panelsEntryPath,
+        }),
       },
     });
   } else {
@@ -456,6 +396,9 @@ async function run(args: BuildCommandArgs): Promise<number> {
     const resolvedPort = existingPort ?? plugin.backend?.port ?? 8080;
     const resolvedHealthPath =
       existingHealthPath ?? plugin.backend?.healthPath ?? "/healthz";
+
+    pluginLoader.assertPinnedImageRef(resolvedImage, "backend.image");
+    pluginLoader.assertHealthPath(resolvedHealthPath, "backend.healthPath");
 
     finalManifest = {
       ...builtManifest,

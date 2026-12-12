@@ -5,11 +5,13 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runCli } from "../cli.ts";
 import {
   ANNOTATION_COMPONENT_TYPE,
@@ -18,6 +20,7 @@ import {
   MEDIA_TYPE_MIGRATIONS,
   MEDIA_TYPE_UI,
   OCI_MANIFEST_MEDIA_TYPE,
+  ociPush,
 } from "../oci_push.ts";
 import { schemaSnapshot } from "../schema_snapshot.ts";
 import { tar } from "../tar.ts";
@@ -442,7 +445,8 @@ describe("build command", () => {
       const localManifest = JSON.parse(
         readFileSync(join(outDir, "manifest.json"), "utf8"),
       );
-      assert.equal(localManifest.pluginApiVersion, "0.1");
+      assert.equal(localManifest.pluginApiVersion, "1.0");
+      assert.equal("declaredPermissions" in localManifest, false);
       assert.equal(localManifest.uiEntry, "entry.js");
       assert.equal(localManifest.componentTypes[0].schemaVersion, 2);
       assert.deepEqual(localManifest.panels, [
@@ -668,8 +672,300 @@ describe("build command", () => {
           "migration script",
         ),
       );
+
+      // Reject unpinned :latest / untagged --image override
+      const capLatestImg = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      assert.equal(
+        await runCli({
+          argv: [
+            "build",
+            "--dir",
+            pluginDir,
+            "--out",
+            outDir,
+            "--image",
+            "ghcr.io/acme/custom-cache:latest",
+          ],
+          runtime: capLatestImg.runtime,
+        }),
+        1,
+      );
+      assert.match(capLatestImg.getStderr(), /:latest/);
+
+      const capUntaggedImg = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      assert.equal(
+        await runCli({
+          argv: [
+            "build",
+            "--dir",
+            pluginDir,
+            "--out",
+            outDir,
+            "--image",
+            "ghcr.io/acme/custom-cache",
+          ],
+          runtime: capUntaggedImg.runtime,
+        }),
+        1,
+      );
+      assert.match(capUntaggedImg.getStderr(), /explicit version tag/);
+
+      // Reject backend.healthPath missing leading '/'
+      setupBuildablePlugin(
+        pluginDir,
+        {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            port: { type: "integer", default: 6379 },
+          },
+        },
+        {
+          withPanels: false,
+          backend: {
+            image: "ghcr.io/moonrakeproject/plugin-cache:0.2.0",
+            healthPath: "readyz",
+          },
+        },
+      );
+      const capBadHealth = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      assert.equal(
+        await runCli({
+          argv: ["build", "--dir", pluginDir, "--out", outDir],
+          runtime: capBadHealth.runtime,
+        }),
+        1,
+      );
+      assert.match(capBadHealth.getStderr(), /start with '\/'/);
     } finally {
       temp.cleanup();
+    }
+  });
+
+  it("rewrites external bare specifiers to /plugin-shims/* in built entry.js and chunks", async () => {
+    const thisFile = fileURLToPath(import.meta.url);
+    const repoRoot = resolve(dirname(thisFile), "..", "..", "..", "..");
+    const workspaceVite = join(
+      repoRoot,
+      "plugins",
+      "app",
+      "node_modules",
+      "vite",
+    );
+    if (!existsSync(workspaceVite)) {
+      return;
+    }
+
+    const temp = createTempConfigDir();
+    try {
+      const pluginDir = join(temp.dir, "plugin-shims-test");
+      const outDir = join(temp.dir, "dist-shims");
+      setupBuildablePlugin(
+        pluginDir,
+        {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            port: { type: "integer", default: 6379 },
+          },
+        },
+        { withPanels: false },
+      );
+
+      mkdirSync(join(pluginDir, "node_modules"), { recursive: true });
+      symlinkSync(
+        workspaceVite,
+        join(pluginDir, "node_modules", "vite"),
+        "junction",
+      );
+
+      writeFileSync(
+        join(pluginDir, "src", "panels.ts"),
+        `export default [
+  {
+    id: "overview",
+    title: "Overview",
+    componentTypes: ["cache"],
+    component: () => import("./panels/overview.tsx"),
+  },
+];
+`,
+        "utf8",
+      );
+      writeFileSync(
+        join(pluginDir, "src", "panels", "overview.tsx"),
+        `import { useState } from "react";
+import { createClient } from "@moonrake/plugin/react";
+import { toActionId } from "@moonrake/plugin";
+import { ActionButton } from "@moonrake/ui";
+
+export default function Overview() {
+  const [count] = useState(0);
+  const client = createClient();
+  const id = toActionId(["status"]);
+  return <ActionButton>{String(count) + id + String(Boolean(client))}</ActionButton>;
+}
+`,
+        "utf8",
+      );
+
+      const cap = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      const code = await runCli({
+        argv: ["build", "--dir", pluginDir, "--out", outDir],
+        runtime: cap.runtime,
+      });
+      assert.equal(code, 0, cap.getStderr());
+
+      const uiEntries = tar.readTarGzEntries({
+        data: readFileSync(join(outDir, "ui.tar.gz")),
+      });
+      const jsFiles = [...uiEntries.entries()].filter(([name]) =>
+        name.endsWith(".js"),
+      );
+      assert.ok(jsFiles.length >= 2, "expected entry.js and lazy panel chunk");
+
+      const allJs = jsFiles.map(([, buf]) => buf.toString("utf8")).join("\n");
+
+      assert.ok(
+        allJs.includes("/plugin-shims/react.js"),
+        `expected /plugin-shims/react.js in:\n${allJs}`,
+      );
+      assert.ok(
+        allJs.includes("/plugin-shims/react-jsx-runtime.js"),
+        `expected /plugin-shims/react-jsx-runtime.js in:\n${allJs}`,
+      );
+      assert.ok(
+        allJs.includes("/plugin-shims/moonrake-ui.js"),
+        `expected /plugin-shims/moonrake-ui.js in:\n${allJs}`,
+      );
+      assert.ok(
+        allJs.includes("/plugin-shims/moonrake-plugin.js"),
+        `expected /plugin-shims/moonrake-plugin.js in:\n${allJs}`,
+      );
+      assert.ok(
+        allJs.includes("/plugin-shims/moonrake-plugin-react.js"),
+        `expected /plugin-shims/moonrake-plugin-react.js in:\n${allJs}`,
+      );
+
+      // Zero bare external specifiers allowed in browser ESM output
+      assert.equal(/from\s*["']react["']/.test(allJs), false);
+      assert.equal(/from\s*["']react\/jsx-runtime["']/.test(allJs), false);
+      assert.equal(/from\s*["']@moonrake\/ui["']/.test(allJs), false);
+      assert.equal(/from\s*["']@moonrake\/plugin["']/.test(allJs), false);
+      assert.equal(
+        /from\s*["']@moonrake\/plugin\/react["']/.test(allJs),
+        false,
+      );
+    } finally {
+      temp.cleanup();
+    }
+  });
+
+  it("does not leak registry Bearer token to cross-origin blob upload Location URLs", async () => {
+    const crossOriginAuthHeaders: Array<string | undefined> = [];
+    const blobStorageServer: Server = createServer(async (req, res) => {
+      crossOriginAuthHeaders.push(req.headers.authorization);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(
+          Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)),
+        );
+      }
+      res.statusCode = 201;
+      res.end();
+    });
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      blobStorageServer.once("error", rejectPromise);
+      blobStorageServer.listen(0, "127.0.0.1", () => {
+        blobStorageServer.off("error", rejectPromise);
+        resolvePromise();
+      });
+    });
+    const storageAddr = blobStorageServer.address();
+    assert.ok(storageAddr && typeof storageAddr !== "string");
+    const storageOrigin = `http://127.0.0.1:${storageAddr.port}`;
+
+    const registryServer: Server = createServer(async (req, res) => {
+      const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (parsedUrl.pathname === "/token") {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ token: "secret-registry-bearer" }));
+        return;
+      }
+      if (req.headers.authorization !== "Bearer secret-registry-bearer") {
+        const addr = registryServer.address();
+        const port = addr && typeof addr !== "string" ? addr.port : 0;
+        res.statusCode = 401;
+        res.setHeader(
+          "WWW-Authenticate",
+          `Bearer realm="http://127.0.0.1:${port}/token",service="reg"`,
+        );
+        res.end();
+        return;
+      }
+      if (req.method === "HEAD") {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      if (
+        req.method === "POST" &&
+        parsedUrl.pathname.endsWith("/blobs/uploads/")
+      ) {
+        res.statusCode = 202;
+        res.setHeader("Location", `${storageOrigin}/presigned-upload?sig=abc`);
+        res.end();
+        return;
+      }
+      if (req.method === "PUT" && parsedUrl.pathname.includes("/manifests/")) {
+        res.statusCode = 201;
+        res.end();
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      registryServer.once("error", rejectPromise);
+      registryServer.listen(0, "127.0.0.1", () => {
+        registryServer.off("error", rejectPromise);
+        resolvePromise();
+      });
+    });
+    const regAddr = registryServer.address();
+    assert.ok(regAddr && typeof regAddr !== "string");
+
+    try {
+      await ociPush.pushArtifact({
+        ref: `127.0.0.1:${regAddr.port}/org/plugin:v1.0.0`,
+        configBytes: Buffer.from('{"name":"test"}', "utf8"),
+        layers: [
+          {
+            mediaType: MEDIA_TYPE_UI,
+            data: Buffer.from("ui-bytes", "utf8"),
+          },
+        ],
+        username: "u",
+        password: "p",
+      });
+      assert.equal(crossOriginAuthHeaders.length, 2);
+      assert.deepEqual(crossOriginAuthHeaders, [undefined, undefined]);
+    } finally {
+      await new Promise<void>((r) => registryServer.close(() => r()));
+      await new Promise<void>((r) => blobStorageServer.close(() => r()));
     }
   });
 });

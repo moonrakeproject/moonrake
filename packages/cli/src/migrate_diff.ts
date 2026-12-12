@@ -14,7 +14,12 @@ export type MigrationOperation =
   | { op: "delete"; path: string }
   | { op: "setDefault"; path: string; value: unknown }
   | { op: "mapEnum"; path: string; mapping: Record<string, unknown> }
-  | { op: "coerce"; path: string; toType: CoerceTargetType };
+  | {
+      op: "coerce";
+      path: string;
+      fromType?: string;
+      toType: CoerceTargetType;
+    };
 
 export interface SchemaFieldDescriptor {
   path: string;
@@ -311,13 +316,19 @@ function jqHasPathExpr(segments: readonly string[]): string {
   return prefixChecks.join(" and ");
 }
 
-function jqCoerceExpr(toType: CoerceTargetType): string {
+function jqCoerceExpr(toType: CoerceTargetType, fromType?: string): string {
   switch (toType) {
     case "string":
       return "tostring";
     case "number":
+      if (fromType === "boolean") {
+        return "(if . == true then 1 elif . == false then 0 else . end)";
+      }
       return "tonumber";
     case "integer":
+      if (fromType === "boolean") {
+        return "(if . == true then 1 elif . == false then 0 else . end)";
+      }
       return "(tonumber | floor)";
     case "boolean":
       return '(if type == "string" then (ascii_downcase == "true") else (. != false and . != 0 and . != "") end)';
@@ -368,7 +379,7 @@ function renderJqOperation(op: MigrationOperation): string {
       const segs = splitPath(op.path);
       const hasExpr = jqHasPathExpr(segs);
       const expr = jqPathExpr(segs);
-      return `if ${hasExpr} and ${expr} != null then ${expr} |= ${jqCoerceExpr(op.toType)} else . end`;
+      return `if ${hasExpr} and ${expr} != null then ${expr} |= ${jqCoerceExpr(op.toType, op.fromType)} else . end`;
     }
     case "mapEnum": {
       const segs = splitPath(op.path);
@@ -404,7 +415,9 @@ export function renderJqMigration(args: RenderJqMigrationArgs): string {
   }
 
   const steps = args.operations.map((op) => renderJqOperation(op));
-  lines.push(steps.join("\n| "));
+  lines.push(`if type == "object" then (`);
+  lines.push(`  ${steps.join("\n  | ")}`);
+  lines.push(") else . end");
   return `${lines.join("\n")}\n`;
 }
 
@@ -475,6 +488,7 @@ export async function planMigration(
               operations.push({
                 op: "coerce",
                 path: newField.path,
+                fromType: oldField.type,
                 toType: target,
               });
               summary.push(`coerce ${newField.path} -> ${target}`);
@@ -522,6 +536,7 @@ export async function planMigration(
                 operations.push({
                   op: "coerce",
                   path: newField.path,
+                  fromType: oldField.type,
                   toType: target,
                 });
                 summary.push(`coerce ${newField.path} -> ${target}`);
@@ -567,6 +582,7 @@ export async function planMigration(
       operations.push({
         op: "coerce",
         path: change.path,
+        fromType: change.previousType,
         toType: change.coercibleTarget,
       });
       summary.push(

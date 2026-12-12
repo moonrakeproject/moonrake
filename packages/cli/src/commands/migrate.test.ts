@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runCli } from "../cli.ts";
+import { migrateDiff } from "../migrate_diff.ts";
 import { schemaSnapshot } from "../schema_snapshot.ts";
 import { createCapturedRuntime, createTempConfigDir } from "../test_helpers.ts";
 
@@ -343,5 +344,41 @@ describe("migrate command", () => {
     } finally {
       temp.cleanup();
     }
+  });
+
+  it("coerces boolean -> number/integer safely without invalid tonumber and guards non-object inputs", async () => {
+    const plan = await migrateDiff.planMigration({
+      componentType: "cache",
+      fromVersion: 1,
+      toVersion: 2,
+      previousSchema: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: {
+          enabled: { type: "boolean", default: false },
+          highAvailability: { type: "boolean", default: true },
+        },
+      },
+      currentSchema: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: {
+          enabled: { type: "integer", default: 0 },
+          highAvailability: { type: "number", default: 1 },
+        },
+      },
+      nonInteractive: true,
+    });
+
+    assert.equal(plan.jqCode.includes("tonumber"), false);
+    assert.match(plan.jqCode, /if type == "object" then \(/);
+    assert.match(
+      plan.jqCode,
+      /if has\("enabled"\) and \.\["enabled"\] != null then \.\["enabled"\] \|= \(if \. == true then 1 elif \. == false then 0 else \. end\) else \. end/,
+    );
+    assert.match(
+      plan.jqCode,
+      /if has\("highAvailability"\) and \.\["highAvailability"\] != null then \.\["highAvailability"\] \|= \(if \. == true then 1 elif \. == false then 0 else \. end\) else \. end/,
+    );
   });
 });

@@ -10,10 +10,8 @@ import {
   watch,
 } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { createRequire } from "node:module";
 import { createServer as createNetServer } from "node:net";
-import { dirname, extname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { extname, join, resolve, sep } from "node:path";
 import { parseCommandArgs } from "../args.ts";
 import {
   resolveClientContext,
@@ -30,7 +28,7 @@ import {
   readBoolean,
   readString,
 } from "../types.ts";
-import { PLUGIN_UI_EXTERNALS } from "./build.ts";
+import { viteLoader } from "../vite_loader.ts";
 import { type RunningPluginBackendServer, serveCommand } from "./serve.ts";
 
 export interface DevCommandArgs {
@@ -52,6 +50,7 @@ export interface CreateDevTunnelBridgeArgs {
   backendOrigin: string;
   backendToken: string;
   portForward?: PortForwardTarget;
+  registerTimeoutMs?: number;
   fetchFn?: typeof fetch;
   onLog?: (line: string) => void;
   onError?: (line: string) => void;
@@ -71,10 +70,6 @@ interface LocalUiServerHandle {
   readonly close: () => Promise<void>;
 }
 
-type ViteBuildFunction = (
-  inlineConfig: Record<string, unknown>,
-) => Promise<unknown>;
-
 const MIME_TYPES: Record<string, string> = {
   ".js": "application/javascript; charset=utf-8",
   ".mjs": "application/javascript; charset=utf-8",
@@ -89,48 +84,7 @@ const MIME_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-function isViteBuildFn(value: unknown): value is ViteBuildFunction {
-  return typeof value === "function";
-}
-
-async function tryLoadViteBuild(
-  pluginDir: string,
-): Promise<ViteBuildFunction | undefined> {
-  try {
-    const req = createRequire(join(pluginDir, "package.json"));
-    const viteEntry = req.resolve("vite");
-    const mod: unknown = await import(pathToFileURL(viteEntry).href);
-    if (isRecord(mod) && isViteBuildFn(mod["build"])) {
-      return mod["build"];
-    }
-  } catch {
-    // Fall through to parent lookup.
-  }
-
-  let cursor = resolve(pluginDir);
-  while (true) {
-    const candidate = join(cursor, "node_modules", "vite", "package.json");
-    if (existsSync(candidate)) {
-      try {
-        const req = createRequire(candidate);
-        const viteEntry = req.resolve("vite");
-        const mod: unknown = await import(pathToFileURL(viteEntry).href);
-        if (isRecord(mod) && isViteBuildFn(mod["build"])) {
-          return mod["build"];
-        }
-      } catch {
-        // Continue searching upward.
-      }
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) {
-      break;
-    }
-    cursor = parent;
-  }
-
-  return undefined;
-}
+const DEFAULT_REGISTER_TIMEOUT_MS = 15_000;
 
 function toTunnelWebSocketUrl(serverUrl: string): string {
   const parsed = new URL(serverUrl);
@@ -152,7 +106,13 @@ function parsePortFlag(
   if (raw === undefined) {
     return fallback;
   }
-  const num = Number.parseInt(raw, 10);
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new CliError(
+      `Invalid "--${name}" port "${raw}". Expected an integer between 0 and 65535.`,
+    );
+  }
+  const num = Number.parseInt(trimmed, 10);
   if (!Number.isInteger(num) || num < 0 || num > 65535) {
     throw new CliError(
       `Invalid "--${name}" port "${raw}". Expected an integer between 0 and 65535.`,
@@ -209,7 +169,7 @@ async function startStaticUiHttpServer(args: {
       target = args.entryFilePath;
     } else {
       target = resolve(root, relPath);
-      if (!target.startsWith(root)) {
+      if (target !== root && !target.startsWith(root + sep)) {
         res.statusCode = 403;
         res.setHeader("Content-Type", "text/plain; charset=utf-8");
         res.end("Forbidden");
@@ -267,7 +227,8 @@ async function startLocalUiServer(args: {
   uiPort: number;
 }): Promise<LocalUiServerHandle> {
   if (args.panelsEntryPath) {
-    const viteBuild = await tryLoadViteBuild(args.pluginDir);
+    const panelsEntryPath = args.panelsEntryPath;
+    const viteBuild = await viteLoader.tryLoadViteBuild(args.pluginDir);
     if (viteBuild) {
       const uiOutDir = join(args.pluginDir, ".moonrake", "dev-ui");
       mkdirSync(uiOutDir, { recursive: true });
@@ -281,19 +242,9 @@ async function startLocalUiServer(args: {
             outDir: uiOutDir,
             emptyOutDir: true,
             sourcemap: "inline",
-            rollupOptions: {
-              input: {
-                entry: args.panelsEntryPath,
-              },
-              preserveEntrySignatures: "exports-only",
-              external: [...PLUGIN_UI_EXTERNALS],
-              output: {
-                format: "es",
-                entryFileNames: "[name].js",
-                chunkFileNames: "chunks/[name]-[hash].js",
-                assetFileNames: "assets/[name]-[hash][extname]",
-              },
-            },
+            rollupOptions: viteLoader.createPluginUiRollupOptions({
+              panelsEntryPath,
+            }),
           },
         });
       };
@@ -480,6 +431,7 @@ async function handleActionRequestFrame(args: {
   backendOrigin: string;
   backendToken: string;
   portForward?: PortForwardTarget;
+  signal: AbortSignal;
   fetchFn: typeof fetch;
   sendFrame: (payload: JsonObject) => void;
 }): Promise<void> {
@@ -514,6 +466,7 @@ async function handleActionRequestFrame(args: {
             "X-Moonrake-Plugin-Token": args.backendToken,
           },
           body: rpcBody,
+          signal: args.signal,
         },
       );
       const text = await response.text();
@@ -559,6 +512,9 @@ async function handleActionRequestFrame(args: {
         result,
       });
     } catch (err) {
+      if (args.signal.aborted) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       const errMsg = `Local backend request failed: ${message}`;
       args.sendFrame({
@@ -586,6 +542,7 @@ async function handleActionRequestFrame(args: {
           "X-Moonrake-Plugin-Token": args.backendToken,
         },
         body: new Uint8Array(envelope),
+        signal: args.signal,
       },
     );
 
@@ -605,13 +562,18 @@ async function handleActionRequestFrame(args: {
     }
 
     const reader = response.body.getReader();
+    const onAbort = (): void => {
+      void reader.cancel().catch(() => {});
+    };
+    args.signal.addEventListener("abort", onAbort, { once: true });
+
     let buffer: Buffer = Buffer.alloc(0);
     let sentError = false;
 
     try {
-      while (true) {
+      while (!args.signal.aborted) {
         const chunk = await reader.read();
-        if (chunk.done) {
+        if (chunk.done || args.signal.aborted) {
           break;
         }
         buffer = Buffer.concat([buffer, Buffer.from(chunk.value)]);
@@ -666,16 +628,20 @@ async function handleActionRequestFrame(args: {
         }
       }
     } finally {
+      args.signal.removeEventListener("abort", onAbort);
       reader.releaseLock();
     }
 
-    if (!sentError) {
+    if (!sentError && !args.signal.aborted) {
       args.sendFrame({
         type: "action_done",
         id,
       });
     }
   } catch (err) {
+    if (args.signal.aborted) {
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     const errMsg = `Local backend stream failed: ${message}`;
     args.sendFrame({
@@ -694,6 +660,8 @@ export async function createDevTunnelBridge(
 ): Promise<DevTunnelBridge> {
   const wsUrl = toTunnelWebSocketUrl(args.serverUrl);
   const fetchFn = args.fetchFn ?? fetch;
+  const registerTimeoutMs =
+    args.registerTimeoutMs ?? DEFAULT_REGISTER_TIMEOUT_MS;
   const pluginName =
     isRecord(args.manifest) && typeof args.manifest["name"] === "string"
       ? args.manifest["name"]
@@ -711,35 +679,70 @@ export async function createDevTunnelBridge(
     }
   };
 
+  const activeControllers = new Set<AbortController>();
+  const abortAllActive = (): void => {
+    for (const controller of activeControllers) {
+      controller.abort();
+    }
+    activeControllers.clear();
+  };
+
   let resolveClosed: (() => void) | undefined;
   const closedPromise = new Promise<void>((resolvePromise) => {
     resolveClosed = resolvePromise;
   });
 
-  await new Promise<void>((resolveOpen, rejectOpen) => {
-    let settled = false;
-    const onOpen = (): void => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("error", onError);
-      sendFrame({
-        type: "register",
-        plugin: pluginName,
-        manifest: args.manifest,
-      });
-      args.onLog?.(`Tunnel connected to ${wsUrl} for plugin "${pluginName}"`);
-      resolveOpen();
-    };
-    const onError = (): void => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("open", onOpen);
-      rejectOpen(
-        new CliError(`Failed to connect dev tunnel WebSocket to ${wsUrl}.`),
+  let registered = false;
+  let resolveRegistered: (() => void) | undefined;
+  let rejectRegistered: ((err: Error) => void) | undefined;
+
+  const registrationPromise = new Promise<void>(
+    (resolvePromise, rejectPromise) => {
+      resolveRegistered = resolvePromise;
+      rejectRegistered = rejectPromise;
+    },
+  );
+
+  const registerTimer = setTimeout(() => {
+    if (!registered) {
+      registered = true;
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
+        try {
+          ws.close(4008, "registration timeout");
+        } catch {
+          // Ignore invalid close state errors during timeout teardown.
+        }
+      }
+      rejectRegistered?.(
+        new CliError(
+          `Timed out waiting for dev tunnel registration confirmation from ${wsUrl}.`,
+        ),
       );
-    };
-    ws.addEventListener("open", onOpen, { once: true });
-    ws.addEventListener("error", onError, { once: true });
+    }
+  }, registerTimeoutMs);
+
+  const settleRegistered = (err?: Error): void => {
+    if (registered) {
+      return;
+    }
+    registered = true;
+    clearTimeout(registerTimer);
+    if (err) {
+      rejectRegistered?.(err);
+    } else {
+      resolveRegistered?.();
+    }
+  };
+
+  ws.addEventListener("open", () => {
+    sendFrame({
+      type: "register",
+      plugin: pluginName,
+      manifest: args.manifest,
+    });
   });
 
   ws.addEventListener("message", (event) => {
@@ -762,6 +765,11 @@ export async function createDevTunnelBridge(
     }
 
     const type = readString(frame, "type");
+    if (type === "registered") {
+      args.onLog?.(`Tunnel connected to ${wsUrl} for plugin "${pluginName}"`);
+      settleRegistered();
+      return;
+    }
     if (type === "http_request") {
       void handleHttpRequestFrame({
         frame,
@@ -770,30 +778,54 @@ export async function createDevTunnelBridge(
         sendFrame,
       });
     } else if (type === "action_request") {
+      const controller = new AbortController();
+      activeControllers.add(controller);
       void handleActionRequestFrame({
         frame,
         backendOrigin: args.backendOrigin,
         backendToken: args.backendToken,
         portForward: args.portForward,
+        signal: controller.signal,
         fetchFn,
         sendFrame,
+      }).finally(() => {
+        activeControllers.delete(controller);
       });
     } else if (type === "ping") {
       sendFrame({ type: "pong" });
     }
   });
 
-  ws.addEventListener("close", () => {
+  ws.addEventListener("close", (event) => {
+    abortAllActive();
+    if (!registered) {
+      const reason =
+        typeof event.reason === "string" && event.reason.trim().length > 0
+          ? `: ${event.reason.trim()}`
+          : "";
+      settleRegistered(
+        new CliError(`Dev tunnel registration rejected by ${wsUrl}${reason}.`),
+      );
+    }
     resolveClosed?.();
   });
 
   ws.addEventListener("error", () => {
+    if (!registered) {
+      settleRegistered(
+        new CliError(`Failed to connect dev tunnel WebSocket to ${wsUrl}.`),
+      );
+      return;
+    }
     args.onError?.("Dev tunnel WebSocket encountered an error.");
   });
+
+  await registrationPromise;
 
   return {
     wsUrl,
     close: async () => {
+      abortAllActive();
       if (
         ws.readyState === WebSocket.OPEN ||
         ws.readyState === WebSocket.CONNECTING

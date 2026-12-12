@@ -1,4 +1,3 @@
-import * as http from "node:http";
 import { resolve } from "node:path";
 import { parseCommandArgs } from "../args.ts";
 import { pluginLoader } from "../plugin_loader.ts";
@@ -31,7 +30,13 @@ function parsePort(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim().length === 0) {
     return fallback;
   }
-  const num = Number.parseInt(raw, 10);
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new CliError(
+      `Invalid port "${raw}". Expected an integer between 0 and 65535.`,
+    );
+  }
+  const num = Number.parseInt(trimmed, 10);
   if (!Number.isInteger(num) || num < 0 || num > 65535) {
     throw new CliError(
       `Invalid port "${raw}". Expected an integer between 0 and 65535.`,
@@ -68,50 +73,7 @@ export async function startPluginBackendServer(
     pluginApiVersion: loaded.pluginApiVersion,
   });
 
-  const healthPayload = JSON.stringify({
-    status: "ok",
-    plugin: loaded.plugin.name,
-    version: loaded.plugin.version,
-  });
-
-  const httpServer = http.createServer((req, res) => {
-    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    if (
-      pathname === "/healthz" &&
-      (req.method === "GET" || req.method === "HEAD")
-    ) {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      if (req.method === "HEAD") {
-        res.end();
-      } else {
-        res.end(healthPayload);
-      }
-      return;
-    }
-    pluginServer.handler(req, res);
-  });
-
-  await new Promise<void>((resolveListen, rejectListen) => {
-    const onError = (err: Error): void => {
-      rejectListen(err);
-    };
-    httpServer.once("error", onError);
-    httpServer.listen(args.port, args.host, () => {
-      httpServer.off("error", onError);
-      resolveListen();
-    });
-  });
-
-  const addr = httpServer.address();
-  if (!addr || typeof addr === "string") {
-    throw new CliError("Failed to resolve bound plugin server address.");
-  }
-  const boundHost =
-    addr.address === "::" || addr.address === "0.0.0.0"
-      ? args.host
-      : addr.address;
-  const url = `http://${boundHost}:${addr.port}`;
+  const addr = await pluginServer.listen(args.port, args.host);
 
   let closed = false;
   const close = async (): Promise<void> => {
@@ -119,9 +81,6 @@ export async function startPluginBackendServer(
       return;
     }
     closed = true;
-    await new Promise<void>((resolveClose) => {
-      httpServer.close(() => resolveClose());
-    });
     await pluginServer.close();
   };
 
@@ -129,9 +88,9 @@ export async function startPluginBackendServer(
     pluginName: loaded.plugin.name,
     pluginVersion: loaded.plugin.version,
     entryPath: loaded.entryPath,
-    host: boundHost,
+    host: addr.host,
     port: addr.port,
-    url,
+    url: addr.url,
     close,
   };
 }

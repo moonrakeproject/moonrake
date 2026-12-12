@@ -22,6 +22,7 @@ export {
   type BuildCommandArgs,
   buildCommand,
   OCI_INDEX_MEDIA_TYPE,
+  PLUGIN_SHIM_PATHS,
   PLUGIN_UI_EXTERNALS,
 } from "./commands/build.ts";
 export { componentCommands } from "./commands/component.ts";
@@ -96,10 +97,13 @@ export {
   type ResolveCredentialsArgs,
 } from "./oci_push.ts";
 export {
+  assertHealthPath,
+  assertPinnedImageRef,
   type BuildManifestArgs,
   type BuiltPluginManifest,
   type CompileSettingsSchemaFn,
   type CreatePluginServerFn,
+  DEFAULT_PLUGIN_API_VERSION,
   DNS_1035_LABEL_RE,
   type LoadedActionDefinition,
   type LoadedBackendConfig,
@@ -206,3 +210,10 @@ export {
   type StoredContext,
   type TokenResponse,
 } from "./types.ts";
+export {
+  type CreatePluginUiRollupOptionsArgs,
+  createPluginUiRollupOptions,
+  tryLoadViteBuild,
+  type ViteBuildFunction,
+  viteLoader,
+} from "./vite_loader.ts";

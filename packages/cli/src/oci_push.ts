@@ -322,6 +322,7 @@ export async function pushArtifact(
   });
 
   const baseUrl = `${parsed.scheme}://${parsed.registry}`;
+  const registryOrigin = new URL(baseUrl).origin;
   let cachedAuthHeader: string | undefined;
 
   const exchangeBearerToken = async (
@@ -372,9 +373,10 @@ export async function pushArtifact(
       body?: Buffer;
     },
   ): Promise<Response> => {
+    const isSameOrigin = new URL(url).origin === registryOrigin;
     const buildHeaders = (authHeader?: string): Record<string, string> => {
       const headers: Record<string, string> = { ...(init.headers ?? {}) };
-      if (authHeader) {
+      if (isSameOrigin && authHeader) {
         headers["Authorization"] = authHeader;
       }
       return headers;
@@ -388,7 +390,7 @@ export async function pushArtifact(
       body: bodyPayload,
     });
 
-    if (res.status === 401) {
+    if (res.status === 401 && isSameOrigin) {
       const wwwAuth = res.headers.get("www-authenticate") ?? "";
       const bearer = parseBearerChallenge(wwwAuth);
       if (bearer) {
@@ -435,14 +437,22 @@ export async function pushArtifact(
     const uploadUrl = new URL(location, baseUrl);
     uploadUrl.searchParams.set("digest", digest);
 
-    const putRes = await registryFetch(uploadUrl.toString(), {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "Content-Length": String(data.length),
-      },
-      body: data,
-    });
+    const putHeaders: Record<string, string> = {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(data.length),
+    };
+    const putRes =
+      uploadUrl.origin === registryOrigin
+        ? await registryFetch(uploadUrl.toString(), {
+            method: "PUT",
+            headers: putHeaders,
+            body: data,
+          })
+        : await fetchFn(uploadUrl.toString(), {
+            method: "PUT",
+            headers: putHeaders,
+            body: new Uint8Array(data),
+          });
     if (putRes.status !== 201 && putRes.status !== 200) {
       const text = await putRes.text().catch(() => "");
       throw new CliError(

@@ -87,9 +87,11 @@ describe("init command", () => {
       assert.deepEqual(tsconfig.compilerOptions.types, ["node"]);
       assert.equal(tsconfig.compilerOptions.allowImportingTsExtensions, true);
 
-      // Verify Dockerfile uses moonrake-serve from @moonrake/plugin without @moonrake/cli.
+      // Verify Dockerfile uses moonrake-serve from @moonrake/plugin without @moonrake/cli and numeric UID for runAsNonRoot.
       const dockerfile = readFileSync(join(targetDir, "Dockerfile"), "utf8");
       assert.match(dockerfile, /npm ci --omit=dev \|\| npm install --omit=dev/);
+      assert.match(dockerfile, /USER 1000:1000/);
+      assert.equal(dockerfile.includes("USER node"), false);
       assert.match(dockerfile, /"\.\/node_modules\/\.bin\/moonrake-serve"/);
       assert.equal(dockerfile.includes("npx"), false);
 

@@ -15,6 +15,7 @@ import {
 } from "./types.ts";
 
 export const DNS_1035_LABEL_RE = /^[a-z]([-a-z0-9]*[a-z0-9])?$/;
+export const DEFAULT_PLUGIN_API_VERSION = "1.0";
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const VALID_ROLES: ReadonlySet<string> = new Set([
   "viewer",
@@ -142,7 +143,6 @@ export interface BuiltPluginManifest {
   panels: LoadedPanelDefinition[];
   actions: LoadedActionDefinition[];
   permissions?: PluginPolicyRule[];
-  declaredPermissions?: PluginPolicyRule[];
   backend?: LoadedBackendConfig;
 }
 
@@ -214,6 +214,7 @@ export type ToManifestPanelsFn = (
 export type CompileSettingsSchemaFn = (schema: unknown) => JsonObject;
 
 export interface LoadedPluginSdk {
+  pluginApiVersion?: string;
   serializeManifest?: SerializeManifestFn;
   toManifestPanels?: ToManifestPanelsFn;
   compileSettingsSchema?: CompileSettingsSchemaFn;
@@ -239,6 +240,50 @@ export function assertDns1035Label(
   }
 }
 
+export function assertPinnedImageRef(raw: string, label: string): void {
+  if (raw.length === 0 || raw.trim() !== raw || /\s/.test(raw)) {
+    throw new CliError(
+      `Invalid ${label} "${raw}": must be non-empty without whitespace.`,
+    );
+  }
+  if (raw.includes("@")) {
+    const atIdx = raw.indexOf("@");
+    const repo = raw.slice(0, atIdx);
+    const digest = raw.slice(atIdx + 1);
+    if (
+      repo.length === 0 ||
+      !/^[a-z0-9]+(?:[+._-][a-z0-9]+)*:[0-9a-fA-F]+$/.test(digest)
+    ) {
+      throw new CliError(
+        `Invalid ${label} "${raw}": must be a valid digest-pinned OCI image reference.`,
+      );
+    }
+    return;
+  }
+  const lastSlash = raw.lastIndexOf("/");
+  const lastColon = raw.lastIndexOf(":");
+  if (lastColon <= lastSlash) {
+    throw new CliError(
+      `Invalid ${label} "${raw}": must specify an explicit version tag or @sha256 digest.`,
+    );
+  }
+  const namePart = raw.slice(0, lastColon);
+  const tag = raw.slice(lastColon + 1);
+  if (namePart.length === 0 || tag.length === 0 || tag === "latest") {
+    throw new CliError(
+      `Invalid ${label} "${raw}": must specify a pinned version tag (":latest" is forbidden).`,
+    );
+  }
+}
+
+export function assertHealthPath(raw: string, label: string): void {
+  if (raw.length === 0 || !raw.startsWith("/") || /\s/.test(raw)) {
+    throw new CliError(
+      `Invalid ${label} "${raw}": must start with '/' and contain no whitespace.`,
+    );
+  }
+}
+
 export function extractMajorMinor(rawVersion: string): string | undefined {
   const cleaned = rawVersion.trim().replace(/^[\^~>=<v\s]+/, "");
   const match = /^(\d+)\.(\d+)/.exec(cleaned);
@@ -246,21 +291,6 @@ export function extractMajorMinor(rawVersion: string): string | undefined {
     return undefined;
   }
   return `${match[1]}.${match[2]}`;
-}
-
-function readPackageVersion(pkgJsonPath: string): string | undefined {
-  if (!existsSync(pkgJsonPath)) {
-    return undefined;
-  }
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-    if (isRecord(parsed)) {
-      return readString(parsed, "version");
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 function resolveSdkModulePath(
@@ -345,7 +375,11 @@ export async function loadPluginSdk(
     if (!isRecord(mod)) {
       return {};
     }
+    const sdkApiVersion = readString(mod, "PLUGIN_API_VERSION")?.trim();
     return {
+      ...(sdkApiVersion && sdkApiVersion.length > 0
+        ? { pluginApiVersion: sdkApiVersion }
+        : {}),
       ...(isSerializeManifestFn(mod["serializeManifest"])
         ? { serializeManifest: mod["serializeManifest"] }
         : {}),
@@ -388,92 +422,9 @@ export async function loadCreatePluginServer(
 }
 
 export function resolvePluginApiVersion(
-  args: ResolvePluginApiVersionArgs,
+  _args: ResolvePluginApiVersionArgs,
 ): string {
-  const pluginDir = resolve(args.pluginDir);
-
-  // 1. Try Node module resolution from the plugin directory.
-  try {
-    const req = createRequire(join(pluginDir, "package.json"));
-    const resolvedPkg = req.resolve("@moonrake/plugin/package.json");
-    const ver = readPackageVersion(resolvedPkg);
-    const majorMinor = ver ? extractMajorMinor(ver) : undefined;
-    if (majorMinor) {
-      return majorMinor;
-    }
-  } catch {
-    // Fall through to filesystem search.
-  }
-
-  // 2. Walk up parent directories checking node_modules/@moonrake/plugin/package.json.
-  let cursor = pluginDir;
-  while (true) {
-    const candidate = join(
-      cursor,
-      "node_modules",
-      "@moonrake",
-      "plugin",
-      "package.json",
-    );
-    const ver = readPackageVersion(candidate);
-    const majorMinor = ver ? extractMajorMinor(ver) : undefined;
-    if (majorMinor) {
-      return majorMinor;
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) {
-      break;
-    }
-    cursor = parent;
-  }
-
-  // 3. Check sibling workspace packages/plugin/package.json relative to @moonrake/cli.
-  const thisFile = fileURLToPath(import.meta.url);
-  const cliRoot = resolve(dirname(thisFile), "..");
-  const workspaceCandidates = [
-    join(cliRoot, "..", "plugin", "package.json"),
-    join(pluginDir, "..", "plugin", "package.json"),
-  ];
-  for (const candidate of workspaceCandidates) {
-    const ver = readPackageVersion(candidate);
-    const majorMinor = ver ? extractMajorMinor(ver) : undefined;
-    if (majorMinor) {
-      return majorMinor;
-    }
-  }
-
-  // 4. Fallback to the plugin's own package.json dependency range on @moonrake/plugin.
-  const pluginPkgPath = join(pluginDir, "package.json");
-  if (existsSync(pluginPkgPath)) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(pluginPkgPath, "utf8"));
-      if (isRecord(parsed)) {
-        const deps = isRecord(parsed["dependencies"])
-          ? parsed["dependencies"]
-          : undefined;
-        const peerDeps = isRecord(parsed["peerDependencies"])
-          ? parsed["peerDependencies"]
-          : undefined;
-        const devDeps = isRecord(parsed["devDependencies"])
-          ? parsed["devDependencies"]
-          : undefined;
-        const depRange =
-          (deps ? readString(deps, "@moonrake/plugin") : undefined) ??
-          (peerDeps ? readString(peerDeps, "@moonrake/plugin") : undefined) ??
-          (devDeps ? readString(devDeps, "@moonrake/plugin") : undefined);
-        const majorMinor = depRange ? extractMajorMinor(depRange) : undefined;
-        if (majorMinor) {
-          return majorMinor;
-        }
-      }
-    } catch {
-      // Ignore malformed package.json here; will raise error below.
-    }
-  }
-
-  throw new CliError(
-    `Unable to determine pluginApiVersion: could not locate "@moonrake/plugin" package.json from "${pluginDir}". Install "@moonrake/plugin" first.`,
-  );
+  return DEFAULT_PLUGIN_API_VERSION;
 }
 
 export function resolvePluginEntry(
@@ -881,7 +832,8 @@ export async function loadPlugin(
     entryPath,
     sdk.compileSettingsSchema,
   );
-  const pluginApiVersion = resolvePluginApiVersion({ pluginDir });
+  const pluginApiVersion =
+    sdk.pluginApiVersion ?? resolvePluginApiVersion({ pluginDir });
 
   return {
     pluginDir,
@@ -1065,17 +1017,24 @@ function assertComponentTypeTarget(
 }
 
 function assertRelativeUiEntry(entry: string): string {
-  const trimmed = entry.trim().replace(/\\/g, "/");
   if (
-    trimmed.length === 0 ||
-    trimmed.startsWith("/") ||
-    trimmed.split("/").includes("..")
+    entry.length === 0 ||
+    entry.trim() !== entry ||
+    entry.includes("\0") ||
+    entry.includes("\\") ||
+    entry.startsWith("/")
   ) {
     throw new CliError(
       `Invalid plugin uiEntry "${entry}": must be a safe relative path.`,
     );
   }
-  return trimmed;
+  const segments = entry.split("/");
+  if (segments.includes("..") || segments.includes(".")) {
+    throw new CliError(
+      `Invalid plugin uiEntry "${entry}": must be a safe relative path.`,
+    );
+  }
+  return entry;
 }
 
 export function buildPluginManifest(
@@ -1226,11 +1185,8 @@ export function buildPluginManifest(
 
   let normalizedBackend: LoadedBackendConfig | undefined;
   if (plugin.backend) {
-    if (
-      plugin.backend.image !== undefined &&
-      plugin.backend.image.trim().length === 0
-    ) {
-      throw new CliError("Plugin backend.image must be non-empty.");
+    if (plugin.backend.image !== undefined) {
+      assertPinnedImageRef(plugin.backend.image, "plugin backend.image");
     }
     if (
       plugin.backend.port !== undefined &&
@@ -1242,18 +1198,15 @@ export function buildPluginManifest(
         `Invalid plugin backend.port "${plugin.backend.port}".`,
       );
     }
-    if (
-      plugin.backend.healthPath !== undefined &&
-      plugin.backend.healthPath.trim().length === 0
-    ) {
-      throw new CliError("Plugin backend.healthPath must be non-empty.");
+    if (plugin.backend.healthPath !== undefined) {
+      assertHealthPath(plugin.backend.healthPath, "plugin backend.healthPath");
     }
     normalizedBackend = {
       ...(plugin.backend.image !== undefined
-        ? { image: plugin.backend.image.trim() }
+        ? { image: plugin.backend.image }
         : {}),
       port: plugin.backend.port ?? 8080,
-      healthPath: plugin.backend.healthPath?.trim() ?? "/healthz",
+      healthPath: plugin.backend.healthPath ?? "/healthz",
     };
   }
 
@@ -1280,12 +1233,7 @@ export function buildPluginManifest(
     componentTypes,
     panels,
     actions: plugin.actions.map((action) => ({ ...action })),
-    ...(permissionsCopy
-      ? {
-          permissions: permissionsCopy,
-          declaredPermissions: permissionsCopy,
-        }
-      : {}),
+    ...(permissionsCopy ? { permissions: permissionsCopy } : {}),
     ...(normalizedBackend ? { backend: normalizedBackend } : {}),
   };
 }
@@ -1296,9 +1244,8 @@ export async function serializePluginManifest(
   if (args.pluginDir && isSdkPluginDefinition(args.rawPlugin)) {
     const sdk = await loadPluginSdk(args.pluginDir);
     if (sdk.serializeManifest) {
-      let serialized: JsonObject;
       try {
-        serialized = sdk.serializeManifest(args.rawPlugin, {
+        return sdk.serializeManifest(args.rawPlugin, {
           panels: args.panels ?? [],
           ...(args.uiEntry !== undefined ? { uiEntry: args.uiEntry } : {}),
           ...(args.schemaVersions !== undefined
@@ -1310,14 +1257,6 @@ export async function serializePluginManifest(
         const message = err instanceof Error ? err.message : String(err);
         throw new CliError(message);
       }
-      const declaredPerms = serialized["declaredPermissions"];
-      if (Array.isArray(declaredPerms) && !("permissions" in serialized)) {
-        return {
-          ...serialized,
-          permissions: declaredPerms,
-        };
-      }
-      return serialized;
     }
   }
   const built = buildPluginManifest(args);
@@ -1327,6 +1266,8 @@ export async function serializePluginManifest(
 export const pluginLoader = {
   isValidDns1035Label,
   assertDns1035Label,
+  assertPinnedImageRef,
+  assertHealthPath,
   extractMajorMinor,
   resolvePluginApiVersion,
   resolvePluginEntry,

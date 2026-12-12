@@ -3,8 +3,13 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { describe, it } from "node:test";
+import { runCli } from "../cli.ts";
 import type { BuiltPluginManifest } from "../plugin_loader.ts";
-import { startMockServer } from "../test_helpers.ts";
+import {
+  createCapturedRuntime,
+  createTempConfigDir,
+  startMockServer,
+} from "../test_helpers.ts";
 import { isRecord } from "../types.ts";
 import { devCommand } from "./dev.ts";
 
@@ -32,8 +37,16 @@ function encodeWsTextFrame(text: string): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-function encodeWsCloseFrame(): Buffer {
-  return Buffer.from([0x88, 0x00]);
+function encodeWsCloseFrame(code?: number, reason?: string): Buffer {
+  if (code === undefined) {
+    return Buffer.from([0x88, 0x00]);
+  }
+  const reasonBytes = Buffer.from(reason ?? "", "utf8");
+  const payload = Buffer.alloc(2 + reasonBytes.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBytes.copy(payload, 2);
+  const header = Buffer.from([0x88, payload.length]);
+  return Buffer.concat([header, payload]);
 }
 
 interface DecodedWsFrame {
@@ -92,7 +105,9 @@ interface MockTunnelServerHandle {
   close: () => Promise<void>;
 }
 
-async function startMockTunnelServer(): Promise<MockTunnelServerHandle> {
+async function startMockTunnelServer(options?: {
+  onRegister?: (msg: Record<string, unknown>, socket: Duplex) => void;
+}): Promise<MockTunnelServerHandle> {
   let upgradeReq: IncomingMessage | undefined;
   let activeSocket: Duplex | undefined;
   const messageQueue: Record<string, unknown>[] = [];
@@ -148,6 +163,20 @@ async function startMockTunnelServer(): Promise<MockTunnelServerHandle> {
           const parsed: unknown = JSON.parse(frame.payload.toString("utf8"));
           if (isRecord(parsed)) {
             pushMessage(parsed);
+            if (parsed["type"] === "register") {
+              if (options?.onRegister) {
+                options.onRegister(parsed, socket);
+              } else {
+                socket.write(
+                  encodeWsTextFrame(
+                    JSON.stringify({
+                      type: "registered",
+                      plugin: parsed["plugin"],
+                    }),
+                  ),
+                );
+              }
+            }
           }
         }
       }
@@ -263,7 +292,7 @@ describe("dev command tunnel bridge", () => {
       name: "demo-plugin",
       displayName: "Demo Plugin",
       version: "0.1.0",
-      pluginApiVersion: "0.1",
+      pluginApiVersion: "1.0",
       uiEntry: "entry.js",
       componentTypes: [],
       panels: [
@@ -386,6 +415,139 @@ describe("dev command tunnel bridge", () => {
       await tunnelMock.close();
       await backendMock.close();
       await uiMock.close();
+    }
+  });
+
+  it("rejects when tunnel server refuses registration or times out before sending registered", async () => {
+    const manifest: BuiltPluginManifest = {
+      schemaVersion: 1,
+      name: "demo-plugin",
+      displayName: "Demo Plugin",
+      version: "0.1.0",
+      pluginApiVersion: "1.0",
+      componentTypes: [],
+      panels: [],
+      actions: [],
+    };
+
+    const rejectTunnel = await startMockTunnelServer({
+      onRegister: (_msg, socket) => {
+        socket.write(encodeWsCloseFrame(1008, "invalid plugin manifest"));
+        socket.end();
+      },
+    });
+    try {
+      await assert.rejects(
+        () =>
+          devCommand.createDevTunnelBridge({
+            serverUrl: rejectTunnel.url,
+            accessToken: "token",
+            manifest,
+            uiOrigin: "http://127.0.0.1:1",
+            backendOrigin: "http://127.0.0.1:1",
+            backendToken: "t",
+          }),
+        /invalid plugin manifest/,
+      );
+    } finally {
+      await rejectTunnel.close();
+    }
+
+    const silentTunnel = await startMockTunnelServer({
+      onRegister: () => {
+        // Intentionally never send "registered"
+      },
+    });
+    try {
+      await assert.rejects(
+        () =>
+          devCommand.createDevTunnelBridge({
+            serverUrl: silentTunnel.url,
+            accessToken: "token",
+            manifest,
+            uiOrigin: "http://127.0.0.1:1",
+            backendOrigin: "http://127.0.0.1:1",
+            backendToken: "t",
+            registerTimeoutMs: 100,
+          }),
+        /Timed out waiting for dev tunnel registration confirmation/,
+      );
+    } finally {
+      await silentTunnel.close();
+    }
+  });
+
+  it("aborts active streaming requests when the tunnel disconnects and validates ports strictly", async () => {
+    const manifest: BuiltPluginManifest = {
+      schemaVersion: 1,
+      name: "stream-cancel-plugin",
+      displayName: "Stream Cancel",
+      version: "0.1.0",
+      pluginApiVersion: "1.0",
+      componentTypes: [],
+      panels: [],
+      actions: [],
+    };
+
+    let streamSignal: AbortSignal | undefined;
+    let streamStartedResolve: (() => void) | undefined;
+    const streamStarted = new Promise<void>((r) => {
+      streamStartedResolve = r;
+    });
+
+    const tunnelMock = await startMockTunnelServer();
+    try {
+      const bridge = await devCommand.createDevTunnelBridge({
+        serverUrl: tunnelMock.url,
+        accessToken: "token",
+        manifest,
+        uiOrigin: "http://127.0.0.1:1",
+        backendOrigin: "http://127.0.0.1:1",
+        backendToken: "dev-tok",
+        fetchFn: (_input, init) => {
+          streamSignal = init?.signal ?? undefined;
+          streamStartedResolve?.();
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        },
+      });
+
+      await tunnelMock.nextMessage(); // register
+      tunnelMock.sendJson({
+        type: "action_request",
+        id: "req-stream-abort",
+        action: "tail",
+        streaming: true,
+        payloadJson: "{}",
+      });
+
+      await streamStarted;
+      assert.ok(streamSignal);
+      assert.equal(streamSignal.aborted, false);
+
+      await bridge.close();
+      assert.equal(streamSignal.aborted, true);
+    } finally {
+      await tunnelMock.close();
+    }
+
+    // Strict integer port parsing rejects trailing garbage like "8080abc"
+    const temp = createTempConfigDir();
+    try {
+      const cap = createCapturedRuntime({ configDir: temp.dir, cwd: temp.dir });
+      const exitCode = await runCli({
+        argv: ["dev", "--backend-port", "8080abc"],
+        runtime: cap.runtime,
+      });
+      assert.equal(exitCode, 1);
+      assert.match(cap.getStderr(), /Invalid "--backend-port" port "8080abc"/);
+    } finally {
+      temp.cleanup();
     }
   });
 });

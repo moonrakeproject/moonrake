@@ -201,6 +201,20 @@ describe("serve command", () => {
         captured.getStdout(),
         /Plugin "ping" v0\.3\.0 listening on http:\/\/127\.0\.0\.1:\d+/,
       );
+
+      // 6. Invalid port with trailing letters is rejected strictly.
+      const capBadPort = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      assert.equal(
+        await runCli({
+          argv: ["serve", "--dir", pluginDir, "--port", "8080abc"],
+          runtime: capBadPort.runtime,
+        }),
+        1,
+      );
+      assert.match(capBadPort.getStderr(), /Invalid port "8080abc"/);
     } finally {
       temp.cleanup();
     }
