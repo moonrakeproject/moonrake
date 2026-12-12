@@ -257,7 +257,7 @@ jobs:
       - name: Build publishable packages
         run: pnpm --filter @moonrake/plugin --filter @moonrake/ui --filter @moonrake/cli build
 
-      - name: Publish @moonrake/plugin, @moonrake/ui, and @moonrake/cli via npm Trusted Publishing
+      - name: Stage @moonrake/plugin, @moonrake/ui, and @moonrake/cli via npm Trusted Publishing
         run: |
           set -euo pipefail
           case "${VERSION}" in
@@ -267,27 +267,47 @@ jobs:
             *) npm_tag="latest" ;;
           esac
           for pkg in packages/plugin packages/ui packages/cli; do
-            npm publish "./${pkg}" --access public --tag "${npm_tag}"
+            npm stage publish "./${pkg}" --access public --tag "${npm_tag}"
           done
+          echo "::notice::Staged @moonrake/plugin, @moonrake/ui, and @moonrake/cli (${VERSION}) on npm. Approve them with 2FA on npmjs.com (or via 'npm stage list' / 'npm stage approve') to unblock plugin releases."
 
-      - name: Wait for published packages on npm registry
+  wait-for-npm-approval:
+    needs: [version, release-packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Wait for staged packages to be approved on npm
         run: |
           set -euo pipefail
-          for pkg in @moonrake/plugin @moonrake/ui @moonrake/cli; do
-            for attempt in $(seq 1 18); do
-              if [[ "$(npm view "${pkg}@${VERSION}" version 2>/dev/null || true)" == "${VERSION}" ]]; then
+          echo "::notice::Waiting up to 20 minutes for @moonrake/plugin, @moonrake/ui, and @moonrake/cli@${VERSION} to be approved on npm..."
+          for attempt in $(seq 1 80); do
+            all_live=true
+            for pkg in @moonrake/plugin @moonrake/ui @moonrake/cli; do
+              if [[ "$(npm view "${pkg}@${VERSION}" version 2>/dev/null || true)" != "${VERSION}" ]]; then
+                all_live=false
                 break
               fi
-              if [[ "${attempt}" -eq 18 ]]; then
-                echo "::error::Timed out waiting for ${pkg}@${VERSION} on npm"
-                exit 1
-              fi
-              sleep 5
             done
+            if [[ "${all_live}" == "true" ]]; then
+              echo "All packages live on npm at ${VERSION}."
+              exit 0
+            fi
+            sleep 15
           done
+          echo "::error::Timed out waiting for staged npm packages (${VERSION}) to be approved. After approving them on npmjs.com, re-run failed jobs."
+          exit 1
 
   release-plugins:
-    needs: [version, release-packages]
+    needs: [version, wait-for-npm-approval]
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 15
