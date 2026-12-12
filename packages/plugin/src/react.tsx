@@ -270,6 +270,7 @@ export interface UseMutationResult<TInput, TOutput> {
 
 export interface UseStreamOptions<TData> {
   readonly enabled?: boolean;
+  readonly maxEvents?: number;
   readonly onEvent?: (event: PluginStreamEvent<TData>) => void;
   readonly onError?: (error: Error) => void;
 }
@@ -389,6 +390,8 @@ function useInternalQuery(
 
   const controllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
   const inputRef = useRef(input);
   inputRef.current = input;
 
@@ -412,7 +415,7 @@ function useInternalQuery(
     }
 
     try {
-      const result = await bridge.invokeAction({
+      const result = await bridgeRef.current.invokeAction({
         actionId,
         payload: inputRef.current,
         signal: controller.signal,
@@ -434,16 +437,26 @@ function useInternalQuery(
       }
       return undefined;
     }
-  }, [bridge, actionId]);
-
-  const lastInputKeyRef = useRef(inputKey);
+  }, [actionId]);
 
   useEffect(() => {
-    lastInputKeyRef.current = inputKey;
+    void inputKey;
     if (!enabled) {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      if (mountedRef.current) {
+        setIsFetching(false);
+      }
       return;
     }
     void executeFetch();
+    return () => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      if (mountedRef.current) {
+        setIsFetching(false);
+      }
+    };
   }, [enabled, inputKey, executeFetch]);
 
   useEffect(() => {
@@ -486,6 +499,8 @@ function useInternalMutation(
 
   const controllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
@@ -501,9 +516,11 @@ function useInternalMutation(
   const reset = useCallback(() => {
     controllerRef.current?.abort();
     controllerRef.current = null;
-    setData(undefined);
-    setError(null);
-    setIsPending(false);
+    if (mountedRef.current) {
+      setData(undefined);
+      setError(null);
+      setIsPending(false);
+    }
   }, []);
 
   const mutateAsync = useCallback(
@@ -512,36 +529,43 @@ function useInternalMutation(
       const controller = new AbortController();
       controllerRef.current = controller;
 
-      setIsPending(true);
-      setError(null);
+      if (mountedRef.current) {
+        setIsPending(true);
+        setError(null);
+      }
 
+      let result: unknown;
       try {
-        const result = await bridge.invokeAction({
+        result = await bridgeRef.current.invokeAction({
           actionId,
           payload: input,
           signal: controller.signal,
         });
-        if (mountedRef.current && controllerRef.current === controller) {
-          setData(result);
-          setIsPending(false);
-        }
-        await optionsRef.current?.onSuccess?.(result, input);
-        return result;
       } catch (err) {
         const normalized = toError(err);
-        if (mountedRef.current && controllerRef.current === controller) {
-          if (!controller.signal.aborted && !isAbortError(err)) {
+        const isCurrent =
+          mountedRef.current && controllerRef.current === controller;
+        const wasAborted = controller.signal.aborted || isAbortError(err);
+        if (isCurrent) {
+          if (!wasAborted) {
             setError(normalized);
           }
           setIsPending(false);
         }
-        if (!controller.signal.aborted && !isAbortError(err)) {
+        if (isCurrent && !wasAborted) {
           await optionsRef.current?.onError?.(normalized, input);
         }
         throw normalized;
       }
+
+      if (mountedRef.current && controllerRef.current === controller) {
+        setData(result);
+        setIsPending(false);
+        await optionsRef.current?.onSuccess?.(result, input);
+      }
+      return result;
     },
-    [bridge, actionId],
+    [actionId],
   );
 
   const mutate = useCallback(
@@ -561,6 +585,8 @@ function useInternalMutation(
   };
 }
 
+const DEFAULT_MAX_STREAM_EVENTS = 1000;
+
 function useInternalStream(
   actionId: string,
   defaultInput?: unknown,
@@ -579,6 +605,8 @@ function useInternalStream(
 
   const controllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
   const defaultInputRef = useRef(defaultInput);
   defaultInputRef.current = defaultInput;
   const optionsRef = useRef(options);
@@ -602,9 +630,11 @@ function useInternalStream(
   }, []);
 
   const clear = useCallback(() => {
-    setEvents([]);
-    setData(undefined);
-    setError(null);
+    if (mountedRef.current) {
+      setEvents([]);
+      setData(undefined);
+      setError(null);
+    }
   }, []);
 
   const start = useCallback(
@@ -613,11 +643,15 @@ function useInternalStream(
       const controller = new AbortController();
       controllerRef.current = controller;
 
-      setIsStreaming(true);
-      setError(null);
+      if (mountedRef.current) {
+        setEvents([]);
+        setData(undefined);
+        setIsStreaming(true);
+        setError(null);
+      }
 
       try {
-        const iterable = bridge.streamAction({
+        const iterable = bridgeRef.current.streamAction({
           actionId,
           payload:
             overrideInput !== undefined
@@ -627,10 +661,21 @@ function useInternalStream(
         });
 
         for await (const rawEvent of iterable) {
-          if (controller.signal.aborted || !mountedRef.current) {
+          if (
+            controller.signal.aborted ||
+            !mountedRef.current ||
+            controllerRef.current !== controller
+          ) {
             break;
           }
-          setEvents((prev) => [...prev, rawEvent]);
+          const maxEvents =
+            optionsRef.current?.maxEvents ?? DEFAULT_MAX_STREAM_EVENTS;
+          setEvents((prev) => {
+            const next = [...prev, rawEvent];
+            return maxEvents > 0 && next.length > maxEvents
+              ? next.slice(next.length - maxEvents)
+              : next;
+          });
           if (rawEvent.data !== undefined) {
             setData(rawEvent.data);
           }
@@ -654,20 +699,26 @@ function useInternalStream(
         }
       }
     },
-    [bridge, actionId],
+    [actionId],
   );
 
-  const lastInputKeyRef = useRef(inputKey);
-
   useEffect(() => {
-    lastInputKeyRef.current = inputKey;
+    void inputKey;
     if (!enabled) {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      if (mountedRef.current) {
+        setIsStreaming(false);
+      }
       return;
     }
     void start();
     return () => {
       controllerRef.current?.abort();
       controllerRef.current = null;
+      if (mountedRef.current) {
+        setIsStreaming(false);
+      }
     };
   }, [enabled, inputKey, start]);
 

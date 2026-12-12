@@ -96,6 +96,13 @@ export interface DefinedPanel<
   readonly component: () => Promise<{ readonly default: ComponentType }>;
 }
 
+const IGNORED_CAN_PROPS: ReadonlySet<string> = new Set([
+  "then",
+  "catch",
+  "finally",
+  "toJSON",
+]);
+
 function buildCanNode(
   allowedActions: ReadonlySet<string>,
   path: readonly string[],
@@ -109,7 +116,7 @@ function buildCanNode(
 
   return new Proxy(fn, {
     get(_target, prop) {
-      if (typeof prop === "symbol") {
+      if (typeof prop === "symbol" || IGNORED_CAN_PROPS.has(prop)) {
         return undefined;
       }
       return buildCanNode(allowedActions, [...path, prop]);

@@ -11,7 +11,7 @@ import {
   type JsonSchemaObject,
 } from "./settings.js";
 
-export const PLUGIN_API_VERSION = "0.1.0";
+export const PLUGIN_API_VERSION = "1.0";
 
 const DNS_1035_LABEL_RE = /^[a-z]([-a-z0-9]*[a-z0-9])?$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -78,7 +78,7 @@ export interface PluginManifest {
   readonly componentTypes: readonly ManifestComponentType[];
   readonly panels: readonly ManifestPanel[];
   readonly actions: readonly ManifestAction[];
-  readonly declaredPermissions?: readonly PluginPolicyRule[];
+  readonly permissions?: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
 
@@ -188,16 +188,70 @@ function assertPolicyRule(rule: PluginPolicyRule, index: number): void {
 }
 
 function assertRelativeEntry(entry: string, label: string): void {
-  const trimmed = entry.trim();
-  if (trimmed.length === 0) {
-    throw new Error(`${label} must be non-empty`);
+  if (entry.length === 0 || entry.trim() !== entry) {
+    throw new Error(
+      `${label} "${entry}" must be non-empty without surrounding whitespace`,
+    );
   }
-  if (trimmed.startsWith("/") || trimmed.startsWith("\\")) {
+  if (entry.includes("\0")) {
+    throw new Error(`${label} "${entry}" must not contain NUL bytes`);
+  }
+  if (entry.includes("\\")) {
+    throw new Error(`${label} "${entry}" must use forward slashes`);
+  }
+  if (entry.startsWith("/")) {
     throw new Error(`${label} "${entry}" must be a relative path`);
   }
-  const segments = trimmed.split(/[\\/]+/);
+  const segments = entry.split("/");
   if (segments.includes("..")) {
     throw new Error(`${label} "${entry}" must not traverse parent directories`);
+  }
+  if (segments.includes(".")) {
+    throw new Error(`${label} "${entry}" must not contain "." path segments`);
+  }
+}
+
+function assertPinnedImageRef(raw: string, label: string): void {
+  if (raw.length === 0 || raw.trim() !== raw || /\s/.test(raw)) {
+    throw new Error(
+      `Invalid ${label} "${raw}": must be non-empty without whitespace`,
+    );
+  }
+  if (raw.includes("@")) {
+    const atIdx = raw.indexOf("@");
+    const repo = raw.slice(0, atIdx);
+    const digest = raw.slice(atIdx + 1);
+    if (
+      repo.length === 0 ||
+      !/^[a-z0-9]+(?:[+._-][a-z0-9]+)*:[0-9a-fA-F]+$/.test(digest)
+    ) {
+      throw new Error(
+        `Invalid ${label} "${raw}": must be a valid digest-pinned OCI image reference`,
+      );
+    }
+    return;
+  }
+  const lastSlash = raw.lastIndexOf("/");
+  const lastColon = raw.lastIndexOf(":");
+  if (lastColon <= lastSlash) {
+    throw new Error(
+      `Invalid ${label} "${raw}": must specify an explicit version tag or @sha256 digest`,
+    );
+  }
+  const namePart = raw.slice(0, lastColon);
+  const tag = raw.slice(lastColon + 1);
+  if (namePart.length === 0 || tag.length === 0 || tag === "latest") {
+    throw new Error(
+      `Invalid ${label} "${raw}": must specify a pinned version tag (":latest" is forbidden)`,
+    );
+  }
+}
+
+function assertHealthPath(raw: string, label: string): void {
+  if (raw.length === 0 || !raw.startsWith("/") || /\s/.test(raw)) {
+    throw new Error(
+      `Invalid ${label} "${raw}": must start with '/' and contain no whitespace`,
+    );
   }
 }
 
@@ -371,6 +425,12 @@ export function serializeManifest(
     });
   }
 
+  if (panels.length > 0 && opts?.uiEntry === undefined) {
+    throw new Error(
+      'Plugin manifest requires "uiEntry" when panels are declared',
+    );
+  }
+
   for (let i = 0; i < plugin.permissions.length; i++) {
     const rule = plugin.permissions[i];
     if (rule !== undefined) {
@@ -380,12 +440,12 @@ export function serializeManifest(
 
   let serializedBackend: PluginBackendConfig | undefined;
   if (plugin.backend !== undefined) {
-    if (
-      plugin.backend.image !== undefined &&
-      plugin.backend.image.trim().length === 0
-    ) {
-      throw new Error("Plugin backend.image must be non-empty");
+    if (plugin.backend.image === undefined) {
+      throw new Error(
+        "Plugin backend.image is required when backend is specified",
+      );
     }
+    assertPinnedImageRef(plugin.backend.image, "plugin backend.image");
     if (
       plugin.backend.port !== undefined &&
       (!Number.isInteger(plugin.backend.port) ||
@@ -396,18 +456,13 @@ export function serializeManifest(
         `Invalid plugin backend.port "${plugin.backend.port}": must be an integer between 1 and 65535`,
       );
     }
-    if (
-      plugin.backend.healthPath !== undefined &&
-      plugin.backend.healthPath.trim().length === 0
-    ) {
-      throw new Error("Plugin backend.healthPath must be non-empty");
+    if (plugin.backend.healthPath !== undefined) {
+      assertHealthPath(plugin.backend.healthPath, "plugin backend.healthPath");
     }
     serializedBackend = {
-      ...(plugin.backend.image !== undefined
-        ? { image: plugin.backend.image.trim() }
-        : {}),
+      image: plugin.backend.image,
       port: plugin.backend.port ?? 8080,
-      healthPath: plugin.backend.healthPath?.trim() ?? "/healthz",
+      healthPath: plugin.backend.healthPath ?? "/healthz",
     };
   }
 
@@ -432,7 +487,7 @@ export function serializeManifest(
     panels,
     actions,
     ...(plugin.permissions.length > 0
-      ? { declaredPermissions: plugin.permissions.map((r) => ({ ...r })) }
+      ? { permissions: plugin.permissions.map((r) => ({ ...r })) }
       : {}),
     ...(serializedBackend !== undefined ? { backend: serializedBackend } : {}),
   };

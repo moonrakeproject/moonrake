@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
-import * as http from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -150,53 +149,9 @@ async function main(): Promise<void> {
     ...(token !== undefined ? { token } : {}),
   });
 
-  const healthPayload = JSON.stringify({
-    status: "ok",
-    plugin: plugin.name,
-    version: plugin.version,
-  });
-
-  const httpServer = http.createServer((req, res) => {
-    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    if (
-      pathname === "/healthz" &&
-      (req.method === "GET" || req.method === "HEAD")
-    ) {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      if (req.method === "HEAD") {
-        res.end();
-      } else {
-        res.end(healthPayload);
-      }
-      return;
-    }
-    pluginServer.handler(req, res);
-  });
-
-  await new Promise<void>((resolveListen, rejectListen) => {
-    const onError = (err: Error): void => {
-      rejectListen(err);
-    };
-    httpServer.once("error", onError);
-    httpServer.listen(port, host, () => {
-      httpServer.off("error", onError);
-      resolveListen();
-    });
-  });
-
-  const address = httpServer.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("Failed to resolve bound server address.");
-  }
-
-  const boundHost =
-    address.address === "::" || address.address === "0.0.0.0"
-      ? host
-      : address.address;
-  const url = `http://${boundHost}:${address.port}`;
+  const addr = await pluginServer.listen(port, host);
   process.stdout.write(
-    `Plugin "${plugin.name}" v${plugin.version} listening on ${url}\n`,
+    `Plugin "${plugin.name}" v${plugin.version} listening on ${addr.url}\n`,
   );
 
   let shuttingDown = false;
@@ -207,12 +162,9 @@ async function main(): Promise<void> {
     shuttingDown = true;
     process.off("SIGINT", shutdown);
     process.off("SIGTERM", shutdown);
-    httpServer.close(() => {
-      void pluginServer.close().catch(() => {
-        // Ignore close errors during shutdown.
-      });
+    void pluginServer.close().catch(() => {
+      // Ignore close errors during shutdown.
     });
-    httpServer.closeIdleConnections();
   };
 
   process.once("SIGINT", shutdown);

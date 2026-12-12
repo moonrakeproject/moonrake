@@ -350,7 +350,7 @@ export class PluginError extends Error {
   }
 }
 
-export type ActionValidationPhase = "input" | "output";
+export type ActionValidationPhase = "input" | "output" | "settings";
 
 export class ActionValidationError extends Error {
   readonly phase: ActionValidationPhase;
@@ -413,7 +413,7 @@ function assertDns1035(value: string, label: string, maxLength = 63): void {
 export type OutputSource =
   | string
   | {
-      readonly kind: "secret" | "configMap" | "service" | "status" | "value";
+      readonly kind: "secret" | "service" | "value";
       readonly name?: string;
       readonly key?: string;
       readonly path?: string;
@@ -698,6 +698,7 @@ interface AsyncChannel<T> {
 function createAsyncChannel<T>(
   onAbort?: () => void,
   waitForCompletion?: () => Promise<void>,
+  onStart?: () => void,
 ): AsyncChannel<T> {
   let closed = false;
   let aborted = false;
@@ -754,6 +755,7 @@ function createAsyncChannel<T>(
 
   const iterator: AsyncIterator<T> = {
     next(): Promise<IteratorResult<T>> {
+      onStart?.();
       if (pendingValue !== null) {
         const val = pendingValue;
         pendingValue = null;
@@ -779,6 +781,11 @@ function createAsyncChannel<T>(
         const val = pendingValue;
         pendingValue = null;
         val.resolvePush(false);
+      }
+      if (pendingPull !== null) {
+        const pull = pendingPull;
+        pendingPull = null;
+        pull.resolve({ value: undefined, done: true });
       }
       onAbort?.();
       if (waitForCompletion !== undefined) {
@@ -920,8 +927,10 @@ async function resolveSettingsForContext(
       target.ref.settingsSchema,
       baseCtx.settings,
     );
+    if (validated.issues !== undefined) {
+      throw new ActionValidationError("settings", validated.issues);
+    }
     if (
-      validated.issues === undefined &&
       typeof validated.value === "object" &&
       validated.value !== null &&
       !Array.isArray(validated.value)
@@ -1135,74 +1144,102 @@ function createStreamActionBuilder<
       rawInput: unknown,
     ): AsyncIterable<StreamActionEvent<unknown>> => {
       let streamAborted = false;
+      let started = false;
       let runPromise: Promise<void> | undefined;
+      const childController = new AbortController();
+      const onParentAbort = (): void => {
+        childController.abort(baseCtx.signal.reason);
+      };
+
+      const start = (): void => {
+        if (started || streamAborted) {
+          return;
+        }
+        started = true;
+        if (baseCtx.signal.aborted) {
+          childController.abort(baseCtx.signal.reason);
+        } else {
+          baseCtx.signal.addEventListener("abort", onParentAbort, {
+            once: true,
+          });
+        }
+
+        const childCtx: ActionHandlerContext = {
+          ...baseCtx,
+          signal: childController.signal,
+        };
+
+        runPromise = (async () => {
+          try {
+            let validatedInput: unknown;
+            if (state.inputSchema !== undefined) {
+              const result = await validateWithStandardSchema(
+                state.inputSchema,
+                rawInput,
+              );
+              if (result.issues !== undefined) {
+                throw new ActionValidationError("input", result.issues);
+              }
+              validatedInput = result.value;
+            }
+
+            const resolvedCtx = await resolveSettingsForContext(
+              state.target,
+              childCtx,
+            );
+
+            await state.runner(resolvedCtx, async (ctx) => {
+              const iterable = invokeStreamHandler(fn, ctx, validatedInput);
+              for await (const chunk of iterable) {
+                if (streamAborted || childController.signal.aborted) {
+                  break;
+                }
+                let outChunk: StreamActionEvent<unknown> = chunk;
+                if (
+                  state.outputSchema !== undefined &&
+                  chunk.data !== undefined
+                ) {
+                  const outResult = await validateWithStandardSchema(
+                    state.outputSchema,
+                    chunk.data,
+                  );
+                  if (outResult.issues !== undefined) {
+                    throw new ActionValidationError("output", outResult.issues);
+                  }
+                  outChunk = {
+                    event: chunk.event,
+                    data: outResult.value,
+                    binaryChunk: chunk.binaryChunk,
+                  };
+                }
+                const accepted = await channel.push(outChunk);
+                if (!accepted) {
+                  break;
+                }
+              }
+            });
+
+            channel.close();
+          } catch (err) {
+            channel.fail(err);
+          } finally {
+            baseCtx.signal.removeEventListener("abort", onParentAbort);
+          }
+        })();
+      };
 
       const channel = createAsyncChannel<StreamActionEvent<unknown>>(
         () => {
           streamAborted = true;
+          childController.abort();
         },
         async () => {
           if (runPromise !== undefined) {
             await runPromise.catch(() => {});
           }
         },
+        start,
       );
-
-      runPromise = (async () => {
-        try {
-          let validatedInput: unknown;
-          if (state.inputSchema !== undefined) {
-            const result = await validateWithStandardSchema(
-              state.inputSchema,
-              rawInput,
-            );
-            if (result.issues !== undefined) {
-              throw new ActionValidationError("input", result.issues);
-            }
-            validatedInput = result.value;
-          }
-
-          const resolvedCtx = await resolveSettingsForContext(
-            state.target,
-            baseCtx,
-          );
-
-          await state.runner(resolvedCtx, async (ctx) => {
-            const iterable = invokeStreamHandler(fn, ctx, validatedInput);
-            for await (const chunk of iterable) {
-              if (streamAborted || resolvedCtx.signal.aborted) {
-                break;
-              }
-              let outChunk: StreamActionEvent<unknown> = chunk;
-              if (
-                state.outputSchema !== undefined &&
-                chunk.data !== undefined
-              ) {
-                const outResult = await validateWithStandardSchema(
-                  state.outputSchema,
-                  chunk.data,
-                );
-                if (outResult.issues !== undefined) {
-                  throw new ActionValidationError("output", outResult.issues);
-                }
-                outChunk = {
-                  event: chunk.event,
-                  data: outResult.value,
-                  binaryChunk: chunk.binaryChunk,
-                };
-              }
-              const accepted = await channel.push(outChunk);
-              if (!accepted) {
-                break;
-              }
-            }
-          });
-
-          channel.close();
-        } catch (err) {
-          channel.fail(err);
-        }
-      })();
 
       return channel.iterable;
     };

@@ -78,7 +78,7 @@ function verifyToken(expected: string, provided: string | null): boolean {
 
 function parsePayloadJson(payloadJson: string): unknown {
   if (payloadJson.trim().length === 0) {
-    return {};
+    return undefined;
   }
   try {
     return JSON.parse(payloadJson);
@@ -138,7 +138,7 @@ function mapActionError(err: unknown): ConnectError {
   if (err instanceof ActionValidationError) {
     return new ConnectError(
       err.message,
-      err.phase === "input" ? Code.InvalidArgument : Code.Internal,
+      err.phase === "output" ? Code.Internal : Code.InvalidArgument,
     );
   }
   if (err instanceof Error) {
@@ -150,6 +150,21 @@ function mapActionError(err: unknown): ConnectError {
 export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
   const { plugin } = args;
   const pluginApiVersion = args.pluginApiVersion ?? PLUGIN_API_VERSION;
+
+  if (args.token !== undefined && args.token.length === 0) {
+    throw new Error(
+      "Plugin token must not be empty. Omit token to run without authentication, or provide a non-empty token.",
+    );
+  }
+  if (
+    args.token === undefined &&
+    process.env.MOONRAKE_PLUGIN_TOKEN !== undefined &&
+    process.env.MOONRAKE_PLUGIN_TOKEN.length === 0
+  ) {
+    throw new Error(
+      "MOONRAKE_PLUGIN_TOKEN must not be empty. Unset it to run without authentication, or provide a non-empty token.",
+    );
+  }
   const configuredToken = args.token ?? process.env.MOONRAKE_PLUGIN_TOKEN;
 
   const actionsById = new Map<string, ResolvedAction>();
@@ -161,7 +176,7 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
   }
 
   const assertAuthorized = (context: HandlerContext): void => {
-    if (configuredToken === undefined || configuredToken.length === 0) {
+    if (configuredToken === undefined) {
       return;
     }
     const provided = context.requestHeader.get(PLUGIN_TOKEN_HEADER);
@@ -264,8 +279,29 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
     });
   };
 
+  const healthPath = plugin.backend?.healthPath?.trim() || "/healthz";
+  const healthPayload = JSON.stringify({
+    status: "ok",
+    plugin: plugin.name,
+    version: plugin.version,
+  });
+
   const nodeAdapter = connectNodeAdapter({ routes });
   const handler: http.RequestListener = (req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (
+      pathname === healthPath &&
+      (req.method === "GET" || req.method === "HEAD")
+    ) {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      if (req.method === "HEAD") {
+        res.end();
+      } else {
+        res.end(healthPayload);
+      }
+      return;
+    }
     nodeAdapter(req, res);
   };
 
@@ -324,6 +360,7 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
         }
         resolve();
       });
+      server.closeIdleConnections();
     });
   };
 

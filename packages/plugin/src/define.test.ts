@@ -397,8 +397,18 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
     assert.equal(manifest.schemaVersion, 1);
     assert.equal(manifest.name, "postgres");
     assert.equal(manifest.displayName, "Postgres");
+    assert.equal(PLUGIN_API_VERSION, "1.0");
     assert.equal(manifest.pluginApiVersion, PLUGIN_API_VERSION);
     assert.equal(manifest.uiEntry, "ui/index.js");
+    assert.deepEqual(manifest.permissions, [
+      {
+        apiGroups: [""],
+        resources: ["secrets"],
+        verbs: ["get"],
+        resourceNames: ["pg-auth"],
+      },
+    ]);
+    assert.equal("declaredPermissions" in manifest, false);
     assert.equal(manifest.componentTypes.length, 1);
     assert.equal(manifest.componentTypes[0]?.id, "postgres");
     assert.equal(manifest.componentTypes[0]?.schemaVersion, 3);
@@ -532,6 +542,7 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
     });
 
     const manifest = serializeManifest(plugin, {
+      uiEntry: "entry.js",
       panels: [
         {
           id: "diagnostics",
@@ -598,13 +609,127 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
       /not registered in plugin\.components/,
     );
 
-    // Invalid uiEntry traversal
+    // Invalid uiEntry traversal, ".", leading "/", and backslashes
     assert.throws(
       () =>
         serializeManifest(definePlugin({ name: "bad-ui", version: "1.0.0" }), {
           uiEntry: "../escape.js",
         }),
       /parent directories/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(definePlugin({ name: "bad-ui", version: "1.0.0" }), {
+          uiEntry: ".",
+        }),
+      /"\."/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(definePlugin({ name: "bad-ui", version: "1.0.0" }), {
+          uiEntry: "/abs/entry.js",
+        }),
+      /relative path/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(definePlugin({ name: "bad-ui", version: "1.0.0" }), {
+          uiEntry: "ui\\entry.js",
+        }),
+      /forward slashes/,
+    );
+
+    // Panels without uiEntry rejected
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({ name: "no-ui-entry", version: "1.0.0" }),
+          {
+            panels: [
+              { id: "overview", title: "Overview", componentTypes: ["*"] },
+            ],
+          },
+        ),
+      /requires "uiEntry"/,
+    );
+
+    // Backend image & healthPath validation
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-backend-empty",
+            version: "1.0.0",
+            backend: {},
+          }),
+        ),
+      /backend\.image is required/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-backend-latest",
+            version: "1.0.0",
+            backend: { image: "ghcr.io/org/plugin:latest" },
+          }),
+        ),
+      /:latest/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-backend-untagged",
+            version: "1.0.0",
+            backend: { image: "ghcr.io/org/plugin" },
+          }),
+        ),
+      /explicit version tag/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-backend-health",
+            version: "1.0.0",
+            backend: {
+              image: "ghcr.io/org/plugin:1.0.0",
+              healthPath: "healthz",
+            },
+          }),
+        ),
+      /start with '\/'/,
+    );
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-backend-health-ws",
+            version: "1.0.0",
+            backend: {
+              image: "ghcr.io/org/plugin:1.0.0",
+              healthPath: "/health z",
+            },
+          }),
+        ),
+      /no whitespace/,
+    );
+
+    // Digest-pinned backend image is accepted
+    const digestManifest = serializeManifest(
+      definePlugin({
+        name: "digest-backend",
+        version: "1.0.0",
+        backend: {
+          image:
+            "ghcr.io/org/plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        },
+      }),
+    );
+    assert.equal(
+      digestManifest.backend?.image,
+      "ghcr.io/org/plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     );
 
     // Forbidden K8s RBAC API group
@@ -997,5 +1122,108 @@ describe("action context helpers (serviceHost and requireOutput)", () => {
     } finally {
       await srv[Symbol.asyncDispose]();
     }
+  });
+});
+
+describe("streaming lifecycle, settings validation, and createCanProxy safety", () => {
+  it("starts streams lazily, aborts child signal on early return without deadlocking, and runs cleanup", async () => {
+    const lifecycle: string[] = [];
+    const target = defineTarget("*").use(async ({ next }) => {
+      lifecycle.push("mw:enter");
+      try {
+        return await next({});
+      } finally {
+        lifecycle.push("mw:exit");
+      }
+    });
+
+    const plugin = definePlugin({
+      name: "stream-abort-test",
+      version: "1.0.0",
+      actions: {
+        watch: target.stream.handler(async function* ({ ctx }) {
+          lifecycle.push("handler:start");
+          yield { event: "first", data: { ok: true } };
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) {
+              resolve();
+              return;
+            }
+            ctx.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+          lifecycle.push("handler:aborted");
+        }),
+      },
+    });
+
+    const caller = createTestCaller(plugin);
+
+    // Calling without iterating must not eagerly start middleware or handler
+    const unstarted = caller.watch();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(lifecycle, []);
+    // Calling return() on unstarted iterator resolves immediately
+    const iter = unstarted[Symbol.asyncIterator]();
+    assert.deepEqual(await iter.return?.(), { value: undefined, done: true });
+    assert.deepEqual(lifecycle, []);
+
+    // Breaking out while handler is blocked on ctx.signal aborts and completes cleanup
+    for await (const ev of caller.watch()) {
+      assert.equal(ev.event, "first");
+      break;
+    }
+    assert.deepEqual(lifecycle, [
+      "mw:enter",
+      "handler:start",
+      "handler:aborted",
+      "mw:exit",
+    ]);
+  });
+
+  it("rejects invalid component settings instead of silently swallowing schema errors", async () => {
+    const comp = defineComponent({
+      displayName: "Validated",
+      chart: "charts/validated",
+      settings: z.object({
+        replicas: z.number().int().min(1).default(1),
+      }),
+    });
+
+    const plugin = definePlugin({
+      name: "settings-validation-test",
+      version: "1.0.0",
+      components: { comp },
+      actions: {
+        inspect: comp.query.handler(({ ctx }) => ({
+          replicas: ctx.settings.replicas,
+        })),
+      },
+    });
+
+    // Valid partial settings apply defaults
+    const okCaller = createTestCaller(plugin, { settings: {} });
+    assert.deepEqual(await okCaller.inspect(), { replicas: 1 });
+
+    // Invalid settings throw ActionValidationError("settings")
+    const badCaller = createTestCaller(plugin, {
+      settings: { replicas: "not-a-number" },
+    });
+    await assert.rejects(
+      () => badCaller.inspect(),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "settings",
+    );
+  });
+
+  it("createCanProxy is safe with Promise.resolve and JSON serialization", async () => {
+    const can = createCanProxy(new Set(["sql-query"]));
+    const resolved = await Promise.resolve(can);
+    assert.strictEqual(resolved, can);
+    assert.equal(Reflect.get(can, "then"), undefined);
+    assert.equal(Reflect.get(can, "catch"), undefined);
+    assert.equal(Reflect.get(can, "finally"), undefined);
+    assert.equal(Reflect.get(can, "toJSON"), undefined);
   });
 });

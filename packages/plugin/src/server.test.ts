@@ -17,7 +17,7 @@ import {
 } from "../dist/index.js";
 import { PluginService } from "../dist/proto.js";
 import { createPluginServer, PLUGIN_TOKEN_HEADER } from "../dist/server.js";
-import { createTestServer } from "../dist/test.js";
+import { createTestCaller, createTestServer } from "../dist/test.js";
 
 function buildTestPlugin(eventsLog?: string[]) {
   const database = defineComponent({
@@ -569,6 +569,83 @@ export default plugin;
         });
       }
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("createPluginServer hardening regressions", () => {
+  it("passes undefined for empty payloadJson to optional schemas identically across caller and ConnectRPC", async () => {
+    const comp = defineComponent({
+      displayName: "OptionalInput",
+      chart: "charts/opt",
+    });
+
+    const plugin = definePlugin({
+      name: "opt-input-test",
+      version: "1.0.0",
+      components: { comp },
+      actions: {
+        list: comp.query
+          .input(z.object({ limit: z.number().int().positive() }).optional())
+          .handler(({ input }) => ({
+            hadInput: input !== undefined,
+            limit: input?.limit ?? 25,
+          })),
+      },
+      backend: {
+        image: "ghcr.io/moonrakeproject/opt-input-test:1.0.0",
+        healthPath: "/readyz",
+      },
+    });
+
+    const caller = createTestCaller(plugin);
+    assert.deepEqual(await caller.list(), { hadInput: false, limit: 25 });
+    assert.deepEqual(await caller.list({ limit: 5 }), {
+      hadInput: true,
+      limit: 5,
+    });
+
+    const srv = await createTestServer(plugin);
+    try {
+      assert.deepEqual(await srv.caller.list(), { hadInput: false, limit: 25 });
+      assert.deepEqual(await srv.caller.list({ limit: 5 }), {
+        hadInput: true,
+        limit: 5,
+      });
+
+      // Custom backend.healthPath is served directly by createPluginServer
+      const readyRes = await fetch(`${srv.url}/readyz`);
+      assert.equal(readyRes.status, 200);
+      assert.deepEqual(await readyRes.json(), {
+        status: "ok",
+        plugin: "opt-input-test",
+        version: "1.0.0",
+      });
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("rejects explicit empty string tokens at startup", () => {
+    const plugin = buildTestPlugin();
+    assert.throws(
+      () => createPluginServer({ plugin, token: "" }),
+      /Plugin token must not be empty/,
+    );
+
+    const prevToken = process.env.MOONRAKE_PLUGIN_TOKEN;
+    process.env.MOONRAKE_PLUGIN_TOKEN = "";
+    try {
+      assert.throws(
+        () => createPluginServer({ plugin }),
+        /MOONRAKE_PLUGIN_TOKEN must not be empty/,
+      );
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env.MOONRAKE_PLUGIN_TOKEN;
+      } else {
+        process.env.MOONRAKE_PLUGIN_TOKEN = prevToken;
+      }
     }
   });
 });

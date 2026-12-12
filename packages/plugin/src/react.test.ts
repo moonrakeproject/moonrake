@@ -350,4 +350,54 @@ describe("@moonrake/plugin/react createClient and PluginPanelHostProvider", () =
       true,
     );
   });
+
+  it("does not invoke onError when useMutation onSuccess throws", async () => {
+    const errorCalls: Error[] = [];
+    let capturedMutation:
+      | UseMutationResult<{ sql: string }, { rows: number }>
+      | undefined;
+
+    const bridge = createTestBridge({
+      invokeAction: async () => ({ rows: 1 }),
+    });
+
+    renderToStaticMarkup(
+      React.createElement(
+        PluginPanelHostProvider,
+        { bridge },
+        React.createElement(MutationCallbackProbe, {
+          onCapture: (mutation) => {
+            capturedMutation = mutation;
+          },
+          onError: (err) => {
+            errorCalls.push(err);
+          },
+        }),
+      ),
+    );
+
+    assert.ok(capturedMutation);
+    await assert.rejects(
+      () =>
+        capturedMutation?.mutateAsync({ sql: "SELECT 1" }) ?? Promise.resolve(),
+      /onSuccess boom/,
+    );
+    assert.equal(errorCalls.length, 0);
+  });
 });
+
+function MutationCallbackProbe(props: {
+  onCapture: (
+    mutation: UseMutationResult<{ sql: string }, { rows: number }>,
+  ) => void;
+  onError: (err: Error) => void;
+}) {
+  const mutation = api.sql.query.useMutation({
+    onSuccess: () => {
+      throw new Error("onSuccess boom");
+    },
+    onError: props.onError,
+  });
+  props.onCapture(mutation);
+  return null;
+}

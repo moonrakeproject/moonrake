@@ -227,7 +227,7 @@ function buildRpcCallerNode(
             {
               action: actionId,
               context: protoContext,
-              payloadJson: JSON.stringify(input === undefined ? {} : input),
+              payloadJson: input === undefined ? "" : JSON.stringify(input),
             },
             headers !== undefined ? { headers } : undefined,
           );
@@ -254,7 +254,7 @@ function buildRpcCallerNode(
             {
               action: actionId,
               context: protoContext,
-              payloadJson: JSON.stringify(input === undefined ? {} : input),
+              payloadJson: input === undefined ? "" : JSON.stringify(input),
             },
             headers !== undefined ? { headers } : undefined,
           );
