@@ -15,7 +15,13 @@ import {
   type AnyPluginDefinition,
   toActionId,
 } from "./define.js";
-import type { PluginOutputsUnion, PluginSettingsUnion } from "./panels.js";
+import type {
+  ComponentTargetKey,
+  PluginComponentOutputs,
+  PluginComponentSettings,
+  PluginOutputsUnion,
+  PluginSettingsUnion,
+} from "./panels.js";
 
 export {
   type CanProxy,
@@ -27,6 +33,8 @@ export {
   type PanelComponentSummary,
   type PanelTarget,
   type PanelVisibleContext,
+  type PluginComponentOutputs,
+  type PluginComponentSettings,
   type PluginOutputsUnion,
   type PluginSettingsUnion,
 } from "./panels.js";
@@ -287,14 +295,19 @@ export interface UseStreamResult<TInput, TData> {
 
 export interface UseComponentContextResult<
   TPlugin extends AnyPluginDefinition = AnyPluginDefinition,
+  TKey extends ComponentTargetKey<TPlugin> | undefined = undefined,
 > {
   readonly project: string;
   readonly environment: string;
   readonly namespace: string;
   readonly component: string;
-  readonly componentType: string;
-  readonly settings: PluginSettingsUnion<TPlugin>;
-  readonly outputs: PluginOutputsUnion<TPlugin>;
+  readonly componentType: TKey extends string ? TKey : string;
+  readonly settings: TKey extends ComponentTargetKey<TPlugin>
+    ? PluginComponentSettings<TPlugin, TKey>
+    : PluginSettingsUnion<TPlugin>;
+  readonly outputs: TKey extends ComponentTargetKey<TPlugin>
+    ? PluginComponentOutputs<TPlugin, TKey>
+    : PluginOutputsUnion<TPlugin>;
   readonly variables: Readonly<Record<string, string>>;
 }
 
@@ -365,7 +378,12 @@ export type ActionUtilsTree<TActions> = {
 export type PluginClient<TPlugin extends AnyPluginDefinition> =
   ActionClientTree<TPlugin["actions"]> & {
     readonly useUtils: () => ActionUtilsTree<TPlugin["actions"]>;
-    readonly useComponent: () => UseComponentContextResult<TPlugin>;
+    readonly useComponent: {
+      (): UseComponentContextResult<TPlugin>;
+      <TKey extends ComponentTargetKey<TPlugin>>(
+        componentType: TKey,
+      ): UseComponentContextResult<TPlugin, TKey>;
+    };
   };
 
 function useInternalCan(actionId: string): boolean {
@@ -760,7 +778,7 @@ function useInternalUtils(): unknown {
   return useMemo(() => buildUtilsProxy(invalidate, []), [invalidate]);
 }
 
-function useInternalComponent(): UseComponentContextResult {
+function useInternalComponent(_componentType?: string): UseComponentContextResult {
   const { bridge } = usePluginPanelContext();
   return useMemo(
     () => ({

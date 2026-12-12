@@ -47,6 +47,20 @@ type ExtractComponentOutputs<T> = T extends {
   ? Readonly<TOutputs>
   : Readonly<Record<string, string>>;
 
+export type PluginComponentSettings<
+  TShape extends PanelsPluginShape,
+  TKey extends ComponentTargetKey<TShape>,
+> = TKey extends keyof TShape["components"]
+  ? ExtractComponentSettings<TShape["components"][TKey]>
+  : Readonly<Record<string, unknown>>;
+
+export type PluginComponentOutputs<
+  TShape extends PanelsPluginShape,
+  TKey extends ComponentTargetKey<TShape>,
+> = TKey extends keyof TShape["components"]
+  ? ExtractComponentOutputs<TShape["components"][TKey]>
+  : Readonly<Record<string, string>>;
+
 export type PluginSettingsUnion<TShape extends PanelsPluginShape> = [
   Extract<keyof TShape["components"], string>,
 ] extends [never]

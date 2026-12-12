@@ -82,6 +82,8 @@ export {
   type PanelsPluginShape,
   type PanelTarget,
   type PanelVisibleContext,
+  type PluginComponentOutputs,
+  type PluginComponentSettings,
   type PluginOutputsUnion,
   type PluginSettingsUnion,
 } from "./panels.js";
