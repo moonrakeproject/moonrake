@@ -56,6 +56,8 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 
 	manifest := &oci.Manifest{
 		Name:             "demo",
+		DisplayName:      "Demo Plugin",
+		Description:      "Demo component types and actions",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
 		UIEntry:          "entry.js",
@@ -113,6 +115,9 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 
 	if plugin.Status.Version != "1.0.0" || plugin.Status.ResolvedDigest != digest {
 		t.Fatalf("unexpected version/digest: %q / %q (want 1.0.0 / %q)", plugin.Status.Version, plugin.Status.ResolvedDigest, digest)
+	}
+	if plugin.Status.DisplayName != "Demo Plugin" || plugin.Status.Description != "Demo component types and actions" {
+		t.Fatalf("unexpected displayName/description: %q / %q", plugin.Status.DisplayName, plugin.Status.Description)
 	}
 	wantEndpoint := fmt.Sprintf("http://demo.%s.svc.cluster.local:9090", pluginNS)
 	if plugin.Status.BackendEndpoint != wantEndpoint {
@@ -251,9 +256,9 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 		t.Fatalf("unexpected container securityContext: %+v", c.SecurityContext)
 	}
 	if !c.Resources.Requests.Cpu().Equal(resource.MustParse("50m")) ||
-		!c.Resources.Requests.Memory().Equal(resource.MustParse("64Mi")) ||
+		!c.Resources.Requests.Memory().Equal(resource.MustParse("128Mi")) ||
 		!c.Resources.Limits.Cpu().Equal(resource.MustParse("500m")) ||
-		!c.Resources.Limits.Memory().Equal(resource.MustParse("256Mi")) {
+		!c.Resources.Limits.Memory().Equal(resource.MustParse("512Mi")) {
 		t.Fatalf("unexpected resources: %+v", c.Resources)
 	}
 

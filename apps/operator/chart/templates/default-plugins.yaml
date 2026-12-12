@@ -1,24 +1,24 @@
-{{- if and .Values.plugins .Values.plugins.app .Values.plugins.app.enabled }}
-{{- $app := .Values.plugins.app }}
-{{- $scopeType := default "Cluster" ($app.scope.type | default "Cluster") }}
-{{- $caps := default (list "component:read" "component:write") $app.approvedCapabilities }}
+{{- if and .Values.plugins .Values.plugins.builtin .Values.plugins.builtin.enabled }}
+{{- $builtin := .Values.plugins.builtin }}
+{{- $scopeType := default "Cluster" ($builtin.scope.type | default "Cluster") }}
+{{- $caps := default (list "component:read" "component:write" "jobs:run") $builtin.approvedCapabilities }}
 apiVersion: moonrake.io/v1alpha1
 kind: Plugin
 metadata:
-  name: app
+  name: moonrake
   labels:
     {{- include "moonrake.labels" . | nindent 4 }}
 spec:
-  ref: {{ default (printf "ghcr.io/moonrakeproject/plugin-app:%s" .Chart.AppVersion) $app.ref | quote }}
-  {{- if $app.pullSecretRef }}
+  ref: {{ default (printf "ghcr.io/moonrakeproject/plugins:%s" .Chart.AppVersion) $builtin.ref | quote }}
+  {{- if $builtin.pullSecretRef }}
   pullSecretRef:
-    name: {{ $app.pullSecretRef | quote }}
+    name: {{ $builtin.pullSecretRef | quote }}
   {{- end }}
   scope:
     type: {{ $scopeType }}
-    {{- if and (eq $scopeType "Projects") $app.scope.projects }}
+    {{- if and (eq $scopeType "Projects") $builtin.scope.projects }}
     projects:
-      {{- toYaml $app.scope.projects | nindent 6 }}
+      {{- toYaml $builtin.scope.projects | nindent 6 }}
     {{- end }}
   enabled: true
   {{- if $caps }}

@@ -350,6 +350,8 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 
 func applyInspectMetadata(status *v1alpha1.PluginStatus, inspect *oci.InspectResult) {
 	status.Version = inspect.Manifest.Version
+	status.DisplayName = inspect.Manifest.DisplayName
+	status.Description = inspect.Manifest.Description
 	status.ResolvedDigest = inspect.Digest
 	status.PluginAPIVersion = inspect.Manifest.PluginAPIVersion
 	status.UIEntry = inspect.Manifest.UIEntry
@@ -361,6 +363,8 @@ func applyInspectMetadata(status *v1alpha1.PluginStatus, inspect *oci.InspectRes
 
 func applyArtifactMetadata(status *v1alpha1.PluginStatus, artifact *oci.CachedArtifact) {
 	status.Version = artifact.Manifest.Version
+	status.DisplayName = artifact.Manifest.DisplayName
+	status.Description = artifact.Manifest.Description
 	status.ResolvedDigest = artifact.Digest
 	status.PluginAPIVersion = artifact.Manifest.PluginAPIVersion
 	status.UIEntry = artifact.Manifest.UIEntry
@@ -754,11 +758,11 @@ func (r *PluginReconciler) reconcilePluginBackend(
 		container.Resources = corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("50m"),
-				corev1.ResourceMemory: resource.MustParse("64Mi"),
+				corev1.ResourceMemory: resource.MustParse("128Mi"),
 			},
 			Limits: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("500m"),
-				corev1.ResourceMemory: resource.MustParse("256Mi"),
+				corev1.ResourceMemory: resource.MustParse("512Mi"),
 			},
 		}
 		container.SecurityContext = &corev1.SecurityContext{

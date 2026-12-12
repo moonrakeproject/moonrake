@@ -40,12 +40,14 @@ type PluginScopeResponse struct {
 
 // PluginStatusResponse summarizes the observed status of an installed Plugin.
 type PluginStatusResponse struct {
-	Phase                moonrakev1alpha1.PluginPhase                `json:"phase"`
-	Version              string                                      `json:"version,omitempty"`
-	ResolvedDigest       string                                      `json:"resolvedDigest,omitempty"`
-	PluginAPIVersion     string                                      `json:"pluginApiVersion,omitempty"`
-	BackendEndpoint      string                                      `json:"backendEndpoint,omitempty"`
-	UIEntry              string                                      `json:"uiEntry,omitempty"`
+	Phase                moonrakev1alpha1.PluginPhase                  `json:"phase"`
+	Version              string                                        `json:"version,omitempty"`
+	DisplayName          string                                        `json:"displayName,omitempty"`
+	Description          string                                        `json:"description,omitempty"`
+	ResolvedDigest       string                                        `json:"resolvedDigest,omitempty"`
+	PluginAPIVersion     string                                        `json:"pluginApiVersion,omitempty"`
+	BackendEndpoint      string                                        `json:"backendEndpoint,omitempty"`
+	UIEntry              string                                        `json:"uiEntry,omitempty"`
 	ComponentTypes       []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
 	Panels               []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
 	Actions              []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
@@ -201,6 +203,8 @@ func toPluginResponse(p *moonrakev1alpha1.Plugin) PluginResponse {
 		Status: PluginStatusResponse{
 			Phase:                phase,
 			Version:              p.Status.Version,
+			DisplayName:          p.Status.DisplayName,
+			Description:          p.Status.Description,
 			ResolvedDigest:       p.Status.ResolvedDigest,
 			PluginAPIVersion:     p.Status.PluginAPIVersion,
 			BackendEndpoint:      p.Status.BackendEndpoint,

@@ -246,7 +246,7 @@ Rules:
 | `spec.enabled` | boolean | Enabled controls whether the plugin is active. | default `true` |
 | `spec.pullSecretRef` | object | PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the operator's namespace used to pull the plugin OCI artifact. |  |
 | `spec.pullSecretRef.name` | string | Name of the referenced object. | required; min length 1; max length 253 |
-| `spec.ref` | string | Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g. ghcr.io/moonrakeproject/plugin-app:1.0.0 or a digest reference. The mutable :latest tag is rejected. | required; min length 1; max length 512; `!self.endsWith(':latest')`: ref must not use the mutable :latest tag; pin a version tag or digest |
+| `spec.ref` | string | Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g. ghcr.io/moonrakeproject/plugins:1.0.0 or a digest reference. The mutable :latest tag is rejected. | required; min length 1; max length 512; `!self.endsWith(':latest')`: ref must not use the mutable :latest tag; pin a version tag or digest |
 | `spec.scope` | object | Scope controls whether the plugin is available cluster-wide or only to specific Projects. | default `{"type":"Cluster"}`; `self.type != 'Projects' \|\| (has(self.projects) && size(self.projects) > 0)`: projects must be non-empty when scope type is Projects; `self.type != 'Cluster' \|\| !has(self.projects) \|\| size(self.projects) == 0`: projects must be empty when scope type is Cluster |
 | `spec.scope.projects` | []string | Projects lists the Project names allowed to use this Plugin when type is Projects. | max items 256; each item: min length 1; max length 61; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
 | `spec.scope.type` | string | Type is Cluster (all Projects) or Projects (only the listed Projects). | default `"Cluster"`; one of `Cluster`, `Projects` |
@@ -276,6 +276,8 @@ Rules:
 | `status.componentTypes[].schemaVersion` | integer | SchemaVersion is the current settings schema version for this component type. | min 1 |
 | `status.conditions` | []object | Conditions report detailed readiness and reconciliation state. |  |
 | `status.declaredCapabilities` | []string | DeclaredCapabilities lists the platform capabilities requested by the plugin manifest. | each item: one of `component:read`, `component:write`, `jobs:run` |
+| `status.description` | string | Description summarises what this plugin provides. |  |
+| `status.displayName` | string | DisplayName is the human-readable name reported by the plugin manifest. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.panels` | []object | Panels summarises the UI panels contributed by this plugin. |  |
 | `status.panels[].componentTypes` | []string | ComponentTypes lists the component type IDs this panel applies to. |  |

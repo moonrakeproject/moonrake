@@ -63,7 +63,7 @@ const (
 // PluginSpec is the desired state of a Plugin.
 type PluginSpec struct {
 	// Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g.
-	// ghcr.io/moonrakeproject/plugin-app:1.0.0 or a digest reference. The
+	// ghcr.io/moonrakeproject/plugins:1.0.0 or a digest reference. The
 	// mutable :latest tag is rejected.
 	// +required
 	// +kubebuilder:validation:MinLength=1
@@ -231,6 +231,14 @@ type PluginStatus struct {
 	// Version is the semantic version reported by the plugin manifest.
 	// +optional
 	Version string `json:"version,omitempty"`
+
+	// DisplayName is the human-readable name reported by the plugin manifest.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Description summarises what this plugin provides.
+	// +optional
+	Description string `json:"description,omitempty"`
 
 	// ResolvedDigest is the immutable OCI digest resolved from spec.ref.
 	// +optional

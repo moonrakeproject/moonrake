@@ -120,11 +120,12 @@ plugins:
   # Opt-in plain-HTTP OCI registry support for local development and E2E
   # testing only. Production MUST keep this false so HTTPS is enforced.
   ociInsecure: false
-  # Default App plugin (container image and GitHub deployments).
-  app:
+  # Built-in Moonrake plugin (core component types such as App and managed
+  # databases).
+  builtin:
     enabled: true
     # Pinned OCI 1.1 artifact reference (:latest is rejected).
-    # Defaults to ghcr.io/moonrakeproject/plugin-app:<chart appVersion>.
+    # Defaults to ghcr.io/moonrakeproject/plugins:<chart appVersion>.
     ref: ""
     # Optional kubernetes.io/dockerconfigjson Secret in the operator namespace.
     pullSecretRef: ""
@@ -132,10 +133,11 @@ plugins:
     scope:
       type: Cluster
       projects: []
-    # Platform capabilities approved for the default app plugin.
+    # Platform capabilities approved for the built-in Moonrake plugin.
     approvedCapabilities:
       - component:read
       - component:write
+      - jobs:run
 
 serviceAccount:
   create: true

@@ -764,6 +764,12 @@ func TestListPluginsProjectScopeFilteringAndCapabilities(t *testing.T) {
 		&moonrakev1alpha1.Plugin{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster-wide"},
 			Spec:       moonrakev1alpha1.PluginSpec{Ref: "ghcr.io/moonrake/a:1.0.0", Scope: moonrakev1alpha1.PluginScope{Type: moonrakev1alpha1.PluginScopeCluster}},
+			Status: moonrakev1alpha1.PluginStatus{
+				Phase:       moonrakev1alpha1.PluginPhaseReady,
+				Version:     "1.0.0",
+				DisplayName: "Cluster Wide",
+				Description: "Available to every project",
+			},
 		},
 		&moonrakev1alpha1.Plugin{
 			ObjectMeta: metav1.ObjectMeta{Name: "acme-only"},
@@ -801,6 +807,9 @@ func TestListPluginsProjectScopeFilteringAndCapabilities(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"acme-only", "cluster-wide"}) {
 		t.Fatalf("scoped plugins = %v, want [acme-only cluster-wide]", names)
+	}
+	if got[1].Status.DisplayName != "Cluster Wide" || got[1].Status.Description != "Available to every project" {
+		t.Fatalf("cluster-wide status displayName/description = %q / %q", got[1].Status.DisplayName, got[1].Status.Description)
 	}
 
 	// ?project=other is denied because alice cannot view "other".

@@ -93,7 +93,7 @@ spec:
               ref:
                 description: |-
                   Ref is the pinned OCI 1.1 artifact reference for the plugin, e.g.
-                  ghcr.io/moonrakeproject/plugin-app:1.0.0 or a digest reference. The
+                  ghcr.io/moonrakeproject/plugins:1.0.0 or a digest reference. The
                   mutable :latest tag is rejected.
                 maxLength: 512
                 minLength: 1
@@ -331,6 +331,13 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              description:
+                description: Description summarises what this plugin provides.
+                type: string
+              displayName:
+                description: DisplayName is the human-readable name reported by the
+                  plugin manifest.
+                type: string
               observedGeneration:
                 description: ObservedGeneration is the metadata.generation the status
                   was written for.

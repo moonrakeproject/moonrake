@@ -224,6 +224,8 @@ func (s *devTunnelSession) toPluginResponse() PluginResponse {
 		Status: PluginStatusResponse{
 			Phase:                moonrakev1alpha1.PluginPhaseReady,
 			Version:              s.manifest.Version,
+			DisplayName:          s.manifest.DisplayName,
+			Description:          s.manifest.Description,
 			ResolvedDigest:       "dev",
 			PluginAPIVersion:     s.manifest.PluginAPIVersion,
 			UIEntry:              s.manifest.UIEntry,

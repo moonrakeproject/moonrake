@@ -522,7 +522,7 @@ unary `InvokeAction`, and server-streaming `StreamAction`).
 
 The core runs arbitrary workloads only. Everything else—including the built-in
 `app` node and its `Overview` and `Deployments` tabs—ships as a standalone plugin
-(`moonrake-plugin-app`, pre-installed by default). Core owns `Settings`, `Logs`,
+(`moonrake` / `ghcr.io/moonrakeproject/plugins`, pre-installed by default). Core owns `Settings`, `Logs`,
 and `Events` tabs on every node so they work even if a plugin fails.
 
 - `Component` and `Instance` evolve in-place in `v1alpha1` to generic
