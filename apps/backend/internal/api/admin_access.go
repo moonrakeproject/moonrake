@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	actionGrantResourcePrefix = "serviceinstances/plugin."
+	actionGrantResourcePrefix = "instances/plugin."
 
 	accessScopeCluster     = "cluster"
 	accessScopeProject     = "project"

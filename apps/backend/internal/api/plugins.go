@@ -44,12 +44,12 @@ type PluginStatusResponse struct {
 	Version             string                                      `json:"version,omitempty"`
 	ResolvedDigest      string                                      `json:"resolvedDigest,omitempty"`
 	PluginAPIVersion    string                                      `json:"pluginApiVersion,omitempty"`
-	BackendEndpoint     string                                      `json:"backendEndpoint,omitempty"`
-	ServiceTypes        []moonrakev1alpha1.PluginServiceTypeSummary `json:"serviceTypes"`
-	Panels              []moonrakev1alpha1.PluginPanelSummary       `json:"panels"`
-	Actions             []moonrakev1alpha1.PluginActionSummary      `json:"actions"`
-	DeclaredPermissions []moonrakev1alpha1.PluginPolicyRule         `json:"declaredPermissions"`
-	Conditions          []metav1.Condition                          `json:"conditions"`
+	BackendEndpoint     string                                        `json:"backendEndpoint,omitempty"`
+	ComponentTypes      []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
+	Panels              []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
+	Actions             []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
+	DeclaredPermissions []moonrakev1alpha1.PluginPolicyRule           `json:"declaredPermissions"`
+	Conditions          []metav1.Condition                            `json:"conditions"`
 }
 
 // PluginResponse is the API representation of a cluster-scoped v1alpha1.Plugin.
@@ -74,19 +74,19 @@ type PluginInspectResponse struct {
 	ResolvedDigest              string                                      `json:"resolvedDigest"`
 	PluginAPIVersion            string                                      `json:"pluginApiVersion"`
 	Compatible                  bool                                        `json:"compatible"`
-	IncompatibleReason          string                                      `json:"incompatibleReason,omitempty"`
-	ServiceTypes                []moonrakev1alpha1.PluginServiceTypeSummary `json:"serviceTypes"`
-	Panels                      []moonrakev1alpha1.PluginPanelSummary       `json:"panels"`
-	Actions                     []moonrakev1alpha1.PluginActionSummary      `json:"actions"`
-	DeclaredPermissions         []moonrakev1alpha1.PluginPolicyRule         `json:"declaredPermissions"`
-	AddedPermissions            []moonrakev1alpha1.PluginPolicyRule         `json:"addedPermissions,omitempty"`
-	ExistingApprovedPermissions []moonrakev1alpha1.PluginPolicyRule         `json:"existingApprovedPermissions,omitempty"`
+	IncompatibleReason          string                                        `json:"incompatibleReason,omitempty"`
+	ComponentTypes              []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
+	Panels                      []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
+	Actions                     []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
+	DeclaredPermissions         []moonrakev1alpha1.PluginPolicyRule           `json:"declaredPermissions"`
+	AddedPermissions            []moonrakev1alpha1.PluginPolicyRule           `json:"addedPermissions,omitempty"`
+	ExistingApprovedPermissions []moonrakev1alpha1.PluginPolicyRule           `json:"existingApprovedPermissions,omitempty"`
 }
 
-// PluginDependentEnvironment lists dependent Services inside one Environment.
+// PluginDependentEnvironment lists dependent Components inside one Environment.
 type PluginDependentEnvironment struct {
 	Environment string   `json:"environment"`
-	Services    []string `json:"services"`
+	Components  []string `json:"components"`
 }
 
 // PluginDependentProject groups dependent Environments inside one Project.
@@ -97,9 +97,9 @@ type PluginDependentProject struct {
 
 // PluginDependentsResponse represents the sorted removal tree for a Plugin.
 type PluginDependentsResponse struct {
-	Plugin        string                   `json:"plugin"`
-	TotalServices int                      `json:"totalServices"`
-	Projects      []PluginDependentProject `json:"projects"`
+	Plugin          string                   `json:"plugin"`
+	TotalComponents int                      `json:"totalComponents"`
+	Projects        []PluginDependentProject `json:"projects"`
 }
 
 type pluginDeleteConflictError struct {
@@ -202,7 +202,7 @@ func toPluginResponse(p *moonrakev1alpha1.Plugin) PluginResponse {
 			ResolvedDigest:      p.Status.ResolvedDigest,
 			PluginAPIVersion:    p.Status.PluginAPIVersion,
 			BackendEndpoint:     p.Status.BackendEndpoint,
-			ServiceTypes:        nonNilSlice(p.Status.ServiceTypes),
+			ComponentTypes:      nonNilSlice(p.Status.ComponentTypes),
 			Panels:              nonNilSlice(p.Status.Panels),
 			Actions:             nonNilSlice(p.Status.Actions),
 			DeclaredPermissions: nonNilSlice(p.Status.DeclaredPermissions),
@@ -352,7 +352,7 @@ func (h *Handler) inspectPlugin(w http.ResponseWriter, r *http.Request) error {
 		PluginAPIVersion:    res.Manifest.PluginAPIVersion,
 		Compatible:          res.Compatible,
 		IncompatibleReason:  res.IncompatibleReason,
-		ServiceTypes:        nonNilSlice(res.Summaries.ServiceTypes),
+		ComponentTypes:      nonNilSlice(res.Summaries.ComponentTypes),
 		Panels:              nonNilSlice(res.Summaries.Panels),
 		Actions:             nonNilSlice(res.Summaries.Actions),
 		DeclaredPermissions: nonNilSlice(res.Summaries.DeclaredPermissions),
@@ -515,11 +515,11 @@ func (h *Handler) deletePlugin(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	force := r.URL.Query().Get("force") == "true"
-	if tree.TotalServices > 0 && !force {
+	if tree.TotalComponents > 0 && !force {
 		httpx.WriteJSON(w, http.StatusConflict, pluginDeleteConflictResponse{
 			Error: pluginDeleteConflictError{
 				Code:    apierr.CodeConflict,
-				Message: "Plugin is still in use by services",
+				Message: "Plugin is still in use by components",
 			},
 			Dependents: tree,
 		})
@@ -530,7 +530,7 @@ func (h *Handler) deletePlugin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if tree.TotalServices > 0 && force {
+	if tree.TotalComponents > 0 && force {
 		base := plugin.DeepCopy()
 		if plugin.Annotations == nil {
 			plugin.Annotations = map[string]string{}
@@ -549,17 +549,17 @@ func (h *Handler) deletePlugin(w http.ResponseWriter, r *http.Request) error {
 
 func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error {
 	name := r.PathValue("name")
-	serviceType := r.PathValue("serviceType")
-	if serviceType == "" {
-		return apierr.BadRequest("serviceType is required")
+	componentType := r.PathValue("componentType")
+	if componentType == "" {
+		return apierr.BadRequest("componentType is required")
 	}
 
 	if devSess := h.devTunnels.get(identity(r.Context()).User, name); devSess != nil {
-		for _, st := range devSess.manifest.ServiceTypes {
-			if st.ID != serviceType {
+		for _, ct := range devSess.manifest.ComponentTypes {
+			if ct.ID != componentType {
 				continue
 			}
-			raw := bytes.TrimSpace(st.SettingsSchema)
+			raw := bytes.TrimSpace(ct.SettingsSchema)
 			if len(raw) == 0 {
 				raw = []byte("{}")
 			}
@@ -568,7 +568,7 @@ func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error 
 			_, _ = w.Write(raw)
 			return nil
 		}
-		return apierr.NotFound(fmt.Sprintf("service type %q not found in plugin %q", serviceType, name))
+		return apierr.NotFound(fmt.Sprintf("component type %q not found in plugin %q", componentType, name))
 	}
 
 	plugin, err := h.requirePlugin(r.Context(), name)
@@ -582,11 +582,11 @@ func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 
-	for _, st := range assets.Manifest.ServiceTypes {
-		if st.ID != serviceType {
+	for _, ct := range assets.Manifest.ComponentTypes {
+		if ct.ID != componentType {
 			continue
 		}
-		schema := bytes.TrimSpace(st.SettingsSchema)
+		schema := bytes.TrimSpace(ct.SettingsSchema)
 		if len(schema) == 0 {
 			schema = []byte("{}")
 		}
@@ -595,7 +595,7 @@ func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error 
 		_, _ = w.Write(schema)
 		return nil
 	}
-	return apierr.NotFound(fmt.Sprintf("service type %q not found in plugin %q", serviceType, plugin.Name))
+	return apierr.NotFound(fmt.Sprintf("component type %q not found in plugin %q", componentType, plugin.Name))
 }
 
 func (h *Handler) servePluginUIAsset(w http.ResponseWriter, r *http.Request) error {
@@ -668,9 +668,9 @@ func (h *Handler) fetchPluginAssets(ctx context.Context, plugin *moonrakev1alpha
 	return assets, nil
 }
 
-// pluginDependents scans Projects, Environments, Services (labelled
-// moonrake.io/plugin=<name>), and ServiceInstances to build a deterministic
-// sorted removal tree (Project -> Environment -> Service[]).
+// pluginDependents scans Projects, Environments, Components (labelled
+// moonrake.io/plugin=<name>), and Instances to build a deterministic
+// sorted removal tree (Project -> Environment -> Component[]).
 func (h *Handler) pluginDependents(ctx context.Context, pluginName string) (PluginDependentsResponse, error) {
 	var projects moonrakev1alpha1.ProjectList
 	if err := h.discovery.List(ctx, &projects); err != nil {
@@ -697,52 +697,52 @@ func (h *Handler) pluginDependents(ctx context.Context, pluginName string) (Plug
 		}
 	}
 
-	var services moonrakev1alpha1.ServiceList
-	if err := h.discovery.List(ctx, &services, client.MatchingLabels{moonrakev1alpha1.LabelPlugin: pluginName}); err != nil {
+	var components moonrakev1alpha1.ComponentList
+	if err := h.discovery.List(ctx, &components, client.MatchingLabels{moonrakev1alpha1.LabelPlugin: pluginName}); err != nil {
 		return PluginDependentsResponse{}, apierr.FromKube(err)
 	}
 
-	var instances moonrakev1alpha1.ServiceInstanceList
+	var instances moonrakev1alpha1.InstanceList
 	if err := h.discovery.List(ctx, &instances); err != nil {
 		return PluginDependentsResponse{}, apierr.FromKube(err)
 	}
 
-	// Map project -> env -> set of service names.
+	// Map project -> env -> set of component names.
 	tree := make(map[string]map[string]map[string]struct{})
-	addToTree := func(proj, env, svc string) {
+	addToTree := func(proj, env, comp string) {
 		if tree[proj] == nil {
 			tree[proj] = make(map[string]map[string]struct{})
 		}
 		if tree[proj][env] == nil {
 			tree[proj][env] = make(map[string]struct{})
 		}
-		tree[proj][env][svc] = struct{}{}
+		tree[proj][env][comp] = struct{}{}
 	}
 
-	matchedServices := make(map[string]*moonrakev1alpha1.Service, len(services.Items))
-	uniqueServices := make(map[string]struct{}, len(services.Items))
-	serviceHasInstance := make(map[string]bool, len(services.Items))
+	matchedComponents := make(map[string]*moonrakev1alpha1.Component, len(components.Items))
+	uniqueComponents := make(map[string]struct{}, len(components.Items))
+	componentHasInstance := make(map[string]bool, len(components.Items))
 
-	for i := range services.Items {
-		svc := &services.Items[i]
-		key := svc.Namespace + "/" + svc.Name
-		matchedServices[key] = svc
-		uniqueServices[key] = struct{}{}
+	for i := range components.Items {
+		comp := &components.Items[i]
+		key := comp.Namespace + "/" + comp.Name
+		matchedComponents[key] = comp
+		uniqueComponents[key] = struct{}{}
 	}
 
 	for i := range instances.Items {
-		si := &instances.Items[i]
-		svcName := si.Labels[moonrakev1alpha1.LabelService]
-		if svcName == "" {
-			svcName = si.Spec.Service
+		inst := &instances.Items[i]
+		compName := inst.Labels[moonrakev1alpha1.LabelComponent]
+		if compName == "" {
+			compName = inst.Spec.Component
 		}
-		if svcName == "" {
-			svcName = si.Name
+		if compName == "" {
+			compName = inst.Name
 		}
 
-		proj := si.Labels[moonrakev1alpha1.LabelProject]
-		env := si.Labels[moonrakev1alpha1.LabelEnvironment]
-		if coord, ok := envByNamespace[si.Namespace]; ok {
+		proj := inst.Labels[moonrakev1alpha1.LabelProject]
+		env := inst.Labels[moonrakev1alpha1.LabelEnvironment]
+		if coord, ok := envByNamespace[inst.Namespace]; ok {
 			if proj == "" {
 				proj = coord.project
 			}
@@ -751,38 +751,38 @@ func (h *Handler) pluginDependents(ctx context.Context, pluginName string) (Plug
 			}
 		}
 		if proj == "" {
-			proj = si.Namespace
+			proj = inst.Namespace
 		}
 
-		svcKey := proj + "/" + svcName
-		_, fromMatchedSvc := matchedServices[svcKey]
-		fromLabel := si.Labels[moonrakev1alpha1.LabelPlugin] == pluginName
-		if !fromMatchedSvc && !fromLabel {
+		compKey := proj + "/" + compName
+		_, fromMatchedComp := matchedComponents[compKey]
+		fromLabel := inst.Labels[moonrakev1alpha1.LabelPlugin] == pluginName
+		if !fromMatchedComp && !fromLabel {
 			continue
 		}
 
-		uniqueServices[svcKey] = struct{}{}
-		serviceHasInstance[svcKey] = true
-		addToTree(proj, env, svcName)
+		uniqueComponents[compKey] = struct{}{}
+		componentHasInstance[compKey] = true
+		addToTree(proj, env, compName)
 	}
 
-	// Include matched Services that do not yet have ServiceInstance objects.
-	for key, svc := range matchedServices {
-		if serviceHasInstance[key] {
+	// Include matched Components that do not yet have Instance objects.
+	for key, comp := range matchedComponents {
+		if componentHasInstance[key] {
 			continue
 		}
-		proj := svc.Namespace
+		proj := comp.Namespace
 		switch {
-		case len(svc.Status.Instances) > 0:
-			for _, env := range svc.Status.Instances {
-				addToTree(proj, env, svc.Name)
+		case len(comp.Status.Instances) > 0:
+			for _, env := range comp.Status.Instances {
+				addToTree(proj, env, comp.Name)
 			}
 		case len(envsByProject[proj]) > 0:
 			for _, env := range envsByProject[proj] {
-				addToTree(proj, env, svc.Name)
+				addToTree(proj, env, comp.Name)
 			}
 		default:
-			addToTree(proj, "", svc.Name)
+			addToTree(proj, "", comp.Name)
 		}
 	}
 
@@ -803,14 +803,14 @@ func (h *Handler) pluginDependents(ctx context.Context, pluginName string) (Plug
 
 		depEnvs := make([]PluginDependentEnvironment, 0, len(envNames))
 		for _, env := range envNames {
-			svcNames := make([]string, 0, len(envMap[env]))
-			for svc := range envMap[env] {
-				svcNames = append(svcNames, svc)
+			compNames := make([]string, 0, len(envMap[env]))
+			for comp := range envMap[env] {
+				compNames = append(compNames, comp)
 			}
-			sort.Strings(svcNames)
+			sort.Strings(compNames)
 			depEnvs = append(depEnvs, PluginDependentEnvironment{
 				Environment: env,
-				Services:    svcNames,
+				Components:  compNames,
 			})
 		}
 
@@ -821,9 +821,9 @@ func (h *Handler) pluginDependents(ctx context.Context, pluginName string) (Plug
 	}
 
 	return PluginDependentsResponse{
-		Plugin:        pluginName,
-		TotalServices: len(uniqueServices),
-		Projects:      depProjects,
+		Plugin:          pluginName,
+		TotalComponents: len(uniqueComponents),
+		Projects:        depProjects,
 	}, nil
 }
 

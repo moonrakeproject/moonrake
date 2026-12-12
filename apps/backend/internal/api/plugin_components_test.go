@@ -58,7 +58,7 @@ func postgresSchemaAssets(digest string) *oci.CachedAssets {
 		Name:             "postgres",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
-		ServiceTypes: []oci.ServiceTypeManifest{{
+		ComponentTypes: []oci.ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
 			SchemaVersion:  2,
@@ -88,7 +88,7 @@ func readyPluginWithScope(name string, phase moonrakev1alpha1.PluginPhase, scope
 			Phase:          phase,
 			Version:        "1.0.0",
 			ResolvedDigest: digest,
-			ServiceTypes: []moonrakev1alpha1.PluginServiceTypeSummary{{
+			ComponentTypes: []moonrakev1alpha1.PluginComponentTypeSummary{{
 				ID:            "postgres",
 				DisplayName:   "PostgreSQL",
 				SchemaVersion: 2,
@@ -97,7 +97,7 @@ func readyPluginWithScope(name string, phase moonrakev1alpha1.PluginPhase, scope
 	}
 }
 
-func TestPluginServiceCreateAndPatchValidation(t *testing.T) {
+func TestPluginComponentCreateAndPatchValidation(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	pgPlugin := readyPluginWithScope(
 		"postgres",
@@ -127,48 +127,48 @@ func TestPluginServiceCreateAndPatchValidation(t *testing.T) {
 
 	// Reject out-of-scope plugin for project "other".
 	s.rec.reset()
-	rec := s.do(t, http.MethodPost, "/api/projects/other/services", map[string]any{
-		"name":        "db",
-		"plugin":      "postgres",
-		"serviceType": "postgres",
-		"settings":    map[string]any{"version": "16", "storageGb": 20},
+	rec := s.do(t, http.MethodPost, "/api/projects/other/components", map[string]any{
+		"name":          "db",
+		"plugin":        "postgres",
+		"componentType": "postgres",
+		"settings":      map[string]any{"version": "16", "storageGb": 20},
 	})
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("out-of-scope create = %d %s, want 403", rec.Code, rec.Body.String())
 	}
-	if s.rec.has(admin.User, "create", "v1alpha1.Service") {
+	if s.rec.has(admin.User, "create", "v1alpha1.Component") {
 		t.Fatal("out-of-scope create must not write to kubernetes")
 	}
 
 	// Reject plugin that is not Ready.
-	rec = s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{
-		"name":        "cache",
-		"plugin":      "redis",
-		"serviceType": "postgres",
-		"settings":    map[string]any{"version": "16", "storageGb": 20},
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{
+		"name":          "cache",
+		"plugin":        "redis",
+		"componentType": "postgres",
+		"settings":      map[string]any{"version": "16", "storageGb": 20},
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("non-ready plugin create = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 
-	// Reject undeclared serviceType.
-	rec = s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{
-		"name":        "db",
-		"plugin":      "postgres",
-		"serviceType": "mysql",
-		"settings":    map[string]any{"version": "16", "storageGb": 20},
+	// Reject undeclared componentType.
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{
+		"name":          "db",
+		"plugin":        "postgres",
+		"componentType": "mysql",
+		"settings":      map[string]any{"version": "16", "storageGb": 20},
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("undeclared serviceType create = %d %s, want 400", rec.Code, rec.Body.String())
+		t.Fatalf("undeclared componentType create = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 
 	// Reject invalid settings against JSON Schema 2020-12 (missing required field + minimum violation).
 	s.rec.reset()
-	rec = s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{
-		"name":        "db",
-		"plugin":      "postgres",
-		"serviceType": "postgres",
-		"settings":    map[string]any{"version": "14", "storageGb": 0},
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{
+		"name":          "db",
+		"plugin":        "postgres",
+		"componentType": "postgres",
+		"settings":      map[string]any{"version": "14", "storageGb": 0},
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid schema create = %d %s, want 400", rec.Code, rec.Body.String())
@@ -176,16 +176,16 @@ func TestPluginServiceCreateAndPatchValidation(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "settings validation failed") {
 		t.Fatalf("expected clear schema validation message, got %s", rec.Body.String())
 	}
-	if s.rec.has(admin.User, "create", "v1alpha1.Service") {
+	if s.rec.has(admin.User, "create", "v1alpha1.Component") {
 		t.Fatal("invalid schema create must not write to kubernetes")
 	}
 
-	// Create valid plugin-backed service.
+	// Create valid plugin-backed component.
 	s.rec.reset()
-	rec = s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{
-		"name":        "Primary-DB",
-		"plugin":      "postgres",
-		"serviceType": "postgres",
+	rec = s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{
+		"name":          "Primary-DB",
+		"plugin":        "postgres",
+		"componentType": "postgres",
 		"settings": map[string]any{
 			"version":   "16",
 			"storageGb": 20,
@@ -193,49 +193,49 @@ func TestPluginServiceCreateAndPatchValidation(t *testing.T) {
 		},
 	})
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("valid plugin service create = %d %s, want 201", rec.Code, rec.Body.String())
+		t.Fatalf("valid plugin component create = %d %s, want 201", rec.Code, rec.Body.String())
 	}
-	if !s.rec.has(admin.User, "create", "v1alpha1.Service") {
-		t.Fatalf("expected userClient create v1alpha1.Service, got %+v", s.rec.snapshot())
+	if !s.rec.has(admin.User, "create", "v1alpha1.Component") {
+		t.Fatalf("expected userClient create v1alpha1.Component, got %+v", s.rec.snapshot())
 	}
 
-	var created api.ServiceResponse
+	var created api.ComponentResponse
 	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
-		t.Fatalf("decode created service: %v", err)
+		t.Fatalf("decode created component: %v", err)
 	}
-	if created.Name != "primary-db" || created.Plugin != "postgres" || created.ServiceType != "postgres" || created.SchemaVersion != 2 {
-		t.Fatalf("created service response = %+v", created)
+	if created.Name != "primary-db" || created.Plugin != "postgres" || created.ComponentType != "postgres" || created.SchemaVersion != 2 {
+		t.Fatalf("created component response = %+v", created)
 	}
 	if len(created.Settings) == 0 {
-		t.Fatalf("expected settings in ServiceResponse, got empty")
+		t.Fatalf("expected settings in ComponentResponse, got empty")
 	}
 
-	var stored moonrakev1alpha1.Service
+	var stored moonrakev1alpha1.Component
 	if err := s.cl.Get(context.Background(), client.ObjectKey{Namespace: "demo", Name: "primary-db"}, &stored); err != nil {
-		t.Fatalf("get stored service: %v", err)
+		t.Fatalf("get stored component: %v", err)
 	}
 	if stored.Labels[moonrakev1alpha1.LabelPlugin] != "postgres" {
 		t.Fatalf("expected label %s=postgres, got %+v", moonrakev1alpha1.LabelPlugin, stored.Labels)
 	}
-	if stored.Spec.Plugin != "postgres" || stored.Spec.ServiceType != "postgres" || stored.Spec.SchemaVersion != 2 {
+	if stored.Spec.Plugin != "postgres" || stored.Spec.ComponentType != "postgres" || stored.Spec.SchemaVersion != 2 {
 		t.Fatalf("stored spec = %+v", stored.Spec)
 	}
 
 	// Patch with invalid settings must fail with 400 before writing to K8s.
 	s.rec.reset()
-	rec = s.do(t, http.MethodPatch, "/api/projects/demo/services/primary-db", map[string]any{
+	rec = s.do(t, http.MethodPatch, "/api/projects/demo/components/primary-db", map[string]any{
 		"settings": map[string]any{"version": "16", "storageGb": 9999},
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid patch settings = %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	if s.rec.has(admin.User, "patch", "v1alpha1.Service") {
+	if s.rec.has(admin.User, "patch", "v1alpha1.Component") {
 		t.Fatal("invalid patch must not write to kubernetes")
 	}
 
 	// Patch with valid settings succeeds via userClient.
 	s.rec.reset()
-	rec = s.do(t, http.MethodPatch, "/api/projects/demo/services/primary-db", map[string]any{
+	rec = s.do(t, http.MethodPatch, "/api/projects/demo/components/primary-db", map[string]any{
 		"settings": map[string]any{
 			"version":   "17",
 			"storageGb": 50,
@@ -245,10 +245,10 @@ func TestPluginServiceCreateAndPatchValidation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid patch settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if !s.rec.has(admin.User, "patch", "v1alpha1.Service") {
-		t.Fatalf("expected userClient patch v1alpha1.Service, got %+v", s.rec.snapshot())
+	if !s.rec.has(admin.User, "patch", "v1alpha1.Component") {
+		t.Fatalf("expected userClient patch v1alpha1.Component, got %+v", s.rec.snapshot())
 	}
-	var patched api.ServiceResponse
+	var patched api.ComponentResponse
 	if err := json.NewDecoder(rec.Body).Decode(&patched); err != nil {
 		t.Fatalf("decode patched: %v", err)
 	}
@@ -272,50 +272,50 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 		},
 	}
 
-	svc := &moonrakev1alpha1.Service{
+	comp := &moonrakev1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "db",
 			Namespace: "demo",
 			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"},
 		},
-		Spec: moonrakev1alpha1.ServiceSpec{
+		Spec: moonrakev1alpha1.ComponentSpec{
 			Plugin:        "postgres",
-			ServiceType:   "postgres",
+			ComponentType: "postgres",
 			SchemaVersion: 2,
 			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageGb":20,"backup":{"enabled":true,"retentionDays":7}}`)},
 		},
 	}
-	inst := &moonrakev1alpha1.ServiceInstance{
+	inst := &moonrakev1alpha1.Instance{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "db",
 			Namespace: "demo-staging",
 			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"},
 		},
-		Spec: moonrakev1alpha1.ServiceInstanceSpec{
-			Service:       "db",
+		Spec: moonrakev1alpha1.InstanceSpec{
+			Component:     "db",
 			SchemaVersion: 2,
 			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"storageGb":40}`)},
 		},
-		Status: moonrakev1alpha1.ServiceInstanceStatus{
+		Status: moonrakev1alpha1.InstanceStatus{
 			Phase: moonrakev1alpha1.PhaseRunning,
 			HelmRelease: &moonrakev1alpha1.HelmReleaseStatus{
 				ReleaseName:  "db",
 				Revision:     3,
 				ChartVersion: "1.0.0",
 			},
-			ServiceOutputs: map[string]moonrakev1alpha1.OutputValue{
+			ComponentOutputs: map[string]moonrakev1alpha1.OutputValue{
 				"host":     {Value: "db.demo-staging.svc", Sensitive: false},
 				"password": {Value: "super-secret-value-must-never-leak", Sensitive: true},
 			},
 		},
 	}
 
-	objs := []client.Object{project("demo"), environment("demo", "staging"), pgPlugin, svc, inst}
+	objs := []client.Object{project("demo"), environment("demo", "staging"), pgPlugin, comp, inst}
 
 	// Verify deployer without patchInstances cannot patch settings.
 	deployerPolicy := authztest.Policy{
-		{Subject: alice.User, Verb: "get", Group: "moonrake.io", Resource: "serviceinstances", Namespace: "demo-staging"},
-		{Subject: alice.User, Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy", Namespace: "demo-staging"},
+		{Subject: alice.User, Verb: "get", Group: "moonrake.io", Resource: "instances", Namespace: "demo-staging"},
+		{Subject: alice.User, Verb: "update", Group: "moonrake.io", Resource: "instances", Subresource: "deploy", Namespace: "demo-staging"},
 	}
 	sDenied := newTestServerWithOpts(t, alice, deployerPolicy, []api.Option{api.WithPluginRegistry(reg)}, objs...)
 	if rec := sDenied.do(t, http.MethodPatch, "/api/projects/demo/environments/staging/instances/db", map[string]any{
@@ -335,18 +335,18 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 	if strings.Contains(rawBody, "super-secret-value-must-never-leak") {
 		t.Fatalf("sensitive output value leaked in GET instance response: %s", rawBody)
 	}
-	var got api.ServiceInstanceResponse
+	var got api.InstanceResponse
 	if err := json.Unmarshal([]byte(rawBody), &got); err != nil {
 		t.Fatalf("decode instance: %v", err)
 	}
 	if got.SchemaVersion != 2 || got.HelmRelease == nil || got.HelmRelease.Revision != 3 {
 		t.Fatalf("instance response metadata = %+v", got)
 	}
-	if got.ServiceOutputs["host"].Value != "db.demo-staging.svc" || got.ServiceOutputs["host"].Sensitive {
-		t.Fatalf("non-sensitive output = %+v", got.ServiceOutputs["host"])
+	if got.ComponentOutputs["host"].Value != "db.demo-staging.svc" || got.ComponentOutputs["host"].Sensitive {
+		t.Fatalf("non-sensitive output = %+v", got.ComponentOutputs["host"])
 	}
-	if !got.ServiceOutputs["password"].Sensitive || got.ServiceOutputs["password"].Value != "" {
-		t.Fatalf("sensitive output = %+v", got.ServiceOutputs["password"])
+	if !got.ComponentOutputs["password"].Sensitive || got.ComponentOutputs["password"].Value != "" {
+		t.Fatalf("sensitive output = %+v", got.ComponentOutputs["password"])
 	}
 
 	// Also verify listInstances never leaks sensitive outputs.
@@ -356,7 +356,7 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 	}
 
 	// Patch per-environment override: only overriding storageGb & backup.retentionDays succeeds
-	// because deep-merging with Service.spec.settings supplies required "version".
+	// because deep-merging with Component.spec.settings supplies required "version".
 	s.rec.reset()
 	rec = s.do(t, http.MethodPatch, "/api/projects/demo/environments/staging/instances/db", map[string]any{
 		"settings": map[string]any{
@@ -367,8 +367,8 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid instance settings override = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if !s.rec.has(admin.User, "patch", "v1alpha1.ServiceInstance") {
-		t.Fatalf("expected userClient patch v1alpha1.ServiceInstance, got %+v", s.rec.snapshot())
+	if !s.rec.has(admin.User, "patch", "v1alpha1.Instance") {
+		t.Fatalf("expected userClient patch v1alpha1.Instance, got %+v", s.rec.snapshot())
 	}
 	if strings.Contains(rec.Body.String(), "super-secret-value-must-never-leak") {
 		t.Fatalf("sensitive output leaked in PATCH instance response")
@@ -384,7 +384,7 @@ func TestPluginInstanceSettingsOverrideAndOutputSanitization(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid instance settings override = %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	if s.rec.has(admin.User, "patch", "v1alpha1.ServiceInstance") {
+	if s.rec.has(admin.User, "patch", "v1alpha1.Instance") {
 		t.Fatal("invalid instance override must not write to kubernetes")
 	}
 }

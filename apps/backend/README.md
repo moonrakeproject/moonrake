@@ -1,6 +1,6 @@
 # Backend
 
-Stateless Go backend for Moonrake. Serves the embedded web UI, logs people in, reads and writes `moonrake.io/v1alpha1` resources and Secrets, and streams pod logs, Kubernetes events and live `ServiceInstance` status.
+Stateless Go backend for Moonrake. Serves the embedded web UI, logs people in, reads and writes `moonrake.io/v1alpha1` resources and Secrets, and streams pod logs, Kubernetes events and live `Instance` status.
 
 All persistent state lives in Kubernetes; the operator in `apps/operator` handles all reconciliation.
 

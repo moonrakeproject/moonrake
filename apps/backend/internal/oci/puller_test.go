@@ -45,7 +45,7 @@ func sampleManifest(apiVersion string) *Manifest {
 		Description:      "Managed PostgreSQL databases",
 		Version:          "1.2.0",
 		PluginAPIVersion: apiVersion,
-		ServiceTypes: []ServiceTypeManifest{{
+		ComponentTypes: []ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
 			SchemaVersion:  1,
@@ -53,17 +53,17 @@ func sampleManifest(apiVersion string) *Manifest {
 			Outputs:        []OutputManifest{{Name: "url", Sensitive: true}},
 		}},
 		Panels: []PanelManifest{{
-			ID:           "backups",
-			Title:        "Backups",
-			ServiceTypes: []string{"postgres"},
-			Entrypoint:   "panels/backups.js",
+			ID:             "backups",
+			Title:          "Backups",
+			ComponentTypes: []string{"postgres"},
+			Entrypoint:     "panels/backups.js",
 		}},
 		Actions: []ActionManifest{{
-			ID:           "backup",
-			DisplayName:  "Run Backup",
-			ServiceTypes: []string{"postgres"},
-			Role:         v1alpha1.PluginActionRoleDeployer,
-			Mutating:     true,
+			ID:             "backup",
+			DisplayName:    "Run Backup",
+			ComponentTypes: []string{"postgres"},
+			Role:           v1alpha1.PluginActionRoleDeployer,
+			Mutating:       true,
 		}},
 		Permissions: []v1alpha1.PluginPolicyRule{{
 			APIGroups: []string{"apps"},

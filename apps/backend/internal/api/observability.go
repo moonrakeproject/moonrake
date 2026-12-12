@@ -13,7 +13,7 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/platform/httpx"
 )
 
-func (h *Handler) tailServiceLogs(w http.ResponseWriter, r *http.Request) error {
+func (h *Handler) tailComponentLogs(w http.ResponseWriter, r *http.Request) error {
 	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
 		return err
@@ -40,7 +40,7 @@ func (h *Handler) tailServiceLogs(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	lines, err := kubelogs.Tail(r.Context(), uc.Clientset, ns, r.PathValue("service"), since, limit)
+	lines, err := kubelogs.Tail(r.Context(), uc.Clientset, ns, r.PathValue("component"), since, limit)
 	if err != nil {
 		if k8serrors.IsForbidden(err) {
 			return apierr.FromUserKube(err)
@@ -51,7 +51,7 @@ func (h *Handler) tailServiceLogs(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-func (h *Handler) listServiceEvents(w http.ResponseWriter, r *http.Request) error {
+func (h *Handler) listComponentEvents(w http.ResponseWriter, r *http.Request) error {
 	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
 		return err
@@ -60,7 +60,7 @@ func (h *Handler) listServiceEvents(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	events, err := k8sevents.List(r.Context(), uc.Clientset, ns, r.PathValue("service"))
+	events, err := k8sevents.List(r.Context(), uc.Clientset, ns, r.PathValue("component"))
 	if err != nil {
 		if k8serrors.IsForbidden(err) {
 			return apierr.FromUserKube(err)

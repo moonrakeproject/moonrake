@@ -34,7 +34,7 @@ type RegistryResponse struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// AvailableRegistry is a registry a project's Services can pull with.
+// AvailableRegistry is a registry a project's Components can pull with.
 type AvailableRegistry struct {
 	Name   string                     `json:"name"`
 	Scope  moonrakev1alpha1.RegistryScope `json:"scope"`
@@ -117,7 +117,7 @@ func (h *Handler) listRegistries(w http.ResponseWriter, r *http.Request, namespa
 	return nil
 }
 
-// availableRegistries lists the registries a project's Services may use,
+// availableRegistries lists the registries a project's Components may use,
 // without credentials: the project's own (when the user may list project
 // Secrets) and the shared ones it is allowed.
 func (h *Handler) availableRegistries(w http.ResponseWriter, r *http.Request) error {

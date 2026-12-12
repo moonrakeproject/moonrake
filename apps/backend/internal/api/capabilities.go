@@ -81,9 +81,9 @@ var (
 		"project.delete":      deleteProject,
 		"environments.create": createEnvironments,
 		"environments.delete": deleteEnvironments,
-		"services.create":     createServices,
-		"services.update":     patchServices,
-		"services.delete":     deleteServices,
+		"components.create":   createComponents,
+		"components.update":   patchComponents,
+		"components.delete":   deleteComponents,
 		"registries.manage":   createProjectSecrets,
 		"access.read":         listProjectRoleBindings,
 		"access.manage":       createProjectRoleBindings,
@@ -136,7 +136,7 @@ func (h *Handler) projectCapabilities(w http.ResponseWriter, r *http.Request) er
 }
 
 // evaluatePluginActions lists in-scope installed Plugins for project and checks
-// execute permission on serviceinstances/plugin.<plugin>.<action> in
+// execute permission on instances/plugin.<plugin>.<action> in
 // <project>-<env> concurrently via SAR.
 func (h *Handler) evaluatePluginActions(ctx context.Context, id authz.Identity, project, env string) (map[string]bool, error) {
 	if h.discovery == nil {
@@ -173,7 +173,7 @@ func (h *Handler) evaluatePluginActions(ctx context.Context, id authz.Identity, 
 				check: authz.Check{
 					Verb:        "execute",
 					Group:       groupMoonrake,
-					Resource:    "serviceinstances",
+					Resource:    "instances",
 					Subresource: pluginActionSubresource(p.Name, a.ID),
 					Namespace:   envNS,
 				},

@@ -19,13 +19,13 @@ const (
 	MediaTypeUI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip"
 	// MediaTypeBackendChart identifies the gzipped tar Helm chart for the plugin backend.
 	MediaTypeBackendChart = "application/vnd.moonrake.plugin.backend-chart.v1+tar+gzip"
-	// MediaTypeServiceChart identifies a gzipped tar Helm chart for a single service type.
-	MediaTypeServiceChart = "application/vnd.moonrake.plugin.chart.v1+tar+gzip"
+	// MediaTypeComponentChart identifies a gzipped tar Helm chart for a single component type.
+	MediaTypeComponentChart = "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip"
 	// MediaTypeMigrations identifies the gzipped tar archive of settings migrations.
 	MediaTypeMigrations = "application/vnd.moonrake.plugin.migrations.v1+tar+gzip"
 
-	// AnnotationServiceType names the service type ID for a MediaTypeServiceChart layer.
-	AnnotationServiceType = "dev.moonrake.service-type"
+	// AnnotationComponentType names the component type ID for a MediaTypeComponentChart layer.
+	AnnotationComponentType = "dev.moonrake.component-type"
 )
 
 // Manifest is the full parsed manifest.json embedded in a Moonrake plugin OCI
@@ -39,15 +39,15 @@ type Manifest struct {
 	Homepage         string                      `json:"homepage,omitempty"`
 	Repository       string                      `json:"repository,omitempty"`
 	PluginAPIVersion string                      `json:"pluginApiVersion"`
-	ServiceTypes     []ServiceTypeManifest       `json:"serviceTypes,omitempty"`
+	ComponentTypes   []ComponentTypeManifest     `json:"componentTypes,omitempty"`
 	Panels           []PanelManifest             `json:"panels,omitempty"`
 	Actions          []ActionManifest            `json:"actions,omitempty"`
 	Permissions      []v1alpha1.PluginPolicyRule `json:"permissions,omitempty"`
 	Backend          *BackendManifest            `json:"backend,omitempty"`
 }
 
-// ServiceTypeManifest describes a service type contributed by a plugin.
-type ServiceTypeManifest struct {
+// ComponentTypeManifest describes a component type contributed by a plugin.
+type ComponentTypeManifest struct {
 	ID             string           `json:"id"`
 	DisplayName    string           `json:"displayName,omitempty"`
 	Icon           string           `json:"icon,omitempty"`
@@ -58,7 +58,7 @@ type ServiceTypeManifest struct {
 	Chart          string           `json:"chart,omitempty"`
 }
 
-// OutputManifest describes a single output published by a service type.
+// OutputManifest describes a single output published by a component type.
 type OutputManifest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -70,20 +70,20 @@ type PanelManifest struct {
 	ID             string   `json:"id"`
 	Title          string   `json:"title,omitempty"`
 	Icon           string   `json:"icon,omitempty"`
-	ServiceTypes   []string `json:"serviceTypes,omitempty"`
+	ComponentTypes []string `json:"componentTypes,omitempty"`
 	Entrypoint     string   `json:"entrypoint,omitempty"`
 	RequiredAction string   `json:"requiredAction,omitempty"`
 }
 
 // ActionManifest describes a ConnectRPC action exposed by a plugin backend.
 type ActionManifest struct {
-	ID           string                    `json:"id"`
-	DisplayName  string                    `json:"displayName,omitempty"`
-	Description  string                    `json:"description,omitempty"`
-	ServiceTypes []string                  `json:"serviceTypes,omitempty"`
-	Role         v1alpha1.PluginActionRole `json:"role,omitempty"`
-	Mutating     bool                      `json:"mutating,omitempty"`
-	Streaming    bool                      `json:"streaming,omitempty"`
+	ID             string                    `json:"id"`
+	DisplayName    string                    `json:"displayName,omitempty"`
+	Description    string                    `json:"description,omitempty"`
+	ComponentTypes []string                  `json:"componentTypes,omitempty"`
+	Role           v1alpha1.PluginActionRole `json:"role,omitempty"`
+	Mutating       bool                      `json:"mutating,omitempty"`
+	Streaming      bool                      `json:"streaming,omitempty"`
 }
 
 // BackendManifest describes the optional ConnectRPC backend deployed by a plugin.
@@ -94,7 +94,7 @@ type BackendManifest struct {
 
 // StatusSummaries holds compact metadata summaries derived from a Manifest.
 type StatusSummaries struct {
-	ServiceTypes        []v1alpha1.PluginServiceTypeSummary
+	ComponentTypes      []v1alpha1.PluginComponentTypeSummary
 	Panels              []v1alpha1.PluginPanelSummary
 	Actions             []v1alpha1.PluginActionSummary
 	DeclaredPermissions []v1alpha1.PluginPolicyRule
@@ -128,15 +128,15 @@ func (m *Manifest) Validate() error {
 		return fmt.Errorf("plugin manifest missing required field \"pluginApiVersion\"")
 	}
 
-	seenServiceTypes := make(map[string]struct{}, len(m.ServiceTypes))
-	for i, st := range m.ServiceTypes {
-		if !isSafeIdentifier(st.ID) {
-			return fmt.Errorf("plugin manifest serviceTypes[%d] has invalid id %q", i, st.ID)
+	seenComponentTypes := make(map[string]struct{}, len(m.ComponentTypes))
+	for i, ct := range m.ComponentTypes {
+		if !isSafeIdentifier(ct.ID) {
+			return fmt.Errorf("plugin manifest componentTypes[%d] has invalid id %q", i, ct.ID)
 		}
-		if _, dup := seenServiceTypes[st.ID]; dup {
-			return fmt.Errorf("plugin manifest has duplicate serviceType id %q", st.ID)
+		if _, dup := seenComponentTypes[ct.ID]; dup {
+			return fmt.Errorf("plugin manifest has duplicate componentType id %q", ct.ID)
 		}
-		seenServiceTypes[st.ID] = struct{}{}
+		seenComponentTypes[ct.ID] = struct{}{}
 	}
 
 	seenPanels := make(map[string]struct{}, len(m.Panels))
@@ -173,19 +173,19 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 
 	var out StatusSummaries
 
-	if len(m.ServiceTypes) > 0 {
-		out.ServiceTypes = make([]v1alpha1.PluginServiceTypeSummary, 0, len(m.ServiceTypes))
-		for _, st := range m.ServiceTypes {
-			summary := v1alpha1.PluginServiceTypeSummary{
-				ID:            st.ID,
-				DisplayName:   st.DisplayName,
-				Icon:          st.Icon,
-				Description:   st.Description,
-				SchemaVersion: st.SchemaVersion,
+	if len(m.ComponentTypes) > 0 {
+		out.ComponentTypes = make([]v1alpha1.PluginComponentTypeSummary, 0, len(m.ComponentTypes))
+		for _, ct := range m.ComponentTypes {
+			summary := v1alpha1.PluginComponentTypeSummary{
+				ID:            ct.ID,
+				DisplayName:   ct.DisplayName,
+				Icon:          ct.Icon,
+				Description:   ct.Description,
+				SchemaVersion: ct.SchemaVersion,
 			}
-			if len(st.Outputs) > 0 {
-				summary.Outputs = make([]v1alpha1.PluginOutputSummary, 0, len(st.Outputs))
-				for _, o := range st.Outputs {
+			if len(ct.Outputs) > 0 {
+				summary.Outputs = make([]v1alpha1.PluginOutputSummary, 0, len(ct.Outputs))
+				for _, o := range ct.Outputs {
 					summary.Outputs = append(summary.Outputs, v1alpha1.PluginOutputSummary{
 						Name:        o.Name,
 						Description: o.Description,
@@ -193,7 +193,7 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 					})
 				}
 			}
-			out.ServiceTypes = append(out.ServiceTypes, summary)
+			out.ComponentTypes = append(out.ComponentTypes, summary)
 		}
 	}
 
@@ -204,7 +204,7 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 				ID:             p.ID,
 				Title:          p.Title,
 				Icon:           p.Icon,
-				ServiceTypes:   slices.Clone(p.ServiceTypes),
+				ComponentTypes: slices.Clone(p.ComponentTypes),
 				Entrypoint:     p.Entrypoint,
 				RequiredAction: p.RequiredAction,
 			})
@@ -215,13 +215,13 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 		out.Actions = make([]v1alpha1.PluginActionSummary, 0, len(m.Actions))
 		for _, a := range m.Actions {
 			out.Actions = append(out.Actions, v1alpha1.PluginActionSummary{
-				ID:           a.ID,
-				DisplayName:  a.DisplayName,
-				Description:  a.Description,
-				ServiceTypes: slices.Clone(a.ServiceTypes),
-				Role:         a.Role,
-				Mutating:     a.Mutating,
-				Streaming:    a.Streaming,
+				ID:             a.ID,
+				DisplayName:    a.DisplayName,
+				Description:    a.Description,
+				ComponentTypes: slices.Clone(a.ComponentTypes),
+				Role:           a.Role,
+				Mutating:       a.Mutating,
+				Streaming:      a.Streaming,
 			})
 		}
 	}

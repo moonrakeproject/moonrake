@@ -90,20 +90,20 @@ var (
 	updateEnvironment  = rule{verb: "update", group: groupMoonrake, resource: "environments", scope: scopeEnv, nameParam: "env"}
 	deleteEnvironments = rule{verb: "delete", group: groupMoonrake, resource: "environments", scope: scopeProject, nameParam: "env"}
 
-	listServices   = rule{verb: "list", group: groupMoonrake, resource: "services", scope: scopeProject}
-	createServices = rule{verb: "create", group: groupMoonrake, resource: "services", scope: scopeProject}
-	patchServices  = rule{verb: "patch", group: groupMoonrake, resource: "services", scope: scopeProject, nameParam: "service"}
-	deleteServices = rule{verb: "delete", group: groupMoonrake, resource: "services", scope: scopeProject, nameParam: "service"}
+	listComponents   = rule{verb: "list", group: groupMoonrake, resource: "components", scope: scopeProject}
+	createComponents = rule{verb: "create", group: groupMoonrake, resource: "components", scope: scopeProject}
+	patchComponents  = rule{verb: "patch", group: groupMoonrake, resource: "components", scope: scopeProject, nameParam: "component"}
+	deleteComponents = rule{verb: "delete", group: groupMoonrake, resource: "components", scope: scopeProject, nameParam: "component"}
 
-	listInstances  = rule{verb: "list", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv}
-	watchInstances = rule{verb: "watch", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv}
-	getInstance    = rule{verb: "get", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
-	patchInstances = rule{verb: "patch", group: groupMoonrake, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
+	listInstances  = rule{verb: "list", group: groupMoonrake, resource: "instances", scope: scopeEnv}
+	watchInstances = rule{verb: "watch", group: groupMoonrake, resource: "instances", scope: scopeEnv}
+	getInstance    = rule{verb: "get", group: groupMoonrake, resource: "instances", scope: scopeEnv, nameParam: "instance"}
+	patchInstances = rule{verb: "patch", group: groupMoonrake, resource: "instances", scope: scopeEnv, nameParam: "instance"}
 	// deployInstances and scaleInstances are virtual subresources: Kubernetes
 	// does not serve them, but RBAC rules can grant them, which lets the
 	// deployer role deploy and scale without editing anything else.
-	deployInstances = rule{verb: "update", group: groupMoonrake, resource: "serviceinstances", subresource: "deploy", scope: scopeEnv, nameParam: "service"}
-	scaleInstances  = rule{verb: "update", group: groupMoonrake, resource: "serviceinstances", subresource: "scale", scope: scopeEnv, nameParam: "service"}
+	deployInstances = rule{verb: "update", group: groupMoonrake, resource: "instances", subresource: "deploy", scope: scopeEnv, nameParam: "instance"}
+	scaleInstances  = rule{verb: "update", group: groupMoonrake, resource: "instances", subresource: "scale", scope: scopeEnv, nameParam: "instance"}
 
 	listEnvSecrets   = rule{verb: "list", group: groupCore, resource: "secrets", scope: scopeEnv}
 	createEnvSecrets = rule{verb: "create", group: groupCore, resource: "secrets", scope: scopeEnv}
@@ -145,16 +145,16 @@ var (
 	deletePlugin  = rule{verb: "delete", group: groupMoonrake, resource: "plugins", scope: scopeCluster, nameParam: "name"}
 
 	// executePluginAction authorizes virtual subresource
-	// serviceinstances/plugin.<plugin>.<action> (verb execute) in <project>-<env>.
+	// instances/plugin.<plugin>.<action> (verb execute) in <project>-<env>.
 	executePluginAction = rule{
 		verb:     "execute",
 		group:    groupMoonrake,
-		resource: "serviceinstances",
+		resource: "instances",
 		subresourceFunc: func(r *http.Request) string {
 			return pluginActionSubresource(r.PathValue("plugin"), r.PathValue("action"))
 		},
 		scope:     scopeEnv,
-		nameParam: "service",
+		nameParam: "component",
 	}
 )
 
@@ -164,7 +164,7 @@ type route struct {
 	handler func(http.ResponseWriter, *http.Request) error
 	// rules must all be allowed.
 	rules []rule
-	// viewer requires read access to the project: list services in its
+	// viewer requires read access to the project: list components in its
 	// namespace or list instances in one of its environments.
 	viewer bool
 	// allowProjectQueryViewer lets viewers of ?project=<name> access the route
@@ -194,29 +194,29 @@ func (h *Handler) Routes() []route {
 		{pattern: "PATCH /api/projects/{project}/environments/{env}", handler: h.patchEnvironment, rules: []rule{updateEnvironment}, mutating: true},
 		{pattern: "DELETE /api/projects/{project}/environments/{env}", handler: h.deleteEnvironment, rules: []rule{deleteEnvironments}, mutating: true},
 
-		{pattern: "GET /api/projects/{project}/services", handler: h.listServices, viewer: true},
-		{pattern: "POST /api/projects/{project}/services", handler: h.createService, rules: []rule{createServices}, mutating: true},
-		{pattern: "GET /api/projects/{project}/services/{service}", handler: h.getService, viewer: true},
-		{pattern: "PATCH /api/projects/{project}/services/{service}", handler: h.patchService, rules: []rule{patchServices}, mutating: true},
-		{pattern: "DELETE /api/projects/{project}/services/{service}", handler: h.deleteService, rules: []rule{deleteServices}, mutating: true},
+		{pattern: "GET /api/projects/{project}/components", handler: h.listComponents, viewer: true},
+		{pattern: "POST /api/projects/{project}/components", handler: h.createComponent, rules: []rule{createComponents}, mutating: true},
+		{pattern: "GET /api/projects/{project}/components/{component}", handler: h.getComponent, viewer: true},
+		{pattern: "PATCH /api/projects/{project}/components/{component}", handler: h.patchComponent, rules: []rule{patchComponents}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/components/{component}", handler: h.deleteComponent, rules: []rule{deleteComponents}, mutating: true},
 
 		{pattern: "GET /api/projects/{project}/environments/{env}/instances", handler: h.listInstances, rules: []rule{listInstances}},
-		{pattern: "GET /api/projects/{project}/environments/{env}/instances/{service}", handler: h.getInstance, rules: []rule{getInstance}},
+		{pattern: "GET /api/projects/{project}/environments/{env}/instances/{instance}", handler: h.getInstance, rules: []rule{getInstance}},
 		// What patching needs depends on the fields changed; the handler checks.
-		{pattern: "PATCH /api/projects/{project}/environments/{env}/instances/{service}", handler: h.patchInstance, rules: []rule{getInstance}, mutating: true},
-		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{service}/redeploy", handler: h.redeployInstance, rules: []rule{deployInstances}, mutating: true},
+		{pattern: "PATCH /api/projects/{project}/environments/{env}/instances/{instance}", handler: h.patchInstance, rules: []rule{getInstance}, mutating: true},
+		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{instance}/redeploy", handler: h.redeployInstance, rules: []rule{deployInstances}, mutating: true},
 		// Promote also needs to read the source instance; the handler checks.
-		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{service}/promote", handler: h.promoteInstance, rules: []rule{deployInstances}, mutating: true},
+		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{instance}/promote", handler: h.promoteInstance, rules: []rule{deployInstances}, mutating: true},
 
 		{pattern: "GET /api/projects/{project}/environments/{env}/secrets", handler: h.listEnvSecrets, rules: []rule{listEnvSecrets}},
 		{pattern: "PUT /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.upsertEnvSecret, rules: []rule{createEnvSecrets, updateEnvSecrets}, mutating: true},
 		{pattern: "DELETE /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.deleteEnvSecret, rules: []rule{deleteEnvSecrets}, mutating: true},
 
-		{pattern: "GET /api/projects/{project}/environments/{env}/services/{service}/logs", handler: h.tailServiceLogs, rules: []rule{readLogs}},
-		{pattern: "GET /api/projects/{project}/environments/{env}/services/{service}/events", handler: h.listServiceEvents, rules: []rule{listEvents}},
-		{pattern: "POST /api/projects/{project}/environments/{env}/services/{service}/actions/{plugin}/{action}", handler: h.invokePluginAction, rules: []rule{executePluginAction}, pluginAction: true},
+		{pattern: "GET /api/projects/{project}/environments/{env}/components/{component}/logs", handler: h.tailComponentLogs, rules: []rule{readLogs}},
+		{pattern: "GET /api/projects/{project}/environments/{env}/components/{component}/events", handler: h.listComponentEvents, rules: []rule{listEvents}},
+		{pattern: "POST /api/projects/{project}/environments/{env}/components/{component}/actions/{plugin}/{action}", handler: h.invokePluginAction, rules: []rule{executePluginAction}, pluginAction: true},
 		{pattern: "GET /api/sse/projects/{project}/environments/{env}/status", handler: h.streamEnvStatus, rules: []rule{listInstances, watchInstances}},
-		{pattern: "GET /api/sse/projects/{project}/environments/{env}/services/{service}/events", handler: h.streamServiceEvents, rules: []rule{watchEvents}},
+		{pattern: "GET /api/sse/projects/{project}/environments/{env}/components/{component}/events", handler: h.streamComponentEvents, rules: []rule{watchEvents}},
 
 		{pattern: "GET /api/registries", handler: h.listSharedRegistries, rules: []rule{listSharedSecrets}},
 		{pattern: "POST /api/registries", handler: h.upsertSharedRegistry, rules: []rule{createSharedSecrets, updateSharedSecrets}, mutating: true},
@@ -248,7 +248,7 @@ func (h *Handler) Routes() []route {
 		{pattern: "PATCH /api/plugins/{name}", handler: h.patchPlugin, rules: []rule{patchPlugin}, mutating: true},
 		{pattern: "DELETE /api/plugins/{name}", handler: h.deletePlugin, rules: []rule{deletePlugin}, mutating: true},
 		{pattern: "GET /api/plugins/{name}/dependents", handler: h.getPluginDependents, rules: []rule{getPlugin}},
-		{pattern: "GET /api/plugins/{name}/schemas/{serviceType}", handler: h.getPluginSchema, rules: []rule{getPlugin}},
+		{pattern: "GET /api/plugins/{name}/schemas/{componentType}", handler: h.getPluginSchema, rules: []rule{getPlugin}},
 		{pattern: "GET /api/plugins/{name}/dev/ui/{path...}", handler: h.serveDevPluginUIAsset, rules: []rule{getPlugin}},
 		{pattern: "GET /api/plugins/{name}/{digest}/ui/{path...}", handler: h.servePluginUIAsset, rules: []rule{getPlugin}},
 		{pattern: "GET /api/dev/plugins/tunnel", handler: h.handleDevPluginTunnel, rules: []rule{createPlugins}},
@@ -351,7 +351,7 @@ func (h *Handler) audit(r *http.Request, rt route, id authz.Identity, err error)
 		"route", rt.pattern,
 		"project", r.PathValue("project"),
 		"environment", r.PathValue("env"),
-		"name", firstNonEmpty(r.PathValue("service"), r.PathValue("name")),
+		"name", firstNonEmpty(r.PathValue("component"), r.PathValue("instance"), r.PathValue("name")),
 		"status", status,
 	)
 }

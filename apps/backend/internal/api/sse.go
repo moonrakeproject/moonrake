@@ -23,8 +23,8 @@ const (
 	sseHeartbeat = 25 * time.Second
 )
 
-// streamEnvStatus watches ServiceInstances in an Environment namespace and
-// pushes full status maps (keyed by service name) over SSE. Errors before the
+// streamEnvStatus watches Instances in an Environment namespace and
+// pushes full status maps (keyed by component name) over SSE. Errors before the
 // stream starts are returned; afterwards the stream just ends, including when
 // the session expires.
 func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error {
@@ -38,17 +38,17 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 
-	var list moonrakev1alpha1.ServiceInstanceList
+	var list moonrakev1alpha1.InstanceList
 	if err := uc.Client.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
 		return apierr.FromUserKube(err)
 	}
-	statuses := make(map[string]moonrakev1alpha1.ServiceInstanceStatus, len(list.Items))
+	statuses := make(map[string]moonrakev1alpha1.InstanceStatus, len(list.Items))
 	for i := range list.Items {
-		si := &list.Items[i]
-		statuses[si.Name] = si.Status
+		inst := &list.Items[i]
+		statuses[inst.Name] = inst.Status
 	}
 
-	watcher, err := uc.Client.Watch(r.Context(), &moonrakev1alpha1.ServiceInstanceList{}, client.InNamespace(ns), &client.ListOptions{
+	watcher, err := uc.Client.Watch(r.Context(), &moonrakev1alpha1.InstanceList{}, client.InNamespace(ns), &client.ListOptions{
 		Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion},
 	})
 	if err != nil {
@@ -92,15 +92,15 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 			if !ok {
 				return nil
 			}
-			si, ok := ev.Object.(*moonrakev1alpha1.ServiceInstance)
+			inst, ok := ev.Object.(*moonrakev1alpha1.Instance)
 			if !ok {
 				continue
 			}
 			switch ev.Type {
 			case watch.Added, watch.Modified:
-				statuses[si.Name] = si.Status
+				statuses[inst.Name] = inst.Status
 			case watch.Deleted:
-				delete(statuses, si.Name)
+				delete(statuses, inst.Name)
 			default:
 				continue
 			}
@@ -124,9 +124,9 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 	}
 }
 
-// streamServiceEvents watches Events in the Environment namespace and streams
-// the ones about the given service over SSE.
-func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) error {
+// streamComponentEvents watches Events in the Environment namespace and streams
+// the ones about the given component over SSE.
+func (h *Handler) streamComponentEvents(w http.ResponseWriter, r *http.Request) error {
 	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
 		return err
@@ -135,7 +135,7 @@ func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	serviceName := r.PathValue("service")
+	componentName := r.PathValue("component")
 
 	watcher, err := uc.Clientset.CoreV1().Events(ns).Watch(r.Context(), metav1.ListOptions{})
 	if err != nil {
@@ -169,7 +169,7 @@ func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) er
 				continue
 			}
 			ke, ok := ev.Object.(*corev1.Event)
-			if !ok || !k8sevents.Matches(ke, serviceName) {
+			if !ok || !k8sevents.Matches(ke, componentName) {
 				continue
 			}
 			payload, err := json.Marshal(k8sevents.Convert(ke))

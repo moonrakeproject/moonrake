@@ -162,11 +162,11 @@ func readyPostgresPlugin(endpoint string) *moonrakev1alpha1.Plugin {
 			Phase:           moonrakev1alpha1.PluginPhaseReady,
 			Version:         "1.0.0",
 			BackendEndpoint: endpoint,
-			ServiceTypes:    []moonrakev1alpha1.PluginServiceTypeSummary{{ID: "postgres"}},
+			ComponentTypes:  []moonrakev1alpha1.PluginComponentTypeSummary{{ID: "postgres"}},
 			Actions: []moonrakev1alpha1.PluginActionSummary{
-				{ID: "query", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
-				{ID: "truncate", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleEditor, Mutating: true},
-				{ID: "dump", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer, Streaming: true},
+				{ID: "query", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+				{ID: "truncate", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleEditor, Mutating: true},
+				{ID: "dump", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer, Streaming: true},
 			},
 		},
 	}
@@ -195,45 +195,45 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 			},
 		},
 	}
-	svc := &moonrakev1alpha1.Service{
+	comp := &moonrakev1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "demo"},
-		Spec: moonrakev1alpha1.ServiceSpec{
-			Plugin:      "postgres",
-			ServiceType: "postgres",
-			Settings:    &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storage":{"sizeGb":20,"class":"gp3"}}`)},
+		Spec: moonrakev1alpha1.ComponentSpec{
+			Plugin:        "postgres",
+			ComponentType: "postgres",
+			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storage":{"sizeGb":20,"class":"gp3"}}`)},
 			Env: []moonrakev1alpha1.EnvVar{
-				{Name: "OVERRIDE_ME", Value: strPtr("service-val")},
+				{Name: "OVERRIDE_ME", Value: strPtr("component-val")},
 				{Name: "API_HOST", ValueFrom: &moonrakev1alpha1.EnvVarSource{
-					ServiceRef: &moonrakev1alpha1.ServiceRef{Name: "api", Output: moonrakev1alpha1.OutputHost},
+					ComponentRef: &moonrakev1alpha1.ComponentRef{Name: "api", Output: moonrakev1alpha1.OutputHost},
 				}},
 			},
 		},
 	}
-	si := &moonrakev1alpha1.ServiceInstance{
+	inst := &moonrakev1alpha1.Instance{
 		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "demo-staging"},
-		Spec: moonrakev1alpha1.ServiceInstanceSpec{
-			Service:  "db",
-			Settings: &apiextensionsv1.JSON{Raw: []byte(`{"storage":{"sizeGb":50}}`)},
+		Spec: moonrakev1alpha1.InstanceSpec{
+			Component: "db",
+			Settings:  &apiextensionsv1.JSON{Raw: []byte(`{"storage":{"sizeGb":50}}`)},
 			Env: []moonrakev1alpha1.EnvVar{
 				{Name: "INSTANCE_FLAG", Value: strPtr("enabled")},
 			},
 		},
-		Status: moonrakev1alpha1.ServiceInstanceStatus{
+		Status: moonrakev1alpha1.InstanceStatus{
 			Outputs: &moonrakev1alpha1.Outputs{
 				Host:        "db.demo-staging.svc",
 				Port:        5432,
 				InternalURL: "http://db.demo-staging.svc:5432",
 			},
-			ServiceOutputs: map[string]moonrakev1alpha1.OutputValue{
+			ComponentOutputs: map[string]moonrakev1alpha1.OutputValue{
 				"database": {Value: "appdb"},
 				"password": {Sensitive: true},
 			},
 		},
 	}
-	apiInst := &moonrakev1alpha1.ServiceInstance{
+	apiInst := &moonrakev1alpha1.Instance{
 		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "demo-staging"},
-		Spec:       moonrakev1alpha1.ServiceInstanceSpec{Service: "api"},
-		Status: moonrakev1alpha1.ServiceInstanceStatus{
+		Spec:       moonrakev1alpha1.InstanceSpec{Component: "api"},
+		Status: moonrakev1alpha1.InstanceStatus{
 			Outputs: &moonrakev1alpha1.Outputs{Host: "api.demo-staging.svc"},
 		},
 	}
@@ -259,19 +259,19 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 		},
 	}
 
-	// Viewer has ONLY execute on serviceinstances/plugin.postgres.query (NO secrets RBAC!).
+	// Viewer has ONLY execute on instances/plugin.postgres.query (NO secrets RBAC!).
 	viewerPolicy := authztest.Policy{
 		{
 			Subject:     "oidc:alice",
 			Verb:        "execute",
 			Group:       "moonrake.io",
-			Resource:    "serviceinstances",
+			Resource:    "instances",
 			Subresource: "plugin.postgres.query",
 			Namespace:   "demo-staging",
 		},
 	}
 
-	objs := []client.Object{proj, envObj, svc, si, apiInst, outputsSecret, tokenSecret, readyPostgresPlugin(srv.URL)}
+	objs := []client.Object{proj, envObj, comp, inst, apiInst, outputsSecret, tokenSecret, readyPostgresPlugin(srv.URL)}
 	var proxy *pluginrpc.Proxy
 	ts := newTestServerWithOpts(t, alice, viewerPolicy, []api.Option{
 		// Wire real pluginrpc.Proxy after client is created by using TokenFunc against tokenSecret below.
@@ -283,7 +283,7 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 		api.WithActionProxy(proxy),
 	}, objs...)
 
-	rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/postgres/query", map[string]any{
+	rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/postgres/query", map[string]any{
 		"sql": "SELECT 1",
 	})
 	if rec.Code != http.StatusOK {
@@ -317,7 +317,7 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 	}
 	actx := gotReq.GetContext()
 	if actx.GetProject() != "demo" || actx.GetEnvironment() != "staging" || actx.GetNamespace() != "demo-staging" ||
-		actx.GetService() != "db" || actx.GetServiceType() != "postgres" {
+		actx.GetComponent() != "db" || actx.GetComponentType() != "postgres" {
 		t.Fatalf("unexpected action context coordinates: %+v", actx)
 	}
 	if actx.GetActor().GetUser() != "oidc:alice" || !slices.Equal(actx.GetActor().GetGroups(), alice.Groups) {
@@ -329,16 +329,16 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 	if settings["version"] != "16" || storage["sizeGb"] != float64(50) || storage["class"] != "gp3" {
 		t.Fatalf("unexpected merged settings: %+v", settings)
 	}
-	// Variables merged with precedence + serviceRef + sensitive outputs.
+	// Variables merged with precedence + componentRef + sensitive outputs.
 	vars := actx.GetVariables()
 	if vars["SHARED"] != "from-project" || vars["ENV_ONLY"] != "staging" ||
-		vars["OVERRIDE_ME"] != "service-val" || vars["INSTANCE_FLAG"] != "enabled" ||
+		vars["OVERRIDE_ME"] != "component-val" || vars["INSTANCE_FLAG"] != "enabled" ||
 		vars["API_HOST"] != "api.demo-staging.svc" ||
 		vars["PGPASSWORD"] != "super-secret-pg-pass" ||
 		vars["DATABASE_URL"] != "postgres://app:super-secret-pg-pass@db.demo-staging.svc:5432/appdb" {
 		t.Fatalf("unexpected variables: %+v", vars)
 	}
-	// Outputs include status.outputs, non-sensitive serviceOutputs, and <instance>-outputs Secret.
+	// Outputs include status.outputs, non-sensitive componentOutputs, and <instance>-outputs Secret.
 	outs := actx.GetOutputs()
 	if outs["host"] != "db.demo-staging.svc" || outs["port"] != "5432" ||
 		outs["internalUrl"] != "http://db.demo-staging.svc:5432" ||
@@ -355,7 +355,7 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 	}
 	a := entries[0]
 	if a["actor"] != "oidc:alice" || a["method"] != "oidc" || a["project"] != "demo" ||
-		a["environment"] != "staging" || a["service"] != "db" ||
+		a["environment"] != "staging" || a["component"] != "db" ||
 		a["plugin"] != "postgres" || a["action"] != "query" ||
 		a["status"] != int64(http.StatusOK) {
 		t.Fatalf("unexpected audit entry: %+v", a)
@@ -398,8 +398,8 @@ func TestPluginActionStreamSSERoundTrip(t *testing.T) {
 	}
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		service("demo", "db"),
-		instance("demo", "staging", "db", moonrakev1alpha1.ServiceInstanceStatus{}),
+		component("demo", "db"),
+		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		tokenSecret,
 		readyPostgresPlugin(srv.URL),
 	}
@@ -408,7 +408,7 @@ func TestPluginActionStreamSSERoundTrip(t *testing.T) {
 			Subject:     "oidc:alice",
 			Verb:        "execute",
 			Group:       "moonrake.io",
-			Resource:    "serviceinstances",
+			Resource:    "instances",
 			Subresource: "plugin.postgres.dump",
 			Namespace:   "demo-staging",
 		},
@@ -420,7 +420,7 @@ func TestPluginActionStreamSSERoundTrip(t *testing.T) {
 	httpSrv := httptest.NewServer(s.mux)
 	t.Cleanup(httpSrv.Close)
 
-	req, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/projects/demo/environments/staging/services/db/actions/postgres/dump", strings.NewReader(`{"format":"custom"}`))
+	req, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/projects/demo/environments/staging/components/db/actions/postgres/dump", strings.NewReader(`{"format":"custom"}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -501,8 +501,8 @@ func TestPluginActionRBACDenyAuditsAndDoesNotCallBackend(t *testing.T) {
 
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		service("demo", "db"),
-		instance("demo", "staging", "db", moonrakev1alpha1.ServiceInstanceStatus{}),
+		component("demo", "db"),
+		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		readyPostgresPlugin(srv.URL),
 	}
 	// Viewer may run postgres.query, NOT editor action postgres.truncate.
@@ -511,7 +511,7 @@ func TestPluginActionRBACDenyAuditsAndDoesNotCallBackend(t *testing.T) {
 			Subject:     "oidc:alice",
 			Verb:        "execute",
 			Group:       "moonrake.io",
-			Resource:    "serviceinstances",
+			Resource:    "instances",
 			Subresource: "plugin.postgres.query",
 			Namespace:   "demo-staging",
 		},
@@ -521,7 +521,7 @@ func TestPluginActionRBACDenyAuditsAndDoesNotCallBackend(t *testing.T) {
 	}))
 	s := newTestServerWithOpts(t, alice, viewerPolicy, []api.Option{api.WithActionProxy(proxy)}, objs...)
 
-	rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/postgres/truncate", map[string]any{
+	rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/postgres/truncate", map[string]any{
 		"table": "users",
 	})
 	if rec.Code != http.StatusForbidden {
@@ -562,8 +562,8 @@ func TestPluginActionFaultIsolationCircuitBreakerAndErrorMapping(t *testing.T) {
 
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		service("demo", "db"),
-		instance("demo", "staging", "db", moonrakev1alpha1.ServiceInstanceStatus{}),
+		component("demo", "db"),
+		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		readyPostgresPlugin(srv.URL),
 	}
 	proxy := pluginrpc.NewProxy(pluginrpc.TokenFunc(func(context.Context, string) (string, error) {
@@ -574,7 +574,7 @@ func TestPluginActionFaultIsolationCircuitBreakerAndErrorMapping(t *testing.T) {
 		Now:              clock,
 	})
 	s := newTestServerWithOpts(t, admin, adminPolicy, []api.Option{api.WithActionProxy(proxy)}, objs...)
-	actionPath := "/api/projects/demo/environments/staging/services/db/actions/postgres/query"
+	actionPath := "/api/projects/demo/environments/staging/components/db/actions/postgres/query"
 
 	// Connect application error mapping (400, 403, 404).
 	for _, tc := range []struct {
@@ -707,10 +707,10 @@ func TestCapabilitiesIncludesInScopePluginActions(t *testing.T) {
 	}
 
 	policy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "demo"},
-		{Subject: "oidc:alice", Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy", Namespace: "demo-staging"},
-		{Subject: "oidc:alice", Verb: "execute", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "plugin.postgres.query", Namespace: "demo-staging"},
-		{Subject: "oidc:alice", Verb: "execute", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "plugin.postgres.dump", Namespace: "demo-staging"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "demo"},
+		{Subject: "oidc:alice", Verb: "update", Group: "moonrake.io", Resource: "instances", Subresource: "deploy", Namespace: "demo-staging"},
+		{Subject: "oidc:alice", Verb: "execute", Group: "moonrake.io", Resource: "instances", Subresource: "plugin.postgres.query", Namespace: "demo-staging"},
+		{Subject: "oidc:alice", Verb: "execute", Group: "moonrake.io", Resource: "instances", Subresource: "plugin.postgres.dump", Namespace: "demo-staging"},
 	}
 
 	s := newTestServer(t, alice, policy,
@@ -789,8 +789,8 @@ func TestPluginActionValidationEdgeCases(t *testing.T) {
 
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"),
-		service("demo", "db"),
-		instance("demo", "staging", "db", moonrakev1alpha1.ServiceInstanceStatus{}),
+		component("demo", "db"),
+		instance("demo", "staging", "db", moonrakev1alpha1.InstanceStatus{}),
 		readyPostgresPlugin(srv.URL),
 		outOfScope,
 		degraded,
@@ -798,18 +798,18 @@ func TestPluginActionValidationEdgeCases(t *testing.T) {
 	proxy := pluginrpc.NewProxy(nil)
 	s := newTestServerWithOpts(t, admin, adminPolicy, []api.Option{api.WithActionProxy(proxy)}, objs...)
 
-	if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/other-only/ping", nil); rec.Code != http.StatusNotFound {
+	if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/other-only/ping", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("out-of-scope plugin = %d %s, want 404", rec.Code, rec.Body.String())
 	}
-	if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/degraded/ping", nil); rec.Code != http.StatusServiceUnavailable {
+	if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/degraded/ping", nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("degraded plugin = %d %s, want 503", rec.Code, rec.Body.String())
 	}
-	if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/postgres/unknown", nil); rec.Code != http.StatusNotFound {
+	if rec := s.do(t, http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/postgres/unknown", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("undeclared action = %d %s, want 404", rec.Code, rec.Body.String())
 	}
 
 	// Invalid JSON payload returns 400.
-	req := httptest.NewRequest(http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/postgres/query", strings.NewReader("{not-json"))
+	req := httptest.NewRequest(http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/postgres/query", strings.NewReader("{not-json"))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, req)

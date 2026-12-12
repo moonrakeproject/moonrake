@@ -180,8 +180,8 @@ type ActionContext struct {
 	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
 	Environment   string                 `protobuf:"bytes,2,opt,name=environment,proto3" json:"environment,omitempty"`
 	Namespace     string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	Service       string                 `protobuf:"bytes,4,opt,name=service,proto3" json:"service,omitempty"`
-	ServiceType   string                 `protobuf:"bytes,5,opt,name=service_type,json=serviceType,proto3" json:"service_type,omitempty"`
+	Component     string                 `protobuf:"bytes,4,opt,name=component,proto3" json:"component,omitempty"`
+	ComponentType string                 `protobuf:"bytes,5,opt,name=component_type,json=componentType,proto3" json:"component_type,omitempty"`
 	Actor         *ActionActor           `protobuf:"bytes,6,opt,name=actor,proto3" json:"actor,omitempty"`
 	Settings      *structpb.Struct       `protobuf:"bytes,7,opt,name=settings,proto3" json:"settings,omitempty"`
 	Variables     map[string]string      `protobuf:"bytes,8,rep,name=variables,proto3" json:"variables,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -241,16 +241,16 @@ func (x *ActionContext) GetNamespace() string {
 	return ""
 }
 
-func (x *ActionContext) GetService() string {
+func (x *ActionContext) GetComponent() string {
 	if x != nil {
-		return x.Service
+		return x.Component
 	}
 	return ""
 }
 
-func (x *ActionContext) GetServiceType() string {
+func (x *ActionContext) GetComponentType() string {
 	if x != nil {
-		return x.ServiceType
+		return x.ComponentType
 	}
 	return ""
 }
@@ -454,7 +454,7 @@ func (x *StreamActionResponse) GetBinaryChunk() []byte {
 // MigrateSettingsRequest requests a settings migration between schema versions.
 type MigrateSettingsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	ServiceType   string                 `protobuf:"bytes,1,opt,name=service_type,json=serviceType,proto3" json:"service_type,omitempty"`
+	ComponentType string                 `protobuf:"bytes,1,opt,name=component_type,json=componentType,proto3" json:"component_type,omitempty"`
 	FromVersion   int32                  `protobuf:"varint,2,opt,name=from_version,json=fromVersion,proto3" json:"from_version,omitempty"`
 	ToVersion     int32                  `protobuf:"varint,3,opt,name=to_version,json=toVersion,proto3" json:"to_version,omitempty"`
 	SettingsJson  string                 `protobuf:"bytes,4,opt,name=settings_json,json=settingsJson,proto3" json:"settings_json,omitempty"`
@@ -492,9 +492,9 @@ func (*MigrateSettingsRequest) Descriptor() ([]byte, []int) {
 	return file_moonrake_plugin_v1_plugin_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *MigrateSettingsRequest) GetServiceType() string {
+func (x *MigrateSettingsRequest) GetComponentType() string {
 	if x != nil {
-		return x.ServiceType
+		return x.ComponentType
 	}
 	return ""
 }
@@ -577,13 +577,13 @@ const file_moonrake_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x12plugin_api_version\x18\x03 \x01(\tR\x10pluginApiVersion\"9\n" +
 	"\vActionActor\x12\x12\n" +
 	"\x04user\x18\x01 \x01(\tR\x04user\x12\x16\n" +
-	"\x06groups\x18\x02 \x03(\tR\x06groups\"\xa6\x04\n" +
+	"\x06groups\x18\x02 \x03(\tR\x06groups\"\xae\x04\n" +
 	"\rActionContext\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12 \n" +
 	"\venvironment\x18\x02 \x01(\tR\venvironment\x12\x1c\n" +
-	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12\x18\n" +
-	"\aservice\x18\x04 \x01(\tR\aservice\x12!\n" +
-	"\fservice_type\x18\x05 \x01(\tR\vserviceType\x125\n" +
+	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12\x1c\n" +
+	"\tcomponent\x18\x04 \x01(\tR\tcomponent\x12%\n" +
+	"\x0ecomponent_type\x18\x05 \x01(\tR\rcomponentType\x125\n" +
 	"\x05actor\x18\x06 \x01(\v2\x1f.moonrake.plugin.v1.ActionActorR\x05actor\x123\n" +
 	"\bsettings\x18\a \x01(\v2\x17.google.protobuf.StructR\bsettings\x12N\n" +
 	"\tvariables\x18\b \x03(\v20.moonrake.plugin.v1.ActionContext.VariablesEntryR\tvariables\x12H\n" +
@@ -604,9 +604,9 @@ const file_moonrake_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x14StreamActionResponse\x12\x14\n" +
 	"\x05event\x18\x01 \x01(\tR\x05event\x12\x1b\n" +
 	"\tdata_json\x18\x02 \x01(\tR\bdataJson\x12!\n" +
-	"\fbinary_chunk\x18\x03 \x01(\fR\vbinaryChunk\"\xa2\x01\n" +
-	"\x16MigrateSettingsRequest\x12!\n" +
-	"\fservice_type\x18\x01 \x01(\tR\vserviceType\x12!\n" +
+	"\fbinary_chunk\x18\x03 \x01(\fR\vbinaryChunk\"\xa6\x01\n" +
+	"\x16MigrateSettingsRequest\x12%\n" +
+	"\x0ecomponent_type\x18\x01 \x01(\tR\rcomponentType\x12!\n" +
 	"\ffrom_version\x18\x02 \x01(\x05R\vfromVersion\x12\x1d\n" +
 	"\n" +
 	"to_version\x18\x03 \x01(\x05R\ttoVersion\x12#\n" +

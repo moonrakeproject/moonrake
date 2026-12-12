@@ -23,16 +23,16 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/schema"
 )
 
-type ServiceResponse struct {
-	Name          string                         `json:"name"`
-	CreatedAt     time.Time                      `json:"createdAt"`
-	Position      *Position                      `json:"position,omitempty"`
-	Plugin        string                         `json:"plugin,omitempty"`
-	ServiceType   string                         `json:"serviceType,omitempty"`
-	SchemaVersion int32                          `json:"schemaVersion,omitempty"`
-	Settings      json.RawMessage                `json:"settings,omitempty"`
-	Spec          moonrakev1alpha1.ServiceSpec   `json:"spec"`
-	Status        moonrakev1alpha1.ServiceStatus `json:"status"`
+type ComponentResponse struct {
+	Name          string                           `json:"name"`
+	CreatedAt     time.Time                        `json:"createdAt"`
+	Position      *Position                        `json:"position,omitempty"`
+	Plugin        string                           `json:"plugin,omitempty"`
+	ComponentType string                           `json:"componentType,omitempty"`
+	SchemaVersion int32                            `json:"schemaVersion,omitempty"`
+	Settings      json.RawMessage                  `json:"settings,omitempty"`
+	Spec          moonrakev1alpha1.ComponentSpec   `json:"spec"`
+	Status        moonrakev1alpha1.ComponentStatus `json:"status"`
 }
 
 func cloneRawJSON(j *apiextensionsv1.JSON) json.RawMessage {
@@ -46,56 +46,56 @@ func cloneRawJSON(j *apiextensionsv1.JSON) json.RawMessage {
 	return append(json.RawMessage(nil), trimmed...)
 }
 
-func toServiceResponse(s *moonrakev1alpha1.Service) ServiceResponse {
-	return ServiceResponse{
-		Name:          s.Name,
-		CreatedAt:     s.CreationTimestamp.Time,
-		Position:      parsePosition(s.Annotations),
-		Plugin:        s.Spec.Plugin,
-		ServiceType:   s.Spec.ServiceType,
-		SchemaVersion: s.Spec.SchemaVersion,
-		Settings:      cloneRawJSON(s.Spec.Settings),
-		Spec:          s.Spec,
-		Status:        s.Status,
+func toComponentResponse(c *moonrakev1alpha1.Component) ComponentResponse {
+	return ComponentResponse{
+		Name:          c.Name,
+		CreatedAt:     c.CreationTimestamp.Time,
+		Position:      parsePosition(c.Annotations),
+		Plugin:        c.Spec.Plugin,
+		ComponentType: c.Spec.ComponentType,
+		SchemaVersion: c.Spec.SchemaVersion,
+		Settings:      cloneRawJSON(c.Spec.Settings),
+		Spec:          c.Spec,
+		Status:        c.Status,
 	}
 }
 
-func (h *Handler) listServices(w http.ResponseWriter, r *http.Request) error {
-	var list moonrakev1alpha1.ServiceList
+func (h *Handler) listComponents(w http.ResponseWriter, r *http.Request) error {
+	var list moonrakev1alpha1.ComponentList
 	if err := h.discovery.List(r.Context(), &list, client.InNamespace(r.PathValue("project"))); err != nil {
 		return apierr.FromKube(err)
 	}
-	out := make([]ServiceResponse, 0, len(list.Items))
+	out := make([]ComponentResponse, 0, len(list.Items))
 	for i := range list.Items {
-		out = append(out, toServiceResponse(&list.Items[i]))
+		out = append(out, toComponentResponse(&list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
-type createServiceRequest struct {
-	Name        string                        `json:"name"`
-	DisplayName string                        `json:"displayName,omitempty"`
-	Position    *Position                     `json:"position,omitempty"`
-	Plugin      string                        `json:"plugin,omitempty"`
-	ServiceType string                        `json:"serviceType,omitempty"`
-	Type        string                        `json:"type,omitempty"`
-	Settings    json.RawMessage               `json:"settings,omitempty"`
-	Source      *moonrakev1alpha1.Source      `json:"source,omitempty"`
-	Port        int32                         `json:"port,omitempty"`
-	HealthCheck *moonrakev1alpha1.HealthCheck `json:"healthCheck,omitempty"`
-	Replicas    *int32                        `json:"replicas,omitempty"`
-	Resources   *moonrakev1alpha1.Resources   `json:"resources,omitempty"`
-	Env         []moonrakev1alpha1.EnvVar     `json:"env,omitempty"`
+type createComponentRequest struct {
+	Name          string                        `json:"name"`
+	DisplayName   string                        `json:"displayName,omitempty"`
+	Position      *Position                     `json:"position,omitempty"`
+	Plugin        string                        `json:"plugin,omitempty"`
+	ComponentType string                        `json:"componentType,omitempty"`
+	Type          string                        `json:"type,omitempty"`
+	Settings      json.RawMessage               `json:"settings,omitempty"`
+	Source        *moonrakev1alpha1.Source      `json:"source,omitempty"`
+	Port          int32                         `json:"port,omitempty"`
+	HealthCheck   *moonrakev1alpha1.HealthCheck `json:"healthCheck,omitempty"`
+	Replicas      *int32                        `json:"replicas,omitempty"`
+	Resources     *moonrakev1alpha1.Resources   `json:"resources,omitempty"`
+	Env           []moonrakev1alpha1.EnvVar     `json:"env,omitempty"`
 }
 
-func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
+func (h *Handler) createComponent(w http.ResponseWriter, r *http.Request) error {
 	project := r.PathValue("project")
 	if _, err := h.requireProject(r.Context(), project); err != nil {
 		return err
 	}
-	var req createServiceRequest
+	var req createComponentRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
@@ -110,31 +110,31 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	pluginName := strings.TrimSpace(strings.ToLower(req.Plugin))
-	serviceType := strings.TrimSpace(firstNonEmpty(req.ServiceType, req.Type))
-	isPluginService := pluginName != "" || serviceType != ""
+	componentType := strings.TrimSpace(firstNonEmpty(req.ComponentType, req.Type))
+	isPluginComponent := pluginName != "" || componentType != ""
 
-	var svc *moonrakev1alpha1.Service
-	if isPluginService {
-		if pluginName == "" || serviceType == "" {
-			return apierr.BadRequest("plugin and serviceType must both be provided")
+	var comp *moonrakev1alpha1.Component
+	if isPluginComponent {
+		if pluginName == "" || componentType == "" {
+			return apierr.BadRequest("plugin and componentType must both be provided")
 		}
 		if req.Source != nil || req.Port != 0 {
-			return apierr.BadRequest("plugin and serviceType cannot be combined with source or port")
+			return apierr.BadRequest("plugin and componentType cannot be combined with source or port")
 		}
 
 		normalizedSettings, err := schema.NormalizeObject(req.Settings)
 		if err != nil {
 			return apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginServiceSettings(r.Context(), project, pluginName, serviceType, normalizedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, pluginName, componentType, normalizedSettings)
 		if err != nil {
 			return err
 		}
 
-		spec := moonrakev1alpha1.ServiceSpec{
+		spec := moonrakev1alpha1.ComponentSpec{
 			DisplayName:   strings.TrimSpace(req.DisplayName),
 			Plugin:        pluginName,
-			ServiceType:   serviceType,
+			ComponentType: componentType,
 			SchemaVersion: schemaVersion,
 			Settings:      &apiextensionsv1.JSON{Raw: normalizedSettings},
 			HealthCheck:   req.HealthCheck,
@@ -142,7 +142,7 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 			Resources:     req.Resources,
 			Env:           req.Env,
 		}
-		svc = &moonrakev1alpha1.Service{
+		comp = &moonrakev1alpha1.Component{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        name,
 				Namespace:   project,
@@ -159,13 +159,13 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 		if src.Type == "" {
 			src.Type = moonrakev1alpha1.SourceGitHub
 		}
-		svc = &moonrakev1alpha1.Service{
+		comp = &moonrakev1alpha1.Component{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        name,
 				Namespace:   project,
 				Annotations: annotations,
 			},
-			Spec: moonrakev1alpha1.ServiceSpec{
+			Spec: moonrakev1alpha1.ComponentSpec{
 				DisplayName: strings.TrimSpace(req.DisplayName),
 				Source:      src,
 				Port:        req.Port,
@@ -181,23 +181,23 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := uc.Client.Create(r.Context(), svc); err != nil {
+	if err := uc.Client.Create(r.Context(), comp); err != nil {
 		return apierr.FromUserKube(err)
 	}
-	httpx.WriteJSON(w, http.StatusCreated, toServiceResponse(svc))
+	httpx.WriteJSON(w, http.StatusCreated, toComponentResponse(comp))
 	return nil
 }
 
-func (h *Handler) getService(w http.ResponseWriter, r *http.Request) error {
-	svc, err := h.requireService(r.Context(), r.PathValue("project"), r.PathValue("service"))
+func (h *Handler) getComponent(w http.ResponseWriter, r *http.Request) error {
+	comp, err := h.requireComponent(r.Context(), r.PathValue("project"), r.PathValue("component"))
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusOK, toServiceResponse(svc))
+	httpx.WriteJSON(w, http.StatusOK, toComponentResponse(comp))
 	return nil
 }
 
-type patchServiceRequest struct {
+type patchComponentRequest struct {
 	DisplayName      *string                       `json:"displayName,omitempty"`
 	Position         *Position                     `json:"position,omitempty"`
 	Settings         *json.RawMessage              `json:"settings,omitempty"`
@@ -211,42 +211,42 @@ type patchServiceRequest struct {
 	Env              *[]moonrakev1alpha1.EnvVar    `json:"env,omitempty"`
 }
 
-func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
-	var req patchServiceRequest
+func (h *Handler) patchComponent(w http.ResponseWriter, r *http.Request) error {
+	var req patchComponentRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
 	project := r.PathValue("project")
-	svc, err := h.requireService(r.Context(), project, r.PathValue("service"))
+	comp, err := h.requireComponent(r.Context(), project, r.PathValue("component"))
 	if err != nil {
 		return err
 	}
-	base := svc.DeepCopy()
+	base := comp.DeepCopy()
 
 	if req.DisplayName != nil {
-		svc.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
+		comp.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
 	if req.Position != nil {
-		if svc.Annotations == nil {
-			svc.Annotations = map[string]string{}
+		if comp.Annotations == nil {
+			comp.Annotations = map[string]string{}
 		}
-		svc.Annotations[annotationUIPosition] = formatPosition(*req.Position)
+		comp.Annotations[annotationUIPosition] = formatPosition(*req.Position)
 	}
 	if req.Settings != nil {
-		if svc.Spec.Plugin == "" || svc.Spec.ServiceType == "" {
-			return apierr.BadRequest("settings can only be updated on plugin-backed services")
+		if comp.Spec.Plugin == "" || comp.Spec.ComponentType == "" {
+			return apierr.BadRequest("settings can only be updated on plugin-backed components")
 		}
 		normalizedSettings, err := schema.NormalizeObject(*req.Settings)
 		if err != nil {
 			return apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginServiceSettings(r.Context(), project, svc.Spec.Plugin, svc.Spec.ServiceType, normalizedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, comp.Spec.Plugin, comp.Spec.ComponentType, normalizedSettings)
 		if err != nil {
 			return err
 		}
-		svc.Spec.Settings = &apiextensionsv1.JSON{Raw: normalizedSettings}
+		comp.Spec.Settings = &apiextensionsv1.JSON{Raw: normalizedSettings}
 		if schemaVersion > 0 {
-			svc.Spec.SchemaVersion = schemaVersion
+			comp.Spec.SchemaVersion = schemaVersion
 		}
 	}
 	if req.Source != nil {
@@ -254,41 +254,41 @@ func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
 		if src.Type == "" {
 			src.Type = moonrakev1alpha1.SourceGitHub
 		}
-		svc.Spec.Source = src
+		comp.Spec.Source = src
 	}
 	if req.Port != nil {
-		svc.Spec.Port = *req.Port
+		comp.Spec.Port = *req.Port
 	}
 	if req.ClearHealthCheck {
-		svc.Spec.HealthCheck = nil
+		comp.Spec.HealthCheck = nil
 	} else if req.HealthCheck != nil {
-		svc.Spec.HealthCheck = req.HealthCheck
+		comp.Spec.HealthCheck = req.HealthCheck
 	}
 	if req.Replicas != nil {
-		svc.Spec.Replicas = req.Replicas
+		comp.Spec.Replicas = req.Replicas
 	}
 	if req.ClearResources {
-		svc.Spec.Resources = nil
+		comp.Spec.Resources = nil
 	} else if req.Resources != nil {
-		svc.Spec.Resources = req.Resources
+		comp.Spec.Resources = req.Resources
 	}
 	if req.Env != nil {
-		svc.Spec.Env = *req.Env
+		comp.Spec.Env = *req.Env
 	}
 
 	uc, err := h.userClient(r)
 	if err != nil {
 		return err
 	}
-	if err := uc.Client.Patch(r.Context(), svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := uc.Client.Patch(r.Context(), comp, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return apierr.FromUserKube(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, toServiceResponse(svc))
+	httpx.WriteJSON(w, http.StatusOK, toComponentResponse(comp))
 	return nil
 }
 
-func (h *Handler) deleteService(w http.ResponseWriter, r *http.Request) error {
-	svc, err := h.requireService(r.Context(), r.PathValue("project"), r.PathValue("service"))
+func (h *Handler) deleteComponent(w http.ResponseWriter, r *http.Request) error {
+	comp, err := h.requireComponent(r.Context(), r.PathValue("project"), r.PathValue("component"))
 	if err != nil {
 		return err
 	}
@@ -296,21 +296,21 @@ func (h *Handler) deleteService(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := uc.Client.Delete(r.Context(), svc); err != nil {
+	if err := uc.Client.Delete(r.Context(), comp); err != nil {
 		return apierr.FromUserKube(err)
 	}
 	httpx.NoContent(w)
 	return nil
 }
 
-// validatePluginServiceSettings verifies that plugin exists, is enabled and
-// Ready, is scoped to project, declares serviceType, and that settingsJSON
-// conforms to the service type's JSON Schema 2020-12 definition.
-func (h *Handler) validatePluginServiceSettings(
+// validatePluginComponentSettings verifies that plugin exists, is enabled and
+// Ready, is scoped to project, declares componentType, and that settingsJSON
+// conforms to the component type's JSON Schema 2020-12 definition.
+func (h *Handler) validatePluginComponentSettings(
 	ctx context.Context,
 	project string,
 	pluginName string,
-	serviceType string,
+	componentType string,
 	settingsJSON []byte,
 ) (int32, error) {
 	plugin, err := h.requirePlugin(ctx, pluginName)
@@ -331,15 +331,15 @@ func (h *Handler) validatePluginServiceSettings(
 		foundSummary  bool
 		schemaVersion int32
 	)
-	for _, st := range plugin.Status.ServiceTypes {
-		if st.ID == serviceType {
+	for _, ct := range plugin.Status.ComponentTypes {
+		if ct.ID == componentType {
 			foundSummary = true
-			schemaVersion = st.SchemaVersion
+			schemaVersion = ct.SchemaVersion
 			break
 		}
 	}
 	if !foundSummary {
-		return 0, apierr.BadRequest(fmt.Sprintf("service type %q is not declared on plugin %q", serviceType, pluginName))
+		return 0, apierr.BadRequest(fmt.Sprintf("component type %q is not declared on plugin %q", componentType, pluginName))
 	}
 
 	ref := oci.RefWithDigest(plugin.Spec.Ref, plugin.Status.ResolvedDigest)
@@ -353,19 +353,19 @@ func (h *Handler) validatePluginServiceSettings(
 		rawSchema   []byte
 	)
 	if assets != nil && assets.Manifest != nil {
-		for _, st := range assets.Manifest.ServiceTypes {
-			if st.ID == serviceType {
+		for _, ct := range assets.Manifest.ComponentTypes {
+			if ct.ID == componentType {
 				foundSchema = true
-				rawSchema = st.SettingsSchema
+				rawSchema = ct.SettingsSchema
 				if schemaVersion == 0 {
-					schemaVersion = st.SchemaVersion
+					schemaVersion = ct.SchemaVersion
 				}
 				break
 			}
 		}
 	}
 	if !foundSchema {
-		return 0, apierr.BadRequest(fmt.Sprintf("service type %q schema not found in plugin %q", serviceType, pluginName))
+		return 0, apierr.BadRequest(fmt.Sprintf("component type %q schema not found in plugin %q", componentType, pluginName))
 	}
 
 	if err := schema.Validate(rawSchema, settingsJSON); err != nil {

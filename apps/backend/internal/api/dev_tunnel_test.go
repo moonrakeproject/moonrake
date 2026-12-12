@@ -71,31 +71,31 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 			Variables: []moonrakev1alpha1.EnvVar{{Name: "ENV_VAR", Value: strPtr("staging")}},
 		},
 	}
-	svc := &moonrakev1alpha1.Service{
+	comp := &moonrakev1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "db",
 			Namespace: "demo",
 			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: "dev-pg"},
 		},
-		Spec: moonrakev1alpha1.ServiceSpec{
-			Plugin:      "dev-pg",
-			ServiceType: "postgres",
-			Settings:    &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageGb":20}`)},
+		Spec: moonrakev1alpha1.ComponentSpec{
+			Plugin:        "dev-pg",
+			ComponentType: "postgres",
+			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageGb":20}`)},
 		},
 	}
-	si := &moonrakev1alpha1.ServiceInstance{
+	inst := &moonrakev1alpha1.Instance{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "db",
 			Namespace: "demo-staging",
 			Labels:    map[string]string{moonrakev1alpha1.LabelPlugin: "dev-pg"},
 		},
-		Spec: moonrakev1alpha1.ServiceInstanceSpec{
-			Service:  "db",
-			Settings: &apiextensionsv1.JSON{Raw: []byte(`{"storageGb":40}`)},
+		Spec: moonrakev1alpha1.InstanceSpec{
+			Component: "db",
+			Settings:  &apiextensionsv1.JSON{Raw: []byte(`{"storageGb":40}`)},
 		},
-		Status: moonrakev1alpha1.ServiceInstanceStatus{
+		Status: moonrakev1alpha1.InstanceStatus{
 			Phase: moonrakev1alpha1.PhaseRunning,
-			ServiceOutputs: map[string]moonrakev1alpha1.OutputValue{
+			ComponentOutputs: map[string]moonrakev1alpha1.OutputValue{
 				"host": {Value: "db.demo-staging.svc"},
 			},
 		},
@@ -122,7 +122,7 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 	}
 
 	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).
-		WithObjects(proj, envObj, svc, si, outputsSecret, clusterPlugin).
+		WithObjects(proj, envObj, comp, inst, outputsSecret, clusterPlugin).
 		Build()
 	cs := k8sfake.NewClientset()
 	policy := authztest.Policy{
@@ -130,8 +130,8 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
 		{Subject: aliceID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
 		{Subject: aliceID.User, Verb: "create", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
-		{Subject: aliceID.User, Verb: "execute", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "plugin.dev-pg.query", Namespace: "demo-staging"},
-		{Subject: aliceID.User, Verb: "execute", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "plugin.dev-pg.tail", Namespace: "demo-staging"},
+		{Subject: aliceID.User, Verb: "execute", Group: "moonrake.io", Resource: "instances", Subresource: "plugin.dev-pg.query", Namespace: "demo-staging"},
+		{Subject: aliceID.User, Verb: "execute", Group: "moonrake.io", Resource: "instances", Subresource: "plugin.dev-pg.tail", Namespace: "demo-staging"},
 		// Bob can list/get plugins too, so he can check /api/plugins and /dev/ui.
 		{Subject: bobID.User, Verb: "list", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
 		{Subject: bobID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
@@ -173,22 +173,22 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 		DisplayName:      "Dev Postgres",
 		Version:          "0.0.1-dev",
 		PluginAPIVersion: "1.0",
-		ServiceTypes: []oci.ServiceTypeManifest{{
+		ComponentTypes: []oci.ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
 			SchemaVersion:  1,
 			SettingsSchema: json.RawMessage(`{"type":"object"}`),
 		}},
 		Panels: []oci.PanelManifest{{
-			ID:           "explorer",
-			Title:        "Explorer",
-			ServiceTypes: []string{"postgres"},
-			Entrypoint:   "panels/dev.js",
+			ID:             "explorer",
+			Title:          "Explorer",
+			ComponentTypes: []string{"postgres"},
+			Entrypoint:     "panels/dev.js",
 		}},
 		Actions: []oci.ActionManifest{
-			{ID: "query", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
-			{ID: "tail", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer, Streaming: true},
-			{ID: "drop", ServiceTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleAdmin, Mutating: true},
+			{ID: "query", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
+			{ID: "tail", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer, Streaming: true},
+			{ID: "drop", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleAdmin, Mutating: true},
 		},
 	}
 	manifestBytes, err := json.Marshal(manifest)
@@ -339,7 +339,7 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 	}
 
 	// 4. Alice invokes unary action through tunnel and receives real cluster ActionContext.
-	resp = doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/dev-pg/query", `{"sql":"SELECT 1"}`)
+	resp = doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/dev-pg/query", `{"sql":"SELECT 1"}`)
 	actionBody, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(actionBody), `"dev-tunnel"`) {
@@ -349,7 +349,8 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 	if seenPayload != `{"sql":"SELECT 1"}` {
 		t.Fatalf("seenPayload = %q", seenPayload)
 	}
-	if seenActionCtx["project"] != "demo" || seenActionCtx["environment"] != "staging" || seenActionCtx["namespace"] != "demo-staging" {
+	if seenActionCtx["project"] != "demo" || seenActionCtx["environment"] != "staging" || seenActionCtx["namespace"] != "demo-staging" ||
+		seenActionCtx["component"] != "db" || seenActionCtx["componentType"] != "postgres" {
 		t.Fatalf("seenActionCtx = %+v", seenActionCtx)
 	}
 	outputsMap, _ := seenActionCtx["outputs"].(map[string]any)
@@ -363,14 +364,14 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 	mu.Unlock()
 
 	// 5. RBAC is still enforced before forwarding to the dev tunnel (Alice lacks execute on "drop").
-	denyResp := doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/dev-pg/drop", `{}`)
+	denyResp := doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/dev-pg/drop", `{}`)
 	_ = denyResp.Body.Close()
 	if denyResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unauthorized dev action = %d, want 403", denyResp.StatusCode)
 	}
 
 	// 6. Alice invokes streaming action through tunnel and receives SSE events.
-	streamResp := doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/services/db/actions/dev-pg/tail", `{}`)
+	streamResp := doAs("alice", http.MethodPost, "/api/projects/demo/environments/staging/components/db/actions/dev-pg/tail", `{}`)
 	if streamResp.StatusCode != http.StatusOK || !strings.Contains(streamResp.Header.Get("Content-Type"), "text/event-stream") {
 		b, _ := io.ReadAll(streamResp.Body)
 		_ = streamResp.Body.Close()

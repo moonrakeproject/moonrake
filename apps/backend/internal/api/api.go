@@ -35,7 +35,7 @@ const (
 	secretTypeRegistry   = "registry"
 )
 
-// Position holds optional canvas coordinates stored in a Service annotation.
+// Position holds optional canvas coordinates stored in a Component annotation.
 type Position struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
@@ -80,7 +80,7 @@ func WithActionProxy(proxy pluginrpc.ActionProxy) Option {
 	}
 }
 
-// WithOutputsReader overrides how operator-managed <service>-outputs Secrets
+// WithOutputsReader overrides how operator-managed <instance>-outputs Secrets
 // are read when building plugin ActionContext payloads.
 func WithOutputsReader(r OutputsReader) Option {
 	return func(h *Handler) {
@@ -148,15 +148,15 @@ func (h *Handler) requireEnvironment(ctx context.Context, project, env string) (
 	return &e, nil
 }
 
-func (h *Handler) requireService(ctx context.Context, project, service string) (*moonrakev1alpha1.Service, error) {
-	var s moonrakev1alpha1.Service
-	if err := h.discovery.Get(ctx, client.ObjectKey{Namespace: project, Name: service}, &s); err != nil {
+func (h *Handler) requireComponent(ctx context.Context, project, component string) (*moonrakev1alpha1.Component, error) {
+	var c moonrakev1alpha1.Component
+	if err := h.discovery.Get(ctx, client.ObjectKey{Namespace: project, Name: component}, &c); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, apierr.NotFound(fmt.Sprintf("service %q not found in project %q", service, project))
+			return nil, apierr.NotFound(fmt.Sprintf("component %q not found in project %q", component, project))
 		}
 		return nil, apierr.FromKube(err)
 	}
-	return &s, nil
+	return &c, nil
 }
 
 // namespaceExists reports whether a namespace with the name exists.
@@ -172,10 +172,10 @@ func (h *Handler) namespaceExists(ctx context.Context, name string) (bool, error
 	return true, nil
 }
 
-// canViewProject reports whether id may see the project: list its Services,
+// canViewProject reports whether id may see the project: list its Components,
 // or list the instances of at least one of its Environments.
 func (h *Handler) canViewProject(ctx context.Context, id authz.Identity, project string) (bool, error) {
-	ok, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "services", Namespace: project})
+	ok, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "components", Namespace: project})
 	if err != nil || ok {
 		return ok, wrapAuthz(err)
 	}
@@ -191,7 +191,7 @@ func (h *Handler) visibleEnvironments(ctx context.Context, id authz.Identity, pr
 	if err := h.discovery.List(ctx, &list, client.InNamespace(project)); err != nil {
 		return nil, apierr.FromKube(err)
 	}
-	all, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "services", Namespace: project})
+	all, err := h.az.Allowed(ctx, id, authz.Check{Verb: "list", Group: groupMoonrake, Resource: "components", Namespace: project})
 	if err != nil {
 		return nil, wrapAuthz(err)
 	}
@@ -200,7 +200,7 @@ func (h *Handler) visibleEnvironments(ctx context.Context, id authz.Identity, pr
 	}
 	out, err := parallelFilter(list.Items, func(env moonrakev1alpha1.Environment) (bool, error) {
 		return h.az.Allowed(ctx, id, authz.Check{
-			Verb: "list", Group: groupMoonrake, Resource: "serviceinstances",
+			Verb: "list", Group: groupMoonrake, Resource: "instances",
 			Namespace: moonrakev1alpha1.EnvironmentNamespace(project, env.Name),
 		})
 	})

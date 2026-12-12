@@ -146,8 +146,8 @@ func newTestServerWithOpts(t *testing.T, id authz.Identity, policy authztest.Pol
 		WithStatusSubresource(
 			&moonrakev1alpha1.Project{},
 			&moonrakev1alpha1.Environment{},
-			&moonrakev1alpha1.Service{},
-			&moonrakev1alpha1.ServiceInstance{},
+			&moonrakev1alpha1.Component{},
+			&moonrakev1alpha1.Instance{},
 			&moonrakev1alpha1.Plugin{},
 		).
 		Build()
@@ -211,18 +211,18 @@ func namespace(name string, labels map[string]string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
 
-func instance(project, env, service string, status moonrakev1alpha1.ServiceInstanceStatus) *moonrakev1alpha1.ServiceInstance {
-	return &moonrakev1alpha1.ServiceInstance{
-		ObjectMeta: metav1.ObjectMeta{Name: service, Namespace: moonrakev1alpha1.EnvironmentNamespace(project, env)},
-		Spec:       moonrakev1alpha1.ServiceInstanceSpec{Service: service, Release: moonrakev1alpha1.Release{Type: moonrakev1alpha1.ReleaseTrack}},
+func instance(project, env, comp string, status moonrakev1alpha1.InstanceStatus) *moonrakev1alpha1.Instance {
+	return &moonrakev1alpha1.Instance{
+		ObjectMeta: metav1.ObjectMeta{Name: comp, Namespace: moonrakev1alpha1.EnvironmentNamespace(project, env)},
+		Spec:       moonrakev1alpha1.InstanceSpec{Component: comp, Release: moonrakev1alpha1.Release{Type: moonrakev1alpha1.ReleaseTrack}},
 		Status:     status,
 	}
 }
 
-func service(project, name string) *moonrakev1alpha1.Service {
-	return &moonrakev1alpha1.Service{
+func component(project, name string) *moonrakev1alpha1.Component {
+	return &moonrakev1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project},
-		Spec: moonrakev1alpha1.ServiceSpec{
+		Spec: moonrakev1alpha1.ComponentSpec{
 			Source: moonrakev1alpha1.Source{Type: moonrakev1alpha1.SourceGitHub, Config: moonrakev1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api"}},
 			Port:   8080,
 		},
@@ -243,9 +243,9 @@ func TestEveryRouteIsAuthorized(t *testing.T) {
 // With no permissions, every route refuses and nothing changes.
 func TestDeniedRoutesDoNotMutate(t *testing.T) {
 	objs := []client.Object{
-		project("acme"), environment("acme", "staging"), environment("acme", "production"), service("acme", "api"),
-		instance("acme", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: "sha256:" + strings.Repeat("a", 64)}),
-		instance("acme", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{}),
+		project("acme"), environment("acme", "staging"), environment("acme", "production"), component("acme", "api"),
+		instance("acme", "staging", "api", moonrakev1alpha1.InstanceStatus{Digest: "sha256:" + strings.Repeat("a", 64)}),
+		instance("acme", "production", "api", moonrakev1alpha1.InstanceStatus{}),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "acme-staging"}, Type: corev1.SecretTypeOpaque},
 	}
 	s := newTestServer(t, alice, nil, objs...)
@@ -257,11 +257,12 @@ func TestDeniedRoutesDoNotMutate(t *testing.T) {
 		path = strings.NewReplacer(
 			"{project}", "acme",
 			"{env}", "staging",
-			"{service}", "api",
+			"{component}", "api",
+			"{instance}", "api",
 			"{name}", "x",
 			"{plugin}", "postgres",
 			"{action}", "query",
-			"{serviceType}", "postgres",
+			"{componentType}", "postgres",
 			"{digest}", "sha256:"+strings.Repeat("a", 64),
 			"{path...}", "panel.js",
 		).Replace(path)
@@ -288,8 +289,8 @@ func snapshot(t *testing.T, cl client.Client) string {
 	ctx := context.Background()
 	var b strings.Builder
 	lists := []client.ObjectList{
-		&moonrakev1alpha1.ProjectList{}, &moonrakev1alpha1.EnvironmentList{}, &moonrakev1alpha1.ServiceList{},
-		&moonrakev1alpha1.ServiceInstanceList{}, &moonrakev1alpha1.PluginList{}, &corev1.SecretList{},
+		&moonrakev1alpha1.ProjectList{}, &moonrakev1alpha1.EnvironmentList{}, &moonrakev1alpha1.ComponentList{},
+		&moonrakev1alpha1.InstanceList{}, &moonrakev1alpha1.PluginList{}, &corev1.SecretList{},
 		&rbacv1.ClusterRoleBindingList{}, &rbacv1.RoleBindingList{}, &rbacv1.RoleList{},
 	}
 	for _, l := range lists {
@@ -369,8 +370,8 @@ func TestProjectVisibility(t *testing.T) {
 		environment("shop", "staging"), environment("shop", "production"),
 	}
 	policy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "acme"},
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "serviceinstances", Namespace: "shop-staging"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "acme"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "instances", Namespace: "shop-staging"},
 	}
 	s := newTestServer(t, alice, policy, objs...)
 
@@ -397,28 +398,28 @@ func TestProjectVisibility(t *testing.T) {
 	}
 }
 
-func TestServicesAndInstances(t *testing.T) {
+func TestComponentsAndInstances(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("b", 64)
 	objs := []client.Object{
 		project("demo"), environment("demo", "staging"), environment("demo", "production"),
-		instance("demo", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: digest}),
-		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{}),
+		instance("demo", "staging", "api", moonrakev1alpha1.InstanceStatus{Digest: digest}),
+		instance("demo", "production", "api", moonrakev1alpha1.InstanceStatus{}),
 	}
 	s := newTestServer(t, admin, adminPolicy, objs...)
 
-	rec := s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{
+	rec := s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{
 		"name": "API", "port": 8080, "position": map[string]float64{"x": 1, "y": 2},
 		"source": map[string]any{"config": map[string]any{"repo": "acme/api", "image": "ghcr.io/acme/api",
 			"pullSecret": map[string]string{"name": "ghcr", "scope": "Cluster"}}},
 	})
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create service = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("create component = %d %s", rec.Code, rec.Body.String())
 	}
-	var svc moonrakev1alpha1.Service
-	if err := s.cl.Get(context.Background(), client.ObjectKey{Namespace: "demo", Name: "api"}, &svc); err != nil {
-		t.Fatalf("service not created with a short name in the project namespace: %v", err)
+	var comp moonrakev1alpha1.Component
+	if err := s.cl.Get(context.Background(), client.ObjectKey{Namespace: "demo", Name: "api"}, &comp); err != nil {
+		t.Fatalf("component not created with a short name in the project namespace: %v", err)
 	}
-	if ps := svc.Spec.Source.Config.PullSecret; ps == nil || ps.Name != "ghcr" || ps.Scope != moonrakev1alpha1.RegistryCluster {
+	if ps := comp.Spec.Source.Config.PullSecret; ps == nil || ps.Name != "ghcr" || ps.Scope != moonrakev1alpha1.RegistryCluster {
 		t.Fatalf("pullSecret = %+v", ps)
 	}
 
@@ -441,30 +442,30 @@ func TestServicesAndInstances(t *testing.T) {
 	}
 }
 
-func getInstance(t *testing.T, cl client.Client, ns, name string) *moonrakev1alpha1.ServiceInstance {
+func getInstance(t *testing.T, cl client.Client, ns, name string) *moonrakev1alpha1.Instance {
 	t.Helper()
-	var si moonrakev1alpha1.ServiceInstance
-	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, &si); err != nil {
+	var inst moonrakev1alpha1.Instance
+	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, &inst); err != nil {
 		t.Fatal(err)
 	}
-	return &si
+	return &inst
 }
 
 // A deployer may deploy, promote and scale, and nothing else.
 func TestDeployerPermissions(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("c", 64)
 	objs := []client.Object{
-		project("demo"), environment("demo", "staging"), environment("demo", "production"), service("demo", "api"),
-		instance("demo", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: digest}),
-		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{}),
+		project("demo"), environment("demo", "staging"), environment("demo", "production"), component("demo", "api"),
+		instance("demo", "staging", "api", moonrakev1alpha1.InstanceStatus{Digest: digest}),
+		instance("demo", "production", "api", moonrakev1alpha1.InstanceStatus{}),
 	}
 	deployer := authztest.Policy{}
 	for _, rule := range []authztest.Rule{
-		{Verb: "get", Group: "moonrake.io", Resource: "serviceinstances"},
-		{Verb: "list", Group: "moonrake.io", Resource: "serviceinstances"},
-		{Verb: "list", Group: "moonrake.io", Resource: "services"},
-		{Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy"},
-		{Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "scale"},
+		{Verb: "get", Group: "moonrake.io", Resource: "instances"},
+		{Verb: "list", Group: "moonrake.io", Resource: "instances"},
+		{Verb: "list", Group: "moonrake.io", Resource: "components"},
+		{Verb: "update", Group: "moonrake.io", Resource: "instances", Subresource: "deploy"},
+		{Verb: "update", Group: "moonrake.io", Resource: "instances", Subresource: "scale"},
 	} {
 		rule.Subject = "oidc:alice"
 		rule.Namespace = authztest.Any
@@ -486,8 +487,8 @@ func TestDeployerPermissions(t *testing.T) {
 		{"scale", http.MethodPatch, base, map[string]any{"replicas": 3}, http.StatusOK},
 		{"edit env", http.MethodPatch, base, map[string]any{"env": []map[string]string{{"name": "A", "value": "b"}}}, http.StatusForbidden},
 		{"edit domains", http.MethodPatch, base, map[string]any{"domains": []string{"a.example.com"}}, http.StatusForbidden},
-		{"edit the service", http.MethodPatch, "/api/projects/demo/services/api", map[string]any{"port": 9090}, http.StatusForbidden},
-		{"delete the service", http.MethodDelete, "/api/projects/demo/services/api", nil, http.StatusForbidden},
+		{"edit the component", http.MethodPatch, "/api/projects/demo/components/api", map[string]any{"port": 9090}, http.StatusForbidden},
+		{"delete the component", http.MethodDelete, "/api/projects/demo/components/api", nil, http.StatusForbidden},
 		{"write a secret", http.MethodPut, "/api/projects/demo/environments/production/secrets/s", map[string]any{"data": map[string]string{"k": "v"}}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -503,8 +504,8 @@ func TestDeployerPermissions(t *testing.T) {
 
 func TestCapabilities(t *testing.T) {
 	policy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "demo"},
-		{Subject: "oidc:alice", Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy", Namespace: "demo-staging"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "demo"},
+		{Subject: "oidc:alice", Verb: "update", Group: "moonrake.io", Resource: "instances", Subresource: "deploy", Namespace: "demo-staging"},
 	}
 	s := newTestServer(t, alice, policy, project("demo"), environment("demo", "staging"))
 	var caps map[string]bool
@@ -512,7 +513,7 @@ func TestCapabilities(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&caps); err != nil {
 		t.Fatalf("decode %s: %v", rec.Body.String(), err)
 	}
-	if !caps["instances.deploy"] || caps["instances.update"] || caps["services.create"] || caps["project.delete"] {
+	if !caps["instances.deploy"] || caps["instances.update"] || caps["components.create"] || caps["project.delete"] {
 		t.Fatalf("capabilities = %v", caps)
 	}
 }
@@ -593,7 +594,7 @@ func TestEnvSecretsMaskValuesAndProtectOperatorSecrets(t *testing.T) {
 func TestStatusSSEInitialSnapshot(t *testing.T) {
 	objs := []client.Object{
 		project("demo"), environment("demo", "production"),
-		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{Phase: moonrakev1alpha1.PhaseRunning, ReadyReplicas: 2}),
+		instance("demo", "production", "api", moonrakev1alpha1.InstanceStatus{Phase: moonrakev1alpha1.PhaseRunning, ReadyReplicas: 2}),
 	}
 	s := newTestServer(t, admin, adminPolicy, objs...)
 	srv := httptest.NewServer(s.mux)
@@ -618,7 +619,7 @@ func TestStatusSSEInitialSnapshot(t *testing.T) {
 	if !ok {
 		t.Fatalf("first line = %q", line)
 	}
-	var statuses map[string]moonrakev1alpha1.ServiceInstanceStatus
+	var statuses map[string]moonrakev1alpha1.InstanceStatus
 	if err := json.Unmarshal([]byte(payload), &statuses); err != nil {
 		t.Fatal(err)
 	}
@@ -641,9 +642,9 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 		namespace("demo", map[string]string{moonrakev1alpha1.LabelProject: "demo"}),
 		environment("demo", "staging"),
 		environment("demo", "production"),
-		service("demo", "api"),
-		instance("demo", "staging", "api", moonrakev1alpha1.ServiceInstanceStatus{Digest: digest}),
-		instance("demo", "production", "api", moonrakev1alpha1.ServiceInstanceStatus{Phase: moonrakev1alpha1.PhaseRunning}),
+		component("demo", "api"),
+		instance("demo", "staging", "api", moonrakev1alpha1.InstanceStatus{Digest: digest}),
+		instance("demo", "production", "api", moonrakev1alpha1.InstanceStatus{Phase: moonrakev1alpha1.PhaseRunning}),
 	}
 	s := newTestServer(t, aliceAdmin, adminPolicy, objs...)
 
@@ -709,24 +710,24 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 		assertOp(t, "delete", "v1alpha1.Environment")
 	})
 
-	t.Run("create patch and delete service", func(t *testing.T) {
+	t.Run("create patch and delete component", func(t *testing.T) {
 		s.rec.reset()
-		if rec := s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{"name": "web", "port": 3000}); rec.Code != http.StatusCreated {
-			t.Fatalf("create service = %d %s", rec.Code, rec.Body.String())
+		if rec := s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{"name": "web", "port": 3000}); rec.Code != http.StatusCreated {
+			t.Fatalf("create component = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "create", "v1alpha1.Service")
+		assertOp(t, "create", "v1alpha1.Component")
 
 		s.rec.reset()
-		if rec := s.do(t, http.MethodPatch, "/api/projects/demo/services/web", map[string]any{"port": 8080}); rec.Code != http.StatusOK {
-			t.Fatalf("patch service = %d %s", rec.Code, rec.Body.String())
+		if rec := s.do(t, http.MethodPatch, "/api/projects/demo/components/web", map[string]any{"port": 8080}); rec.Code != http.StatusOK {
+			t.Fatalf("patch component = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "patch", "v1alpha1.Service")
+		assertOp(t, "patch", "v1alpha1.Component")
 
 		s.rec.reset()
-		if rec := s.do(t, http.MethodDelete, "/api/projects/demo/services/web", nil); rec.Code != http.StatusNoContent {
-			t.Fatalf("delete service = %d %s", rec.Code, rec.Body.String())
+		if rec := s.do(t, http.MethodDelete, "/api/projects/demo/components/web", nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("delete component = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "delete", "v1alpha1.Service")
+		assertOp(t, "delete", "v1alpha1.Component")
 	})
 
 	t.Run("list get patch redeploy and promote instance", func(t *testing.T) {
@@ -737,31 +738,31 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 		if rec := s.do(t, http.MethodGet, envBase, nil); rec.Code != http.StatusOK {
 			t.Fatalf("list instances = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "list", "v1alpha1.ServiceInstanceList")
+		assertOp(t, "list", "v1alpha1.InstanceList")
 
 		s.rec.reset()
 		if rec := s.do(t, http.MethodGet, base, nil); rec.Code != http.StatusOK {
 			t.Fatalf("get instance = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "get", "v1alpha1.ServiceInstance")
+		assertOp(t, "get", "v1alpha1.Instance")
 
 		s.rec.reset()
 		if rec := s.do(t, http.MethodPatch, base, map[string]any{"replicas": 2}); rec.Code != http.StatusOK {
 			t.Fatalf("patch instance = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "patch", "v1alpha1.ServiceInstance")
+		assertOp(t, "patch", "v1alpha1.Instance")
 
 		s.rec.reset()
 		if rec := s.do(t, http.MethodPost, base+"/redeploy", nil); rec.Code != http.StatusOK {
 			t.Fatalf("redeploy instance = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "patch", "v1alpha1.ServiceInstance")
+		assertOp(t, "patch", "v1alpha1.Instance")
 
 		s.rec.reset()
 		if rec := s.do(t, http.MethodPost, base+"/promote", map[string]string{"fromEnvironment": "staging"}); rec.Code != http.StatusOK {
 			t.Fatalf("promote instance = %d %s", rec.Code, rec.Body.String())
 		}
-		assertOp(t, "patch", "v1alpha1.ServiceInstance")
+		assertOp(t, "patch", "v1alpha1.Instance")
 	})
 
 	t.Run("env secrets create list update delete", func(t *testing.T) {
@@ -824,13 +825,13 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 
 	t.Run("logs and events read via user clientset", func(t *testing.T) {
 		s.rec.reset()
-		if rec := s.do(t, http.MethodGet, "/api/projects/demo/environments/production/services/api/logs", nil); rec.Code != http.StatusOK {
+		if rec := s.do(t, http.MethodGet, "/api/projects/demo/environments/production/components/api/logs", nil); rec.Code != http.StatusOK {
 			t.Fatalf("logs = %d %s", rec.Code, rec.Body.String())
 		}
 		assertOp(t, "list", "pods")
 
 		s.rec.reset()
-		if rec := s.do(t, http.MethodGet, "/api/projects/demo/environments/production/services/api/events", nil); rec.Code != http.StatusOK {
+		if rec := s.do(t, http.MethodGet, "/api/projects/demo/environments/production/components/api/events", nil); rec.Code != http.StatusOK {
 			t.Fatalf("events = %d %s", rec.Code, rec.Body.String())
 		}
 		assertOp(t, "list", "events")
@@ -858,12 +859,12 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 		_, _ = bufio.NewReader(resp.Body).ReadString('\n')
 		_ = resp.Body.Close()
 		cancel()
-		assertOp(t, "list", "v1alpha1.ServiceInstanceList")
-		assertOp(t, "watch", "v1alpha1.ServiceInstanceList")
+		assertOp(t, "list", "v1alpha1.InstanceList")
+		assertOp(t, "watch", "v1alpha1.InstanceList")
 
 		s.rec.reset()
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
-		req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, srv.URL+"/api/sse/projects/demo/environments/production/services/api/events", nil)
+		req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, srv.URL+"/api/sse/projects/demo/environments/production/components/api/events", nil)
 		resp2, err := http.DefaultClient.Do(req2)
 		if err != nil {
 			cancel2()
@@ -888,7 +889,7 @@ func TestAvailableRegistriesForViewerWithoutSecretRBAC(t *testing.T) {
 		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"ghcr.io":{"username":"u","password":"secret"}}}`)},
 	}
 	viewerPolicy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "demo"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "demo"},
 	}
 	s := newTestServer(t, alice, viewerPolicy, project("demo"), projectReg, sharedReg)
 
@@ -915,7 +916,7 @@ func TestSystemIdentityRejectedBeforeKubernetes(t *testing.T) {
 	systemUser := authz.Identity{User: "system:admin", Groups: []string{authz.GroupAdmins}, Method: "oidc"}
 	s := newTestServer(t, systemUser, adminPolicy, project("demo"))
 
-	rec := s.do(t, http.MethodPost, "/api/projects/demo/services", map[string]any{"name": "api", "port": 8080})
+	rec := s.do(t, http.MethodPost, "/api/projects/demo/components", map[string]any{"name": "api", "port": 8080})
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("system user write = %d %s, want 403", rec.Code, rec.Body.String())
 	}
@@ -941,7 +942,7 @@ func TestUserClientForbiddenErrorMapping(t *testing.T) {
 	}{
 		{
 			name: "user rbac denied returns 403",
-			err:  k8serrors.NewForbidden(schema.GroupResource{Group: "moonrake.io", Resource: "services"}, "api", fmt.Errorf("services.moonrake.io is forbidden: User \"oidc:alice\" cannot create resource")),
+			err:  k8serrors.NewForbidden(schema.GroupResource{Group: "moonrake.io", Resource: "components"}, "api", fmt.Errorf("components.moonrake.io is forbidden: User \"oidc:alice\" cannot create resource")),
 			want: http.StatusForbidden,
 		},
 		{
@@ -967,7 +968,7 @@ func TestUserClientForbiddenErrorMapping(t *testing.T) {
 			}
 			api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, as)
 
-			req := httptest.NewRequest(http.MethodPost, "/api/projects/demo/services", strings.NewReader(`{"name":"api","port":8080}`))
+			req := httptest.NewRequest(http.MethodPost, "/api/projects/demo/components", strings.NewReader(`{"name":"api","port":8080}`))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)

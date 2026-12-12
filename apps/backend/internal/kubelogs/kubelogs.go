@@ -1,4 +1,4 @@
-// Package kubelogs tails Kubernetes pod logs for a Moonrake service.
+// Package kubelogs tails Kubernetes pod logs for a Moonrake component.
 package kubelogs
 
 import (
@@ -24,8 +24,8 @@ type LogLine struct {
 	Container string    `json:"container"`
 }
 
-// Tail returns up to limit log lines across pods of serviceName in namespace.
-func Tail(ctx context.Context, cs kubernetes.Interface, namespace, serviceName string, since time.Time, limit int) ([]LogLine, error) {
+// Tail returns up to limit log lines across pods of componentName in namespace.
+func Tail(ctx context.Context, cs kubernetes.Interface, namespace, componentName string, since time.Time, limit int) ([]LogLine, error) {
 	if cs == nil {
 		return []LogLine{}, nil
 	}
@@ -40,7 +40,7 @@ func Tail(ctx context.Context, cs kubernetes.Interface, namespace, serviceName s
 	}
 
 	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: moonrakev1alpha1.LabelService + "=" + serviceName,
+		LabelSelector: moonrakev1alpha1.LabelComponent + "=" + componentName,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)

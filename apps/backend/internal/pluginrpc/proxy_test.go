@@ -135,9 +135,9 @@ func TestProxyInvokeAndStream(t *testing.T) {
 	svc := &mockPluginService{
 		invokeFn: func(_ context.Context, req *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error) {
 			out, _ := json.Marshal(map[string]any{
-				"action":  req.Msg.GetAction(),
-				"service": req.Msg.GetContext().GetService(),
-				"payload": json.RawMessage(req.Msg.GetPayloadJson()),
+				"action":    req.Msg.GetAction(),
+				"component": req.Msg.GetContext().GetComponent(),
+				"payload":   json.RawMessage(req.Msg.GetPayloadJson()),
 			})
 			return connect.NewResponse(&pluginv1.InvokeActionResponse{ResultJson: string(out)}), nil
 		},
@@ -153,7 +153,7 @@ func TestProxyInvokeAndStream(t *testing.T) {
 		Plugin:      "postgres",
 		Endpoint:    srv.URL,
 		Action:      "query",
-		Context:     &pluginv1.ActionContext{Service: "db"},
+		Context:     &pluginv1.ActionContext{Component: "db"},
 		PayloadJSON: `{"sql":"SELECT 1"}`,
 	})
 	if err != nil {
@@ -163,14 +163,14 @@ func TestProxyInvokeAndStream(t *testing.T) {
 		t.Fatalf("received token = %q, want %q", svc.token(), "tok-postgres")
 	}
 	var got struct {
-		Action  string            `json:"action"`
-		Service string            `json:"service"`
-		Payload map[string]string `json:"payload"`
+		Action    string            `json:"action"`
+		Component string            `json:"component"`
+		Payload   map[string]string `json:"payload"`
 	}
 	if err := json.Unmarshal(res, &got); err != nil {
 		t.Fatalf("unmarshal result: %v", err)
 	}
-	if got.Action != "query" || got.Service != "db" || got.Payload["sql"] != "SELECT 1" {
+	if got.Action != "query" || got.Component != "db" || got.Payload["sql"] != "SELECT 1" {
 		t.Fatalf("got = %+v", got)
 	}
 
@@ -180,7 +180,7 @@ func TestProxyInvokeAndStream(t *testing.T) {
 		Plugin:      "postgres",
 		Endpoint:    srv.URL,
 		Action:      "backup",
-		Context:     &pluginv1.ActionContext{Service: "db"},
+		Context:     &pluginv1.ActionContext{Component: "db"},
 		PayloadJSON: `{}`,
 	}, func(msg *pluginv1.StreamActionResponse) error {
 		events = append(events, &pluginv1.StreamActionResponse{

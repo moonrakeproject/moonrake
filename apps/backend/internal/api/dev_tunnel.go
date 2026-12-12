@@ -195,7 +195,7 @@ func (s *devTunnelSession) toPluginResponse() PluginResponse {
 			Version:             s.manifest.Version,
 			ResolvedDigest:      "dev",
 			PluginAPIVersion:    s.manifest.PluginAPIVersion,
-			ServiceTypes:        nonNilSlice(s.summaries.ServiceTypes),
+			ComponentTypes:      nonNilSlice(s.summaries.ComponentTypes),
 			Panels:              nonNilSlice(s.summaries.Panels),
 			Actions:             nonNilSlice(s.summaries.Actions),
 			DeclaredPermissions: nonNilSlice(s.summaries.DeclaredPermissions),

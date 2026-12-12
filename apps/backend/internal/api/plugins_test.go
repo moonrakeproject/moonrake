@@ -60,7 +60,7 @@ func testPluginManifest(name, version, apiVersion string, perms []moonrakev1alph
 		Description:      "Managed PostgreSQL instances",
 		Version:          version,
 		PluginAPIVersion: apiVersion,
-		ServiceTypes: []oci.ServiceTypeManifest{{
+		ComponentTypes: []oci.ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
 			SchemaVersion:  1,
@@ -68,17 +68,17 @@ func testPluginManifest(name, version, apiVersion string, perms []moonrakev1alph
 			Outputs:        []oci.OutputManifest{{Name: "url", Sensitive: true}},
 		}},
 		Panels: []oci.PanelManifest{{
-			ID:           "backups",
-			Title:        "Backups",
-			ServiceTypes: []string{"postgres"},
-			Entrypoint:   "panels/backups.js",
+			ID:             "backups",
+			Title:          "Backups",
+			ComponentTypes: []string{"postgres"},
+			Entrypoint:     "panels/backups.js",
 		}},
 		Actions: []oci.ActionManifest{{
-			ID:           "snapshot",
-			DisplayName:  "Take Snapshot",
-			ServiceTypes: []string{"postgres"},
-			Role:         moonrakev1alpha1.PluginActionRoleDeployer,
-			Mutating:     true,
+			ID:             "snapshot",
+			DisplayName:    "Take Snapshot",
+			ComponentTypes: []string{"postgres"},
+			Role:           moonrakev1alpha1.PluginActionRoleDeployer,
+			Mutating:       true,
 		}},
 		Permissions: perms,
 	}
@@ -319,30 +319,30 @@ func TestPluginDependentsTreeAndDeleteConflictVsForce(t *testing.T) {
 		Spec: moonrakev1alpha1.PluginSpec{Ref: "ghcr.io/moonrake/plugin-pg:1.0.0"},
 	}
 
-	svcZeta := service("zeta", "analytics-db")
-	svcZeta.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"}
+	compZeta := component("zeta", "analytics-db")
+	compZeta.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"}
 
-	svcAlphaA := service("alpha", "users-db")
-	svcAlphaA.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"}
+	compAlphaA := component("alpha", "users-db")
+	compAlphaA.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"}
 
-	svcAlphaB := service("alpha", "billing-db")
-	svcAlphaB.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"}
+	compAlphaB := component("alpha", "billing-db")
+	compAlphaB.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "postgres"}
 
-	// Unrelated service (different plugin) must not appear.
-	svcOther := service("alpha", "cache")
-	svcOther.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "redis"}
+	// Unrelated component (different plugin) must not appear.
+	compOther := component("alpha", "cache")
+	compOther.Labels = map[string]string{moonrakev1alpha1.LabelPlugin: "redis"}
 
-	// ServiceInstances: users-db exists in staging & production; billing-db has no instances yet;
+	// Instances: users-db exists in staging & production; billing-db has no instances yet;
 	// zeta/analytics-db has an instance in prod; plus an orphaned labelled instance in beta-dev.
-	siAlphaProd := instance("alpha", "production", "users-db", moonrakev1alpha1.ServiceInstanceStatus{})
-	siAlphaStage := instance("alpha", "staging", "users-db", moonrakev1alpha1.ServiceInstanceStatus{})
-	siZetaProd := instance("zeta", "prod", "analytics-db", moonrakev1alpha1.ServiceInstanceStatus{})
-	siOrphan := instance("beta", "dev", "legacy-db", moonrakev1alpha1.ServiceInstanceStatus{})
-	siOrphan.Labels = map[string]string{
+	instAlphaProd := instance("alpha", "production", "users-db", moonrakev1alpha1.InstanceStatus{})
+	instAlphaStage := instance("alpha", "staging", "users-db", moonrakev1alpha1.InstanceStatus{})
+	instZetaProd := instance("zeta", "prod", "analytics-db", moonrakev1alpha1.InstanceStatus{})
+	instOrphan := instance("beta", "dev", "legacy-db", moonrakev1alpha1.InstanceStatus{})
+	instOrphan.Labels = map[string]string{
 		moonrakev1alpha1.LabelPlugin:      "postgres",
 		moonrakev1alpha1.LabelProject:     "beta",
 		moonrakev1alpha1.LabelEnvironment: "dev",
-		moonrakev1alpha1.LabelService:     "legacy-db",
+		moonrakev1alpha1.LabelComponent:   "legacy-db",
 	}
 
 	objs := []client.Object{
@@ -351,8 +351,8 @@ func TestPluginDependentsTreeAndDeleteConflictVsForce(t *testing.T) {
 		environment("zeta", "prod"),
 		environment("alpha", "staging"), environment("alpha", "production"),
 		environment("beta", "dev"),
-		svcZeta, svcAlphaA, svcAlphaB, svcOther,
-		siAlphaProd, siAlphaStage, siZetaProd, siOrphan,
+		compZeta, compAlphaA, compAlphaB, compOther,
+		instAlphaProd, instAlphaStage, instZetaProd, instOrphan,
 	}
 
 	s := newTestServer(t, admin, adminPolicy, objs...)
@@ -366,8 +366,8 @@ func TestPluginDependentsTreeAndDeleteConflictVsForce(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&dep); err != nil {
 		t.Fatalf("decode dependents: %v", err)
 	}
-	if dep.Plugin != "postgres" || dep.TotalServices != 4 {
-		t.Fatalf("dependents summary = %+v, want totalServices=4", dep)
+	if dep.Plugin != "postgres" || dep.TotalComponents != 4 {
+		t.Fatalf("dependents summary = %+v, want totalComponents=4", dep)
 	}
 	if len(dep.Projects) != 3 || dep.Projects[0].Project != "alpha" || dep.Projects[1].Project != "beta" || dep.Projects[2].Project != "zeta" {
 		t.Fatalf("project order = %+v", dep.Projects)
@@ -376,11 +376,11 @@ func TestPluginDependentsTreeAndDeleteConflictVsForce(t *testing.T) {
 	if len(alphaEnvs) != 2 || alphaEnvs[0].Environment != "production" || alphaEnvs[1].Environment != "staging" {
 		t.Fatalf("alpha envs = %+v", alphaEnvs)
 	}
-	if !slices.Equal(alphaEnvs[0].Services, []string{"billing-db", "users-db"}) {
-		t.Fatalf("alpha production services = %v", alphaEnvs[0].Services)
+	if !slices.Equal(alphaEnvs[0].Components, []string{"billing-db", "users-db"}) {
+		t.Fatalf("alpha production components = %v", alphaEnvs[0].Components)
 	}
-	if !slices.Equal(dep.Projects[1].Environments[0].Services, []string{"legacy-db"}) {
-		t.Fatalf("beta dev services = %v", dep.Projects[1].Environments)
+	if !slices.Equal(dep.Projects[1].Environments[0].Components, []string{"legacy-db"}) {
+		t.Fatalf("beta dev components = %v", dep.Projects[1].Environments)
 	}
 
 	// DELETE without force returns 409 Conflict with error + dependents tree.
@@ -399,10 +399,10 @@ func TestPluginDependentsTreeAndDeleteConflictVsForce(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&conflict); err != nil {
 		t.Fatalf("decode conflict: %v", err)
 	}
-	if conflict.Error.Code != "CONFLICT" || conflict.Error.Message != "Plugin is still in use by services" {
+	if conflict.Error.Code != "CONFLICT" || conflict.Error.Message != "Plugin is still in use by components" {
 		t.Fatalf("conflict error = %+v", conflict.Error)
 	}
-	if conflict.Dependents.TotalServices != 4 || len(conflict.Dependents.Projects) != 3 {
+	if conflict.Dependents.TotalComponents != 4 || len(conflict.Dependents.Projects) != 3 {
 		t.Fatalf("conflict dependents = %+v", conflict.Dependents)
 	}
 	if s.rec.has(admin.User, "delete", "v1alpha1.Plugin") {
@@ -484,7 +484,7 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		t.Fatalf("schema = %+v", schema)
 	}
 
-	// Unknown service type returns 404.
+	// Unknown component type returns 404.
 	if rec := s.do(t, http.MethodGet, "/api/plugins/postgres/schemas/unknown", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown schema = %d, want 404", rec.Code)
 	}
@@ -573,7 +573,7 @@ func TestListPluginsProjectScopeFilteringAndCapabilities(t *testing.T) {
 
 	// Alice is only a viewer of project "acme" (no cluster plugins RBAC).
 	viewerPolicy := authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "acme"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "acme"},
 	}
 	s := newTestServer(t, alice, viewerPolicy, objs...)
 

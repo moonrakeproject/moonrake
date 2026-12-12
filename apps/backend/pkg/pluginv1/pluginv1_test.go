@@ -40,8 +40,8 @@ func (stubPluginService) InvokeAction(
 		"project":      ctx.GetProject(),
 		"environment":  ctx.GetEnvironment(),
 		"namespace":    ctx.GetNamespace(),
-		"service":      ctx.GetService(),
-		"service_type": ctx.GetServiceType(),
+		"component":      ctx.GetComponent(),
+		"component_type": ctx.GetComponentType(),
 		"user":         ctx.GetActor().GetUser(),
 		"groups":       ctx.GetActor().GetGroups(),
 		"settings":     ctx.GetSettings().AsMap(),
@@ -129,8 +129,8 @@ func TestPluginServiceRoundTrip(t *testing.T) {
 				Project:     "demo",
 				Environment: "prod",
 				Namespace:   "demo-prod",
-				Service:     "db",
-				ServiceType: "postgres",
+				Component:     "db",
+				ComponentType: "postgres",
 				Actor: &pluginv1.ActionActor{
 					User:   "alice",
 					Groups: []string{"admins", "devs"},
@@ -152,8 +152,8 @@ func TestPluginServiceRoundTrip(t *testing.T) {
 			Project     string            `json:"project"`
 			Environment string            `json:"environment"`
 			Namespace   string            `json:"namespace"`
-			Service     string            `json:"service"`
-			ServiceType string            `json:"service_type"`
+			Component     string            `json:"component"`
+			ComponentType string            `json:"component_type"`
 			User        string            `json:"user"`
 			Groups      []string          `json:"groups"`
 			Settings    map[string]any    `json:"settings"`
@@ -165,7 +165,7 @@ func TestPluginServiceRoundTrip(t *testing.T) {
 			t.Fatalf("unmarshal result_json: %v", err)
 		}
 		if got.Action != "query" || got.Project != "demo" || got.Environment != "prod" ||
-			got.Namespace != "demo-prod" || got.Service != "db" || got.ServiceType != "postgres" {
+			got.Namespace != "demo-prod" || got.Component != "db" || got.ComponentType != "postgres" {
 			t.Fatalf("unexpected context fields: %+v", got)
 		}
 		if got.User != "alice" || len(got.Groups) != 2 || got.Groups[0] != "admins" || got.Groups[1] != "devs" {

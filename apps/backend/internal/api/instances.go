@@ -19,61 +19,61 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/backend/internal/schema"
 )
 
-// ServiceOutputResponse represents one output published by a plugin-backed
-// ServiceInstance. Value is strictly omitted whenever Sensitive is true.
-type ServiceOutputResponse struct {
+// ComponentOutputResponse represents one output published by a plugin-backed
+// Instance. Value is strictly omitted whenever Sensitive is true.
+type ComponentOutputResponse struct {
 	Value     string `json:"value,omitempty"`
 	Sensitive bool   `json:"sensitive"`
 }
 
-type ServiceInstanceResponse struct {
-	Name           string                                 `json:"name"`
-	Namespace      string                                 `json:"namespace"`
-	CreatedAt      time.Time                              `json:"createdAt"`
-	LastActor      string                                 `json:"lastActor,omitempty"`
-	SchemaVersion  int32                                  `json:"schemaVersion,omitempty"`
-	Settings       json.RawMessage                        `json:"settings,omitempty"`
-	HelmRelease    *moonrakev1alpha1.HelmReleaseStatus    `json:"helmRelease,omitempty"`
-	ServiceOutputs map[string]ServiceOutputResponse       `json:"serviceOutputs,omitempty"`
-	Spec           moonrakev1alpha1.ServiceInstanceSpec   `json:"spec"`
-	Status         moonrakev1alpha1.ServiceInstanceStatus `json:"status"`
+type InstanceResponse struct {
+	Name             string                              `json:"name"`
+	Namespace        string                              `json:"namespace"`
+	CreatedAt        time.Time                           `json:"createdAt"`
+	LastActor        string                              `json:"lastActor,omitempty"`
+	SchemaVersion    int32                               `json:"schemaVersion,omitempty"`
+	Settings         json.RawMessage                     `json:"settings,omitempty"`
+	HelmRelease      *moonrakev1alpha1.HelmReleaseStatus `json:"helmRelease,omitempty"`
+	ComponentOutputs map[string]ComponentOutputResponse  `json:"componentOutputs,omitempty"`
+	Spec             moonrakev1alpha1.InstanceSpec       `json:"spec"`
+	Status           moonrakev1alpha1.InstanceStatus     `json:"status"`
 }
 
-func sanitizeServiceOutputs(raw map[string]moonrakev1alpha1.OutputValue) (map[string]ServiceOutputResponse, map[string]moonrakev1alpha1.OutputValue) {
+func sanitizeComponentOutputs(raw map[string]moonrakev1alpha1.OutputValue) (map[string]ComponentOutputResponse, map[string]moonrakev1alpha1.OutputValue) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	resp := make(map[string]ServiceOutputResponse, len(raw))
+	resp := make(map[string]ComponentOutputResponse, len(raw))
 	safeStatus := make(map[string]moonrakev1alpha1.OutputValue, len(raw))
 	for k, v := range raw {
 		if v.Sensitive {
-			resp[k] = ServiceOutputResponse{Sensitive: true}
+			resp[k] = ComponentOutputResponse{Sensitive: true}
 			safeStatus[k] = moonrakev1alpha1.OutputValue{Sensitive: true}
 		} else {
-			resp[k] = ServiceOutputResponse{Value: v.Value, Sensitive: false}
+			resp[k] = ComponentOutputResponse{Value: v.Value, Sensitive: false}
 			safeStatus[k] = moonrakev1alpha1.OutputValue{Value: v.Value, Sensitive: false}
 		}
 	}
 	return resp, safeStatus
 }
 
-func toInstanceResponse(si *moonrakev1alpha1.ServiceInstance) ServiceInstanceResponse {
-	outputsResp, safeStatusOutputs := sanitizeServiceOutputs(si.Status.ServiceOutputs)
-	statusCopy := si.Status
+func toInstanceResponse(inst *moonrakev1alpha1.Instance) InstanceResponse {
+	outputsResp, safeStatusOutputs := sanitizeComponentOutputs(inst.Status.ComponentOutputs)
+	statusCopy := inst.Status
 	if safeStatusOutputs != nil {
-		statusCopy.ServiceOutputs = safeStatusOutputs
+		statusCopy.ComponentOutputs = safeStatusOutputs
 	}
-	return ServiceInstanceResponse{
-		Name:           si.Name,
-		Namespace:      si.Namespace,
-		CreatedAt:      si.CreationTimestamp.Time,
-		LastActor:      si.Annotations[moonrakev1alpha1.AnnotationLastActor],
-		SchemaVersion:  si.Spec.SchemaVersion,
-		Settings:       cloneRawJSON(si.Spec.Settings),
-		HelmRelease:    si.Status.HelmRelease,
-		ServiceOutputs: outputsResp,
-		Spec:           si.Spec,
-		Status:         statusCopy,
+	return InstanceResponse{
+		Name:             inst.Name,
+		Namespace:        inst.Namespace,
+		CreatedAt:        inst.CreationTimestamp.Time,
+		LastActor:        inst.Annotations[moonrakev1alpha1.AnnotationLastActor],
+		SchemaVersion:    inst.Spec.SchemaVersion,
+		Settings:         cloneRawJSON(inst.Spec.Settings),
+		HelmRelease:      inst.Status.HelmRelease,
+		ComponentOutputs: outputsResp,
+		Spec:             inst.Spec,
+		Status:           statusCopy,
 	}
 }
 
@@ -87,16 +87,16 @@ func (h *Handler) envNamespace(r *http.Request, env string) (string, error) {
 	return moonrakev1alpha1.EnvironmentNamespace(project, env), nil
 }
 
-func (h *Handler) instance(r *http.Request, cl client.Reader, env string) (*moonrakev1alpha1.ServiceInstance, error) {
+func (h *Handler) instance(r *http.Request, cl client.Reader, env string) (*moonrakev1alpha1.Instance, error) {
 	ns, err := h.envNamespace(r, env)
 	if err != nil {
 		return nil, err
 	}
-	var si moonrakev1alpha1.ServiceInstance
-	if err := cl.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("service")}, &si); err != nil {
+	var inst moonrakev1alpha1.Instance
+	if err := cl.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("instance")}, &inst); err != nil {
 		return nil, apierr.FromUserKube(err)
 	}
-	return &si, nil
+	return &inst, nil
 }
 
 func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
@@ -108,11 +108,11 @@ func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var list moonrakev1alpha1.ServiceInstanceList
+	var list moonrakev1alpha1.InstanceList
 	if err := uc.Client.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
 		return apierr.FromUserKube(err)
 	}
-	out := make([]ServiceInstanceResponse, 0, len(list.Items))
+	out := make([]InstanceResponse, 0, len(list.Items))
 	for i := range list.Items {
 		out = append(out, toInstanceResponse(&list.Items[i]))
 	}
@@ -188,26 +188,26 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 		si.Spec.Settings = nil
 	} else if req.Settings != nil {
 		project := r.PathValue("project")
-		svc, err := h.requireService(r.Context(), project, r.PathValue("service"))
+		comp, err := h.requireComponent(r.Context(), project, r.PathValue("instance"))
 		if err != nil {
 			return err
 		}
-		if svc.Spec.Plugin == "" || svc.Spec.ServiceType == "" {
-			return apierr.BadRequest("settings can only be updated on plugin-backed services")
+		if comp.Spec.Plugin == "" || comp.Spec.ComponentType == "" {
+			return apierr.BadRequest("settings can only be updated on plugin-backed components")
 		}
 		normalizedOverride, err := schema.NormalizeObject(*req.Settings)
 		if err != nil {
 			return apierr.BadRequest("invalid settings: " + err.Error())
 		}
 		var baseSettings []byte
-		if svc.Spec.Settings != nil {
-			baseSettings = svc.Spec.Settings.Raw
+		if comp.Spec.Settings != nil {
+			baseSettings = comp.Spec.Settings.Raw
 		}
 		mergedSettings, err := schema.DeepMergeObjects(baseSettings, normalizedOverride)
 		if err != nil {
 			return apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginServiceSettings(r.Context(), project, svc.Spec.Plugin, svc.Spec.ServiceType, mergedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, comp.Spec.Plugin, comp.Spec.ComponentType, mergedSettings)
 		if err != nil {
 			return err
 		}
@@ -270,7 +270,7 @@ type promoteInstanceRequest struct {
 	FromEnvironment string `json:"fromEnvironment"`
 }
 
-// promoteInstance pins the target environment's ServiceInstance to the exact
+// promoteInstance pins the target environment's Instance to the exact
 // digest running in fromEnvironment.
 func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error {
 	var req promoteInstanceRequest
@@ -280,11 +280,11 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	if req.FromEnvironment == "" {
 		return apierr.BadRequest("fromEnvironment is required")
 	}
-	project, service := r.PathValue("project"), r.PathValue("service")
+	project, instanceName := r.PathValue("project"), r.PathValue("instance")
 	id := identity(r.Context())
 	if err := h.require(r.Context(), id, authz.Check{
-		Verb: "get", Group: groupMoonrake, Resource: "serviceinstances",
-		Namespace: moonrakev1alpha1.EnvironmentNamespace(project, req.FromEnvironment), Name: service,
+		Verb: "get", Group: groupMoonrake, Resource: "instances",
+		Namespace: moonrakev1alpha1.EnvironmentNamespace(project, req.FromEnvironment), Name: instanceName,
 	}); err != nil {
 		return err
 	}
@@ -299,7 +299,7 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if src.Status.Digest == "" {
-		return apierr.Conflict(fmt.Sprintf("service %q in %q has no resolved digest to promote", service, req.FromEnvironment))
+		return apierr.Conflict(fmt.Sprintf("component %q in %q has no resolved digest to promote", instanceName, req.FromEnvironment))
 	}
 	dst, err := h.instance(r, uc.Client, r.PathValue("env"))
 	if err != nil {
@@ -318,9 +318,9 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-func setLastActor(si *moonrakev1alpha1.ServiceInstance, id authz.Identity) {
-	if si.Annotations == nil {
-		si.Annotations = map[string]string{}
+func setLastActor(inst *moonrakev1alpha1.Instance, id authz.Identity) {
+	if inst.Annotations == nil {
+		inst.Annotations = map[string]string{}
 	}
-	si.Annotations[moonrakev1alpha1.AnnotationLastActor] = id.User
+	inst.Annotations[moonrakev1alpha1.AnnotationLastActor] = id.User
 }

@@ -318,7 +318,7 @@ func TestProjectAndEnvironmentAccessCRUDAndActionGrants(t *testing.T) {
 			},
 			Rules: []rbacv1.PolicyRule{{
 				APIGroups: []string{moonrakev1alpha1.GroupVersion.Group},
-				Resources: []string{"serviceinstances/plugin.postgres.backup"},
+				Resources: []string{"instances/plugin.postgres.backup"},
 				Verbs:     []string{"execute"},
 			}},
 		},
@@ -393,7 +393,7 @@ func TestProjectAndEnvironmentAccessCRUDAndActionGrants(t *testing.T) {
 	if storedRole.Labels[moonrakev1alpha1.LabelActionGrant] != "true" ||
 		len(storedRole.Rules) != 1 ||
 		!slices.Equal(storedRole.Rules[0].APIGroups, []string{"moonrake.io"}) ||
-		!slices.Equal(storedRole.Rules[0].Resources, []string{"serviceinstances/plugin.postgres.backup"}) ||
+		!slices.Equal(storedRole.Rules[0].Resources, []string{"instances/plugin.postgres.backup"}) ||
 		!slices.Equal(storedRole.Rules[0].Verbs, []string{"execute"}) {
 		t.Fatalf("stored action Role = %+v", storedRole)
 	}
@@ -660,7 +660,7 @@ func TestAccessCapabilities(t *testing.T) {
 	clusterPolicy := authztest.Policy{
 		{Subject: "oidc:alice", Verb: "list", Group: rbacv1.GroupName, Resource: "clusterrolebindings"},
 		{Subject: "oidc:alice", Verb: "create", Group: rbacv1.GroupName, Resource: "clusterrolebindings"},
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "acme"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "acme"},
 		{Subject: "oidc:alice", Verb: "list", Group: rbacv1.GroupName, Resource: "rolebindings", Namespace: "acme"},
 	}
 	h := newAccessTestHarness(t, alice, clusterPolicy, nil, objs...)
@@ -687,7 +687,7 @@ func TestAccessCapabilities(t *testing.T) {
 
 	// Non-admin with no RBAC permissions has all access capabilities false.
 	hNone := newAccessTestHarness(t, alice, authztest.Policy{
-		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "services", Namespace: "acme"},
+		{Subject: "oidc:alice", Verb: "list", Group: "moonrake.io", Resource: "components", Namespace: "acme"},
 	}, nil, objs...)
 	noGlobal, err := hNone.handler.GlobalCapabilities(context.Background(), alice)
 	if err != nil {

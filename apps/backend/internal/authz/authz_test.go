@@ -28,14 +28,14 @@ func TestSARSendsTheQuestion(t *testing.T) {
 		return true, out, nil
 	})
 
-	check := authz.Check{Verb: "update", Group: "moonrake.io", Resource: "serviceinstances", Subresource: "deploy", Namespace: "shop-production", Name: "web"}
+	check := authz.Check{Verb: "update", Group: "moonrake.io", Resource: "instances", Subresource: "deploy", Namespace: "shop-production", Name: "web"}
 	ok, err := authz.NewSAR(cs, 0).Allowed(context.Background(), alice, check)
 	if err != nil || !ok {
 		t.Fatalf("allowed = %v, %v", ok, err)
 	}
 	attrs := got.ResourceAttributes
 	if got.User != "oidc:alice" || len(got.Groups) != 2 || attrs.Verb != "update" || attrs.Group != "moonrake.io" ||
-		attrs.Resource != "serviceinstances" || attrs.Subresource != "deploy" || attrs.Namespace != "shop-production" || attrs.Name != "web" {
+		attrs.Resource != "instances" || attrs.Subresource != "deploy" || attrs.Namespace != "shop-production" || attrs.Name != "web" {
 		t.Fatalf("review spec = %+v %+v", got, attrs)
 	}
 }

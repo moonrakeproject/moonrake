@@ -32,31 +32,31 @@ import (
 )
 
 const (
-	labelServiceType       = "moonrake.io/service-type"
+	labelComponentType     = "moonrake.io/component-type"
 	annotationSettings     = "moonrake.io/settings"
 	pluginUnavailableCode  = "PLUGIN_UNAVAILABLE"
 	maxActionPayloadBytes  = 4 << 20 // 4 MiB
 )
 
 // OutputsReader reads operator-managed sensitive outputs for a single
-// ServiceInstance (<service>-outputs Secret in <project>-<env>).
+// Instance (<instance>-outputs Secret in <project>-<env>).
 type OutputsReader interface {
-	ReadInstanceOutputs(ctx context.Context, namespace, service string) (map[string]string, error)
+	ReadInstanceOutputs(ctx context.Context, namespace, component string) (map[string]string, error)
 }
 
-// KubeOutputsReader reads ONLY the operator-managed <service>-outputs Secret in
+// KubeOutputsReader reads ONLY the operator-managed <instance>-outputs Secret in
 // an environment namespace (verified by app.kubernetes.io/managed-by:
 // moonrake-operator), never arbitrary user Secrets.
 type KubeOutputsReader struct {
 	Reader client.Reader
 }
 
-func (r KubeOutputsReader) ReadInstanceOutputs(ctx context.Context, namespace, service string) (map[string]string, error) {
-	if r.Reader == nil || namespace == "" || service == "" {
+func (r KubeOutputsReader) ReadInstanceOutputs(ctx context.Context, namespace, component string) (map[string]string, error) {
+	if r.Reader == nil || namespace == "" || component == "" {
 		return nil, nil
 	}
 	var secret corev1.Secret
-	key := client.ObjectKey{Namespace: namespace, Name: service + moonrakev1alpha1.OutputsSecretSuffix}
+	key := client.ObjectKey{Namespace: namespace, Name: component + moonrakev1alpha1.OutputsSecretSuffix}
 	if err := r.Reader.Get(ctx, key, &secret); err != nil {
 		if k8serrors.IsNotFound(err) {
 			return nil, nil
@@ -116,7 +116,7 @@ func (h *Handler) auditPluginAction(r *http.Request, id authz.Identity, status i
 		"method", id.Method,
 		"project", r.PathValue("project"),
 		"environment", r.PathValue("env"),
-		"service", r.PathValue("service"),
+		"component", r.PathValue("component"),
 		"plugin", r.PathValue("plugin"),
 		"action", r.PathValue("action"),
 		"status", status,
@@ -144,16 +144,16 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 
 	project := r.PathValue("project")
 	env := r.PathValue("env")
-	serviceName := r.PathValue("service")
+	componentName := r.PathValue("component")
 	pluginName := r.PathValue("plugin")
 	actionName := r.PathValue("action")
 	envNS := moonrakev1alpha1.EnvironmentNamespace(project, env)
 
 	var (
-		devSess      = h.devTunnels.get(id.User, pluginName)
-		actionDef    moonrakev1alpha1.PluginActionSummary
-		serviceTypes []moonrakev1alpha1.PluginServiceTypeSummary
-		endpoint     string
+		devSess        = h.devTunnels.get(id.User, pluginName)
+		actionDef      moonrakev1alpha1.PluginActionSummary
+		componentTypes []moonrakev1alpha1.PluginComponentTypeSummary
+		endpoint       string
 	)
 	if devSess != nil {
 		var ok bool
@@ -161,7 +161,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 		if !ok {
 			return fail(apierr.NotFound(fmt.Sprintf("action %q not found on plugin %q", actionName, pluginName)))
 		}
-		serviceTypes = devSess.summaries.ServiceTypes
+		componentTypes = devSess.summaries.ComponentTypes
 	} else {
 		plugin, err := h.requirePlugin(r.Context(), pluginName)
 		if err != nil {
@@ -188,7 +188,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 		if h.actionProxy == nil {
 			return failUnavailable(pluginName, "plugin action proxy is not configured")
 		}
-		serviceTypes = plugin.Status.ServiceTypes
+		componentTypes = plugin.Status.ComponentTypes
 		endpoint = plugin.Status.BackendEndpoint
 	}
 
@@ -200,22 +200,22 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return fail(err)
 	}
-	svc, err := h.requireService(r.Context(), project, serviceName)
+	comp, err := h.requireComponent(r.Context(), project, componentName)
 	if err != nil {
 		return fail(err)
 	}
-	var si moonrakev1alpha1.ServiceInstance
-	if err := h.discovery.Get(r.Context(), client.ObjectKey{Namespace: envNS, Name: serviceName}, &si); err != nil {
+	var inst moonrakev1alpha1.Instance
+	if err := h.discovery.Get(r.Context(), client.ObjectKey{Namespace: envNS, Name: componentName}, &inst); err != nil {
 		if k8serrors.IsNotFound(err) {
-			return fail(apierr.NotFound(fmt.Sprintf("service instance %q not found in %s/%s", serviceName, project, env)))
+			return fail(apierr.NotFound(fmt.Sprintf("instance %q not found in %s/%s", componentName, project, env)))
 		}
 		return fail(apierr.FromKube(err))
 	}
 
-	serviceType := resolveActionServiceType(svc, &si, serviceTypes, actionDef)
-	explicitServiceType := firstNonEmpty(svc.Spec.ServiceType, svc.Labels[labelServiceType], si.Labels[labelServiceType])
-	if explicitServiceType != "" && len(actionDef.ServiceTypes) > 0 && !slices.Contains(actionDef.ServiceTypes, explicitServiceType) {
-		return fail(apierr.BadRequest(fmt.Sprintf("action %q does not apply to service type %q", actionName, explicitServiceType)))
+	componentType := resolveActionComponentType(comp, &inst, componentTypes, actionDef)
+	explicitComponentType := firstNonEmpty(comp.Spec.ComponentType, comp.Labels[labelComponentType], inst.Labels[labelComponentType])
+	if explicitComponentType != "" && len(actionDef.ComponentTypes) > 0 && !slices.Contains(actionDef.ComponentTypes, explicitComponentType) {
+		return fail(apierr.BadRequest(fmt.Sprintf("action %q does not apply to component type %q", actionName, explicitComponentType)))
 	}
 
 	payloadJSON, err := readActionPayload(r.Body)
@@ -223,7 +223,7 @@ func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) err
 		return fail(err)
 	}
 
-	actionCtx, err := h.buildActionContext(r, id, proj, envObj, svc, &si, serviceType)
+	actionCtx, err := h.buildActionContext(r, id, proj, envObj, comp, &inst, componentType)
 	if err != nil {
 		return fail(err)
 	}
@@ -402,9 +402,9 @@ func (h *Handler) buildActionContext(
 	id authz.Identity,
 	proj *moonrakev1alpha1.Project,
 	envObj *moonrakev1alpha1.Environment,
-	svc *moonrakev1alpha1.Service,
-	si *moonrakev1alpha1.ServiceInstance,
-	serviceType string,
+	comp *moonrakev1alpha1.Component,
+	inst *moonrakev1alpha1.Instance,
+	componentType string,
 ) (*pluginv1.ActionContext, error) {
 	ctx := r.Context()
 	envNS := moonrakev1alpha1.EnvironmentNamespace(proj.Name, envObj.Name)
@@ -417,7 +417,7 @@ func (h *Handler) buildActionContext(
 		userCl      *kube.UserClient
 		userClTried bool
 		secretCache = make(map[string]*corev1.Secret)
-		refCache    = make(map[string]*moonrakev1alpha1.ServiceInstance)
+		refCache    = make(map[string]*moonrakev1alpha1.Instance)
 	)
 	readSecretKey := func(secretName, key string) (string, bool) {
 		if !userClTried {
@@ -449,10 +449,10 @@ func (h *Handler) buildActionContext(
 		return string(val), true
 	}
 
-	readServiceOutput := func(ref *moonrakev1alpha1.ServiceRef) (string, bool) {
+	readComponentOutput := func(ref *moonrakev1alpha1.ComponentRef) (string, bool) {
 		other, cached := refCache[ref.Name]
 		if !cached {
-			var fetched moonrakev1alpha1.ServiceInstance
+			var fetched moonrakev1alpha1.Instance
 			if err := h.discovery.Get(ctx, client.ObjectKey{Namespace: envNS, Name: ref.Name}, &fetched); err != nil {
 				refCache[ref.Name] = nil
 				return "", false
@@ -483,7 +483,7 @@ func (h *Handler) buildActionContext(
 				}
 			}
 		}
-		if ov, ok := other.Status.ServiceOutputs[string(ref.Output)]; ok && !ov.Sensitive && ov.Value != "" {
+		if ov, ok := other.Status.ComponentOutputs[string(ref.Output)]; ok && !ov.Sensitive && ov.Value != "" {
 			return ov.Value, true
 		}
 		return "", false
@@ -501,8 +501,8 @@ func (h *Handler) buildActionContext(
 			if ev.ValueFrom == nil {
 				continue
 			}
-			if ev.ValueFrom.ServiceRef != nil {
-				if v, ok := readServiceOutput(ev.ValueFrom.ServiceRef); ok {
+			if ev.ValueFrom.ComponentRef != nil {
+				if v, ok := readComponentOutput(ev.ValueFrom.ComponentRef); ok {
 					variables[ev.Name] = v
 				}
 			} else if ev.ValueFrom.SecretRef != nil {
@@ -515,31 +515,31 @@ func (h *Handler) buildActionContext(
 
 	applyEnvVars(proj.Spec.Variables)
 	applyEnvVars(envObj.Spec.Variables)
-	applyEnvVars(svc.Spec.Env)
-	applyEnvVars(si.Spec.Env)
+	applyEnvVars(comp.Spec.Env)
+	applyEnvVars(inst.Spec.Env)
 
-	if si.Status.Outputs != nil {
-		if si.Status.Outputs.Host != "" {
-			outputs["host"] = si.Status.Outputs.Host
+	if inst.Status.Outputs != nil {
+		if inst.Status.Outputs.Host != "" {
+			outputs["host"] = inst.Status.Outputs.Host
 		}
-		if si.Status.Outputs.Port > 0 {
-			outputs["port"] = strconv.Itoa(int(si.Status.Outputs.Port))
+		if inst.Status.Outputs.Port > 0 {
+			outputs["port"] = strconv.Itoa(int(inst.Status.Outputs.Port))
 		}
-		if si.Status.Outputs.InternalURL != "" {
-			outputs["internalUrl"] = si.Status.Outputs.InternalURL
+		if inst.Status.Outputs.InternalURL != "" {
+			outputs["internalUrl"] = inst.Status.Outputs.InternalURL
 		}
-		if si.Status.Outputs.URL != "" {
-			outputs["url"] = si.Status.Outputs.URL
+		if inst.Status.Outputs.URL != "" {
+			outputs["url"] = inst.Status.Outputs.URL
 		}
 	}
-	for k, ov := range si.Status.ServiceOutputs {
+	for k, ov := range inst.Status.ComponentOutputs {
 		if !ov.Sensitive && ov.Value != "" {
 			outputs[k] = ov.Value
 		}
 	}
 
 	if h.outputs != nil {
-		sensitiveOutputs, err := h.outputs.ReadInstanceOutputs(ctx, envNS, svc.Name)
+		sensitiveOutputs, err := h.outputs.ReadInstanceOutputs(ctx, envNS, comp.Name)
 		if err != nil {
 			return nil, apierr.Internal(fmt.Errorf("read instance outputs: %w", err))
 		}
@@ -549,17 +549,17 @@ func (h *Handler) buildActionContext(
 		}
 	}
 
-	settingsStruct, err := mergeActionSettings(svc, si)
+	settingsStruct, err := mergeActionSettings(comp, inst)
 	if err != nil {
 		return nil, apierr.Internal(err)
 	}
 
 	return &pluginv1.ActionContext{
-		Project:     proj.Name,
-		Environment: envObj.Name,
-		Namespace:   envNS,
-		Service:     svc.Name,
-		ServiceType: serviceType,
+		Project:       proj.Name,
+		Environment:   envObj.Name,
+		Namespace:     envNS,
+		Component:     comp.Name,
+		ComponentType: componentType,
 		Actor: &pluginv1.ActionActor{
 			User:   id.User,
 			Groups: slices.Clone(id.Groups),
@@ -570,7 +570,7 @@ func (h *Handler) buildActionContext(
 	}, nil
 }
 
-func mergeActionSettings(svc *moonrakev1alpha1.Service, si *moonrakev1alpha1.ServiceInstance) (*structpb.Struct, error) {
+func mergeActionSettings(comp *moonrakev1alpha1.Component, inst *moonrakev1alpha1.Instance) (*structpb.Struct, error) {
 	merged := make(map[string]any)
 	mergeRaw := func(raw []byte) {
 		raw = bytes.TrimSpace(raw)
@@ -583,16 +583,16 @@ func mergeActionSettings(svc *moonrakev1alpha1.Service, si *moonrakev1alpha1.Ser
 		}
 		deepMergeMap(merged, obj)
 	}
-	if svc.Spec.Settings != nil {
-		mergeRaw(svc.Spec.Settings.Raw)
+	if comp.Spec.Settings != nil {
+		mergeRaw(comp.Spec.Settings.Raw)
 	}
-	if raw := svc.Annotations[annotationSettings]; raw != "" {
+	if raw := comp.Annotations[annotationSettings]; raw != "" {
 		mergeRaw([]byte(raw))
 	}
-	if si.Spec.Settings != nil {
-		mergeRaw(si.Spec.Settings.Raw)
+	if inst.Spec.Settings != nil {
+		mergeRaw(inst.Spec.Settings.Raw)
 	}
-	if raw := si.Annotations[annotationSettings]; raw != "" {
+	if raw := inst.Annotations[annotationSettings]; raw != "" {
 		mergeRaw([]byte(raw))
 	}
 	return structpb.NewStruct(merged)
@@ -610,20 +610,20 @@ func deepMergeMap(dst, src map[string]any) {
 	}
 }
 
-func resolveActionServiceType(
-	svc *moonrakev1alpha1.Service,
-	si *moonrakev1alpha1.ServiceInstance,
-	serviceTypes []moonrakev1alpha1.PluginServiceTypeSummary,
+func resolveActionComponentType(
+	comp *moonrakev1alpha1.Component,
+	inst *moonrakev1alpha1.Instance,
+	componentTypes []moonrakev1alpha1.PluginComponentTypeSummary,
 	action moonrakev1alpha1.PluginActionSummary,
 ) string {
-	if st := firstNonEmpty(svc.Spec.ServiceType, svc.Labels[labelServiceType], si.Labels[labelServiceType]); st != "" {
-		return st
+	if ct := firstNonEmpty(comp.Spec.ComponentType, comp.Labels[labelComponentType], inst.Labels[labelComponentType]); ct != "" {
+		return ct
 	}
-	if len(action.ServiceTypes) > 0 {
-		return action.ServiceTypes[0]
+	if len(action.ComponentTypes) > 0 {
+		return action.ComponentTypes[0]
 	}
-	if len(serviceTypes) > 0 {
-		return serviceTypes[0].ID
+	if len(componentTypes) > 0 {
+		return componentTypes[0].ID
 	}
 	return ""
 }

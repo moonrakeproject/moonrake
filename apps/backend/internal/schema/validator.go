@@ -1,5 +1,5 @@
 // Package schema compiles and validates JSON payloads against JSON Schema
-// 2020-12 definitions declared by Moonrake plugin service types.
+// 2020-12 definitions declared by Moonrake plugin component types.
 package schema
 
 import (

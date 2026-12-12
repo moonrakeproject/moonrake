@@ -1,4 +1,4 @@
-// Package k8sevents reads Kubernetes Events for a Moonrake ServiceInstance.
+// Package k8sevents reads Kubernetes Events for a Moonrake Instance.
 package k8sevents
 
 import (
@@ -24,8 +24,8 @@ type Event struct {
 	Count        int       `json:"count"`
 }
 
-// List returns recent events for serviceName in namespace, oldest first.
-func List(ctx context.Context, cs kubernetes.Interface, namespace, serviceName string) ([]Event, error) {
+// List returns recent events for componentName in namespace, oldest first.
+func List(ctx context.Context, cs kubernetes.Interface, namespace, componentName string) ([]Event, error) {
 	if cs == nil {
 		return []Event{}, nil
 	}
@@ -36,7 +36,7 @@ func List(ctx context.Context, cs kubernetes.Interface, namespace, serviceName s
 	out := make([]Event, 0, len(raw.Items))
 	for i := range raw.Items {
 		ev := &raw.Items[i]
-		if Matches(ev, serviceName) {
+		if Matches(ev, componentName) {
 			out = append(out, Convert(ev))
 		}
 	}
@@ -44,12 +44,12 @@ func List(ctx context.Context, cs kubernetes.Interface, namespace, serviceName s
 	return out, nil
 }
 
-// Matches reports whether an event's involved object belongs to serviceName.
-// ServiceInstance/Deployment/Service/HTTPRoute share serviceName; ReplicaSets
-// and Pods are prefixed "<serviceName>-".
-func Matches(ev *corev1.Event, serviceName string) bool {
+// Matches reports whether an event's involved object belongs to componentName.
+// Instance/Deployment/Service/HTTPRoute share componentName; ReplicaSets
+// and Pods are prefixed "<componentName>-".
+func Matches(ev *corev1.Event, componentName string) bool {
 	n := ev.InvolvedObject.Name
-	return n == serviceName || strings.HasPrefix(n, serviceName+"-")
+	return n == componentName || strings.HasPrefix(n, componentName+"-")
 }
 
 // Convert normalizes a Kubernetes Event.

@@ -54,7 +54,7 @@ type PluginServiceClient interface {
 	InvokeAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error)
 	// StreamAction executes a server-streaming plugin action.
 	StreamAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest]) (*connect.ServerStreamForClient[pluginv1.StreamActionResponse], error)
-	// MigrateSettings transforms a service's settings from an older schema
+	// MigrateSettings transforms a component's settings from an older schema
 	// version to a newer schema version inside the plugin's isolated backend.
 	MigrateSettings(context.Context, *connect.Request[pluginv1.MigrateSettingsRequest]) (*connect.Response[pluginv1.MigrateSettingsResponse], error)
 }
@@ -133,7 +133,7 @@ type PluginServiceHandler interface {
 	InvokeAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error)
 	// StreamAction executes a server-streaming plugin action.
 	StreamAction(context.Context, *connect.Request[pluginv1.InvokeActionRequest], *connect.ServerStream[pluginv1.StreamActionResponse]) error
-	// MigrateSettings transforms a service's settings from an older schema
+	// MigrateSettings transforms a component's settings from an older schema
 	// version to a newer schema version inside the plugin's isolated backend.
 	MigrateSettings(context.Context, *connect.Request[pluginv1.MigrateSettingsRequest]) (*connect.Response[pluginv1.MigrateSettingsResponse], error)
 }
