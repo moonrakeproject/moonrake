@@ -334,12 +334,12 @@ function DataTable<T>({
     <div
       data-slot="data-table"
       className={cn(
-        "flex flex-col overflow-hidden rounded-lg border border-border bg-card",
+        "flex flex-col overflow-hidden rounded-[10px] border border-border bg-card shadow-[0_1px_2px_rgba(14,22,23,0.03)] dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)]",
         className,
       )}
     >
       {showToolbar && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface/60 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface/65 px-3.5 py-2.5">
           {searchable && (
             <div className="relative flex min-w-44 flex-1 items-center sm:max-w-xs">
               <SearchIcon className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
@@ -349,7 +349,7 @@ function DataTable<T>({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={searchPlaceholder}
                 aria-label={searchPlaceholder}
-                className="h-8 w-full rounded-md border border-input bg-background pr-7 pl-8 text-[13px] text-foreground placeholder:text-muted-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                className="h-8 w-full rounded-md border border-input bg-card pr-7 pl-8 text-[13px] text-foreground placeholder:text-muted-foreground/75 outline-none transition-colors hover:border-border-strong focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/45 dark:bg-white/[0.03]"
               />
               {query && (
                 <button
@@ -380,8 +380,8 @@ function DataTable<T>({
         <table className="w-full border-collapse text-left text-[13px]">
           <thead
             className={cn(
-              "border-b border-border bg-surface text-xs text-muted-foreground",
-              stickyHeader && "sticky top-0 z-10",
+              "border-b border-border bg-surface/75 font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground/85",
+              stickyHeader && "sticky top-0 z-10 backdrop-blur-xs",
             )}
           >
             <tr>
@@ -460,9 +460,26 @@ function DataTable<T>({
                       <Skeleton className="size-3.5 rounded" />
                     </td>
                   )}
-                  {columns.map((col) => (
-                    <td key={col.id} className={cellPad}>
-                      <Skeleton className="h-3.5 w-3/4" />
+                  {columns.map((col, cIdx) => (
+                    <td
+                      key={col.id}
+                      className={cn(
+                        cellPad,
+                        alignClass[col.align ?? "left"],
+                      )}
+                    >
+                      <Skeleton
+                        className={cn(
+                          "h-3.5",
+                          col.align === "right"
+                            ? "ml-auto w-14"
+                            : cIdx === 0
+                              ? "w-4/5"
+                              : cIdx % 2 === 1
+                                ? "w-2/3"
+                                : "w-1/2",
+                        )}
+                      />
                     </td>
                   ))}
                 </tr>
@@ -493,8 +510,8 @@ function DataTable<T>({
                     data-selected={isSelected || undefined}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}
                     className={cn(
-                      "transition-colors hover:bg-muted/40",
-                      isSelected && "bg-primary/[0.04]",
+                      "transition-colors hover:bg-muted/35 dark:hover:bg-white/[0.025]",
+                      isSelected && "bg-primary/[0.05]",
                       onRowClick && "cursor-pointer",
                     )}
                   >

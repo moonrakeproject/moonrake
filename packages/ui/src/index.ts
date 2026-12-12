@@ -23,6 +23,21 @@ export {
 } from "./components/alert-dialog";
 export { Button, buttonVariants, LinkButton } from "./components/button";
 export {
+  Checkbox,
+  type CheckboxProps,
+  CopyButton,
+  type CopyButtonProps,
+  MonoChip,
+  type MonoChipProps,
+  SegmentedControl,
+  type SegmentedControlProps,
+  type SegmentedOption,
+  Select,
+  type SelectProps,
+  Switch,
+  type SwitchProps,
+} from "./components/controls";
+export {
   Command,
   CommandDialog,
   CommandEmpty,
@@ -90,7 +105,19 @@ export {
   ListItem,
   ListTitle,
 } from "./components/list";
+export {
+  PageHeader,
+  type PageHeaderProps,
+} from "./components/page-header";
 export { ScrollArea } from "./components/scroll-area";
+export {
+  SectionCard,
+  SectionCardContent,
+  SectionCardFooter,
+  SectionCardHeader,
+  type SectionCardHeaderProps,
+  type SectionCardProps,
+} from "./components/section-card";
 export { Separator } from "./components/separator";
 export {
   Sheet,

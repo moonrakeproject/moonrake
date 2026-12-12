@@ -56,15 +56,17 @@ export function DangerZone({
 
   return (
     <>
-      <div className="flex items-center justify-between gap-4 rounded-lg border border-destructive/20 bg-destructive/5 p-4">
-        <div>
-          <h3 className="text-sm font-medium text-destructive">{title}</h3>
-          <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
+      <div className="flex flex-col gap-3 rounded-[10px] border border-destructive/25 bg-destructive/[0.04] p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h3 className="text-[13.5px] font-medium text-destructive">{title}</h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {description}
+          </p>
         </div>
         <Button
           variant="destructive"
           size="sm"
-          className="shrink-0"
+          className="shrink-0 self-start sm:self-center"
           isDisabled={disabled}
           onPress={() => setOpen(true)}
           data-testid={testIdPrefix ? `${testIdPrefix}.action` : undefined}
@@ -90,14 +92,16 @@ export function DangerZone({
         </AlertDialogHeader>
         {confirmInput && (
           <div className="space-y-2">
-            <p className="text-sm text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Type{" "}
-              <span className="font-mono font-medium text-foreground">
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11.5px] font-medium text-foreground">
                 {confirmInput}
               </span>{" "}
               to confirm.
             </p>
             <Input
+              inputSize="sm"
+              className="font-mono"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={(e) => {
@@ -114,14 +118,17 @@ export function DangerZone({
           </div>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel isDisabled={pending}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel size="sm" isDisabled={pending}>
+            Cancel
+          </AlertDialogCancel>
           <Button
-            variant="destructive"
+            variant="destructive-solid"
+            size="sm"
             isDisabled={isConfirmDisabled}
             data-testid={testIdPrefix ? `${testIdPrefix}.confirm` : undefined}
             onPress={handleAction}
           >
-            {pending && <Spinner className="size-4" />}
+            {pending && <Spinner className="size-3.5" />}
             {action}
           </Button>
         </AlertDialogFooter>

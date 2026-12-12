@@ -12,6 +12,7 @@ import { useCallback, useMemo, useState } from "react";
 import { cn } from "../lib/utils";
 import { Button } from "./button";
 import { CodeEditor } from "./code-editor";
+import { Checkbox, MonoChip, Select, Switch } from "./controls";
 import { Field, FieldDescription, FieldError, FieldLabel } from "./field";
 import { Input } from "./input";
 import { Separator } from "./separator";
@@ -114,6 +115,8 @@ export interface SchemaFormProps {
   isSubmitting?: boolean;
   submitLabel?: string;
   showSubmit?: boolean;
+  dirty?: boolean;
+  onReset?: () => void;
   className?: string;
 }
 
@@ -550,6 +553,8 @@ function SchemaForm({
   isSubmitting = false,
   submitLabel = "Save",
   showSubmit = Boolean(onSubmit),
+  dirty,
+  onReset,
   className,
 }: SchemaFormProps) {
   const [revealedSecrets, setRevealedSecrets] = useState<Set<string>>(
@@ -626,9 +631,9 @@ function SchemaForm({
           className="flex flex-col gap-4"
         >
           {group.name && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {gIdx > 0 && <Separator />}
-              <h3 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+              <h3 className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
                 {group.name}
               </h3>
             </div>
@@ -692,17 +697,6 @@ function SchemaForm({
                       {required && (
                         <span className="text-severity-critical-text">*</span>
                       )}
-                      {isSecret && (
-                        <StatusBadge tone="warning" size="sm">
-                          Secret
-                        </StatusBadge>
-                      )}
-                      {hints.varRef && (
-                        <StatusBadge tone="info" size="sm">
-                          <VariableIcon className="size-2.5" />
-                          {"${{ ref }}"}
-                        </StatusBadge>
-                      )}
                       {isImmutableLocked && (
                         <span
                           title="Immutable after creation"
@@ -712,16 +706,21 @@ function SchemaForm({
                           Immutable
                         </span>
                       )}
-                      {isServiceOnlyInEnv && (
-                        <StatusBadge tone="neutral" size="sm">
-                          Service scope
-                        </StatusBadge>
-                      )}
                     </FieldLabel>
 
-                    {isEnvOverrideMode && (
-                      <div className="flex items-center gap-1.5">
-                        {isOverridden ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isSecret && <MonoChip tone="warning">Secret</MonoChip>}
+                      {hints.varRef && (
+                        <MonoChip tone="muted">
+                          <VariableIcon className="size-2.5" />
+                          {"${{ ref }}"}
+                        </MonoChip>
+                      )}
+                      {isServiceOnlyInEnv && (
+                        <MonoChip tone="muted">component scope</MonoChip>
+                      )}
+                      {isEnvOverrideMode &&
+                        (isOverridden ? (
                           <>
                             <StatusBadge tone="info" size="sm">
                               Overridden
@@ -752,31 +751,38 @@ function SchemaForm({
                               Override
                             </button>
                           </>
-                        )}
-                      </div>
-                    )}
+                        ))}
+                    </div>
                   </div>
 
-                  {widget === "switch" || widget === "checkbox" ? (
-                    <label
-                      htmlFor={inputId}
-                      className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-foreground"
-                    >
-                      <input
-                        id={inputId}
-                        type="checkbox"
-                        checked={Boolean(effectiveValue)}
-                        disabled={fieldDisabled}
-                        onChange={(e) => setFieldValue(name, e.target.checked)}
-                        className="size-4 cursor-pointer rounded border-border accent-primary disabled:cursor-not-allowed"
-                      />
-                      <span className="text-muted-foreground">
-                        {effectiveValue ? "Enabled" : "Disabled"}
-                      </span>
-                    </label>
-                  ) : widget === "select" && property.enum ? (
-                    <select
+                  {widget === "switch" ? (
+                    <Switch
                       id={inputId}
+                      checked={Boolean(effectiveValue)}
+                      disabled={fieldDisabled}
+                      onChange={(e) => setFieldValue(name, e.target.checked)}
+                      label={
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {effectiveValue ? "Enabled" : "Disabled"}
+                        </span>
+                      }
+                    />
+                  ) : widget === "checkbox" ? (
+                    <Checkbox
+                      id={inputId}
+                      checked={Boolean(effectiveValue)}
+                      disabled={fieldDisabled}
+                      onChange={(e) => setFieldValue(name, e.target.checked)}
+                      label={
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {effectiveValue ? "Enabled" : "Disabled"}
+                        </span>
+                      }
+                    />
+                  ) : widget === "select" && property.enum ? (
+                    <Select
+                      id={inputId}
+                      selectSize="sm"
                       value={
                         effectiveValue === undefined || effectiveValue === null
                           ? ""
@@ -794,7 +800,6 @@ function SchemaForm({
                           matched !== undefined ? matched : raw,
                         );
                       }}
-                      className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
                     >
                       {!required && <option value="">Select...</option>}
                       {property.enum.map((opt) => (
@@ -802,7 +807,7 @@ function SchemaForm({
                           {String(opt)}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   ) : widget === "textarea" ? (
                     <Textarea
                       id={inputId}
@@ -820,6 +825,7 @@ function SchemaForm({
                     <div className="relative flex items-center">
                       <Input
                         id={inputId}
+                        inputSize="sm"
                         type={revealedSecrets.has(name) ? "text" : "password"}
                         value={
                           effectiveValue === undefined ||
@@ -851,9 +857,10 @@ function SchemaForm({
                       </button>
                     </div>
                   ) : widget === "number" ? (
-                    <div className="relative flex items-center">
+                    <div className="flex items-center">
                       <Input
                         id={inputId}
+                        inputSize="sm"
                         type={hints.varRef ? "text" : "number"}
                         inputMode={hints.varRef ? "text" : "decimal"}
                         min={property.minimum}
@@ -884,10 +891,13 @@ function SchemaForm({
                             Number.isNaN(parsed) ? raw : parsed,
                           );
                         }}
-                        className={cn("font-mono", hints.unit && "pr-12")}
+                        className={cn(
+                          "font-mono",
+                          hints.unit && "rounded-r-none border-r-0",
+                        )}
                       />
                       {hints.unit && (
-                        <span className="pointer-events-none absolute right-2.5 font-mono text-xs text-muted-foreground">
+                        <span className="inline-flex h-8 shrink-0 items-center rounded-r-md border border-input bg-surface px-2.5 font-mono text-xs text-muted-foreground">
                           {hints.unit}
                         </span>
                       )}
@@ -927,6 +937,7 @@ function SchemaForm({
                   ) : (
                     <Input
                       id={inputId}
+                      inputSize="sm"
                       type="text"
                       value={
                         effectiveValue === undefined || effectiveValue === null
@@ -955,11 +966,36 @@ function SchemaForm({
       ))}
 
       {showSubmit && (
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <Button type="submit" isDisabled={disabled || isSubmitting}>
-            {isSubmitting && <Spinner className="size-3.5" />}
-            {submitLabel}
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3.5">
+          <div className="text-xs text-muted-foreground">
+            {dirty === true && (
+              <span className="inline-flex items-center gap-1.5 text-foreground/80">
+                <span className="size-1.5 rounded-full bg-primary" />
+                Unsaved changes
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {onReset && dirty === true && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                isDisabled={disabled || isSubmitting}
+                onPress={onReset}
+              >
+                Discard
+              </Button>
+            )}
+            <Button
+              type="submit"
+              size="sm"
+              isDisabled={disabled || isSubmitting || dirty === false}
+            >
+              {isSubmitting && <Spinner className="size-3.5" />}
+              {submitLabel}
+            </Button>
+          </div>
         </div>
       )}
     </form>

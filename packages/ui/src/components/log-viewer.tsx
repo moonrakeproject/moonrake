@@ -3,12 +3,14 @@ import {
   CheckIcon,
   CopyIcon,
   SearchIcon,
+  WrapTextIcon,
   XIcon,
 } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../lib/utils";
 import { ScrollArea } from "./scroll-area";
+import { Spinner } from "./spinner";
 
 const AT_BOTTOM_THRESHOLD_PX = 24;
 
@@ -38,6 +40,8 @@ export interface LogViewerProps {
   showSource?: boolean;
   copyable?: boolean;
   onCopyError?: (error: unknown) => void;
+  wrap?: boolean;
+  statusBadge?: React.ReactNode;
   toolbar?: React.ReactNode;
   className?: string;
 }
@@ -163,6 +167,8 @@ function LogViewer({
   showSource = false,
   copyable = true,
   onCopyError,
+  wrap: initialWrap = true,
+  statusBadge,
   toolbar,
   className,
 }: LogViewerProps) {
@@ -170,6 +176,7 @@ function LogViewer({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isFollowing, setIsFollowing] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [wrapLines, setWrapLines] = useState(initialWrap);
   const [uncontrolledFilter, setUncontrolledFilter] = useState("");
 
   const activeQuery = controlledFilter ?? uncontrolledFilter;
@@ -230,21 +237,21 @@ function LogViewer({
     }
   }, [onCopyError, showTimestamps, visibleLines]);
 
-  const showHeader = filterable || Boolean(toolbar);
+  const showHeader = filterable || Boolean(toolbar) || Boolean(statusBadge);
 
   return (
     <div
       data-slot="log-viewer"
       className={cn(
         "group relative flex h-full min-h-0 flex-col overflow-hidden bg-surface",
-        !flush && "rounded-lg border border-border",
+        !flush && "rounded-[10px] border border-border",
         className,
       )}
     >
       {showHeader && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card/60 px-3 py-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card/70 px-3 py-1.5">
           {filterable && (
-            <div className="relative flex flex-1 items-center">
+            <div className="relative flex min-w-36 flex-1 items-center">
               <SearchIcon className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
               <input
                 type="text"
@@ -252,7 +259,7 @@ function LogViewer({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={filterPlaceholder}
                 aria-label={filterPlaceholder}
-                className="h-7 w-full rounded-md border border-input bg-background/80 pr-7 pl-7 text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                className="h-7 w-full rounded-md border border-input bg-card pr-7 pl-7 text-xs text-foreground placeholder:text-muted-foreground/75 outline-none transition-colors hover:border-border-strong focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/45 dark:bg-white/[0.03]"
               />
               {activeQuery && (
                 <button
@@ -271,7 +278,23 @@ function LogViewer({
               {visibleLines.length}/{lines.length}
             </span>
           )}
+          {statusBadge}
           {toolbar}
+          <button
+            type="button"
+            onClick={() => setWrapLines((v) => !v)}
+            aria-label={wrapLines ? "Disable line wrap" : "Enable line wrap"}
+            aria-pressed={wrapLines}
+            title={wrapLines ? "Line wrap: on" : "Line wrap: off"}
+            className={cn(
+              "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors",
+              wrapLines
+                ? "border-border-strong bg-muted text-foreground"
+                : "border-border bg-card text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <WrapTextIcon className="size-3.5" />
+          </button>
           {copyable && visibleLines.length > 0 && (
             <button
               type="button"
@@ -280,7 +303,7 @@ function LogViewer({
               }}
               aria-label="Copy logs"
               title={copied ? "Copied" : "Copy logs"}
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
             >
               {copied ? (
                 <CheckIcon className="size-3.5 text-severity-success-text" />
@@ -300,7 +323,7 @@ function LogViewer({
           }}
           aria-label="Copy logs"
           title={copied ? "Copied" : "Copy logs"}
-          className="absolute top-2.5 right-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-border bg-card/90 text-muted-foreground opacity-0 shadow-xs backdrop-blur-xs transition-all group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
+          className="absolute top-2.5 right-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-border bg-card/90 text-muted-foreground shadow-xs backdrop-blur-xs transition-colors hover:border-border-strong hover:text-foreground"
         >
           {copied ? (
             <CheckIcon className="size-3.5 text-severity-success-text" />
@@ -311,8 +334,9 @@ function LogViewer({
       )}
 
       {isLoading ? (
-        <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-          {loadingMessage}
+        <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Spinner className="size-3.5" />
+          <span>{loadingMessage}</span>
         </div>
       ) : error ? (
         <div className="flex flex-1 items-center justify-center px-4 text-center text-xs text-severity-critical-text">
@@ -330,8 +354,9 @@ function LogViewer({
         >
           <div
             className={cn(
-              "space-y-0.5 py-3 font-mono text-[11.5px] leading-[1.72]",
+              "space-y-0.5 py-2.5 font-mono text-[11.5px] leading-[1.58]",
               flush ? "px-5" : "px-3.5",
+              !wrapLines && "w-max min-w-full",
             )}
           >
             {visibleLines.map((line, i) => (
@@ -339,15 +364,18 @@ function LogViewer({
                 key={
                   line.id ?? `${line.timestamp ?? ""}-${line.source ?? ""}-${i}`
                 }
-                className="-mx-1.5 flex gap-3 rounded px-1.5 py-[1px] break-all transition-colors hover:bg-foreground/[0.03]"
+                className={cn(
+                  "-mx-1.5 flex gap-3 rounded px-1.5 py-[1px] transition-colors hover:bg-foreground/[0.035]",
+                  wrapLines ? "break-words" : "whitespace-pre",
+                )}
               >
                 {showTimestamps && (
-                  <span className="shrink-0 text-muted-foreground/50 tabular-nums select-none">
+                  <span className="shrink-0 text-muted-foreground/65 tabular-nums select-none">
                     {formatLogTime({ timestamp: line.timestamp })}
                   </span>
                 )}
                 {showSource && line.source && (
-                  <span className="shrink-0 text-muted-foreground/75 select-none">
+                  <span className="shrink-0 text-muted-foreground/85 select-none">
                     [{line.source}]
                   </span>
                 )}
