@@ -143,11 +143,10 @@ CMD ["./node_modules/.bin/moonrake-serve"]
 `;
 }
 
-function buildComponentTs(displayName: string, varName: string): string {
-  return `import { defineComponent } from "@moonrake/plugin";
-import { z } from "zod";
+function buildSettingsTs(): string {
+  return `import { z } from "zod";
 
-export const ${varName}Settings = z.object({
+export const settings = z.object({
   image: z
     .string()
     .default("nginx:alpine")
@@ -179,11 +178,17 @@ export const ${varName}Settings = z.object({
       group: "Scaling",
     }),
 });
+`;
+}
+
+function buildComponentTs(displayName: string, varName: string): string {
+  return `import { defineComponent } from "@moonrake/plugin";
+import { settings } from "./settings.ts";
 
 export const ${varName} = defineComponent({
   displayName: "${displayName}",
   description: "Managed ${displayName} component",
-  settings: ${varName}Settings,
+  settings,
   workload: {
     kind: "stateless",
     image: "{{ .Settings.image }}",
@@ -215,7 +220,7 @@ function buildPluginTs(
 
   return `import { definePlugin } from "@moonrake/plugin";
 import { z } from "zod";
-import { ${varName} } from "./component.ts";
+import { ${varName} } from "./components/${name}/index.ts";
 
 export const plugin = definePlugin({
   name: "${name}",
@@ -443,7 +448,7 @@ npm run serve
 
 ## Schema Migrations
 
-When you change settings in \`src/component.ts\`, generate a \`gojq\` (\`.jq\`) migration and update the Drizzle-style journal:
+When you change settings in \`src/components/${name}/settings.ts\`, generate a \`gojq\` (\`.jq\`) migration and update the Drizzle-style journal:
 
 \`\`\`bash
 npm run migrate
@@ -526,7 +531,12 @@ async function run(args: InitCommandArgs): Promise<number> {
 
   writeProjectFile(
     targetDir,
-    "src/component.ts",
+    `src/components/${name}/settings.ts`,
+    buildSettingsTs(),
+  );
+  writeProjectFile(
+    targetDir,
+    `src/components/${name}/index.ts`,
     buildComponentTs(displayName, varName),
   );
   writeProjectFile(

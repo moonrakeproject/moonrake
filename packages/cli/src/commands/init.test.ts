@@ -29,7 +29,8 @@ describe("init command", () => {
         "Dockerfile",
         ".gitignore",
         "README.md",
-        "src/component.ts",
+        "src/components/redis/settings.ts",
+        "src/components/redis/index.ts",
         "src/plugin.ts",
         "src/api.ts",
         "src/panels.ts",
@@ -92,13 +93,26 @@ describe("init command", () => {
       assert.match(dockerfile, /"\.\/node_modules\/\.bin\/moonrake-serve"/);
       assert.equal(dockerfile.includes("npx"), false);
 
-      // Verify component.ts uses defineComponent, declarative workload, plain Zod .meta, and template outputs.
-      const componentTs = readFileSync(
-        join(targetDir, "src/component.ts"),
+      // Verify src/components/<name>/settings.ts exports the Zod settings schema with plain .meta() annotations.
+      const settingsTs = readFileSync(
+        join(targetDir, "src/components/redis/settings.ts"),
         "utf8",
       );
+      assert.match(settingsTs, /export const settings = z\.object\(/);
+      assert.match(settingsTs, /\.meta\(/);
+      assert.equal(settingsTs.includes("fieldMeta"), false);
+
+      // Verify src/components/<name>/index.ts imports settings and uses defineComponent, declarative workload, and template outputs.
+      const componentTs = readFileSync(
+        join(targetDir, "src/components/redis/index.ts"),
+        "utf8",
+      );
+      assert.match(
+        componentTs,
+        /import \{ settings \} from "\.\/settings\.ts";/,
+      );
       assert.match(componentTs, /defineComponent/);
-      assert.match(componentTs, /\.meta\(/);
+      assert.match(componentTs, /\bsettings,/);
       assert.equal(componentTs.includes("fieldMeta"), false);
       assert.equal(componentTs.includes("charts/"), false);
       assert.match(componentTs, /workload:\s*\{/);
@@ -107,9 +121,14 @@ describe("init command", () => {
       assert.match(componentTs, /value:\s*"\{\{ \.ServiceHost \}\}"/);
 
       const pluginTs = readFileSync(join(targetDir, "src/plugin.ts"), "utf8");
+      assert.match(
+        pluginTs,
+        /import \{ redis \} from "\.\/components\/redis\/index\.ts";/,
+      );
       assert.match(pluginTs, /capabilities:\s*\[\]/);
 
       const readmeMd = readFileSync(join(targetDir, "README.md"), "utf8");
+      assert.equal(readmeMd.includes("src/components/redis/settings.ts"), true);
       assert.equal(readmeMd.includes("charts/backend"), false);
       assert.equal(/helm/i.test(readmeMd), false);
 
