@@ -65,8 +65,8 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
   const removeMutation = useMutation(api.plugins.remove);
 
   const dependents = dependentsQuery.data;
-  const totalServices = dependents?.totalServices ?? 0;
-  const hasDependents = totalServices > 0;
+  const totalComponents = dependents?.totalComponents ?? 0;
+  const hasDependents = totalComponents > 0;
 
   const treeNodes = useMemo(
     () => (dependents ? pluginUtils.buildDependentsTree(dependents) : []),
@@ -101,22 +101,22 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
         <DialogTitle>Remove {plugin.name}?</DialogTitle>
         <DialogDescription>
           {dependentsQuery.isLoading
-            ? "Checking for dependent services across projects and environments..."
+            ? "Checking for dependent components across projects and environments..."
             : hasDependents
-              ? "Active services depend on this plugin. Standard removal is blocked until they are deleted."
-              : "No services currently depend on this plugin. Removing it will uninstall its backend and RBAC bindings."}
+              ? "Active components depend on this plugin. Standard removal is blocked until they are deleted."
+              : "No components currently depend on this plugin. Removing it will uninstall its backend and RBAC bindings."}
         </DialogDescription>
       </DialogHeader>
 
       {dependentsQuery.isLoading ? (
         <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
           <Spinner className="size-4" />
-          <span>Checking dependent services...</span>
+          <span>Checking dependent components...</span>
         </div>
       ) : dependentsQuery.isError ? (
         <ErrorState
           compact
-          title="Unable to check dependent services"
+          title="Unable to check dependent components"
           error={dependentsQuery.error}
           onRetry={() => {
             void dependentsQuery.refetch();
@@ -131,26 +131,28 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
             <div className="space-y-1">
               <p className="font-semibold">
-                Removal blocked — {totalServices}{" "}
-                {totalServices === 1 ? "service depends" : "services depend"} on{" "}
-                <span className="font-mono">{plugin.name}</span>
+                Removal blocked — {totalComponents}{" "}
+                {totalComponents === 1
+                  ? "component depends"
+                  : "components depend"}{" "}
+                on <span className="font-mono">{plugin.name}</span>
               </p>
               <p>
-                Delete the dependent services listed below before removing this
-                plugin cleanly, or use force removal below.
+                Delete the dependent components listed below before removing
+                this plugin cleanly, or use force removal below.
               </p>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-foreground">
-              Dependent services ({dependents.projects.length}{" "}
+              Dependent components ({dependents.projects.length}{" "}
               {dependents.projects.length === 1 ? "project" : "projects"})
             </div>
             <TreeView
               nodes={treeNodes}
               defaultExpandAll
-              ariaLabel={`Services depending on ${plugin.name}`}
+              ariaLabel={`Components depending on ${plugin.name}`}
               className="max-h-56 overflow-y-auto"
             />
           </div>
@@ -166,10 +168,10 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
               <div className="space-y-0.5">
                 <p className="font-semibold text-destructive">Force remove</p>
                 <p className="text-muted-foreground">
-                  Uninstalling this plugin while services still depend on it
+                  Uninstalling this plugin while components still depend on it
                   will leave existing workloads and data running unmanaged.
                   Moonrake will no longer reconcile or display plugin panels for
-                  those services.
+                  those components.
                 </p>
               </div>
             </div>
@@ -218,7 +220,7 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
           data-testid="remove-plugin-safe-summary"
         >
           Plugin <span className="font-mono text-foreground">{plugin.name}</span>{" "}
-          ({plugin.ref}) has no dependent services and can be safely removed.
+          ({plugin.ref}) has no dependent components and can be safely removed.
         </div>
       )}
 

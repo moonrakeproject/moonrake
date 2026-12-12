@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Service, ServiceInstance } from "../src/lib/api/types.ts";
+import type { Component, Instance } from "../src/lib/api/types.ts";
 import { canvasEdges } from "../src/lib/canvas/edges.ts";
 
-function makeService(
+function makeComponent(
   name: string,
-  spec: Partial<Service["spec"]> = {},
-): Service {
+  spec: Partial<Component["spec"]> = {},
+): Component {
   return {
     name,
     createdAt: "2026-01-01T00:00:00Z",
@@ -17,18 +17,18 @@ function makeService(
 
 function makeInstance(
   name: string,
-  spec: Partial<ServiceInstance["spec"]> = {},
-): ServiceInstance {
+  spec: Partial<Instance["spec"]> = {},
+): Instance {
   return {
     name,
     namespace: "proj-prod",
     createdAt: "2026-01-01T00:00:00Z",
-    spec: { service: name, ...spec },
+    spec: { component: name, ...spec },
     status: {},
   };
 }
 
-test("extractVarRefsFromString parses single and multiple ${{ service.OUTPUT }} tokens", () => {
+test("extractVarRefsFromString parses single and multiple ${{ component.OUTPUT }} tokens", () => {
   assert.deepEqual(
     canvasEdges.extractVarRefsFromString("${{ postgres.DATABASE_URL }}"),
     ["postgres"],
@@ -42,14 +42,14 @@ test("extractVarRefsFromString parses single and multiple ${{ service.OUTPUT }} 
   assert.deepEqual(canvasEdges.extractVarRefsFromString("plain-string"), []);
 });
 
-test("deriveServiceEdges combines serviceRef env vars and nested settings varRefs", () => {
-  const apiSvc = makeService("api", {
+test("deriveComponentEdges combines componentRef env vars and nested settings varRefs", () => {
+  const apiComp = makeComponent("api", {
     plugin: "app",
-    serviceType: "web",
+    componentType: "web",
     env: [
       {
         name: "AUTH_URL",
-        valueFrom: { serviceRef: { name: "auth", output: "internalUrl" } },
+        valueFrom: { componentRef: { name: "auth", output: "internalUrl" } },
       },
       {
         name: "CACHE_HOST",
@@ -66,15 +66,15 @@ test("deriveServiceEdges combines serviceRef env vars and nested settings varRef
     },
   });
 
-  const workerSvc = makeService("worker", {
+  const workerComp = makeComponent("worker", {
     plugin: "app",
-    serviceType: "worker",
+    componentType: "worker",
     settings: {
       broker: "amqp://static",
     },
   });
 
-  const instancesByName = new Map<string, ServiceInstance>([
+  const instancesByName = new Map<string, Instance>([
     [
       "worker",
       makeInstance("worker", {
@@ -85,8 +85,8 @@ test("deriveServiceEdges combines serviceRef env vars and nested settings varRef
     ],
   ]);
 
-  const result = canvasEdges.deriveServiceEdges({
-    services: [apiSvc, workerSvc],
+  const result = canvasEdges.deriveComponentEdges({
+    components: [apiComp, workerComp],
     instancesByName,
   });
 
@@ -104,16 +104,16 @@ test("deriveServiceEdges combines serviceRef env vars and nested settings varRef
   assert.equal(result.connectedTargets.has("api"), false);
 });
 
-test("deriveServiceEdges deduplicates duplicate edges and ignores self-references", () => {
-  const svc = makeService("web", {
+test("deriveComponentEdges deduplicates duplicate edges and ignores self-references", () => {
+  const comp = makeComponent("web", {
     env: [
       {
         name: "DB_HOST",
-        valueFrom: { serviceRef: { name: "db", output: "host" } },
+        valueFrom: { componentRef: { name: "db", output: "host" } },
       },
       {
         name: "SELF_HOST",
-        valueFrom: { serviceRef: { name: "web", output: "host" } },
+        valueFrom: { componentRef: { name: "web", output: "host" } },
       },
     ],
     settings: {
@@ -122,10 +122,12 @@ test("deriveServiceEdges deduplicates duplicate edges and ignores self-reference
     },
   });
 
-  const result = canvasEdges.deriveServiceEdges({
-    services: [svc],
+  const result = canvasEdges.deriveComponentEdges({
+    components: [comp],
     instancesByName: new Map(),
   });
 
-  assert.deepEqual(result.links, [{ id: "web->db", source: "web", target: "db" }]);
+  assert.deepEqual(result.links, [
+    { id: "web->db", source: "web", target: "db" },
+  ]);
 });

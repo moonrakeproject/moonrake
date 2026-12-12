@@ -1,25 +1,25 @@
-import type { Service, ServiceInstance } from "../api/types";
+import type { Component, Instance } from "../api/types";
 
 /**
- * Matches `${{ <targetService>.<OUTPUT> }}` tokens using the same identifier
+ * Matches `${{ <targetComponent>.<OUTPUT> }}` tokens using the same identifier
  * syntax as the operator's settings resolver.
  */
 const VAR_REF_RE =
   /\$\{\{\s*([a-z](?:[-a-z0-9]*[a-z0-9])?)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
-export interface ServiceEdgeLink {
+export interface ComponentEdgeLink {
   readonly id: string;
   readonly source: string;
   readonly target: string;
 }
 
-export interface DeriveServiceEdgesArgs {
-  readonly services: readonly Service[];
-  readonly instancesByName: ReadonlyMap<string, ServiceInstance>;
+export interface DeriveComponentEdgesArgs {
+  readonly components: readonly Component[];
+  readonly instancesByName: ReadonlyMap<string, Instance>;
 }
 
-export interface DeriveServiceEdgesResult {
-  readonly links: readonly ServiceEdgeLink[];
+export interface DeriveComponentEdgesResult {
+  readonly links: readonly ComponentEdgeLink[];
   readonly connectedSources: ReadonlySet<string>;
   readonly connectedTargets: ReadonlySet<string>;
 }
@@ -32,9 +32,9 @@ function extractVarRefsFromString(input: string): string[] {
   if (!input.includes("${{")) return [];
   const targets: string[] = [];
   for (const match of input.matchAll(VAR_REF_RE)) {
-    const serviceName = match[1];
-    if (serviceName) {
-      targets.push(serviceName);
+    const componentName = match[1];
+    if (componentName) {
+      targets.push(componentName);
     }
   }
   return targets;
@@ -60,23 +60,23 @@ function extractVarRefsFromValue(value: unknown, out: Set<string>): void {
   }
 }
 
-function deriveServiceEdges({
-  services,
+function deriveComponentEdges({
+  components,
   instancesByName,
-}: DeriveServiceEdgesArgs): DeriveServiceEdgesResult {
+}: DeriveComponentEdgesArgs): DeriveComponentEdgesResult {
   const seen = new Set<string>();
-  const links: ServiceEdgeLink[] = [];
+  const links: ComponentEdgeLink[] = [];
   const connectedSources = new Set<string>();
   const connectedTargets = new Set<string>();
 
-  for (const svc of services) {
-    const si = instancesByName.get(svc.name);
+  for (const comp of components) {
+    const inst = instancesByName.get(comp.name);
     const targets = new Set<string>();
 
-    // 1. Legacy env[].valueFrom.serviceRef.name and ${{ svc.OUTPUT }} in env values.
-    const envList = [...(svc.spec.env ?? []), ...(si?.spec.env ?? [])];
+    // 1. Legacy env[].valueFrom.componentRef.name and ${{ component.OUTPUT }} in env values.
+    const envList = [...(comp.spec.env ?? []), ...(inst?.spec.env ?? [])];
     for (const item of envList) {
-      const refName = item.valueFrom?.serviceRef?.name;
+      const refName = item.valueFrom?.componentRef?.name;
       if (refName) {
         targets.add(refName);
       }
@@ -87,24 +87,24 @@ function deriveServiceEdges({
       }
     }
 
-    // 2. Recursive ${{ <service>.<OUTPUT> }} references in service & instance settings.
-    if (svc.spec.settings !== undefined) {
-      extractVarRefsFromValue(svc.spec.settings, targets);
+    // 2. Recursive ${{ <component>.<OUTPUT> }} references in component & instance settings.
+    if (comp.spec.settings !== undefined) {
+      extractVarRefsFromValue(comp.spec.settings, targets);
     }
-    if (si?.spec.settings !== undefined) {
-      extractVarRefsFromValue(si.spec.settings, targets);
+    if (inst?.spec.settings !== undefined) {
+      extractVarRefsFromValue(inst.spec.settings, targets);
     }
 
     for (const target of targets) {
-      if (!target || target === svc.name) continue;
-      const key = `${svc.name}->${target}`;
+      if (!target || target === comp.name) continue;
+      const key = `${comp.name}->${target}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      connectedSources.add(svc.name);
+      connectedSources.add(comp.name);
       connectedTargets.add(target);
       links.push({
         id: key,
-        source: svc.name,
+        source: comp.name,
         target,
       });
     }
@@ -116,5 +116,5 @@ function deriveServiceEdges({
 export const canvasEdges = {
   extractVarRefsFromString,
   extractVarRefsFromValue,
-  deriveServiceEdges,
+  deriveComponentEdges,
 };

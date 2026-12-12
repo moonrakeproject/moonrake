@@ -2,15 +2,15 @@ import { mutationOptions, queryOptions } from "@tanstack/react-query";
 import { queryClient } from "../reactquery";
 import { requestJSON, requestVoid } from "./client";
 import type {
+  Component,
   EnvVar,
   HealthCheck,
   Position,
   Resources,
-  Service,
   Source,
 } from "./types";
 
-export interface CreateLegacyServiceArgs {
+export interface CreateLegacyComponentArgs {
   project: string;
   name: string;
   displayName?: string;
@@ -23,24 +23,24 @@ export interface CreateLegacyServiceArgs {
   env?: EnvVar[];
 }
 
-export interface CreatePluginServiceArgs {
+export interface CreatePluginComponentArgs {
   project: string;
   name: string;
   displayName?: string;
   position?: Position;
   plugin: string;
-  serviceType: string;
+  componentType: string;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
 }
 
-export type CreateServiceArgs =
-  | CreateLegacyServiceArgs
-  | CreatePluginServiceArgs;
+export type CreateComponentArgs =
+  | CreateLegacyComponentArgs
+  | CreatePluginComponentArgs;
 
-export interface UpdateServiceArgs {
+export interface UpdateComponentArgs {
   project: string;
-  service: string;
+  component: string;
   displayName?: string;
   position?: Position;
   source?: Source;
@@ -55,38 +55,38 @@ export interface UpdateServiceArgs {
   settings?: Record<string, unknown>;
 }
 
-export interface DeleteServiceArgs {
+export interface DeleteComponentArgs {
   project: string;
-  service: string;
+  component: string;
 }
 
 export const list = (project: string) =>
   queryOptions({
-    queryKey: ["projects", project, "services"] as const,
+    queryKey: ["projects", project, "components"] as const,
     queryFn: () =>
-      requestJSON<Service[]>(
-        `/projects/${encodeURIComponent(project)}/services`,
+      requestJSON<Component[]>(
+        `/projects/${encodeURIComponent(project)}/components`,
       ),
   });
 
-export const get = (project: string, service: string) =>
+export const get = (project: string, component: string) =>
   queryOptions({
-    queryKey: ["projects", project, "services", service] as const,
+    queryKey: ["projects", project, "components", component] as const,
     queryFn: () =>
-      requestJSON<Service>(
-        `/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(service)}`,
+      requestJSON<Component>(
+        `/projects/${encodeURIComponent(project)}/components/${encodeURIComponent(component)}`,
       ),
   });
 
 export const create = mutationOptions({
-  mutationFn: ({ project, ...body }: CreateServiceArgs) =>
-    requestJSON<Service>(`/projects/${encodeURIComponent(project)}/services`, {
+  mutationFn: ({ project, ...body }: CreateComponentArgs) =>
+    requestJSON<Component>(`/projects/${encodeURIComponent(project)}/components`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   onSuccess: (_data, vars) => {
     queryClient.invalidateQueries({
-      queryKey: ["projects", vars.project, "services"],
+      queryKey: ["projects", vars.project, "components"],
     });
     queryClient.invalidateQueries({
       queryKey: ["projects", vars.project, "environments"],
@@ -95,9 +95,9 @@ export const create = mutationOptions({
 });
 
 export const update = mutationOptions({
-  mutationFn: ({ project, service, ...body }: UpdateServiceArgs) =>
-    requestJSON<Service>(
-      `/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(service)}`,
+  mutationFn: ({ project, component, ...body }: UpdateComponentArgs) =>
+    requestJSON<Component>(
+      `/projects/${encodeURIComponent(project)}/components/${encodeURIComponent(component)}`,
       {
         method: "PATCH",
         body: JSON.stringify(body),
@@ -105,23 +105,23 @@ export const update = mutationOptions({
     ),
   onSuccess: (_data, vars) => {
     queryClient.invalidateQueries({
-      queryKey: ["projects", vars.project, "services"],
+      queryKey: ["projects", vars.project, "components"],
     });
     queryClient.invalidateQueries({
-      queryKey: ["projects", vars.project, "services", vars.service],
+      queryKey: ["projects", vars.project, "components", vars.component],
     });
   },
 });
 
 export const remove = mutationOptions({
-  mutationFn: ({ project, service }: DeleteServiceArgs) =>
+  mutationFn: ({ project, component }: DeleteComponentArgs) =>
     requestVoid(
-      `/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(service)}`,
+      `/projects/${encodeURIComponent(project)}/components/${encodeURIComponent(component)}`,
       { method: "DELETE" },
     ),
   onSuccess: (_data, vars) => {
     queryClient.invalidateQueries({
-      queryKey: ["projects", vars.project, "services"],
+      queryKey: ["projects", vars.project, "components"],
     });
     queryClient.invalidateQueries({
       queryKey: ["projects", vars.project, "environments"],

@@ -1,12 +1,12 @@
 import { mutationOptions, queryOptions } from "@tanstack/react-query";
 import { queryClient } from "../reactquery";
 import { requestJSON } from "./client";
-import type { EnvVar, Release, Resources, ServiceInstance } from "./types";
+import type { EnvVar, Instance, Release, Resources } from "./types";
 
 export interface UpdateInstanceArgs {
   project: string;
   env: string;
-  service: string;
+  component: string;
   release?: Release;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
@@ -21,13 +21,13 @@ export interface UpdateInstanceArgs {
 export interface RedeployInstanceArgs {
   project: string;
   env: string;
-  service: string;
+  component: string;
 }
 
 export interface PromoteInstanceArgs {
   project: string;
   env: string;
-  service: string;
+  component: string;
   fromEnvironment: string;
 }
 
@@ -35,12 +35,12 @@ export const list = (project: string, env: string) =>
   queryOptions({
     queryKey: ["projects", project, "environments", env, "instances"] as const,
     queryFn: () =>
-      requestJSON<ServiceInstance[]>(
+      requestJSON<Instance[]>(
         `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances`,
       ),
   });
 
-export const get = (project: string, env: string, service: string) =>
+export const get = (project: string, env: string, component: string) =>
   queryOptions({
     queryKey: [
       "projects",
@@ -48,11 +48,11 @@ export const get = (project: string, env: string, service: string) =>
       "environments",
       env,
       "instances",
-      service,
+      component,
     ] as const,
     queryFn: () =>
-      requestJSON<ServiceInstance>(
-        `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(service)}`,
+      requestJSON<Instance>(
+        `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(component)}`,
       ),
   });
 
@@ -60,12 +60,12 @@ export const update = mutationOptions({
   mutationFn: ({
     project,
     env,
-    service,
+    component,
     envVars,
     ...rest
   }: UpdateInstanceArgs) =>
-    requestJSON<ServiceInstance>(
-      `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(service)}`,
+    requestJSON<Instance>(
+      `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(component)}`,
       {
         method: "PATCH",
         body: JSON.stringify({
@@ -82,9 +82,9 @@ export const update = mutationOptions({
 });
 
 export const redeploy = mutationOptions({
-  mutationFn: ({ project, env, service }: RedeployInstanceArgs) =>
-    requestJSON<ServiceInstance>(
-      `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(service)}/redeploy`,
+  mutationFn: ({ project, env, component }: RedeployInstanceArgs) =>
+    requestJSON<Instance>(
+      `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(component)}/redeploy`,
       { method: "POST" },
     ),
   onSuccess: (_data, vars) => {
@@ -95,9 +95,14 @@ export const redeploy = mutationOptions({
 });
 
 export const promote = mutationOptions({
-  mutationFn: ({ project, env, service, fromEnvironment }: PromoteInstanceArgs) =>
-    requestJSON<ServiceInstance>(
-      `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(service)}/promote`,
+  mutationFn: ({
+    project,
+    env,
+    component,
+    fromEnvironment,
+  }: PromoteInstanceArgs) =>
+    requestJSON<Instance>(
+      `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(component)}/promote`,
       {
         method: "POST",
         body: JSON.stringify({ fromEnvironment }),

@@ -73,7 +73,7 @@ export function ScopePicker({
       <FieldDescription className="text-xs">
         {scope.type === "Cluster"
           ? "Available to all current and future projects across the cluster."
-          : "Only the selected projects can create services or view panels from this plugin."}
+          : "Only the selected projects can create components or view panels from this plugin."}
       </FieldDescription>
 
       {scope.type === "Projects" && (

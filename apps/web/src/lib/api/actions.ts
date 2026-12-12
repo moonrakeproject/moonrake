@@ -30,11 +30,11 @@ function toErrorCode(value: unknown): ErrorCode {
 function actionUrl(
   project: string,
   env: string,
-  service: string,
+  component: string,
   plugin: string,
   action: string,
 ): string {
-  return `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/services/${encodeURIComponent(service)}/actions/${encodeURIComponent(plugin)}/${encodeURIComponent(action)}`;
+  return `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/components/${encodeURIComponent(component)}/actions/${encodeURIComponent(plugin)}/${encodeURIComponent(action)}`;
 }
 
 function parseStructuredError(
@@ -86,13 +86,13 @@ async function throwResponseError(
 export async function invokeAction(
   project: string,
   env: string,
-  service: string,
+  component: string,
   plugin: string,
   action: string,
   payload?: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const res = await fetch(actionUrl(project, env, service, plugin, action), {
+  const res = await fetch(actionUrl(project, env, component, plugin, action), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -162,14 +162,14 @@ function dispatchSSEBlock(
 export async function streamAction(
   project: string,
   env: string,
-  service: string,
+  component: string,
   plugin: string,
   action: string,
   payload: unknown,
   signal: AbortSignal | undefined,
   onEvent: (ev: PluginActionStreamEvent) => void,
 ): Promise<void> {
-  const res = await fetch(actionUrl(project, env, service, plugin, action), {
+  const res = await fetch(actionUrl(project, env, component, plugin, action), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

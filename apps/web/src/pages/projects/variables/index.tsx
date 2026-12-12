@@ -160,7 +160,7 @@ export default function SharedVariables() {
       <div>
         <h1 className="text-2xl font-semibold">Variables</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Shared plain variables injected into services by the operator, plus
+          Shared plain variables injected into components by the operator, plus
           Kubernetes Secrets for <span className="font-mono">secretRef</span>.
         </p>
       </div>
@@ -170,7 +170,7 @@ export default function SharedVariables() {
         <div>
           <h2 className="text-base font-semibold">Project variables</h2>
           <p className="text-xs text-muted-foreground">
-            Injected into every Service across every Environment of {project}.
+            Injected into every Component across every Environment of {project}.
           </p>
         </div>
 
@@ -346,7 +346,7 @@ export default function SharedVariables() {
             </h2>
             <p className="text-xs text-muted-foreground">
               Write-only Kubernetes Secrets in{" "}
-              <span className="font-mono">{activeEnv.status.namespace ?? `${project}-${activeEnv.name}`}</span> that services
+              <span className="font-mono">{activeEnv.status.namespace ?? `${project}-${activeEnv.name}`}</span> that components
               can reference via <span className="font-mono">secretRef</span>.
             </p>
           </div>

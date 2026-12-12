@@ -7,22 +7,22 @@ import {
   Terminal,
 } from "@phosphor-icons/react";
 import { Spinner } from "@moonrake/ui";
-import type { ServiceInstancePhase } from "@/lib/api";
+import type { InstancePhase } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-export type ServiceState =
+export type ComponentState =
   | "running"
   | "pending"
   | "deploying"
   | "failed"
   | "unknown";
 
-export interface ServiceStatus {
-  state: ServiceState;
+export interface ComponentStatus {
+  state: ComponentState;
   message?: string;
 }
 
-export function phaseToState(phase?: ServiceInstancePhase): ServiceState {
+export function phaseToState(phase?: InstancePhase): ComponentState {
   switch (phase) {
     case "Running":
       return "running";
@@ -37,11 +37,11 @@ export function phaseToState(phase?: ServiceInstancePhase): ServiceState {
   }
 }
 
-export interface ServiceNodeData extends Record<string, unknown> {
+export interface ComponentNodeData extends Record<string, unknown> {
   label: string;
   image?: string;
   repo?: string;
-  status: ServiceStatus;
+  status: ComponentStatus;
   deployedAt?: string;
   readyReplicas?: number;
   replicas?: number;
@@ -74,9 +74,9 @@ function formatShortImage(image?: string, repo?: string): string | null {
   return noDigest;
 }
 
-type ServiceRole = "data" | "web" | "worker" | "api" | "generic";
+type ComponentRole = "data" | "web" | "worker" | "api" | "generic";
 
-function inferRole(name?: string, image?: string): ServiceRole {
+function inferRole(name?: string, image?: string): ComponentRole {
   const hint = `${name ?? ""} ${image ?? ""}`.toLowerCase();
   if (/(redis|postgres|mysql|mongo|db|cache|clickhouse|sqlite)/.test(hint)) {
     return "data";
@@ -95,7 +95,7 @@ function inferRole(name?: string, image?: string): ServiceRole {
 
 const iconSizes = { xs: "size-3", sm: "size-3.5", md: "size-4" };
 
-export function ServiceIcon({
+export function ComponentIcon({
   image,
   name,
   size = "md",
@@ -113,7 +113,7 @@ export function ServiceIcon({
   return <Cube className={sizeClass} weight="regular" />;
 }
 
-export function ServiceNodeCard({
+export function ComponentNodeCard({
   label,
   image,
   repo,
@@ -123,7 +123,7 @@ export function ServiceNodeCard({
   onClick,
   onActivate,
   onHover,
-}: ServiceNodeData) {
+}: ComponentNodeData) {
   const host = formatHost(publicUrl);
   const subtitle = host ?? formatShortImage(image, repo);
   const isProgressing =
@@ -147,7 +147,7 @@ export function ServiceNodeCard({
               ? "border-primary shadow-[0_0_0_1px_var(--primary),0_6px_18px_-8px_rgba(18,107,110,0.24)]"
               : "border-border hover:border-border-strong",
         )}
-        data-testid="service.node"
+        data-testid="component.node"
         data-name={label}
         data-state={status.state}
         onClick={onClick}
@@ -167,7 +167,7 @@ export function ServiceNodeCard({
               selected ? "text-primary" : "text-muted-foreground",
             )}
           >
-            <ServiceIcon image={image} name={label} size="sm" />
+            <ComponentIcon image={image} name={label} size="sm" />
           </span>
           <p
             className="truncate text-[12.5px] font-semibold leading-4 tracking-[-0.015em] text-foreground"
@@ -212,7 +212,7 @@ export function ServiceNodeCard({
   );
 }
 
-function isServiceNodeData(data: unknown): data is ServiceNodeData {
+function isComponentNodeData(data: unknown): data is ComponentNodeData {
   return (
     typeof data === "object" &&
     data !== null &&
@@ -221,8 +221,8 @@ function isServiceNodeData(data: unknown): data is ServiceNodeData {
   );
 }
 
-export function ServiceNode({ data }: NodeProps) {
-  if (!isServiceNodeData(data)) return null;
+export function ComponentNode({ data }: NodeProps) {
+  if (!isComponentNodeData(data)) return null;
   return (
     <>
       <Handle
@@ -230,7 +230,7 @@ export function ServiceNode({ data }: NodeProps) {
         position={Position.Left}
         className="!size-0 !border-0 !bg-transparent"
       />
-      <ServiceNodeCard {...data} />
+      <ComponentNodeCard {...data} />
       <Handle
         type="source"
         position={Position.Right}

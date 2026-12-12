@@ -289,7 +289,7 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
     );
   }
 
-  const serviceTypes = inspectResult.serviceTypes ?? [];
+  const componentTypes = inspectResult.componentTypes ?? [];
   const panels = inspectResult.panels ?? [];
   const actions = inspectResult.actions ?? [];
   const declaredPermissions = inspectResult.declaredPermissions ?? [];
@@ -400,44 +400,44 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           <h3 className="text-xs font-semibold text-foreground">
             Contributed capabilities
           </h3>
-          {serviceTypes.length === 0 &&
+          {componentTypes.length === 0 &&
           panels.length === 0 &&
           actions.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              This plugin does not register any service types, panels, or
+              This plugin does not register any component types, panels, or
               actions.
             </p>
           ) : (
             <div className="space-y-2">
-              {serviceTypes.length > 0 && (
+              {componentTypes.length > 0 && (
                 <div className="rounded-lg border border-border bg-card p-2.5 text-xs">
                   <div className="mb-1.5 flex items-center gap-1.5 font-medium text-foreground">
                     <BlocksIcon className="size-3.5 text-muted-foreground" />
-                    <span>Service types ({serviceTypes.length})</span>
+                    <span>Component types ({componentTypes.length})</span>
                   </div>
                   <div className="space-y-1">
-                    {serviceTypes.map((st) => (
+                    {componentTypes.map((ct) => (
                       <div
-                        key={st.id}
+                        key={ct.id}
                         className="flex items-baseline justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <span className="font-medium text-foreground">
-                            {st.displayName}
+                            {ct.displayName}
                           </span>{" "}
                           <span className="font-mono text-[11px] text-muted-foreground">
-                            {st.id}
+                            {ct.id}
                           </span>
-                          {st.description && (
+                          {ct.description && (
                             <p className="text-[11px] text-muted-foreground">
-                              {st.description}
+                              {ct.description}
                             </p>
                           )}
                         </div>
-                        {st.outputs && st.outputs.length > 0 && (
+                        {ct.outputs && ct.outputs.length > 0 && (
                           <span className="shrink-0 text-[11px] text-muted-foreground">
-                            {st.outputs.length}{" "}
-                            {st.outputs.length === 1 ? "output" : "outputs"}
+                            {ct.outputs.length}{" "}
+                            {ct.outputs.length === 1 ? "output" : "outputs"}
                           </span>
                         )}
                       </div>
@@ -462,7 +462,7 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
                           {panel.title}
                         </span>
                         <span className="font-mono text-muted-foreground">
-                          ({panel.serviceTypes.join(", ")})
+                          ({panel.componentTypes.join(", ")})
                         </span>
                       </span>
                     ))}

@@ -86,7 +86,7 @@ export function CreateProjectDialog({
         <DialogHeader>
           <DialogTitle>Create a project</DialogTitle>
           <DialogDescription>
-            Projects group your environments and services in Kubernetes.
+            Projects group your environments and components in Kubernetes.
           </DialogDescription>
         </DialogHeader>
         <div className="py-4 space-y-4">

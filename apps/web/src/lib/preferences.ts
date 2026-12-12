@@ -14,8 +14,8 @@ export {
   type ResetPreferencesArgs,
   type SavePreferencesArgs,
   type StorageLike,
+  type ToggleComponentTypePreferenceArgs,
   type TogglePanelPreferenceArgs,
-  type ToggleServiceTypePreferenceArgs,
   type UserHidePreferences,
 } from "./preferences-store";
 
@@ -85,12 +85,12 @@ export function useUserPreferences() {
     [prefs.hiddenPanels],
   );
 
-  const isServiceTypeHidden = useCallback(
-    (plugin: string, serviceType: string) =>
-      prefs.hiddenServiceTypes.includes(
-        preferences.serviceTypeKey(plugin, serviceType),
+  const isComponentTypeHidden = useCallback(
+    (plugin: string, componentType: string) =>
+      prefs.hiddenComponentTypes.includes(
+        preferences.componentTypeKey(plugin, componentType),
       ),
-    [prefs.hiddenServiceTypes],
+    [prefs.hiddenComponentTypes],
   );
 
   const handleTogglePanel = useCallback(
@@ -101,10 +101,10 @@ export function useUserPreferences() {
     [user],
   );
 
-  const handleToggleServiceType = useCallback(
-    (plugin: string, serviceType: string) => {
+  const handleToggleComponentType = useCallback(
+    (plugin: string, componentType: string) => {
       if (!user) return;
-      preferences.toggleServiceType({ user, plugin, serviceType });
+      preferences.toggleComponentType({ user, plugin, componentType });
     },
     [user],
   );
@@ -114,9 +114,9 @@ export function useUserPreferences() {
     preferences.resetPanels({ user });
   }, [user]);
 
-  const handleResetServiceTypes = useCallback(() => {
+  const handleResetComponentTypes = useCallback(() => {
     if (!user) return;
-    preferences.resetServiceTypes({ user });
+    preferences.resetComponentTypes({ user });
   }, [user]);
 
   const handleResetAll = useCallback(() => {
@@ -127,13 +127,13 @@ export function useUserPreferences() {
   return {
     user,
     hiddenPanels: prefs.hiddenPanels,
-    hiddenServiceTypes: prefs.hiddenServiceTypes,
+    hiddenComponentTypes: prefs.hiddenComponentTypes,
     isPanelHidden,
-    isServiceTypeHidden,
+    isComponentTypeHidden,
     togglePanel: handleTogglePanel,
-    toggleServiceType: handleToggleServiceType,
+    toggleComponentType: handleToggleComponentType,
     resetPanels: handleResetPanels,
-    resetServiceTypes: handleResetServiceTypes,
+    resetComponentTypes: handleResetComponentTypes,
     resetAll: handleResetAll,
   };
 }

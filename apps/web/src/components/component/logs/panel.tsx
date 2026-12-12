@@ -11,21 +11,21 @@ const POLL_INTERVAL_MS = 2_500;
 export function LogsPanel({
   project,
   env,
-  service,
+  component,
   live = true,
   flush = false,
 }: {
   project: string;
   env: string;
-  service: string;
+  component: string;
   live?: boolean;
   compact?: boolean;
   flush?: boolean;
 }) {
   const can = useCan(project, env);
   const tail = useQuery({
-    ...api.observability.logs(project, env, service),
-    enabled: !!project && !!env && !!service && can("logs.read"),
+    ...api.observability.logs(project, env, component),
+    enabled: !!project && !!env && !!component && can("logs.read"),
     refetchInterval: live ? POLL_INTERVAL_MS : false,
   });
 

@@ -36,10 +36,10 @@ import {
   useActiveEnvironment,
 } from "@/components/project/env-switcher";
 import {
+  ComponentNode,
+  type ComponentNodeData,
   phaseToState,
-  ServiceNode,
-  type ServiceNodeData,
-} from "@/components/service/node";
+} from "@/components/component/node";
 import { useHeaderActions } from "@/components/layout";
 import { Button, Spinner, Tooltip, TooltipTrigger } from "@moonrake/ui";
 import * as api from "@/lib/api";
@@ -47,18 +47,18 @@ import { useCan } from "@/lib/auth";
 import { useEnvStatusStream } from "@/lib/api/status-stream";
 import { canvasEdges } from "@/lib/canvas/edges";
 
-const ServiceDrawer = lazy(() =>
-  import("@/components/service/drawer").then((m) => ({
-    default: m.ServiceDrawer,
+const ComponentDrawer = lazy(() =>
+  import("@/components/component/drawer").then((m) => ({
+    default: m.ComponentDrawer,
   })),
 );
 const NodeContextMenu = lazy(() =>
-  import("@/components/service/node-menu").then((m) => ({
+  import("@/components/component/node-menu").then((m) => ({
     default: m.NodeContextMenu,
   })),
 );
 
-const nodeTypes = { service: ServiceNode };
+const nodeTypes = { component: ComponentNode };
 
 const NODE_WIDTH = 180;
 const NODE_HEIGHT = 54;
@@ -87,23 +87,25 @@ async function autoLayout(nodes: Node[], edges: Edge[]): Promise<Node[]> {
   });
 }
 
-export default function Services() {
+export default function Components() {
   return (
     <ReactFlowProvider>
-      <ServicesCanvas />
+      <ComponentsCanvas />
     </ReactFlowProvider>
   );
 }
 
-function ServicesCanvas() {
+function ComponentsCanvas() {
   const { project = "" } = useParams();
   const { active: activeEnv, environments } = useActiveEnvironment(project);
   const envName = activeEnv?.name ?? "";
   const promoteSource = environments.find((e) => e.name !== envName) ?? null;
   const can = useCan(project, envName);
 
-  const [selectedService, setSelectedService] = useState<string | null>(null);
-  const [creatingService, setCreatingService] = useState(false);
+  const [selectedComponent, setSelectedComponent] = useState<string | null>(
+    null,
+  );
+  const [creatingComponent, setCreatingComponent] = useState(false);
   const [drawerKey, setDrawerKey] = useState(0);
   const [drawerTab, setDrawerTab] = useState<string | undefined>(undefined);
   const [createPosition, setCreatePosition] = useState<api.Position | null>(
@@ -115,8 +117,8 @@ function ServicesCanvas() {
     nodeId: string;
   } | null>(null);
 
-  const servicesQuery = useQuery({
-    ...api.services.list(project),
+  const componentsQuery = useQuery({
+    ...api.components.list(project),
     enabled: !!project,
   });
   const instancesQuery = useQuery({
@@ -126,21 +128,21 @@ function ServicesCanvas() {
 
   useEnvStatusStream(project, envName);
 
-  const services = useMemo(
-    () => servicesQuery.data ?? [],
-    [servicesQuery.data],
+  const components = useMemo(
+    () => componentsQuery.data ?? [],
+    [componentsQuery.data],
   );
   const instancesByName = useMemo(() => {
-    const map = new Map<string, api.ServiceInstance>();
-    for (const si of instancesQuery.data ?? []) {
-      map.set(si.name, si);
+    const map = new Map<string, api.Instance>();
+    for (const inst of instancesQuery.data ?? []) {
+      map.set(inst.name, inst);
     }
     return map;
   }, [instancesQuery.data]);
 
   const { edges, connectedSources, connectedTargets } = useMemo(() => {
-    const derived = canvasEdges.deriveServiceEdges({
-      services,
+    const derived = canvasEdges.deriveComponentEdges({
+      components,
       instancesByName,
     });
     const out: Edge[] = derived.links.map((link) => ({
@@ -158,138 +160,156 @@ function ServicesCanvas() {
       connectedSources: derived.connectedSources,
       connectedTargets: derived.connectedTargets,
     };
-  }, [services, instancesByName]);
+  }, [components, instancesByName]);
 
-  const updateService = useMutation(api.services.update);
-  const removeService = useMutation(api.services.remove);
+  const updateComponent = useMutation(api.components.update);
+  const removeComponent = useMutation(api.components.remove);
   const redeployInstance = useMutation(api.instances.redeploy);
   const promoteInstance = useMutation(api.instances.promote);
   const [deployingAll, setDeployingAll] = useState(false);
   const [promotingAll, setPromotingAll] = useState(false);
 
   const handlePromoteAll = useCallback(async () => {
-    if (!project || !envName || !promoteSource || services.length === 0 || promotingAll) return;
+    if (
+      !project ||
+      !envName ||
+      !promoteSource ||
+      components.length === 0 ||
+      promotingAll
+    )
+      return;
     setPromotingAll(true);
     try {
       await Promise.all(
-        services.map((svc) =>
+        components.map((comp) =>
           promoteInstance.mutateAsync({
             project,
             env: envName,
-            service: svc.name,
+            component: comp.name,
             fromEnvironment: promoteSource.name,
           }),
         ),
       );
       toast.success(
-        `Promoted ${services.length} ${services.length === 1 ? "service" : "services"} from ${envLabel(promoteSource)}`,
+        `Promoted ${components.length} ${components.length === 1 ? "component" : "components"} from ${envLabel(promoteSource)}`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Promote failed");
     } finally {
       setPromotingAll(false);
     }
-  }, [project, envName, promoteSource, services, promotingAll, promoteInstance]);
+  }, [
+    project,
+    envName,
+    promoteSource,
+    components,
+    promotingAll,
+    promoteInstance,
+  ]);
 
   const handleDeployAll = useCallback(async () => {
-    if (!project || !envName || services.length === 0 || deployingAll) return;
+    if (!project || !envName || components.length === 0 || deployingAll) return;
     setDeployingAll(true);
     try {
       await Promise.all(
-        services.map((svc) =>
+        components.map((comp) =>
           redeployInstance.mutateAsync({
             project,
             env: envName,
-            service: svc.name,
+            component: comp.name,
           }),
         ),
       );
       toast.success(
-        `Deploy requested for ${services.length} ${services.length === 1 ? "service" : "services"}`,
+        `Deploy requested for ${components.length} ${components.length === 1 ? "component" : "components"}`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Deploy failed");
     } finally {
       setDeployingAll(false);
     }
-  }, [project, envName, services, deployingAll, redeployInstance]);
+  }, [project, envName, components, deployingAll, redeployInstance]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
 
-  const openService = useCallback((serviceId: string, tab?: string) => {
+  const openComponent = useCallback((componentId: string, tab?: string) => {
     setNodeMenu(null);
-    setCreatingService(false);
+    setCreatingComponent(false);
     setDrawerTab(tab);
-    setSelectedService(serviceId);
+    setSelectedComponent(componentId);
     setDrawerKey((k) => k + 1);
   }, []);
 
   useEffect(() => {
     setNodes((current) => {
       const byId = new Map(current.map((n) => [n.id, n] as const));
-      return services.map((svc, idx) => {
-        const si = instancesByName.get(svc.name);
-        const readyCond = si?.status.conditions?.find((c) => c.type === "Ready");
+      return components.map((comp, idx) => {
+        const inst = instancesByName.get(comp.name);
+        const readyCond = inst?.status.conditions?.find(
+          (c) => c.type === "Ready",
+        );
         const message =
-          readyCond && readyCond.status !== "True" ? readyCond.message : undefined;
-        const sourceConfig = svc.spec.source?.config;
-        const data: ServiceNodeData = {
-          label: svc.spec.displayName || svc.name,
+          readyCond && readyCond.status !== "True"
+            ? readyCond.message
+            : undefined;
+        const sourceConfig = comp.spec.source?.config;
+        const data: ComponentNodeData = {
+          label: comp.spec.displayName || comp.name,
           image:
-            si?.status.image ||
+            inst?.status.image ||
             (sourceConfig
               ? `${sourceConfig.image}:${sourceConfig.tag || "latest"}`
-              : svc.spec.serviceType),
+              : comp.spec.componentType),
           repo:
             sourceConfig?.repo ??
-            (svc.spec.plugin && svc.spec.serviceType
-              ? `${svc.spec.plugin}/${svc.spec.serviceType}`
+            (comp.spec.plugin && comp.spec.componentType
+              ? `${comp.spec.plugin}/${comp.spec.componentType}`
               : undefined),
           status: {
-            state: phaseToState(si?.status.phase),
+            state: phaseToState(inst?.status.phase),
             message,
           },
-          deployedAt: si?.status.lastDeployedAt,
-          readyReplicas: si?.status.readyReplicas,
-          replicas: si?.spec.replicas ?? svc.spec.replicas,
-          publicUrl: si?.status.url,
-          selected: selectedService === svc.name,
-          hasTarget: connectedTargets.has(svc.name),
-          hasSource: connectedSources.has(svc.name),
-          onActivate: () => openService(svc.name),
+          deployedAt: inst?.status.lastDeployedAt,
+          readyReplicas: inst?.status.readyReplicas,
+          replicas: inst?.spec.replicas ?? comp.spec.replicas,
+          publicUrl: inst?.status.url,
+          selected: selectedComponent === comp.name,
+          hasTarget: connectedTargets.has(comp.name),
+          hasSource: connectedSources.has(comp.name),
+          onActivate: () => openComponent(comp.name),
         };
-        const existing = byId.get(svc.name);
+        const existing = byId.get(comp.name);
         return {
-          id: svc.name,
+          id: comp.name,
           position: existing?.position ??
-            svc.position ?? { x: (idx % 3) * 280, y: Math.floor(idx / 3) * 140 },
-          type: "service",
+            comp.position ?? { x: (idx % 3) * 280, y: Math.floor(idx / 3) * 140 },
+          type: "component",
           data,
         };
       });
     });
   }, [
-    services,
+    components,
     instancesByName,
-    selectedService,
+    selectedComponent,
     connectedSources,
     connectedTargets,
     setNodes,
-    openService,
+    openComponent,
   ]);
 
   const { fitView, zoomIn, zoomOut } = useReactFlow();
 
-  const canUpdateService = can("services.update");
+  const canUpdateComponent = can("components.update");
 
   const onAutoLayout = useCallback(async () => {
     const laid = await autoLayout(nodes, edges);
     setNodes(laid);
-    if (canUpdateService) {
+    if (canUpdateComponent) {
       for (const node of laid) {
-        updateService.mutate({
+        updateComponent.mutate({
           project,
-          service: node.id,
+          component: node.id,
           position: { x: node.position.x, y: node.position.y },
         });
       }
@@ -297,34 +317,42 @@ function ServicesCanvas() {
     requestAnimationFrame(() =>
       fitView({ padding: 0.3, maxZoom: 1, duration: 300 }),
     );
-  }, [nodes, edges, setNodes, canUpdateService, updateService, fitView, project]);
+  }, [
+    nodes,
+    edges,
+    setNodes,
+    canUpdateComponent,
+    updateComponent,
+    fitView,
+    project,
+  ]);
 
   const onNodeDragStop = useCallback(
     (_: MouseEvent | TouchEvent, node: Node) => {
-      if (!canUpdateService) return;
-      updateService.mutate({
+      if (!canUpdateComponent) return;
+      updateComponent.mutate({
         project,
-        service: node.id,
+        component: node.id,
         position: { x: node.position.x, y: node.position.y },
       });
     },
-    [canUpdateService, updateService, project],
+    [canUpdateComponent, updateComponent, project],
   );
 
   const openCreate = () => {
-    setSelectedService(null);
-    setCreatingService(true);
+    setSelectedComponent(null);
+    setCreatingComponent(true);
     setCreatePosition(null);
     setDrawerKey((k) => k + 1);
   };
 
-  const isEmpty = servicesQuery.isSuccess && services.length === 0;
+  const isEmpty = componentsQuery.isSuccess && components.length === 0;
   const headerActionsEl = useHeaderActions();
 
   return (
     <div
       className="relative h-full w-full bg-background"
-      data-testid="service.canvas"
+      data-testid="component.canvas"
     >
       <ReactFlow
         nodes={nodes}
@@ -334,7 +362,7 @@ function ServicesCanvas() {
         onNodeDragStart={() => setNodeMenu(null)}
         onNodeDragStop={onNodeDragStop}
         onPaneClick={() => setNodeMenu(null)}
-        onNodeClick={(_, node) => openService(node.id)}
+        onNodeClick={(_, node) => openComponent(node.id)}
         onNodeContextMenu={(e, node) => {
           e.preventDefault();
           setNodeMenu({ x: e.clientX, y: e.clientY, nodeId: node.id });
@@ -343,7 +371,7 @@ function ServicesCanvas() {
         fitViewOptions={{ padding: 0.24, maxZoom: 1 }}
         zoomOnScroll
         panOnScroll
-        nodesDraggable={canUpdateService}
+        nodesDraggable={canUpdateComponent}
         nodesConnectable={false}
         proOptions={{ hideAttribution: true }}
       >
@@ -355,63 +383,63 @@ function ServicesCanvas() {
         />
       </ReactFlow>
 
-      {servicesQuery.isLoading && (
+      {componentsQuery.isLoading && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground">
           <Spinner className="size-3.5" />
-          <span>Loading services...</span>
+          <span>Loading components...</span>
         </div>
       )}
 
-      {isEmpty && !creatingService && (
+      {isEmpty && !creatingComponent && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 px-4">
           <div className="flex size-11 items-center justify-center rounded-xl border bg-background/80 shadow-xs backdrop-blur-xs">
             <Graph className="size-5 text-muted-foreground" weight="regular" />
           </div>
           <div className="text-center space-y-1">
-            <p className="text-sm font-medium">No services yet</p>
+            <p className="text-sm font-medium">No components yet</p>
             <p className="text-xs text-muted-foreground">
-              {can("services.create")
-                ? "Deploy a container service to get started in this project."
+              {can("components.create")
+                ? "Deploy a container component to get started in this project."
                 : "Nothing is deployed in this project yet."}
             </p>
           </div>
-          {can("services.create") && (
+          {can("components.create") && (
             <Button
               size="sm"
               className="pointer-events-auto gap-1.5"
               onPress={openCreate}
-              data-testid="service.canvas.add"
+              data-testid="component.canvas.add"
             >
               <Plus className="size-3.5" weight="regular" />
-              Add service
+              Add component
             </Button>
           )}
         </div>
       )}
 
-      {servicesQuery.isSuccess && !isEmpty && (
+      {componentsQuery.isSuccess && !isEmpty && (
         <>
           {headerActionsEl &&
             createPortal(
               <>
-                {can("services.create") && (
-                <button
-                  type="button"
-                  onClick={openCreate}
-                  aria-label="Add service"
-                  data-testid="service.canvas.add"
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground hover:bg-black/[0.045] hover:text-foreground transition-colors dark:hover:bg-white/[0.06]"
-                >
-                  <Plus className="size-3.5" weight="regular" />
-                  <span>New</span>
-                </button>
+                {can("components.create") && (
+                  <button
+                    type="button"
+                    onClick={openCreate}
+                    aria-label="Add component"
+                    data-testid="component.canvas.add"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground hover:bg-black/[0.045] hover:text-foreground transition-colors dark:hover:bg-white/[0.06]"
+                  >
+                    <Plus className="size-3.5" weight="regular" />
+                    <span>New</span>
+                  </button>
                 )}
                 {promoteSource && can("instances.deploy") && (
                   <button
                     type="button"
                     disabled={promotingAll}
                     onClick={handlePromoteAll}
-                    data-testid="service.canvas.promote"
+                    data-testid="component.canvas.promote"
                     className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground hover:bg-black/[0.045] hover:text-foreground transition-colors disabled:opacity-50 dark:hover:bg-white/[0.06]"
                   >
                     {promotingAll ? (
@@ -423,16 +451,18 @@ function ServicesCanvas() {
                   </button>
                 )}
                 {can("instances.deploy") && (
-                <button
-                  type="button"
-                  disabled={deployingAll}
-                  onClick={handleDeployAll}
-                  data-testid="service.canvas.deploy"
-                  className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] bg-primary px-3 text-[12px] font-medium text-primary-foreground shadow-[0_1px_2px_rgba(18,107,110,0.2)] hover:bg-primary/90 transition-colors disabled:opacity-50"
-                >
-                  {deployingAll && <CircleNotch className="size-3 animate-spin" />}
-                  <span>Deploy</span>
-                </button>
+                  <button
+                    type="button"
+                    disabled={deployingAll}
+                    onClick={handleDeployAll}
+                    data-testid="component.canvas.deploy"
+                    className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] bg-primary px-3 text-[12px] font-medium text-primary-foreground shadow-[0_1px_2px_rgba(18,107,110,0.2)] hover:bg-primary/90 transition-colors disabled:opacity-50"
+                  >
+                    {deployingAll && (
+                      <CircleNotch className="size-3 animate-spin" />
+                    )}
+                    <span>Deploy</span>
+                  </button>
                 )}
               </>,
               headerActionsEl,
@@ -465,7 +495,9 @@ function ServicesCanvas() {
               <button
                 type="button"
                 className="flex size-7 cursor-pointer items-center justify-center text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
-                onClick={() => fitView({ padding: 0.24, maxZoom: 1, duration: 220 })}
+                onClick={() =>
+                  fitView({ padding: 0.24, maxZoom: 1, duration: 220 })
+                }
                 aria-label="Fit view"
               >
                 <CornersOut className="size-3" weight="regular" />
@@ -478,7 +510,7 @@ function ServicesCanvas() {
                 className="flex size-7 cursor-pointer items-center justify-center rounded-r-[6px] text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
                 onClick={onAutoLayout}
                 aria-label="Auto layout"
-                data-testid="service.canvas.layout"
+                data-testid="component.canvas.layout"
               >
                 <SquaresFour className="size-3" weight="regular" />
               </button>
@@ -489,25 +521,25 @@ function ServicesCanvas() {
       )}
 
       <AnimatePresence>
-        {(selectedService || creatingService) && (
+        {(selectedComponent || creatingComponent) && (
           <Suspense fallback={null}>
-            <ServiceDrawer
+            <ComponentDrawer
               key={drawerKey}
               project={project}
               env={envName}
-              serviceName={selectedService}
-              creating={creatingService}
+              componentName={selectedComponent}
+              creating={creatingComponent}
               createPosition={createPosition ?? undefined}
               initialTab={drawerTab}
               onClose={() => {
-                setSelectedService(null);
-                setCreatingService(false);
+                setSelectedComponent(null);
+                setCreatingComponent(false);
                 setCreatePosition(null);
                 setDrawerTab(undefined);
               }}
               onCreated={() => {
-                setSelectedService(null);
-                setCreatingService(false);
+                setSelectedComponent(null);
+                setCreatingComponent(false);
                 setCreatePosition(null);
               }}
             />
@@ -522,24 +554,28 @@ function ServicesCanvas() {
             y={nodeMenu.y}
             onClose={() => setNodeMenu(null)}
             onOpen={() => {
-              setCreatingService(false);
+              setCreatingComponent(false);
               setDrawerTab(undefined);
-              setSelectedService(nodeMenu.nodeId);
+              setSelectedComponent(nodeMenu.nodeId);
               setDrawerKey((k) => k + 1);
               setNodeMenu(null);
             }}
             onOpenTab={(tab) => {
-              setCreatingService(false);
+              setCreatingComponent(false);
               setDrawerTab(tab);
-              setSelectedService(nodeMenu.nodeId);
+              setSelectedComponent(nodeMenu.nodeId);
               setDrawerKey((k) => k + 1);
               setNodeMenu(null);
             }}
             onDelete={
-              can("services.delete")
+              can("components.delete")
                 ? () => {
-                    removeService.mutate({ project, service: nodeMenu.nodeId });
-                    if (selectedService === nodeMenu.nodeId) setSelectedService(null);
+                    removeComponent.mutate({
+                      project,
+                      component: nodeMenu.nodeId,
+                    });
+                    if (selectedComponent === nodeMenu.nodeId)
+                      setSelectedComponent(null);
                     setNodeMenu(null);
                   }
                 : undefined

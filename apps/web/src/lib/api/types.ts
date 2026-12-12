@@ -20,15 +20,15 @@ export interface SecretKeyRef {
   key: string;
 }
 
-export type ServiceOutput = "host" | "port" | "internalUrl" | "url";
+export type ComponentOutput = "host" | "port" | "internalUrl" | "url";
 
-export interface ServiceRef {
+export interface ComponentRef {
   name: string;
-  output: ServiceOutput;
+  output: ComponentOutput;
 }
 
 export interface EnvVarSource {
-  serviceRef?: ServiceRef;
+  componentRef?: ComponentRef;
   secretRef?: SecretKeyRef;
 }
 
@@ -128,10 +128,10 @@ export interface HealthCheck {
   port?: number;
 }
 
-export interface ServiceSpec {
+export interface ComponentSpec {
   displayName?: string;
   plugin?: string;
-  serviceType?: string;
+  componentType?: string;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
   source?: Source;
@@ -142,18 +142,18 @@ export interface ServiceSpec {
   env?: EnvVar[];
 }
 
-export interface ServiceStatus {
+export interface ComponentStatus {
   instances?: string[];
   conditions?: Condition[];
   observedGeneration?: number;
 }
 
-export interface Service {
+export interface Component {
   name: string;
   createdAt: string;
   position?: Position;
-  spec: ServiceSpec;
-  status: ServiceStatus;
+  spec: ComponentSpec;
+  status: ComponentStatus;
 }
 
 export type ReleaseType = "track" | "pin";
@@ -168,7 +168,7 @@ export interface Release {
   config?: ReleaseConfig;
 }
 
-export type ServiceInstancePhase =
+export type InstancePhase =
   | "Pending"
   | "Deploying"
   | "Running"
@@ -181,7 +181,7 @@ export interface Outputs {
   url?: string;
 }
 
-export interface ServiceOutputValue {
+export interface ComponentOutputValue {
   value?: string;
   sensitive?: boolean;
 }
@@ -193,8 +193,8 @@ export interface HelmReleaseStatus {
   inputHash?: string;
 }
 
-export interface ServiceInstanceSpec {
-  service: string;
+export interface InstanceSpec {
+  component: string;
   release?: Release;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
@@ -204,28 +204,28 @@ export interface ServiceInstanceSpec {
   domains?: string[];
 }
 
-export interface ServiceInstanceStatus {
+export interface InstanceStatus {
   digest?: string;
   image?: string;
-  phase?: ServiceInstancePhase;
+  phase?: InstancePhase;
   url?: string;
   readyReplicas?: number;
   lastDeployedAt?: string;
   lastResolvedRequest?: string;
   outputs?: Outputs;
-  serviceOutputs?: Record<string, ServiceOutputValue>;
+  componentOutputs?: Record<string, ComponentOutputValue>;
   helmRelease?: HelmReleaseStatus;
   conditions?: Condition[];
   observedGeneration?: number;
 }
 
-export interface ServiceInstance {
+export interface Instance {
   name: string;
   namespace: string;
   createdAt: string;
   lastActor?: string;
-  spec: ServiceInstanceSpec;
-  status: ServiceInstanceStatus;
+  spec: InstanceSpec;
+  status: InstanceStatus;
 }
 
 export interface Registry {
@@ -265,9 +265,9 @@ export type ProjectCapability =
   | "project.delete"
   | "environments.create"
   | "environments.delete"
-  | "services.create"
-  | "services.update"
-  | "services.delete"
+  | "components.create"
+  | "components.update"
+  | "components.delete"
   | "registries.manage"
   | "environment.update"
   | "instances.deploy"
@@ -363,7 +363,7 @@ export interface LogLine {
   container: string;
 }
 
-export interface ServiceEvent {
+export interface ComponentEvent {
   id: string;
   type: string;
   reason: string;
@@ -388,26 +388,26 @@ export interface PluginScope {
   projects?: string[];
 }
 
-export interface PluginServiceTypeOutput {
+export interface PluginComponentTypeOutput {
   name: string;
   description?: string;
   sensitive: boolean;
 }
 
-export interface PluginServiceTypeSummary {
+export interface PluginComponentTypeSummary {
   id: string;
   displayName: string;
   icon?: string;
   description?: string;
   schemaVersion: number;
-  outputs?: PluginServiceTypeOutput[];
+  outputs?: PluginComponentTypeOutput[];
 }
 
 export interface PluginPanelSummary {
   id: string;
   title: string;
   icon?: string;
-  serviceTypes: string[];
+  componentTypes: string[];
   entrypoint: string;
   requiredAction?: string;
 }
@@ -418,7 +418,7 @@ export interface PluginActionSummary {
   id: string;
   displayName: string;
   description?: string;
-  serviceTypes: string[];
+  componentTypes: string[];
   role: PluginActionRole;
   mutating: boolean;
   streaming?: boolean;
@@ -441,7 +441,7 @@ export interface PluginStatus {
   resolvedDigest?: string;
   pluginApiVersion?: string;
   backendEndpoint?: string;
-  serviceTypes?: PluginServiceTypeSummary[];
+  componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
   declaredPermissions?: PluginPolicyRule[];
@@ -467,7 +467,7 @@ export interface PluginInspectResponse {
   pluginApiVersion: string;
   compatible: boolean;
   incompatibleReason?: string;
-  serviceTypes?: PluginServiceTypeSummary[];
+  componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
   declaredPermissions: PluginPolicyRule[];
@@ -477,7 +477,7 @@ export interface PluginInspectResponse {
 
 export interface PluginDependentEnvironment {
   environment: string;
-  services: string[];
+  components: string[];
 }
 
 export interface PluginDependentProject {
@@ -487,6 +487,6 @@ export interface PluginDependentProject {
 
 export interface PluginDependentsResponse {
   plugin: string;
-  totalServices: number;
+  totalComponents: number;
   projects: PluginDependentProject[];
 }

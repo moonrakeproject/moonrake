@@ -56,30 +56,23 @@ function MiniIcon({ image }: { image?: string }) {
   );
 }
 
-export interface ProjectServiceSummary {
+export interface ProjectComponentSummary {
   id: string;
   name: string;
   image?: string;
   status: string;
 }
 
-type ServiceStatus = "running" | "pending" | "degraded" | "failed";
+type ComponentStatus = "running" | "pending" | "degraded" | "failed";
 
-export interface ProjectCardProps {
-  name: string;
-  services?: ProjectServiceSummary[];
-  href?: string;
-  onClick?: () => void;
-}
-
-const statusBg: Record<ServiceStatus, string> = {
+const statusBg: Record<ComponentStatus, string> = {
   running: "bg-card",
   pending: "bg-severity-info/5",
   degraded: "bg-severity-warning/5",
   failed: "bg-severity-critical/5",
 };
 
-const statusRing: Record<ServiceStatus, string> = {
+const statusRing: Record<ComponentStatus, string> = {
   running: "ring-foreground/[0.06]",
   pending: "ring-severity-info/30",
   degraded: "ring-severity-warning/30",
@@ -89,7 +82,7 @@ const statusRing: Record<ServiceStatus, string> = {
 function MiniNode({
   data,
 }: {
-  data: { label: string; status: ServiceStatus; image?: string };
+  data: { label: string; status: ComponentStatus; image?: string };
 }) {
   const hasIssue = data.status !== "running";
   return (
@@ -114,7 +107,7 @@ const COLS = 3;
 const X_GAP = 100;
 const Y_GAP = 40;
 
-function toServiceStatus(status: string): ServiceStatus {
+function toComponentStatus(status: string): ComponentStatus {
   if (
     status === "running" ||
     status === "pending" ||
@@ -127,19 +120,19 @@ function toServiceStatus(status: string): ServiceStatus {
 }
 
 export function MiniCanvas({
-  services,
+  components,
   className,
 }: {
-  services: ProjectServiceSummary[];
+  components: ProjectComponentSummary[];
   className?: string;
 }) {
-  const nodes: Node[] = services.map((svc, i) => ({
-    id: svc.id,
+  const nodes: Node[] = components.map((comp, i) => ({
+    id: comp.id,
     position: { x: (i % COLS) * X_GAP, y: Math.floor(i / COLS) * Y_GAP },
     data: {
-      label: svc.name,
-      status: toServiceStatus(svc.status),
-      image: svc.image,
+      label: comp.name,
+      status: toComponentStatus(comp.status),
+      image: comp.image,
     },
     type: "mini",
     draggable: false,
@@ -193,7 +186,7 @@ export interface ProjectCardProps {
   slug?: string;
   status?: ProjectStatus;
   statusMessage?: string;
-  services?: ProjectServiceSummary[];
+  components?: ProjectComponentSummary[];
   href?: string;
   onClick?: () => void;
 }
@@ -203,7 +196,7 @@ export function ProjectCard({
   slug,
   status,
   statusMessage,
-  services = [],
+  components = [],
   href,
   onClick,
 }: ProjectCardProps) {
@@ -213,14 +206,14 @@ export function ProjectCard({
   );
   const inner = (
     <>
-      {services.length > 0 ? (
+      {components.length > 0 ? (
         <MiniCanvas
-          services={services}
+          components={components}
           className="border-b border-foreground/[0.04]"
         />
       ) : (
         <div className="h-28 border-b border-foreground/[0.04] flex items-center justify-center">
-          <p className="text-[10px] text-muted-foreground">No services</p>
+          <p className="text-[10px] text-muted-foreground">No components</p>
         </div>
       )}
       <div className="p-3 flex items-center justify-between gap-2">

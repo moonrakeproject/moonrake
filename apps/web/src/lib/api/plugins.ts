@@ -91,12 +91,12 @@ export const dependents = (name: string) =>
       ),
   });
 
-export const schema = (plugin: string, serviceType: string) =>
+export const schema = (plugin: string, componentType: string) =>
   queryOptions({
-    queryKey: ["plugins", plugin, "schemas", serviceType] as const,
+    queryKey: ["plugins", plugin, "schemas", componentType] as const,
     queryFn: () =>
       requestJSON<JsonSchemaObject>(
-        `/plugins/${encodeURIComponent(plugin)}/schemas/${encodeURIComponent(serviceType)}`,
+        `/plugins/${encodeURIComponent(plugin)}/schemas/${encodeURIComponent(componentType)}`,
       ),
   });
 

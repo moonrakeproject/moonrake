@@ -33,7 +33,7 @@ import { NoAccess } from "@/components/no-access";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 
-export function envPath(project: string, env: string, page = "services") {
+export function envPath(project: string, env: string, page = "components") {
   return `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/${page}`;
 }
 
@@ -55,7 +55,7 @@ export function useActiveEnvironment(project: string) {
 
   const setActive = (envName: string) => {
     const page = current ? pathname.split("/").slice(5).join("/") : "";
-    navigate(envPath(project, envName, page || "services"));
+    navigate(envPath(project, envName, page || "components"));
   };
 
   return { environments, active, setActive, isSuccess, isFetching, isError };
@@ -89,7 +89,7 @@ export function EnvironmentGuard() {
   if (!isSuccess) return null;
   if (!active && isFetching) return null;
   if (!active) {
-    const page = pathname.split("/")[5] || "services";
+    const page = pathname.split("/")[5] || "components";
     return (
       <Navigate
         to={`/projects/${encodeURIComponent(project)}/${page}`}
@@ -243,7 +243,7 @@ function CreateEnvironmentDialog({
           <DialogTitle>Create environment</DialogTitle>
           <DialogDescription>
             Creates a new isolated Kubernetes namespace ({project}-&lt;name&gt;)
-            for your services.
+            for your components.
           </DialogDescription>
         </DialogHeader>
         <div className="py-4 space-y-4">

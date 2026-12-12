@@ -19,7 +19,7 @@ import AdminSettings from "./pages/admin/settings";
 import Login from "./pages/login/index";
 import Plugins from "./pages/plugins/index";
 import Projects from "./pages/projects/index";
-import Services from "./pages/projects/services/index";
+import Components from "./pages/projects/components/index";
 import ProjectSettings from "./pages/projects/settings/index";
 import SharedVariables from "./pages/projects/variables/index";
 import Registries from "./pages/registries/index";
@@ -47,12 +47,12 @@ function AppRoutes() {
             <Route path="/admin/settings" element={<AdminSettings />} />
           </Route>
           <Route path="/projects/:project">
-            <Route index element={<Navigate to="services" replace />} />
+            <Route index element={<Navigate to="components" replace />} />
             <Route
-              path="services"
+              path="components"
               element={
-                <EnvironmentRedirect page="services">
-                  <Services />
+                <EnvironmentRedirect page="components">
+                  <Components />
                 </EnvironmentRedirect>
               }
             />
@@ -61,8 +61,8 @@ function AppRoutes() {
               element={<EnvironmentRedirect page="variables" />}
             />
             <Route path="environments/:env" element={<EnvironmentGuard />}>
-              <Route index element={<Navigate to="services" replace />} />
-              <Route path="services" element={<Services />} />
+              <Route index element={<Navigate to="components" replace />} />
+              <Route path="components" element={<Components />} />
               <Route element={<PageContainer />}>
                 <Route path="variables" element={<SharedVariables />} />
               </Route>

@@ -82,23 +82,26 @@ export function resolvePluginAssetUrl(
   return `/api/plugins/${encodeURIComponent(plugin.name)}/${encodedDigest}/ui/${encodedEntry}`;
 }
 
-export function matchesPanelServiceTypes(
+export function matchesPanelComponentTypes(
   panel: api.PluginPanelSummary,
   pluginName: string,
-  service: api.Service,
+  component: api.Component,
 ): boolean {
-  if (!panel.serviceTypes || panel.serviceTypes.length === 0) return false;
-  const servicePlugin = service.spec.plugin;
-  const serviceType = service.spec.serviceType ?? "app";
-  const qualified = servicePlugin ? `${servicePlugin}/${serviceType}` : null;
+  if (!panel.componentTypes || panel.componentTypes.length === 0) return false;
+  const componentPlugin = component.spec.plugin;
+  const componentType = component.spec.componentType ?? "app";
+  const qualified = componentPlugin
+    ? `${componentPlugin}/${componentType}`
+    : null;
 
-  for (const target of panel.serviceTypes) {
+  for (const target of panel.componentTypes) {
     if (target === "*") return true;
     if (qualified && target === qualified) return true;
     if (!target.includes("/")) {
-      if (servicePlugin) {
-        if (servicePlugin === pluginName && target === serviceType) return true;
-      } else if (target === serviceType) {
+      if (componentPlugin) {
+        if (componentPlugin === pluginName && target === componentType)
+          return true;
+      } else if (target === componentType) {
         return true;
       }
     }
@@ -162,7 +165,7 @@ interface StreamQueueItem {
 function createStreamIterable(
   project: string,
   env: string,
-  service: string,
+  component: string,
   plugin: string,
   args: StreamActionBridgeArgs,
   onUnavailable: (err: api.PluginUnavailableError) => void,
@@ -191,7 +194,7 @@ function createStreamIterable(
         .streamAction(
           project,
           env,
-          service,
+          component,
           plugin,
           args.actionId,
           args.payload,
@@ -333,8 +336,8 @@ export interface PluginPanelHostProps {
   readonly project: string;
   readonly projectDisplayName?: string;
   readonly env: string;
-  readonly service: api.Service;
-  readonly instance?: api.ServiceInstance;
+  readonly component: api.Component;
+  readonly instance?: api.Instance;
   readonly actionCapabilities: Readonly<Record<string, boolean>>;
 }
 
@@ -355,7 +358,7 @@ export function PluginPanelHost({
   project,
   projectDisplayName,
   env,
-  service,
+  component,
   instance,
   actionCapabilities,
 }: PluginPanelHostProps) {
@@ -373,7 +376,7 @@ export function PluginPanelHost({
   const pluginDegraded = DEGRADED_PHASES.has(plugin.status.phase);
   const canLoadBundle = !pluginDisabled && !pluginDegraded && assetUrl !== null;
 
-  const panelScopeKey = `${plugin.name}:${panel.id}:${service.name}:${env}:${reloadNonce}`;
+  const panelScopeKey = `${plugin.name}:${panel.id}:${component.name}:${env}:${reloadNonce}`;
   const requestUrl = useMemo(() => {
     if (!canLoadBundle || !assetUrl) return null;
     if (isDev || reloadNonce > 0) {
@@ -437,16 +440,16 @@ export function PluginPanelHost({
   );
 
   const mergedSettings = useMemo(
-    () => deepMergeSettings(service.spec.settings, instance?.spec.settings),
-    [service.spec.settings, instance?.spec.settings],
+    () => deepMergeSettings(component.spec.settings, instance?.spec.settings),
+    [component.spec.settings, instance?.spec.settings],
   );
 
   const outputs = useMemo<readonly PluginOutputMeta[]>(() => {
     const declared =
-      plugin.status.serviceTypes?.find(
-        (st) => st.id === service.spec.serviceType,
+      plugin.status.componentTypes?.find(
+        (ct) => ct.id === component.spec.componentType,
       )?.outputs ?? [];
-    const observed = instance?.status.serviceOutputs ?? {};
+    const observed = instance?.status.componentOutputs ?? {};
     const byName = new Map<string, PluginOutputMeta>();
 
     for (const item of declared) {
@@ -471,7 +474,11 @@ export function PluginPanelHost({
     }
 
     return Array.from(byName.values());
-  }, [plugin.status.serviceTypes, service.spec.serviceType, instance?.status.serviceOutputs]);
+  }, [
+    plugin.status.componentTypes,
+    component.spec.componentType,
+    instance?.status.componentOutputs,
+  ]);
 
   const scopedActions = useMemo<Readonly<Record<string, boolean>>>(() => {
     const prefix = `${plugin.name}.`;
@@ -490,7 +497,7 @@ export function PluginPanelHost({
         return await api.actions.invokeAction(
           project,
           env,
-          service.name,
+          component.name,
           plugin.name,
           args.actionId,
           args.payload,
@@ -503,7 +510,7 @@ export function PluginPanelHost({
         throw err;
       }
     },
-    [project, env, service.name, plugin.name, reportUnavailable],
+    [project, env, component.name, plugin.name, reportUnavailable],
   );
 
   const streamAction = useCallback(
@@ -511,12 +518,12 @@ export function PluginPanelHost({
       createStreamIterable(
         project,
         env,
-        service.name,
+        component.name,
         plugin.name,
         args,
         reportUnavailable,
       ),
-    [project, env, service.name, plugin.name, reportUnavailable],
+    [project, env, component.name, plugin.name, reportUnavailable],
   );
 
   const handleRetry = useCallback(() => {
@@ -596,7 +603,7 @@ export function PluginPanelHost({
   }
 
   const PanelComponent = loadedPanel;
-  const resetKey = `${plugin.name}:${panel.id}:${service.name}:${env}:${reloadNonce}`;
+  const resetKey = `${plugin.name}:${panel.id}:${component.name}:${env}:${reloadNonce}`;
 
   return (
     <PluginPanelBoundary
@@ -611,10 +618,10 @@ export function PluginPanelHost({
           name: env,
           namespace: instance?.namespace ?? `${project}-${env}`,
         }}
-        service={{
-          name: service.name,
-          serviceType: service.spec.serviceType ?? "app",
-          plugin: service.spec.plugin,
+        component={{
+          name: component.name,
+          componentType: component.spec.componentType ?? "app",
+          plugin: component.spec.plugin,
           status: instance?.status.phase,
           settings: mergedSettings,
           outputs,

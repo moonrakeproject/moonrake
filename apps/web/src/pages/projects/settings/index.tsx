@@ -188,7 +188,7 @@ function GeneralTab() {
       {can("project.delete") && (
       <DangerZone
         title="Delete project"
-        description="Permanently delete this project and all of its environments, services, and namespaces."
+        description="Permanently delete this project and all of its environments, components, and namespaces."
         action="Delete project"
         onAction={async () => {
           if (!projectData) return;
@@ -197,7 +197,7 @@ function GeneralTab() {
         }}
         disabled={deleteProject.isPending}
         confirmTitle="Are you absolutely sure?"
-        confirmDescription="This will permanently delete this project and cascade-delete all environments, services, and Kubernetes namespaces."
+        confirmDescription="This will permanently delete this project and cascade-delete all environments, components, and Kubernetes namespaces."
         confirmInput={project}
       />
       )}
@@ -219,7 +219,7 @@ function RegistriesTab() {
     <RegistryList
       project={project}
       title={<h2 className="text-base font-semibold">Registries</h2>}
-      description="Image pull secrets for this project's services, stored in its namespace. Shared registries are managed by admins."
+      description="Image pull secrets for this project's components, stored in its namespace. Shared registries are managed by admins."
     />
   );
 }

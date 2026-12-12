@@ -23,10 +23,10 @@ test("preferences isolate hide state per user under moonrake.prefs.<user>", () =
     panelId: "query-console",
     storage,
   });
-  preferences.toggleServiceType({
+  preferences.toggleComponentType({
     user: "alice",
     plugin: "redis",
-    serviceType: "cache",
+    componentType: "cache",
     storage,
   });
 
@@ -40,15 +40,15 @@ test("preferences isolate hide state per user under moonrake.prefs.<user>", () =
   assert.equal(preferences.storageKey("alice"), "moonrake.prefs.alice");
   assert.deepEqual(preferences.load({ user: "alice", storage }), {
     hiddenPanels: ["postgres/query-console"],
-    hiddenServiceTypes: ["redis/cache"],
+    hiddenComponentTypes: ["redis/cache"],
   });
   assert.deepEqual(preferences.load({ user: "bob", storage }), {
     hiddenPanels: ["minio/buckets"],
-    hiddenServiceTypes: [],
+    hiddenComponentTypes: [],
   });
 });
 
-test("preferences toggle off, reset panels, reset service types, and reset all", () => {
+test("preferences toggle off, reset panels, reset component types, and reset all", () => {
   const storage = createMemoryStorage();
 
   preferences.togglePanel({
@@ -63,10 +63,10 @@ test("preferences toggle off, reset panels, reset service types, and reset all",
     panelId: "backups",
     storage,
   });
-  preferences.toggleServiceType({
+  preferences.toggleComponentType({
     user: "viewer",
     plugin: "postgres",
-    serviceType: "postgres",
+    componentType: "postgres",
     storage,
   });
 
@@ -79,21 +79,21 @@ test("preferences toggle off, reset panels, reset service types, and reset all",
   });
   assert.deepEqual(preferences.load({ user: "viewer", storage }), {
     hiddenPanels: ["postgres/tables"],
-    hiddenServiceTypes: ["postgres/postgres"],
+    hiddenComponentTypes: ["postgres/postgres"],
   });
 
   // Reset panels only
   preferences.resetPanels({ user: "viewer", storage });
   assert.deepEqual(preferences.load({ user: "viewer", storage }), {
     hiddenPanels: [],
-    hiddenServiceTypes: ["postgres/postgres"],
+    hiddenComponentTypes: ["postgres/postgres"],
   });
 
-  // Reset service types only
-  preferences.resetServiceTypes({ user: "viewer", storage });
+  // Reset component types only
+  preferences.resetComponentTypes({ user: "viewer", storage });
   assert.deepEqual(preferences.load({ user: "viewer", storage }), {
     hiddenPanels: [],
-    hiddenServiceTypes: [],
+    hiddenComponentTypes: [],
   });
 });
 
@@ -103,6 +103,6 @@ test("preferences recover gracefully from corrupt localStorage payloads", () => 
 
   assert.deepEqual(preferences.load({ user: "alice", storage }), {
     hiddenPanels: [],
-    hiddenServiceTypes: [],
+    hiddenComponentTypes: [],
   });
 });

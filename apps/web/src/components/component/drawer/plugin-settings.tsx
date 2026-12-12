@@ -19,8 +19,8 @@ import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 
-export interface SiblingServiceOutputRef {
-  readonly service: string;
+export interface SiblingComponentOutputRef {
+  readonly component: string;
   readonly output: string;
   readonly expression: string;
   readonly sensitive: boolean;
@@ -29,41 +29,43 @@ export interface SiblingServiceOutputRef {
 const LEGACY_APP_OUTPUTS = ["internalUrl", "host", "port", "url"] as const;
 
 export function collectSiblingOutputs(
-  otherServices: readonly api.Service[],
-  instancesByName: ReadonlyMap<string, api.ServiceInstance>,
+  otherComponents: readonly api.Component[],
+  instancesByName: ReadonlyMap<string, api.Instance>,
   plugins: readonly api.Plugin[],
-): SiblingServiceOutputRef[] {
-  const refs: SiblingServiceOutputRef[] = [];
+): SiblingComponentOutputRef[] {
+  const refs: SiblingComponentOutputRef[] = [];
   const seen = new Set<string>();
 
-  const add = (service: string, output: string, sensitive: boolean) => {
-    const key = `${service}.${output}`;
+  const add = (component: string, output: string, sensitive: boolean) => {
+    const key = `${component}.${output}`;
     if (seen.has(key)) return;
     seen.add(key);
     refs.push({
-      service,
+      component,
       output,
-      expression: `\${{ ${service}.${output} }}`,
+      expression: `\${{ ${component}.${output} }}`,
       sensitive,
     });
   };
 
-  for (const svc of otherServices) {
-    const si = instancesByName.get(svc.name);
-    if (svc.spec.plugin && svc.spec.serviceType) {
-      const plugin = plugins.find((p) => p.name === svc.spec.plugin);
-      const st = plugin?.status.serviceTypes?.find(
-        (item) => item.id === svc.spec.serviceType,
+  for (const comp of otherComponents) {
+    const inst = instancesByName.get(comp.name);
+    if (comp.spec.plugin && comp.spec.componentType) {
+      const plugin = plugins.find((p) => p.name === comp.spec.plugin);
+      const ct = plugin?.status.componentTypes?.find(
+        (item) => item.id === comp.spec.componentType,
       );
-      for (const out of st?.outputs ?? []) {
-        add(svc.name, out.name, out.sensitive);
+      for (const out of ct?.outputs ?? []) {
+        add(comp.name, out.name, out.sensitive);
       }
-      for (const [name, out] of Object.entries(si?.status.serviceOutputs ?? {})) {
-        add(svc.name, name, Boolean(out.sensitive));
+      for (const [name, out] of Object.entries(
+        inst?.status.componentOutputs ?? {},
+      )) {
+        add(comp.name, name, Boolean(out.sensitive));
       }
     } else {
       for (const output of LEGACY_APP_OUTPUTS) {
-        add(svc.name, output, false);
+        add(comp.name, output, false);
       }
     }
   }
@@ -90,7 +92,7 @@ export function VarRefInsertBar({
   disabled = false,
 }: {
   schema: JsonSchemaObject;
-  siblingOutputs: readonly SiblingServiceOutputRef[];
+  siblingOutputs: readonly SiblingComponentOutputRef[];
   values: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
   disabled?: boolean;
@@ -122,7 +124,7 @@ export function VarRefInsertBar({
     <div className="rounded-lg border border-border/80 bg-muted/30 p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] font-medium text-muted-foreground">
-          Insert sibling service output reference
+          Insert sibling component output reference
         </span>
         {varRefFields.length > 1 && (
           <select
@@ -196,14 +198,14 @@ function SmallCopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 
-export function PluginServiceOutputsSection({
-  serviceName,
+export function PluginComponentOutputsSection({
+  componentName,
   declaredOutputs,
   observedOutputs,
 }: {
-  serviceName: string;
-  declaredOutputs?: readonly api.PluginServiceTypeOutput[];
-  observedOutputs?: Readonly<Record<string, api.ServiceOutputValue>>;
+  componentName: string;
+  declaredOutputs?: readonly api.PluginComponentTypeOutput[];
+  observedOutputs?: Readonly<Record<string, api.ComponentOutputValue>>;
 }) {
   const rows = useMemo(() => {
     const map = new Map<
@@ -235,17 +237,17 @@ export function PluginServiceOutputsSection({
   if (rows.length === 0) return null;
 
   return (
-    <div className="space-y-2.5" data-testid="service-outputs-section">
+    <div className="space-y-2.5" data-testid="component-outputs-section">
       <div>
-        <h3 className="text-[13px] font-medium">Service outputs</h3>
+        <h3 className="text-[13px] font-medium">Component outputs</h3>
         <p className="text-xs text-muted-foreground">
-          Reference these values in other services using{" "}
-          <code className="font-mono text-[11px]">{`\${{ ${serviceName}.OUTPUT }}`}</code>.
+          Reference these values in other components using{" "}
+          <code className="font-mono text-[11px]">{`\${{ ${componentName}.OUTPUT }}`}</code>.
         </p>
       </div>
       <div className="divide-y divide-border/70 rounded-md border border-border/80 text-xs">
         {rows.map((row) => {
-          const refExpr = `\${{ ${serviceName}.${row.name} }}`;
+          const refExpr = `\${{ ${componentName}.${row.name} }}`;
           return (
             <div
               key={row.name}
@@ -273,7 +275,7 @@ export function PluginServiceOutputsSection({
                 {row.sensitive ? (
                   <span
                     className="font-mono text-[11.5px] tracking-wider text-muted-foreground select-none"
-                    data-testid={`service-output-masked-${row.name}`}
+                    data-testid={`component-output-masked-${row.name}`}
                   >
                     ••••••••
                   </span>
@@ -302,7 +304,7 @@ export function PluginServiceOutputsSection({
 export function PluginSettingsTab({
   project,
   env,
-  service,
+  component,
   instance,
   plugins,
   siblingOutputs,
@@ -310,62 +312,68 @@ export function PluginSettingsTab({
 }: {
   project: string;
   env: string;
-  service: api.Service;
-  instance?: api.ServiceInstance;
+  component: api.Component;
+  instance?: api.Instance;
   plugins: readonly api.Plugin[];
-  siblingOutputs: readonly SiblingServiceOutputRef[];
+  siblingOutputs: readonly SiblingComponentOutputRef[];
   onDeleted: () => void;
 }) {
-  const pluginName = service.spec.plugin ?? "";
-  const serviceTypeId = service.spec.serviceType ?? "";
+  const pluginName = component.spec.plugin ?? "";
+  const componentTypeId = component.spec.componentType ?? "";
   const matchedPlugin = plugins.find((p) => p.name === pluginName);
-  const serviceTypeSummary = matchedPlugin?.status.serviceTypes?.find(
-    (st) => st.id === serviceTypeId,
+  const componentTypeSummary = matchedPlugin?.status.componentTypes?.find(
+    (ct) => ct.id === componentTypeId,
   );
 
   const schemaQuery = useQuery({
-    ...api.plugins.schema(pluginName, serviceTypeId),
-    enabled: Boolean(pluginName && serviceTypeId),
+    ...api.plugins.schema(pluginName, componentTypeId),
+    enabled: Boolean(pluginName && componentTypeId),
   });
 
-  const updateService = useMutation(api.services.update);
+  const updateComponent = useMutation(api.components.update);
   const updateInstance = useMutation(api.instances.update);
-  const deleteService = useMutation(api.services.remove);
+  const deleteComponent = useMutation(api.components.remove);
   const can = useCan(project, env);
-  const canEditService = can("services.update");
+  const canEditComponent = can("components.update");
   const canEditInstance = can("instances.update");
 
-  const [displayName, setDisplayName] = useState(service.spec.displayName ?? "");
-  const [serviceSettings, setServiceSettings] = useState<
+  const [displayName, setDisplayName] = useState(
+    component.spec.displayName ?? "",
+  );
+  const [componentSettings, setComponentSettings] = useState<
     Record<string, unknown>
-  >(() => service.spec.settings ?? {});
+  >(() => component.spec.settings ?? {});
   const [instanceSettings, setInstanceSettings] = useState<
     Record<string, unknown>
   >(() => instance?.spec.settings ?? {});
 
-  const handleSaveServiceDefaults = async (values: Record<string, unknown>) => {
+  const handleSaveComponentDefaults = async (
+    values: Record<string, unknown>,
+  ) => {
     try {
-      await updateService.mutateAsync({
+      await updateComponent.mutateAsync({
         project,
-        service: service.name,
+        component: component.name,
         displayName: displayName.trim(),
         schemaVersion:
-          serviceTypeSummary?.schemaVersion ?? service.spec.schemaVersion,
+          componentTypeSummary?.schemaVersion ?? component.spec.schemaVersion,
         settings: values,
       });
-      toast.success("Service settings saved");
+      toast.success("Component settings saved");
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to save service settings",
+        err instanceof Error
+          ? err.message
+          : "Failed to save component settings",
       );
     }
   };
 
   const handleSaveDisplayNameOnly = async () => {
     try {
-      await updateService.mutateAsync({
+      await updateComponent.mutateAsync({
         project,
-        service: service.name,
+        component: component.name,
         displayName: displayName.trim(),
       });
       toast.success("Display name saved");
@@ -383,9 +391,9 @@ export function PluginSettingsTab({
       await updateInstance.mutateAsync({
         project,
         env,
-        service: service.name,
+        component: component.name,
         schemaVersion:
-          serviceTypeSummary?.schemaVersion ?? instance?.spec.schemaVersion,
+          componentTypeSummary?.schemaVersion ?? instance?.spec.schemaVersion,
         settings: values,
       });
       toast.success("Environment overrides saved");
@@ -401,18 +409,20 @@ export function PluginSettingsTab({
   return (
     <ScrollArea className="h-full -mr-5">
       <div className="divide-y divide-border/70 pr-5 pb-6">
-        {/* Service metadata & project-wide schema defaults */}
+        {/* Component metadata & project-wide schema defaults */}
         <div className="space-y-4 pb-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-[13.5px] font-medium">Service configuration</h3>
+              <h3 className="text-[13.5px] font-medium">
+                Component configuration
+              </h3>
               <p className="text-xs text-muted-foreground">
                 Project-wide defaults shared across environments.
               </p>
             </div>
             <div className="flex items-center gap-1.5">
               <StatusBadge tone="neutral" size="sm">
-                {pluginName}/{serviceTypeId}
+                {pluginName}/{componentTypeId}
               </StatusBadge>
             </div>
           </div>
@@ -425,18 +435,18 @@ export function PluginSettingsTab({
               <Input
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                disabled={!canEditService}
-                placeholder={service.name}
+                disabled={!canEditComponent}
+                placeholder={component.name}
                 className="h-8 text-xs"
               />
-              {schemaQuery.isError && canEditService && (
+              {schemaQuery.isError && canEditComponent && (
                 <Button
                   size="sm"
                   variant="outline"
-                  isDisabled={updateService.isPending}
+                  isDisabled={updateComponent.isPending}
                   onPress={handleSaveDisplayNameOnly}
                 >
-                  {updateService.isPending && (
+                  {updateComponent.isPending && (
                     <CircleNotch className="animate-spin" />
                   )}
                   Save name
@@ -461,9 +471,9 @@ export function PluginSettingsTab({
                 }
                 onRetry={() => void schemaQuery.refetch()}
               />
-              {service.spec.settings && (
+              {component.spec.settings && (
                 <JsonViewer
-                  value={service.spec.settings}
+                  value={component.spec.settings}
                   rootName="settings"
                 />
               )}
@@ -473,21 +483,23 @@ export function PluginSettingsTab({
               <VarRefInsertBar
                 schema={schemaQuery.data}
                 siblingOutputs={siblingOutputs}
-                values={serviceSettings}
-                onChange={setServiceSettings}
-                disabled={!canEditService}
+                values={componentSettings}
+                onChange={setComponentSettings}
+                disabled={!canEditComponent}
               />
               <SchemaForm
                 schema={schemaQuery.data}
-                values={serviceSettings}
-                onChange={setServiceSettings}
-                onSubmit={canEditService ? handleSaveServiceDefaults : undefined}
-                scope="service"
+                values={componentSettings}
+                onChange={setComponentSettings}
+                onSubmit={
+                  canEditComponent ? handleSaveComponentDefaults : undefined
+                }
+                scope="component"
                 mode="edit"
-                disabled={!canEditService}
-                isSubmitting={updateService.isPending}
+                disabled={!canEditComponent}
+                isSubmitting={updateComponent.isPending}
                 submitLabel="Save changes"
-                showSubmit={canEditService}
+                showSubmit={canEditComponent}
               />
             </div>
           ) : null}
@@ -514,7 +526,7 @@ export function PluginSettingsTab({
             <SchemaForm
               schema={schemaQuery.data}
               values={instanceSettings}
-              baseValues={service.spec.settings ?? {}}
+              baseValues={component.spec.settings ?? {}}
               onChange={setInstanceSettings}
               onSubmit={
                 canEditInstance ? handleSaveInstanceOverrides : undefined
@@ -529,38 +541,38 @@ export function PluginSettingsTab({
           </div>
         )}
 
-        {/* Service outputs */}
-        {(Boolean(serviceTypeSummary?.outputs?.length) ||
+        {/* Component outputs */}
+        {(Boolean(componentTypeSummary?.outputs?.length) ||
           Boolean(
-            instance?.status.serviceOutputs &&
-              Object.keys(instance.status.serviceOutputs).length > 0,
+            instance?.status.componentOutputs &&
+              Object.keys(instance.status.componentOutputs).length > 0,
           )) && (
           <div className="py-5">
-            <PluginServiceOutputsSection
-              serviceName={service.name}
-              declaredOutputs={serviceTypeSummary?.outputs}
-              observedOutputs={instance?.status.serviceOutputs}
+            <PluginComponentOutputsSection
+              componentName={component.name}
+              declaredOutputs={componentTypeSummary?.outputs}
+              observedOutputs={instance?.status.componentOutputs}
             />
           </div>
         )}
 
-        {can("services.delete") && (
+        {can("components.delete") && (
           <div className="pt-4">
             <DangerZone
-              title="Delete service"
-              description="Removes this Service and its ServiceInstances across all environments."
-              action="Delete service"
-              disabled={deleteService.isPending}
+              title="Delete component"
+              description="Removes this Component and its Instances across all environments."
+              action="Delete component"
+              disabled={deleteComponent.isPending}
               onAction={async () => {
-                await deleteService.mutateAsync({
+                await deleteComponent.mutateAsync({
                   project,
-                  service: service.name,
+                  component: component.name,
                 });
                 onDeleted();
               }}
-              confirmTitle="Delete service?"
-              confirmDescription={`This will permanently delete ${service.name} and all its running instances.`}
-              confirmInput={service.name}
+              confirmTitle="Delete component?"
+              confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
+              confirmInput={component.name}
             />
           </div>
         )}

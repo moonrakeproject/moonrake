@@ -20,7 +20,7 @@ export function NodeContextMenu({
   y: number;
   onOpen: () => void;
   onOpenTab: (tab: "logs" | "events" | "settings") => void;
-  /** Omitted when the user may not delete the service. */
+  /** Omitted when the user may not delete the component. */
   onDelete?: () => void;
   onClose: () => void;
 }) {
@@ -75,31 +75,31 @@ export function NodeContextMenu({
     <div
       ref={ref}
       role="menu"
-      aria-label="Service actions"
+      aria-label="Component actions"
       style={{ left, top }}
       className="fixed z-50 w-48 rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 duration-100"
     >
-      <MenuItem onClick={onOpen} testId="service.node-menu.open">
+      <MenuItem onClick={onOpen} testId="component.node-menu.open">
         <PanelRightOpenIcon className="size-3.5" />
         Open
       </MenuItem>
       <MenuItem
         onClick={() => onOpenTab("logs")}
-        testId="service.node-menu.logs"
+        testId="component.node-menu.logs"
       >
         <ScrollTextIcon className="size-3.5" />
         Logs
       </MenuItem>
       <MenuItem
         onClick={() => onOpenTab("events")}
-        testId="service.node-menu.events"
+        testId="component.node-menu.events"
       >
         <ActivityIcon className="size-3.5" />
         Events
       </MenuItem>
       <MenuItem
         onClick={() => onOpenTab("settings")}
-        testId="service.node-menu.settings"
+        testId="component.node-menu.settings"
       >
         <SettingsIcon className="size-3.5" />
         Settings
@@ -110,7 +110,7 @@ export function NodeContextMenu({
           <MenuItem
             onClick={onDelete}
             variant="danger"
-            testId="service.node-menu.delete"
+            testId="component.node-menu.delete"
           >
             <Trash2Icon className="size-3.5" />
             Delete

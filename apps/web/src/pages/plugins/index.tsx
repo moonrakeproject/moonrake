@@ -187,12 +187,12 @@ export default function Plugins() {
         header: "Contributes",
         filterable: false,
         cell: (row) => {
-          const serviceTypeCount = row.status.serviceTypes?.length ?? 0;
+          const componentTypeCount = row.status.componentTypes?.length ?? 0;
           const panelCount = row.status.panels?.length ?? 0;
           const actionCount = row.status.actions?.length ?? 0;
 
           if (
-            serviceTypeCount === 0 &&
+            componentTypeCount === 0 &&
             panelCount === 0 &&
             actionCount === 0
           ) {
@@ -202,8 +202,8 @@ export default function Plugins() {
           return (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
               <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5">
-                {serviceTypeCount}{" "}
-                {serviceTypeCount === 1 ? "type" : "types"}
+                {componentTypeCount}{" "}
+                {componentTypeCount === 1 ? "type" : "types"}
               </span>
               <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5">
                 {panelCount} {panelCount === 1 ? "panel" : "panels"}
@@ -317,7 +317,7 @@ export default function Plugins() {
               compact
               icon={<PuzzleIcon />}
               title="No plugins installed"
-              description="Install a plugin from a pinned OCI reference to add service types, panels, and actions."
+              description="Install a plugin from a pinned OCI reference to add component types, panels, and actions."
               action={
                 canManage ? (
                   <Button

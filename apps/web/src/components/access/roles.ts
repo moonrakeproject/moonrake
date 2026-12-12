@@ -12,7 +12,7 @@ export const BUILTIN_ROLES: readonly BuiltinRoleMeta[] = [
   {
     name: "moonrake-viewer",
     label: "Viewer",
-    description: "Read projects, environments, services, and status.",
+    description: "Read projects, environments, components, and status.",
     tone: "neutral",
   },
   {
@@ -25,7 +25,7 @@ export const BUILTIN_ROLES: readonly BuiltinRoleMeta[] = [
     name: "moonrake-editor",
     label: "Editor",
     description:
-      "Deployer access plus manage services, environments, variables, secrets, and registries.",
+      "Deployer access plus manage components, environments, variables, secrets, and registries.",
     tone: "warning",
   },
   {

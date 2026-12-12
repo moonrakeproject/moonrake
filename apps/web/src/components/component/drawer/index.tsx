@@ -25,20 +25,20 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { envLabel } from "@/components/project/env-switcher";
-import { PullSecretSelect } from "@/components/service/pull-secret-select";
+import { PullSecretSelect } from "@/components/component/pull-secret-select";
 import * as api from "@/lib/api";
 import { type CanChecker, useCan } from "@/lib/auth";
 import { useUserPreferences } from "@/lib/preferences";
 import { cn } from "@/lib/utils";
 import { LogsPanel } from "../logs/panel";
-import { ServiceIcon } from "../node";
+import { ComponentIcon } from "../node";
 import {
   type CustomizeVisibilityItem,
   CustomizeVisibilityPopover,
 } from "./customize-popover";
 import { EventsTab } from "./events-tab";
 import {
-  matchesPanelServiceTypes,
+  matchesPanelComponentTypes,
   PluginPanelHost,
 } from "./plugin-panel-host";
 import {
@@ -46,13 +46,13 @@ import {
   PluginSettingsTab,
   VarRefInsertBar,
 } from "./plugin-settings";
-import { type DrawerTab, ServiceDrawerShell } from "./shell";
+import { ComponentDrawerShell, type DrawerTab } from "./shell";
 import { timeAgo } from "./timeline";
 
-interface ServiceDrawerProps {
+interface ComponentDrawerProps {
   project: string;
   env: string;
-  serviceName: string | null;
+  componentName: string | null;
   creating: boolean;
   createPosition?: api.Position;
   initialTab?: string;
@@ -60,8 +60,8 @@ interface ServiceDrawerProps {
   onCreated: () => void;
 }
 
-function isPluginBackedService(service?: api.Service): boolean {
-  return Boolean(service?.spec.plugin && service?.spec.serviceType);
+function isPluginBackedComponent(component?: api.Component): boolean {
+  return Boolean(component?.spec.plugin && component?.spec.componentType);
 }
 
 function hasRequiredPanelAction(
@@ -80,19 +80,19 @@ function hasRequiredPanelAction(
   return can.canAction(pluginName, requiredAction);
 }
 
-export function ServiceDrawer({
+export function ComponentDrawer({
   project,
   env,
-  serviceName,
+  componentName,
   creating,
   createPosition,
   initialTab,
   onClose,
   onCreated,
-}: ServiceDrawerProps) {
+}: ComponentDrawerProps) {
   if (creating) {
     return (
-      <CreateServiceDrawer
+      <CreateComponentDrawer
         project={project}
         env={env}
         createPosition={createPosition}
@@ -101,29 +101,29 @@ export function ServiceDrawer({
       />
     );
   }
-  if (!serviceName) return null;
+  if (!componentName) return null;
   return (
-    <InspectServiceDrawer
+    <InspectComponentDrawer
       project={project}
       env={env}
-      serviceName={serviceName}
+      componentName={componentName}
       initialTab={initialTab}
       onClose={onClose}
     />
   );
 }
 
-// ─── Create Service Drawer ──────────────────────────────────────────
+// ─── Create Component Drawer ────────────────────────────────────────
 
-interface PluginServiceTypeOption {
+interface PluginComponentTypeOption {
   readonly key: string;
   readonly plugin: api.Plugin;
-  readonly serviceType: api.PluginServiceTypeSummary;
+  readonly componentType: api.PluginComponentTypeSummary;
 }
 
 const LEGACY_APP_KEY = "__builtin__/app";
 
-function CreateServiceDrawer({
+function CreateComponentDrawer({
   project,
   env,
   createPosition,
@@ -136,15 +136,15 @@ function CreateServiceDrawer({
   onClose: () => void;
   onCreated: () => void;
 }) {
-  const createService = useMutation(api.services.create);
+  const createComponent = useMutation(api.components.create);
   const prefs = useUserPreferences();
 
   const { data: plugins = [] } = useQuery({
     ...api.plugins.list(project),
     enabled: Boolean(project),
   });
-  const { data: existingServices = [] } = useQuery({
-    ...api.services.list(project),
+  const { data: existingComponents = [] } = useQuery({
+    ...api.components.list(project),
     enabled: Boolean(project),
   });
   const { data: existingInstances = [] } = useQuery({
@@ -152,15 +152,15 @@ function CreateServiceDrawer({
     enabled: Boolean(project && env),
   });
 
-  const pluginTypeOptions = useMemo<PluginServiceTypeOption[]>(() => {
-    const out: PluginServiceTypeOption[] = [];
+  const pluginTypeOptions = useMemo<PluginComponentTypeOption[]>(() => {
+    const out: PluginComponentTypeOption[] = [];
     for (const plugin of plugins) {
       if (!plugin.enabled) continue;
-      for (const st of plugin.status.serviceTypes ?? []) {
+      for (const ct of plugin.status.componentTypes ?? []) {
         out.push({
-          key: `${plugin.name}/${st.id}`,
+          key: `${plugin.name}/${ct.id}`,
           plugin,
-          serviceType: st,
+          componentType: ct,
         });
       }
     }
@@ -173,7 +173,7 @@ function CreateServiceDrawer({
   const hiddenPluginTypeCount = useMemo(
     () =>
       pluginTypeOptions.filter((opt) =>
-        prefs.isServiceTypeHidden(opt.plugin.name, opt.serviceType.id),
+        prefs.isComponentTypeHidden(opt.plugin.name, opt.componentType.id),
       ).length,
     [pluginTypeOptions, prefs],
   );
@@ -184,7 +184,10 @@ function CreateServiceDrawer({
         ? pluginTypeOptions
         : pluginTypeOptions.filter(
             (opt) =>
-              !prefs.isServiceTypeHidden(opt.plugin.name, opt.serviceType.id),
+              !prefs.isComponentTypeHidden(
+                opt.plugin.name,
+                opt.componentType.id,
+              ),
           ),
     [pluginTypeOptions, prefs, showHiddenTypes],
   );
@@ -197,22 +200,22 @@ function CreateServiceDrawer({
   const schemaQuery = useQuery({
     ...api.plugins.schema(
       selectedPluginOption?.plugin.name ?? "",
-      selectedPluginOption?.serviceType.id ?? "",
+      selectedPluginOption?.componentType.id ?? "",
     ),
     enabled: selectedPluginOption !== null,
   });
 
   const instancesByName = useMemo(() => {
-    const map = new Map<string, api.ServiceInstance>();
-    for (const si of existingInstances) {
-      map.set(si.name, si);
+    const map = new Map<string, api.Instance>();
+    for (const inst of existingInstances) {
+      map.set(inst.name, inst);
     }
     return map;
   }, [existingInstances]);
 
   const siblingOutputs = useMemo(
-    () => collectSiblingOutputs(existingServices, instancesByName, plugins),
-    [existingServices, instancesByName, plugins],
+    () => collectSiblingOutputs(existingComponents, instancesByName, plugins),
+    [existingComponents, instancesByName, plugins],
   );
 
   // Common fields
@@ -254,7 +257,7 @@ function CreateServiceDrawer({
     e.preventDefault();
     const cleanName = name.trim().toLowerCase();
     if (!cleanName) {
-      toast.error("Service name is required");
+      toast.error("Component name is required");
       return;
     }
 
@@ -271,21 +274,21 @@ function CreateServiceDrawer({
         }
       }
       try {
-        await createService.mutateAsync({
+        await createComponent.mutateAsync({
           project,
           name: cleanName,
           displayName: displayName.trim() || undefined,
           position: createPosition,
           plugin: selectedPluginOption.plugin.name,
-          serviceType: selectedPluginOption.serviceType.id,
-          schemaVersion: selectedPluginOption.serviceType.schemaVersion,
+          componentType: selectedPluginOption.componentType.id,
+          schemaVersion: selectedPluginOption.componentType.schemaVersion,
           settings: pluginSettings,
         });
-        toast.success("Service created");
+        toast.success("Component created");
         onCreated();
       } catch (err) {
         toast.error(
-          err instanceof Error ? err.message : "Failed to create service",
+          err instanceof Error ? err.message : "Failed to create component",
         );
       }
       return;
@@ -298,7 +301,7 @@ function CreateServiceDrawer({
       return;
     }
     try {
-      await createService.mutateAsync({
+      await createComponent.mutateAsync({
         project,
         name: cleanName,
         displayName: displayName.trim() || undefined,
@@ -318,11 +321,11 @@ function CreateServiceDrawer({
           },
         },
       });
-      toast.success("Service created");
+      toast.success("Component created");
       onCreated();
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to create service",
+        err instanceof Error ? err.message : "Failed to create component",
       );
     }
   };
@@ -331,11 +334,14 @@ function CreateServiceDrawer({
     () =>
       pluginTypeOptions.map((opt) => ({
         key: opt.key,
-        label: opt.serviceType.displayName || opt.serviceType.id,
-        subtitle: `${opt.plugin.name}/${opt.serviceType.id}`,
-        hidden: prefs.isServiceTypeHidden(opt.plugin.name, opt.serviceType.id),
+        label: opt.componentType.displayName || opt.componentType.id,
+        subtitle: `${opt.plugin.name}/${opt.componentType.id}`,
+        hidden: prefs.isComponentTypeHidden(
+          opt.plugin.name,
+          opt.componentType.id,
+        ),
         onToggle: () =>
-          prefs.toggleServiceType(opt.plugin.name, opt.serviceType.id),
+          prefs.toggleComponentType(opt.plugin.name, opt.componentType.id),
       })),
     [pluginTypeOptions, prefs],
   );
@@ -343,26 +349,26 @@ function CreateServiceDrawer({
   const tabs: DrawerTab[] = [
     {
       id: "create",
-      label: "New service",
+      label: "New component",
       content: (
         <ScrollArea className="h-full -mr-6">
           <form
-            id="create-service-form"
+            id="create-component-form"
             onSubmit={handleCreate}
             className="space-y-4 px-5 pt-4 pr-11 pb-6"
           >
             {pluginTypeOptions.length > 0 && (
-              <div className="space-y-2" data-testid="service-type-picker">
+              <div className="space-y-2" data-testid="component-type-picker">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground/85">
-                    Service type
+                    Component type
                   </span>
                   <div className="flex items-center gap-1.5">
                     {hiddenPluginTypeCount > 0 && (
                       <button
                         type="button"
                         onClick={() => setShowHiddenTypes((v) => !v)}
-                        data-testid="service-type-show-hidden"
+                        data-testid="component-type-show-hidden"
                         className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[11.5px] font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground transition-colors"
                       >
                         <Eye className="size-3" weight="regular" />
@@ -374,11 +380,11 @@ function CreateServiceDrawer({
                       </button>
                     )}
                     <CustomizeVisibilityPopover
-                      title="Service types"
+                      title="Component types"
                       items={customizeItems}
                       hiddenCount={hiddenPluginTypeCount}
-                      onReset={prefs.resetServiceTypes}
-                      testId="service-type-customize"
+                      onReset={prefs.resetComponentTypes}
+                      testId="component-type-customize"
                     />
                   </div>
                 </div>
@@ -387,7 +393,7 @@ function CreateServiceDrawer({
                   <button
                     type="button"
                     onClick={() => selectType(LEGACY_APP_KEY)}
-                    data-testid="service-type-option-app"
+                    data-testid="component-type-option-app"
                     className={cn(
                       "flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors cursor-pointer",
                       selectedKey === LEGACY_APP_KEY
@@ -404,9 +410,9 @@ function CreateServiceDrawer({
                   </button>
 
                   {visiblePluginTypeOptions.map((opt) => {
-                    const isHidden = prefs.isServiceTypeHidden(
+                    const isHidden = prefs.isComponentTypeHidden(
                       opt.plugin.name,
-                      opt.serviceType.id,
+                      opt.componentType.id,
                     );
                     const isSelected = selectedKey === opt.key;
                     return (
@@ -414,7 +420,7 @@ function CreateServiceDrawer({
                         key={opt.key}
                         type="button"
                         onClick={() => selectType(opt.key)}
-                        data-testid={`service-type-option-${opt.plugin.name}-${opt.serviceType.id}`}
+                        data-testid={`component-type-option-${opt.plugin.name}-${opt.componentType.id}`}
                         className={cn(
                           "flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors cursor-pointer",
                           isSelected
@@ -425,15 +431,16 @@ function CreateServiceDrawer({
                       >
                         <div className="flex w-full items-center justify-between gap-1.5">
                           <span className="truncate text-xs font-semibold text-foreground">
-                            {opt.serviceType.displayName || opt.serviceType.id}
+                            {opt.componentType.displayName ||
+                              opt.componentType.id}
                           </span>
                           <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                             {opt.plugin.name}
                           </span>
                         </div>
-                        {opt.serviceType.description && (
+                        {opt.componentType.description && (
                           <span className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
-                            {opt.serviceType.description}
+                            {opt.componentType.description}
                           </span>
                         )}
                       </button>
@@ -449,9 +456,13 @@ function CreateServiceDrawer({
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={selectedPluginOption ? selectedPluginOption.serviceType.id : "api"}
+                placeholder={
+                  selectedPluginOption
+                    ? selectedPluginOption.componentType.id
+                    : "api"
+                }
                 autoFocus
-                data-testid="service-name-input"
+                data-testid="component-name-input"
               />
             </Field>
             <Field>
@@ -465,7 +476,10 @@ function CreateServiceDrawer({
             <Separator />
 
             {selectedPluginOption ? (
-              <div className="space-y-3" data-testid="plugin-service-schema-section">
+              <div
+                className="space-y-3"
+                data-testid="plugin-component-schema-section"
+              >
                 {schemaQuery.isPending ? (
                   <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
                     <Spinner className="size-3.5" />
@@ -477,7 +491,7 @@ function CreateServiceDrawer({
                     message={
                       schemaQuery.error instanceof Error
                         ? schemaQuery.error.message
-                        : "Unable to load settings schema for this service type."
+                        : "Unable to load settings schema for this component type."
                     }
                     onRetry={() => void schemaQuery.refetch()}
                   />
@@ -497,7 +511,7 @@ function CreateServiceDrawer({
                         setSchemaErrors({});
                       }}
                       errors={schemaErrors}
-                      scope="service"
+                      scope="component"
                       mode="create"
                       showSubmit={false}
                     />
@@ -513,7 +527,7 @@ function CreateServiceDrawer({
                     onChange={(e) => setRepo(e.target.value)}
                     placeholder="owner/repo"
                     className="font-mono"
-                    data-testid="service-repo-input"
+                    data-testid="component-repo-input"
                   />
                 </Field>
                 <div className="grid grid-cols-3 gap-3">
@@ -526,7 +540,7 @@ function CreateServiceDrawer({
                       onChange={(e) => setImage(e.target.value)}
                       placeholder="ghcr.io/owner/app"
                       className="font-mono"
-                      data-testid="service-image-input"
+                      data-testid="component-image-input"
                     />
                   </Field>
                   <Field>
@@ -536,7 +550,7 @@ function CreateServiceDrawer({
                       onChange={(e) => setTag(e.target.value)}
                       placeholder="latest"
                       className="font-mono"
-                      data-testid="service-tag-input"
+                      data-testid="component-tag-input"
                     />
                   </Field>
                 </div>
@@ -553,7 +567,7 @@ function CreateServiceDrawer({
                       type="number"
                       value={port}
                       onChange={(e) => setPort(e.target.value)}
-                      data-testid="service-port-input"
+                      data-testid="component-port-input"
                     />
                   </Field>
                   <Field>
@@ -584,21 +598,21 @@ function CreateServiceDrawer({
   ];
 
   const disableSubmit =
-    createService.isPending ||
+    createComponent.isPending ||
     (selectedPluginOption !== null &&
       (schemaQuery.isPending || schemaQuery.isError));
 
   return (
-    <ServiceDrawerShell
+    <ComponentDrawerShell
       name={
         selectedPluginOption
-          ? `New ${selectedPluginOption.serviceType.displayName || selectedPluginOption.serviceType.id}`
-          : "New service"
+          ? `New ${selectedPluginOption.componentType.displayName || selectedPluginOption.componentType.id}`
+          : "New component"
       }
       icon={
-        <ServiceIcon
+        <ComponentIcon
           image={image}
-          name={selectedPluginOption?.serviceType.id}
+          name={selectedPluginOption?.componentType.id}
         />
       }
       tabs={tabs}
@@ -610,13 +624,15 @@ function CreateServiceDrawer({
           </Button>
           <Button
             type="submit"
-            form="create-service-form"
+            form="create-component-form"
             size="sm"
             isDisabled={disableSubmit}
-            data-testid="service-create-submit"
+            data-testid="component-create-submit"
           >
-            {createService.isPending && <CircleNotch className="animate-spin" />}
-            Create service
+            {createComponent.isPending && (
+              <CircleNotch className="animate-spin" />
+            )}
+            Create component
           </Button>
         </div>
       }
@@ -624,7 +640,7 @@ function CreateServiceDrawer({
   );
 }
 
-// ─── Inspect Service Drawer ─────────────────────────────────────────
+// ─── Inspect Component Drawer ───────────────────────────────────────
 
 interface MatchedPluginPanel {
   readonly tabId: string;
@@ -633,16 +649,16 @@ interface MatchedPluginPanel {
   readonly panel: api.PluginPanelSummary;
 }
 
-function InspectServiceDrawer({
+function InspectComponentDrawer({
   project,
   env,
-  serviceName,
+  componentName,
   initialTab,
   onClose,
 }: {
   project: string;
   env: string;
-  serviceName: string;
+  componentName: string;
   initialTab?: string;
   onClose: () => void;
 }) {
@@ -650,13 +666,15 @@ function InspectServiceDrawer({
     ...api.projects.get(project),
     enabled: Boolean(project),
   });
-  const { data: service } = useQuery(api.services.get(project, serviceName));
+  const { data: component } = useQuery(
+    api.components.get(project, componentName),
+  );
   const { data: instance } = useQuery({
-    ...api.instances.get(project, env, serviceName),
+    ...api.instances.get(project, env, componentName),
     enabled: Boolean(env),
   });
   const { data: environments = [] } = useQuery(api.environments.list(project));
-  const { data: allServices = [] } = useQuery(api.services.list(project));
+  const { data: allComponents = [] } = useQuery(api.components.list(project));
   const { data: allInstances = [] } = useQuery({
     ...api.instances.list(project, env),
     enabled: Boolean(project && env),
@@ -669,42 +687,44 @@ function InspectServiceDrawer({
   const can = useCan(project, env);
   const prefs = useUserPreferences();
 
-  const pluginBacked = isPluginBackedService(service);
+  const pluginBacked = isPluginBackedComponent(component);
   const defaultTab = pluginBacked ? "settings" : "overview";
   const [activeTab, setActiveTab] = useState(initialTab ?? defaultTab);
 
-  const title = service?.spec.displayName || serviceName;
+  const title = component?.spec.displayName || componentName;
   const activeEnv = environments.find((e) => e.name === env);
   const envDisplay = activeEnv ? envLabel(activeEnv) : env;
   const phase = instance?.status.phase ?? "Pending";
   const readyCount = instance?.status.readyReplicas ?? 0;
-  const desiredCount = instance?.spec.replicas ?? service?.spec.replicas ?? 1;
+  const desiredCount =
+    instance?.spec.replicas ?? component?.spec.replicas ?? 1;
 
   const instancesByName = useMemo(() => {
-    const map = new Map<string, api.ServiceInstance>();
-    for (const si of allInstances) {
-      map.set(si.name, si);
+    const map = new Map<string, api.Instance>();
+    for (const inst of allInstances) {
+      map.set(inst.name, inst);
     }
     return map;
   }, [allInstances]);
 
-  const otherServices = useMemo(
-    () => allServices.filter((s) => s.name !== serviceName),
-    [allServices, serviceName],
+  const otherComponents = useMemo(
+    () => allComponents.filter((c) => c.name !== componentName),
+    [allComponents, componentName],
   );
 
   const siblingOutputs = useMemo(
-    () => collectSiblingOutputs(otherServices, instancesByName, plugins),
-    [otherServices, instancesByName, plugins],
+    () => collectSiblingOutputs(otherComponents, instancesByName, plugins),
+    [otherComponents, instancesByName, plugins],
   );
 
   const matchingPanels = useMemo<MatchedPluginPanel[]>(() => {
-    if (!service) return [];
+    if (!component) return [];
     const matched: MatchedPluginPanel[] = [];
     for (const plugin of plugins) {
       if (!plugin.enabled) continue;
       for (const panel of plugin.status.panels ?? []) {
-        if (!matchesPanelServiceTypes(panel, plugin.name, service)) continue;
+        if (!matchesPanelComponentTypes(panel, plugin.name, component))
+          continue;
         if (!hasRequiredPanelAction(can, plugin.name, panel.requiredAction)) {
           continue;
         }
@@ -717,7 +737,7 @@ function InspectServiceDrawer({
       }
     }
     return matched;
-  }, [service, plugins, can]);
+  }, [component, plugins, can]);
 
   const visiblePluginPanels = useMemo(
     () =>
@@ -783,13 +803,13 @@ function InspectServiceDrawer({
           id: "settings",
           label: "Settings",
           headerRight: statusMeta,
-          content: service ? (
+          content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <PluginSettingsTab
-                key={`${service.name}-${service.status.observedGeneration ?? 0}-${instance?.status.observedGeneration ?? 0}`}
+                key={`${component.name}-${component.status.observedGeneration ?? 0}-${instance?.status.observedGeneration ?? 0}`}
                 project={project}
                 env={env}
-                service={service}
+                component={component}
                 instance={instance}
                 plugins={plugins}
                 siblingOutputs={siblingOutputs}
@@ -802,7 +822,12 @@ function InspectServiceDrawer({
           id: "logs",
           label: "Logs",
           content: (
-            <LogsPanel project={project} env={env} service={serviceName} flush />
+            <LogsPanel
+              project={project}
+              env={env}
+              component={componentName}
+              flush
+            />
           ),
         },
         {
@@ -810,7 +835,11 @@ function InspectServiceDrawer({
           label: "Events",
           content: (
             <div className="h-full px-5 py-4">
-              <EventsTab project={project} env={env} service={serviceName} />
+              <EventsTab
+                project={project}
+                env={env}
+                component={componentName}
+              />
             </div>
           ),
         },
@@ -824,8 +853,8 @@ function InspectServiceDrawer({
             <OverviewTab
               project={project}
               env={env}
-              serviceName={serviceName}
-              service={service}
+              componentName={componentName}
+              component={component}
               instance={instance}
             />
           ),
@@ -834,7 +863,12 @@ function InspectServiceDrawer({
           id: "logs",
           label: "Logs",
           content: (
-            <LogsPanel project={project} env={env} service={serviceName} flush />
+            <LogsPanel
+              project={project}
+              env={env}
+              component={componentName}
+              flush
+            />
           ),
         },
         {
@@ -842,21 +876,25 @@ function InspectServiceDrawer({
           label: "Events",
           content: (
             <div className="h-full px-5 py-4">
-              <EventsTab project={project} env={env} service={serviceName} />
+              <EventsTab
+                project={project}
+                env={env}
+                component={componentName}
+              />
             </div>
           ),
         },
         {
           id: "settings",
           label: "Settings",
-          content: service ? (
+          content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <SettingsTab
                 project={project}
                 env={env}
-                service={service}
+                component={component}
                 instance={instance}
-                otherServices={otherServices}
+                otherComponents={otherComponents}
                 onDeleted={onClose}
               />
             </div>
@@ -864,7 +902,7 @@ function InspectServiceDrawer({
         },
       ];
 
-  const pluginTabs: DrawerTab[] = service
+  const pluginTabs: DrawerTab[] = component
     ? visiblePluginPanels.map((entry) => ({
         id: entry.tabId,
         label: entry.panel.title,
@@ -875,7 +913,7 @@ function InspectServiceDrawer({
             project={project}
             projectDisplayName={projectInfo?.spec.displayName}
             env={env}
-            service={service}
+            component={component}
             instance={instance}
             actionCapabilities={can.actions}
           />
@@ -889,14 +927,14 @@ function InspectServiceDrawer({
     : (tabs[0]?.id ?? defaultTab);
 
   return (
-    <ServiceDrawerShell
+    <ComponentDrawerShell
       name={title}
       icon={
-        <ServiceIcon
+        <ComponentIcon
           image={
             instance?.status.image ||
-            service?.spec.source?.config.image ||
-            service?.spec.serviceType
+            component?.spec.source?.config.image ||
+            component?.spec.componentType
           }
           name={title}
         />
@@ -909,9 +947,9 @@ function InspectServiceDrawer({
               <span>{envDisplay}</span>
             </>
           )}
-          {pluginBacked && service?.spec.serviceType && (
+          {pluginBacked && component?.spec.componentType && (
             <StatusBadge tone="neutral" size="sm">
-              {service.spec.serviceType}
+              {component.spec.componentType}
             </StatusBadge>
           )}
         </span>
@@ -924,7 +962,7 @@ function InspectServiceDrawer({
             items={customizePanelItems}
             hiddenCount={hiddenPanelCount}
             onReset={prefs.resetPanels}
-            testId="service-drawer-panels-customize"
+            testId="component-drawer-panels-customize"
           />
         ) : undefined
       }
@@ -981,18 +1019,18 @@ function CopyButton({ value, label }: { value: string; label: string }) {
 function OverviewTab({
   project,
   env,
-  serviceName,
-  service,
+  componentName,
+  component,
   instance,
 }: {
   project: string;
   env: string;
-  serviceName: string;
-  service?: api.Service;
-  instance?: api.ServiceInstance;
+  componentName: string;
+  component?: api.Component;
+  instance?: api.Instance;
 }) {
   const readyCond = instance?.status.conditions?.find((c) => c.type === "Ready");
-  const sourceConfig = service?.spec.source?.config;
+  const sourceConfig = component?.spec.source?.config;
   const runningImage =
     instance?.status.image ||
     (sourceConfig
@@ -1071,7 +1109,7 @@ function OverviewTab({
         <LogsPanel
           project={project}
           env={env}
-          service={serviceName}
+          component={componentName}
           compact
           flush
         />
@@ -1085,49 +1123,55 @@ function OverviewTab({
 function SettingsTab({
   project,
   env,
-  service,
+  component,
   instance,
-  otherServices,
+  otherComponents,
   onDeleted,
 }: {
   project: string;
   env: string;
-  service: api.Service;
-  instance?: api.ServiceInstance;
-  otherServices: api.Service[];
+  component: api.Component;
+  instance?: api.Instance;
+  otherComponents: api.Component[];
   onDeleted: () => void;
 }) {
   const { data: registries = [] } = useQuery(api.registries.available(project));
-  const updateService = useMutation(api.services.update);
-  const deleteService = useMutation(api.services.remove);
+  const updateComponent = useMutation(api.components.update);
+  const deleteComponent = useMutation(api.components.remove);
   const can = useCan(project, env);
-  const canEditService = can("services.update");
+  const canEditComponent = can("components.update");
 
-  const sourceConfig = service.spec.source?.config;
+  const sourceConfig = component.spec.source?.config;
 
-  // Service default fields
-  const [displayName, setDisplayName] = useState(service.spec.displayName ?? "");
+  // Component default fields
+  const [displayName, setDisplayName] = useState(
+    component.spec.displayName ?? "",
+  );
   const [repo, setRepo] = useState(sourceConfig?.repo ?? "");
   const [image, setImage] = useState(sourceConfig?.image ?? "");
   const [tag, setTag] = useState(sourceConfig?.tag ?? "latest");
   const [pullSecret, setPullSecret] = useState(sourceConfig?.pullSecret);
-  const [port, setPort] = useState(String(service.spec.port ?? 8080));
-  const [replicas, setReplicas] = useState(String(service.spec.replicas ?? 1));
-  const [healthPath, setHealthPath] = useState(service.spec.healthCheck?.path ?? "");
-  const [cpu, setCpu] = useState(service.spec.resources?.cpu ?? "");
-  const [memory, setMemory] = useState(service.spec.resources?.memory ?? "");
-  const [svcEnv, setSvcEnv] = useState<api.EnvVar[]>(service.spec.env ?? []);
+  const [port, setPort] = useState(String(component.spec.port ?? 8080));
+  const [replicas, setReplicas] = useState(
+    String(component.spec.replicas ?? 1),
+  );
+  const [healthPath, setHealthPath] = useState(
+    component.spec.healthCheck?.path ?? "",
+  );
+  const [cpu, setCpu] = useState(component.spec.resources?.cpu ?? "");
+  const [memory, setMemory] = useState(component.spec.resources?.memory ?? "");
+  const [compEnv, setCompEnv] = useState<api.EnvVar[]>(component.spec.env ?? []);
 
-  const saveService = async () => {
+  const saveComponent = async () => {
     const parsedPort = Number.parseInt(port, 10);
     const parsedReplicas = Number.parseInt(replicas, 10);
     const hasResources = Boolean(cpu.trim() || memory.trim());
     try {
-      await updateService.mutateAsync({
+      await updateComponent.mutateAsync({
         project,
-        service: service.name,
+        component: component.name,
         displayName: displayName.trim(),
-        port: Number.isNaN(parsedPort) ? service.spec.port : parsedPort,
+        port: Number.isNaN(parsedPort) ? component.spec.port : parsedPort,
         replicas: Number.isNaN(parsedReplicas) ? 1 : parsedReplicas,
         healthCheck: healthPath.trim() ? { path: healthPath.trim() } : undefined,
         clearHealthCheck: !healthPath.trim(),
@@ -1139,7 +1183,7 @@ function SettingsTab({
           : undefined,
         clearResources: !hasResources,
         source: {
-          ...service.spec.source,
+          ...component.spec.source,
           type: "github",
           config: {
             repo: repo.trim(),
@@ -1148,12 +1192,14 @@ function SettingsTab({
             pullSecret,
           },
         },
-        env: svcEnv,
+        env: compEnv,
       });
-      toast.success("Service settings saved");
+      toast.success("Component settings saved");
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to save service settings",
+        err instanceof Error
+          ? err.message
+          : "Failed to save component settings",
       );
     }
   };
@@ -1163,20 +1209,24 @@ function SettingsTab({
       <div className="divide-y divide-border/70 pr-5 pb-6">
         <div className="flex items-center justify-between gap-3 pb-4">
           <div>
-            <h3 className="text-[13.5px] font-medium">Service configuration</h3>
+            <h3 className="text-[13.5px] font-medium">
+              Component configuration
+            </h3>
             <p className="text-xs text-muted-foreground">
               Defaults shared across environments.
             </p>
           </div>
-          {canEditService && (
+          {canEditComponent && (
             <Button
               size="sm"
               className="h-7.5 px-3 text-xs shrink-0"
-              isDisabled={updateService.isPending}
-              onPress={saveService}
-              data-testid="service-settings-save"
+              isDisabled={updateComponent.isPending}
+              onPress={saveComponent}
+              data-testid="component-settings-save"
             >
-              {updateService.isPending && <CircleNotch className="animate-spin" />}
+              {updateComponent.isPending && (
+                <CircleNotch className="animate-spin" />
+              )}
               Save changes
             </Button>
           )}
@@ -1193,7 +1243,7 @@ function SettingsTab({
               <Input
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 text-xs"
               />
             </Field>
@@ -1204,7 +1254,7 @@ function SettingsTab({
               <Input
                 value={repo}
                 onChange={(e) => setRepo(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -1220,7 +1270,7 @@ function SettingsTab({
               <Input
                 value={image}
                 onChange={(e) => setImage(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -1233,7 +1283,7 @@ function SettingsTab({
               <Input
                 value={tag}
                 onChange={(e) => setTag(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -1242,7 +1292,7 @@ function SettingsTab({
               value={pullSecret}
               onChange={setPullSecret}
               compact
-              disabled={!canEditService}
+              disabled={!canEditComponent}
               className="sm:col-span-4"
             />
           </div>
@@ -1260,7 +1310,7 @@ function SettingsTab({
                 type="number"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -1273,7 +1323,7 @@ function SettingsTab({
                 min={0}
                 value={replicas}
                 onChange={(e) => setReplicas(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
               />
             </Field>
@@ -1284,7 +1334,7 @@ function SettingsTab({
               <Input
                 value={healthPath}
                 onChange={(e) => setHealthPath(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 placeholder="/healthz"
                 className="h-8 font-mono text-xs"
               />
@@ -1294,7 +1344,7 @@ function SettingsTab({
               <Input
                 value={cpu}
                 onChange={(e) => setCpu(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
                 placeholder="250m"
               />
@@ -1306,7 +1356,7 @@ function SettingsTab({
               <Input
                 value={memory}
                 onChange={(e) => setMemory(e.target.value)}
-                disabled={!canEditService}
+                disabled={!canEditComponent}
                 className="h-8 font-mono text-xs"
                 placeholder="256Mi"
               />
@@ -1317,10 +1367,10 @@ function SettingsTab({
         {/* Environment Variables */}
         <div className="py-4">
           <EnvVarEditor
-            vars={svcEnv}
-            onChange={setSvcEnv}
-            otherServices={otherServices}
-            readOnly={!canEditService}
+            vars={compEnv}
+            onChange={setCompEnv}
+            otherComponents={otherComponents}
+            readOnly={!canEditComponent}
           />
         </div>
 
@@ -1330,29 +1380,29 @@ function SettingsTab({
               key={`${env}-${instance.name}-${instance.status.observedGeneration ?? 0}`}
               project={project}
               env={env}
-              service={service}
+              component={component}
               instance={instance}
             />
           </div>
         )}
 
-        {can("services.delete") && (
+        {can("components.delete") && (
           <div className="pt-4">
             <DangerZone
-              title="Delete service"
-              description="Removes this Service and its ServiceInstances across all environments."
-              action="Delete service"
-              disabled={deleteService.isPending}
+              title="Delete component"
+              description="Removes this Component and its Instances across all environments."
+              action="Delete component"
+              disabled={deleteComponent.isPending}
               onAction={async () => {
-                await deleteService.mutateAsync({
+                await deleteComponent.mutateAsync({
                   project,
-                  service: service.name,
+                  component: component.name,
                 });
                 onDeleted();
               }}
-              confirmTitle="Delete service?"
-              confirmDescription={`This will permanently delete ${service.name} and all its running instances.`}
-              confirmInput={service.name}
+              confirmTitle="Delete component?"
+              confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
+              confirmInput={component.name}
             />
           </div>
         )}
@@ -1364,13 +1414,13 @@ function SettingsTab({
 function InstanceOverridesSection({
   project,
   env,
-  service,
+  component,
   instance,
 }: {
   project: string;
   env: string;
-  service: api.Service;
-  instance: api.ServiceInstance;
+  component: api.Component;
+  instance: api.Instance;
 }) {
   const updateInstance = useMutation(api.instances.update);
   const can = useCan(project, env);
@@ -1417,7 +1467,7 @@ function InstanceOverridesSection({
       await updateInstance.mutateAsync({
         project,
         env,
-        service: service.name,
+        component: component.name,
         release: canDeploy ? release : undefined,
         domains: canUpdate ? domains : undefined,
         replicas:
@@ -1461,7 +1511,7 @@ function InstanceOverridesSection({
               value={releaseTag}
               onChange={(e) => setReleaseTag(e.target.value)}
               disabled={!canDeploy}
-              placeholder="Inherits Service tag"
+              placeholder="Inherits Component tag"
               className="font-mono"
             />
           </Field>
@@ -1488,7 +1538,7 @@ function InstanceOverridesSection({
           value={overrideReplicas}
           onChange={(e) => setOverrideReplicas(e.target.value)}
           disabled={!canScale}
-          placeholder={String(service.spec.replicas ?? 1)}
+          placeholder={String(component.spec.replicas ?? 1)}
         />
       </Field>
       <Field>
@@ -1518,25 +1568,30 @@ function InstanceOverridesSection({
   );
 }
 
-// ─── Inline EnvVar Editor (plain / serviceRef / secretRef) ──────────
+// ─── Inline EnvVar Editor (plain / componentRef / secretRef) ────────
 
 function EnvVarEditor({
   vars,
   onChange,
-  otherServices,
+  otherComponents,
   readOnly = false,
 }: {
   vars: api.EnvVar[];
   onChange: (next: api.EnvVar[]) => void;
-  otherServices: api.Service[];
+  otherComponents: api.Component[];
   readOnly?: boolean;
 }) {
   const keyInputRef = useRef<HTMLInputElement>(null);
   const [newName, setNewName] = useState("");
-  const [kind, setKind] = useState<"value" | "serviceRef" | "secretRef">("value");
+  const [kind, setKind] = useState<"value" | "componentRef" | "secretRef">(
+    "value",
+  );
   const [newValue, setNewValue] = useState("");
-  const [refService, setRefService] = useState(otherServices[0]?.name ?? "");
-  const [refOutput, setRefOutput] = useState<api.ServiceOutput>("internalUrl");
+  const [refComponent, setRefComponent] = useState(
+    otherComponents[0]?.name ?? "",
+  );
+  const [refOutput, setRefOutput] =
+    useState<api.ComponentOutput>("internalUrl");
   const [secretName, setSecretName] = useState("");
   const [secretKey, setSecretKey] = useState("");
 
@@ -1544,11 +1599,11 @@ function EnvVarEditor({
     const cleanName = newName.trim();
     if (!cleanName) return;
     let entry: api.EnvVar;
-    if (kind === "serviceRef") {
-      if (!refService) return;
+    if (kind === "componentRef") {
+      if (!refComponent) return;
       entry = {
         name: cleanName,
-        valueFrom: { serviceRef: { name: refService, output: refOutput } },
+        valueFrom: { componentRef: { name: refComponent, output: refOutput } },
       };
     } else if (kind === "secretRef") {
       if (!secretName.trim() || !secretKey.trim()) return;
@@ -1595,9 +1650,10 @@ function EnvVarEditor({
               <span className="font-mono truncate flex-1 text-right">
                 {v.value !== undefined ? (
                   <span className="text-muted-foreground">{v.value}</span>
-                ) : v.valueFrom?.serviceRef ? (
+                ) : v.valueFrom?.componentRef ? (
                   <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground/85">
-                    {v.valueFrom.serviceRef.name}.{v.valueFrom.serviceRef.output}
+                    {v.valueFrom.componentRef.name}.
+                    {v.valueFrom.componentRef.output}
                   </span>
                 ) : v.valueFrom?.secretRef ? (
                   <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
@@ -1638,14 +1694,14 @@ function EnvVarEditor({
             value={kind}
             onChange={(e) => {
               const v = e.target.value;
-              if (v === "value" || v === "serviceRef" || v === "secretRef") {
+              if (v === "value" || v === "componentRef" || v === "secretRef") {
                 setKind(v);
               }
             }}
           >
             <option value="value">Value</option>
-            {otherServices.length > 0 && (
-              <option value="serviceRef">Service ref</option>
+            {otherComponents.length > 0 && (
+              <option value="componentRef">Component ref</option>
             )}
             <option value="secretRef">Secret ref</option>
           </select>
@@ -1659,16 +1715,16 @@ function EnvVarEditor({
               onKeyDown={handleEnter}
             />
           )}
-          {kind === "serviceRef" && (
+          {kind === "componentRef" && (
             <div className="col-span-4 flex gap-1">
               <select
                 className="h-8 flex-1 cursor-pointer rounded-md border bg-background px-1.5 text-xs"
-                value={refService}
-                onChange={(e) => setRefService(e.target.value)}
+                value={refComponent}
+                onChange={(e) => setRefComponent(e.target.value)}
               >
-                {otherServices.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
+                {otherComponents.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name}
                   </option>
                 ))}
               </select>

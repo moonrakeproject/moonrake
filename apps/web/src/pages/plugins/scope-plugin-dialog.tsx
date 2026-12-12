@@ -90,8 +90,8 @@ function ScopePluginForm({ plugin, onClose }: ScopePluginFormArgs) {
       <DialogHeader>
         <DialogTitle>Edit scope for {plugin.name}</DialogTitle>
         <DialogDescription>
-          Control which projects can create services and view panels provided by
-          this plugin.
+          Control which projects can create components and view panels provided
+          by this plugin.
         </DialogDescription>
       </DialogHeader>
 

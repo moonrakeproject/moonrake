@@ -13,7 +13,7 @@ const decode = (value: string): api.PullSecretRef | undefined => {
 };
 
 /**
- * Picks the registry credential a Service pulls with: one of the project's
+ * Picks the registry credential a Component pulls with: one of the project's
  * own registries or a shared one the project may use.
  */
 export function PullSecretSelect({
@@ -49,7 +49,7 @@ export function PullSecretSelect({
           "w-full rounded-md border bg-background disabled:opacity-50",
           compact ? "h-8 px-2.5 text-xs" : "h-9 px-3 text-sm",
         )}
-        data-testid="service-pull-secret"
+        data-testid="component-pull-secret"
       >
         <option value="">None (public image)</option>
         {own.length > 0 && (

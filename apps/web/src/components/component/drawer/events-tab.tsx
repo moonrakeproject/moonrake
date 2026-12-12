@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { ScrollArea } from "@moonrake/ui";
 import * as api from "@/lib/api";
-import { useServiceEventsStream } from "@/lib/api/events-stream";
+import { useComponentEventsStream } from "@/lib/api/events-stream";
 import { cn } from "@/lib/utils";
 import { isCriticalReason, isWarningReason } from "./events";
 import { timeAgo } from "./timeline";
@@ -11,7 +11,7 @@ export function EventList({
   events,
   empty = "No events in the last hour.",
 }: {
-  events: api.ServiceEvent[];
+  events: api.ComponentEvent[];
   empty?: string;
 }) {
   if (events.length === 0) {
@@ -65,16 +65,16 @@ export function EventList({
 export function EventsTab({
   project,
   env,
-  service,
+  component,
 }: {
   project: string;
   env: string;
-  service: string;
+  component: string;
 }) {
-  useServiceEventsStream(project, env, service);
+  useComponentEventsStream(project, env, component);
   const { data: events = [] } = useQuery({
-    ...api.observability.events(project, env, service),
-    enabled: !!project && !!env && !!service,
+    ...api.observability.events(project, env, component),
+    enabled: !!project && !!env && !!component,
   });
   const ordered = useMemo(() => [...events].reverse(), [events]);
 

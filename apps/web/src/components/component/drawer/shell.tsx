@@ -22,7 +22,7 @@ export interface DrawerTab {
   headerRight?: React.ReactNode;
 }
 
-export interface ServiceDrawerShellProps {
+export interface ComponentDrawerShellProps {
   name: React.ReactNode;
   icon?: React.ReactNode;
   headerMeta?: React.ReactNode;
@@ -106,7 +106,7 @@ const drawerTransition = {
   mass: 0.8,
 };
 
-export function ServiceDrawerShell({
+export function ComponentDrawerShell({
   name,
   icon,
   headerMeta,
@@ -122,7 +122,7 @@ export function ServiceDrawerShell({
   expanded,
   expandedContent,
   onClose,
-}: ServiceDrawerShellProps) {
+}: ComponentDrawerShellProps) {
   const initialTab = defaultTab ?? tabs[0]?.id;
   // Internal full-screen toggle (the header maximize button). Distinct from
   // the external `expanded` prop, which swaps in `expandedContent` wholesale.
@@ -170,7 +170,7 @@ export function ServiceDrawerShell({
     <>
       <motion.div
         className="absolute inset-0 z-40 bg-black/[0.025] dark:bg-black/20"
-        data-testid="service.drawer.backdrop"
+        data-testid="component.drawer.backdrop"
         initial={skipEntryAnimation ? false : { opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
@@ -179,7 +179,7 @@ export function ServiceDrawerShell({
       />
 
       <motion.div
-        data-testid="service.drawer"
+        data-testid="component.drawer"
         className="absolute z-50 flex flex-col bg-card dark:bg-[oklch(0.188_0.0018_197)] shadow-[-16px_-10px_44px_-18px_rgba(14,22,23,0.16)] dark:shadow-[-16px_-10px_44px_-14px_rgba(0,0,0,0.72)] overflow-hidden"
         initial={
           skipEntryAnimation
@@ -280,7 +280,7 @@ export function ServiceDrawerShell({
                     onClick={() => setFullscreen((v) => !v)}
                     aria-label={fullscreen ? "Exit full screen" : "Full screen"}
                     title={fullscreen ? "Exit full screen" : "Full screen"}
-                    data-testid="service.drawer.fullscreen"
+                    data-testid="component.drawer.fullscreen"
                     className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-muted hover:text-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     {fullscreen ? (
@@ -303,7 +303,7 @@ export function ServiceDrawerShell({
             </div>
 
             {tabs.length > 0 && (
-              <ServiceDrawerTabs
+              <ComponentDrawerTabs
                 key={initialTab}
                 initialTab={initialTab}
                 activeTab={activeTab}
@@ -322,7 +322,7 @@ export function ServiceDrawerShell({
   );
 }
 
-function ServiceDrawerTabs({
+function ComponentDrawerTabs({
   initialTab,
   activeTab: controlledTab,
   onTabChange,
@@ -358,7 +358,7 @@ function ServiceDrawerTabs({
               <TabsTrigger
                 key={tab.id}
                 id={tab.id}
-                data-testid={`service.drawer.tab.${tab.id}`}
+                data-testid={`component.drawer.tab.${tab.id}`}
                 onHoverStart={tab.onHover}
                 onFocus={tab.onHover}
                 className="text-[12.5px] font-medium px-0 text-muted-foreground data-[selected]:text-foreground after:!bg-primary after:!h-[1.5px]"

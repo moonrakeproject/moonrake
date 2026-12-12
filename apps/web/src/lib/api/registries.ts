@@ -73,7 +73,7 @@ export const removeForProject = mutationOptions({
   onSuccess: (_data, vars) => invalidate(vars.project),
 });
 
-/** Registries a project's Services can pull with: its own and allowed shared ones. */
+/** Registries a project's Components can pull with: its own and allowed shared ones. */
 export const available = (project: string) =>
   queryOptions({
     queryKey: ["projects", project, "registries", "available"] as const,

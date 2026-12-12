@@ -44,9 +44,9 @@ export function AppSidebar({
   const projectNavItems = project
     ? [
         {
-          title: "Services",
-          url: `${envBase}/services`,
-          active: pathname === `${envBase}/services`,
+          title: "Components",
+          url: `${envBase}/components`,
+          active: pathname === `${envBase}/components`,
           icon: <Graph weight="regular" />,
         },
         {

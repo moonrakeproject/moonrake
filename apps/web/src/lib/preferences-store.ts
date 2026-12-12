@@ -1,6 +1,6 @@
 export interface UserHidePreferences {
   readonly hiddenPanels: readonly string[];
-  readonly hiddenServiceTypes: readonly string[];
+  readonly hiddenComponentTypes: readonly string[];
 }
 
 export interface StorageLike {
@@ -26,10 +26,10 @@ export interface TogglePanelPreferenceArgs {
   storage?: StorageLike | null;
 }
 
-export interface ToggleServiceTypePreferenceArgs {
+export interface ToggleComponentTypePreferenceArgs {
   user: string;
   plugin: string;
-  serviceType: string;
+  componentType: string;
   storage?: StorageLike | null;
 }
 
@@ -40,7 +40,7 @@ export interface ResetPreferencesArgs {
 
 export const EMPTY_PREFS: UserHidePreferences = {
   hiddenPanels: [],
-  hiddenServiceTypes: [],
+  hiddenComponentTypes: [],
 };
 
 const listeners = new Set<() => void>();
@@ -75,8 +75,8 @@ function panelKey(plugin: string, panelId: string): string {
   return `${plugin}/${panelId}`;
 }
 
-function serviceTypeKey(plugin: string, serviceType: string): string {
-  return `${plugin}/${serviceType}`;
+function componentTypeKey(plugin: string, componentType: string): string {
+  return `${plugin}/${componentType}`;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -105,7 +105,7 @@ function load({ user, storage }: LoadPreferencesArgs): UserHidePreferences {
     if (!isPlainRecord(parsed)) return EMPTY_PREFS;
     return {
       hiddenPanels: normalizeStringList(parsed.hiddenPanels),
-      hiddenServiceTypes: normalizeStringList(parsed.hiddenServiceTypes),
+      hiddenComponentTypes: normalizeStringList(parsed.hiddenComponentTypes),
     };
   } catch {
     return EMPTY_PREFS;
@@ -119,7 +119,7 @@ function save({
 }: SavePreferencesArgs): UserHidePreferences {
   const normalized: UserHidePreferences = {
     hiddenPanels: normalizeStringList(prefs.hiddenPanels),
-    hiddenServiceTypes: normalizeStringList(prefs.hiddenServiceTypes),
+    hiddenComponentTypes: normalizeStringList(prefs.hiddenComponentTypes),
   };
   if (!user) return normalized;
   const store = storage === undefined ? defaultPreferenceStorage() : storage;
@@ -160,20 +160,20 @@ function togglePanel({
   });
 }
 
-function toggleServiceType({
+function toggleComponentType({
   user,
   plugin,
-  serviceType,
+  componentType,
   storage,
-}: ToggleServiceTypePreferenceArgs): UserHidePreferences {
+}: ToggleComponentTypePreferenceArgs): UserHidePreferences {
   const current = load({ user, storage });
-  const key = serviceTypeKey(plugin, serviceType);
+  const key = componentTypeKey(plugin, componentType);
   return save({
     user,
     storage,
     prefs: {
       ...current,
-      hiddenServiceTypes: toggleKey(current.hiddenServiceTypes, key),
+      hiddenComponentTypes: toggleKey(current.hiddenComponentTypes, key),
     },
   });
 }
@@ -193,7 +193,7 @@ function resetPanels({
   });
 }
 
-function resetServiceTypes({
+function resetComponentTypes({
   user,
   storage,
 }: ResetPreferencesArgs): UserHidePreferences {
@@ -203,7 +203,7 @@ function resetServiceTypes({
     storage,
     prefs: {
       ...current,
-      hiddenServiceTypes: [],
+      hiddenComponentTypes: [],
     },
   });
 }
@@ -219,12 +219,12 @@ function resetAll({ user, storage }: ResetPreferencesArgs): UserHidePreferences 
 export const preferences = {
   storageKey,
   panelKey,
-  serviceTypeKey,
+  componentTypeKey,
   load,
   save,
   togglePanel,
-  toggleServiceType,
+  toggleComponentType,
   resetPanels,
-  resetServiceTypes,
+  resetComponentTypes,
   resetAll,
 };

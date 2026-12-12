@@ -45,7 +45,7 @@ export default function Projects() {
               key={project.name}
               name={project.spec.displayName || project.name}
               slug={project.name}
-              services={[]}
+              components={[]}
               href={`/projects/${project.name}`}
             />
           ))}

@@ -149,23 +149,23 @@ function buildDependentsTree(
   dependents: api.PluginDependentsResponse,
 ): TreeNode[] {
   return dependents.projects.map((proj) => {
-    const projectServiceCount = proj.environments.reduce(
-      (sum, env) => sum + env.services.length,
+    const projectComponentCount = proj.environments.reduce(
+      (sum, env) => sum + env.components.length,
       0,
     );
     return {
       id: `project:${proj.project}`,
       label: proj.project,
-      description: `${projectServiceCount} ${projectServiceCount === 1 ? "service" : "services"}`,
+      description: `${projectComponentCount} ${projectComponentCount === 1 ? "component" : "components"}`,
       icon: createElement(FolderIcon, { className: "size-3.5" }),
       children: proj.environments.map((env) => ({
         id: `project:${proj.project}:env:${env.environment}`,
         label: env.environment,
-        description: `${env.services.length} ${env.services.length === 1 ? "service" : "services"}`,
+        description: `${env.components.length} ${env.components.length === 1 ? "component" : "components"}`,
         icon: createElement(LayersIcon, { className: "size-3.5" }),
-        children: env.services.map((serviceName) => ({
-          id: `project:${proj.project}:env:${env.environment}:svc:${serviceName}`,
-          label: serviceName,
+        children: env.components.map((componentName) => ({
+          id: `project:${proj.project}:env:${env.environment}:component:${componentName}`,
+          label: componentName,
           icon: createElement(BoxIcon, { className: "size-3.5" }),
         })),
       })),
