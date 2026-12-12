@@ -1,0 +1,30 @@
+moonrake:
+  project: ""
+  environment: ""
+  namespace: ""
+  component: ""
+  componentType: app
+  image: ""
+  digest: ""
+  pullSecrets: []
+  domains: []
+  gateway:
+    namespace: ""
+    name: ""
+    listener: ""
+  env: []
+  labels: {}
+
+settings:
+  sourceType: image
+  image: nginx:alpine
+  tag: latest
+  githubRepo: ""
+  branch: main
+  port: 8080
+  replicas: 1
+  command: []
+  args: []
+  healthCheckPath: ""
+  cpu: 250m
+  memory: 256Mi

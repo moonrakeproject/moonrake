@@ -1,0 +1,76 @@
+name: Split Plugins
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/**'
+    tags:
+      - 'plugin-*/v*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: ${{ github.repository == 'moonrakeproject/moonrake' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin:
+          - app
+          - valkey
+          - postgres
+          - nats
+          - meilisearch
+          - seaweedfs
+          - clickhouse
+          - keycloak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Mirror plugins/${{ matrix.plugin }} to moonrakeproject/plugin-${{ matrix.plugin }}
+        env:
+          PLUGIN_NAME: ${{ matrix.plugin }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          MIRROR_TOKEN: ${{ secrets.PLUGIN_MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${MIRROR_TOKEN}" ]; then
+            echo "PLUGIN_MIRROR_TOKEN secret is not set; skipping mirror push."
+            exit 0
+          fi
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            prefix="plugin-${PLUGIN_NAME}/"
+            case "${GITHUB_REF_NAME}" in
+              "${prefix}"*)
+                target_tag="${GITHUB_REF_NAME#"${prefix}"}"
+                ;;
+              *)
+                echo "Tag ${GITHUB_REF_NAME} does not target plugin-${PLUGIN_NAME}; skipping."
+                exit 0
+                ;;
+            esac
+          fi
+
+          split_sha="$(git subtree split --prefix="plugins/${PLUGIN_NAME}")"
+          remote_url="https://x-access-token:${MIRROR_TOKEN}@github.com/moonrakeproject/plugin-${PLUGIN_NAME}.git"
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            git push "${remote_url}" "${split_sha}:refs/tags/${target_tag}"
+          else
+            git push "${remote_url}" "${split_sha}:refs/heads/main"
+          fi

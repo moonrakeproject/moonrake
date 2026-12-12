@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as http from "node:http";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { serializeManifest } from "@moonrake/plugin";
+import {
+  createPluginServer,
+  PLUGIN_TOKEN_HEADER,
+} from "@moonrake/plugin/server";
+import { migrations } from "./migrations/index.ts";
+import { plugin } from "./plugin.ts";
+
+interface CapturedRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+  readonly body: string;
+}
+
+interface MockClickHouseServer {
+  readonly baseUrl: string;
+  readonly requests: CapturedRequest[];
+  readonly close: () => Promise<void>;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalize(item));
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const entry = value[key];
+      if (entry !== undefined) {
+        out[key] = canonicalize(entry);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+async function startMockClickHouse(): Promise<MockClickHouseServer> {
+  const requests: CapturedRequest[] = [];
+
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const reqUrl = req.url ?? "/";
+      requests.push({
+        method: req.method ?? "GET",
+        url: reqUrl,
+        headers: req.headers,
+        body,
+      });
+
+      const parsedUrl = new URL(reqUrl, "http://127.0.0.1");
+      const user = req.headers["x-clickhouse-user"];
+      const key = req.headers["x-clickhouse-key"];
+      if (user !== "analytics" || key !== "ch-secret-pass") {
+        res.writeHead(401, { "content-type": "text/plain" });
+        res.end("Authentication failed");
+        return;
+      }
+
+      if (body.includes("FROM system.parts")) {
+        if (parsedUrl.searchParams.get("readonly") !== "1") {
+          res.writeHead(400, { "content-type": "text/plain" });
+          res.end("Expected readonly=1 for system.parts query");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            meta: [
+              { name: "database", type: "String" },
+              { name: "table", type: "String" },
+              { name: "rows", type: "UInt64" },
+              { name: "bytes_on_disk", type: "UInt64" },
+              { name: "data_uncompressed_bytes", type: "UInt64" },
+              { name: "compression_ratio", type: "Float64" },
+              { name: "parts_count", type: "UInt64" },
+            ],
+            data: [
+              {
+                database: "analytics",
+                table: "events",
+                rows: "1250000",
+                bytes_on_disk: "4194304",
+                data_uncompressed_bytes: "20971520",
+                compression_ratio: 5,
+                parts_count: "8",
+              },
+              {
+                database: "analytics",
+                table: "metrics",
+                rows: "500000",
+                bytes_on_disk: "1048576",
+                data_uncompressed_bytes: "3145728",
+                compression_ratio: 3,
+                parts_count: "4",
+              },
+            ],
+            rows: 2,
+            statistics: {
+              elapsed: 0.0085,
+              rows_read: 12,
+              bytes_read: 2048,
+            },
+          }),
+        );
+        return;
+      }
+
+      if (body.trim().toUpperCase().startsWith("CREATE TABLE")) {
+        if (parsedUrl.searchParams.get("readonly") === "1") {
+          res.writeHead(403, { "content-type": "text/plain" });
+          res.end("Cannot execute DDL in readonly mode");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "text/plain",
+          "X-ClickHouse-Summary": JSON.stringify({
+            read_rows: "0",
+            read_bytes: "0",
+            elapsed_ns: "4200000",
+          }),
+        });
+        res.end("");
+        return;
+      }
+
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          meta: [
+            { name: "id", type: "UInt64" },
+            { name: "event", type: "String" },
+          ],
+          data: [
+            { id: "1", event: "signup" },
+            { id: "2", event: "deploy" },
+          ],
+          rows: 2,
+          statistics: {
+            elapsed: 0.0124,
+            rows_read: 2,
+            bytes_read: 512,
+          },
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+
+  const addr = server.address();
+  assert.ok(addr !== null && typeof addr !== "string");
+
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+async function callConnectRpc(args: {
+  readonly baseUrl: string;
+  readonly method: string;
+  readonly body: unknown;
+  readonly token?: string;
+}): Promise<{
+  readonly status: number;
+  readonly json: Record<string, unknown>;
+}> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "connect-protocol-version": "1",
+  };
+  if (args.token !== undefined) {
+    headers[PLUGIN_TOKEN_HEADER] = args.token;
+  }
+
+  const res = await fetch(
+    `${args.baseUrl}/moonrake.plugin.v1.PluginService/${args.method}`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(args.body),
+    },
+  );
+  const parsed: unknown = await res.json();
+  assert.ok(isPlainRecord(parsed));
+  return { status: res.status, json: parsed };
+}
+
+describe("clickhouse plugin", () => {
+  it("serializes a valid manifest with zero K8s permissions and matching schema snapshot", () => {
+    const manifest = serializeManifest(plugin, "0.1.0");
+    assert.equal(manifest.name, "clickhouse");
+    assert.equal(manifest.componentTypes.length, 1);
+    assert.equal(manifest.componentTypes[0]?.id, "clickhouse");
+    assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
+    assert.equal(manifest.declaredPermissions, undefined);
+
+    const outputNames = manifest.componentTypes[0]?.outputs.map((o) => o.name);
+    assert.deepEqual(outputNames, [
+      "CLICKHOUSE_HOST",
+      "CLICKHOUSE_HTTP_PORT",
+      "CLICKHOUSE_NATIVE_PORT",
+      "CLICKHOUSE_DATABASE",
+      "CLICKHOUSE_USER",
+      "CLICKHOUSE_PASSWORD",
+      "CLICKHOUSE_URL",
+    ]);
+
+    const sensitiveOutputs = manifest.componentTypes[0]?.outputs
+      .filter((o) => o.sensitive)
+      .map((o) => o.name);
+    assert.deepEqual(sensitiveOutputs, [
+      "CLICKHOUSE_PASSWORD",
+      "CLICKHOUSE_URL",
+    ]);
+
+    assert.deepEqual(
+      manifest.actions.map((a) => ({
+        id: a.id,
+        role: a.role,
+        mutating: a.mutating,
+      })),
+      [
+        { id: "query", role: "viewer", mutating: false },
+        { id: "execute", role: "editor", mutating: true },
+        { id: "table-sizes", role: "viewer", mutating: false },
+      ],
+    );
+
+    assert.deepEqual(
+      manifest.panels.map((p) => p.id),
+      ["sql-console", "tables"],
+    );
+
+    const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
+    const snapshotPath = join(
+      pluginDir,
+      ".moonrake",
+      "snapshots",
+      "clickhouse.schema.json",
+    );
+    const snapshotRaw: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
+    assert.ok(isPlainRecord(snapshotRaw));
+    assert.equal(snapshotRaw["schemaVersion"], 1);
+    assert.deepEqual(
+      canonicalize(snapshotRaw["schema"]),
+      canonicalize(manifest.componentTypes[0]?.settingsSchema),
+    );
+  });
+
+  it("handles query, execute, and table-sizes over ConnectRPC against a mock ClickHouse server", async () => {
+    const mockCh = await startMockClickHouse();
+    const token = "clickhouse-test-token";
+    const pluginServer = createPluginServer({
+      plugin,
+      migrations,
+      token,
+      pluginApiVersion: "0.1.0",
+    });
+
+    const addr = await pluginServer.listen(0);
+    const baseContext = {
+      project: "demo",
+      environment: "prod",
+      namespace: "demo-prod",
+      component: "analytics-ch",
+      componentType: "clickhouse",
+      actor: { user: "alice", groups: ["editors"] },
+      settings: { database: "analytics", username: "analytics" },
+      variables: {},
+      outputs: {
+        CLICKHOUSE_URL: `${mockCh.baseUrl}/analytics`,
+        CLICKHOUSE_DATABASE: "analytics",
+        CLICKHOUSE_USER: "analytics",
+        CLICKHOUSE_PASSWORD: "ch-secret-pass",
+      },
+    };
+
+    try {
+      // 1. Health RPC
+      const health = await callConnectRpc({
+        baseUrl: addr.url,
+        method: "Health",
+        body: {},
+      });
+      assert.equal(health.status, 200);
+      assert.equal(health.json["status"], "ok");
+      assert.equal(health.json["pluginVersion"], "0.1.0");
+
+      // 2. Unauthorized InvokeAction rejected
+      const unauth = await callConnectRpc({
+        baseUrl: addr.url,
+        method: "InvokeAction",
+        body: {
+          action: "query",
+          context: baseContext,
+          payloadJson: JSON.stringify({ sql: "SELECT 1" }),
+        },
+      });
+      assert.equal(unauth.status, 401);
+
+      // 3. Read-only query enforces readonly=1 and returns telemetry
+      const queryRes = await callConnectRpc({
+        baseUrl: addr.url,
+        method: "InvokeAction",
+        token,
+        body: {
+          action: "query",
+          context: baseContext,
+          payloadJson: JSON.stringify({
+            sql: "SELECT id, event FROM events;",
+            limit: 100,
+          }),
+        },
+      });
+      assert.equal(queryRes.status, 200);
+      const queryJson = queryRes.json["resultJson"];
+      assert.equal(typeof queryJson, "string");
+      const queryData: unknown = JSON.parse(String(queryJson));
+      assert.ok(isPlainRecord(queryData));
+      assert.equal(queryData["rowCount"], 2);
+      assert.deepEqual(queryData["statistics"], {
+        elapsed: 0.0124,
+        rows_read: 2,
+        bytes_read: 512,
+      });
+
+      const lastQueryReq = mockCh.requests[0];
+      assert.ok(lastQueryReq !== undefined);
+      const queryReqUrl = new URL(lastQueryReq.url, mockCh.baseUrl);
+      assert.equal(queryReqUrl.searchParams.get("readonly"), "1");
+      assert.equal(queryReqUrl.searchParams.get("database"), "analytics");
+      assert.equal(queryReqUrl.searchParams.get("max_result_rows"), "100");
+      assert.equal(lastQueryReq.headers["x-clickhouse-user"], "analytics");
+      assert.equal(lastQueryReq.headers["x-clickhouse-key"], "ch-secret-pass");
+      assert.match(lastQueryReq.body, /FORMAT JSON$/);
+
+      // 4. Execute DDL does NOT pass readonly=1
+      const execRes = await callConnectRpc({
+        baseUrl: addr.url,
+        method: "InvokeAction",
+        token,
+        body: {
+          action: "execute",
+          context: baseContext,
+          payloadJson: JSON.stringify({
+            sql: "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id",
+          }),
+        },
+      });
+      assert.equal(execRes.status, 200);
+      const execData: unknown = JSON.parse(String(execRes.json["resultJson"]));
+      assert.ok(isPlainRecord(execData));
+      assert.equal(execData["rowCount"], 0);
+      const execReq = mockCh.requests[1];
+      assert.ok(execReq !== undefined);
+      const execReqUrl = new URL(execReq.url, mockCh.baseUrl);
+      assert.equal(execReqUrl.searchParams.get("readonly"), null);
+
+      // 5. table-sizes queries system.parts with readonly=1
+      const sizesRes = await callConnectRpc({
+        baseUrl: addr.url,
+        method: "InvokeAction",
+        token,
+        body: {
+          action: "table-sizes",
+          context: baseContext,
+          payloadJson: JSON.stringify({}),
+        },
+      });
+      assert.equal(sizesRes.status, 200);
+      const sizesData: unknown = JSON.parse(
+        String(sizesRes.json["resultJson"]),
+      );
+      assert.ok(isPlainRecord(sizesData));
+      assert.equal(sizesData["totalRows"], 1750000);
+      assert.equal(sizesData["totalBytesOnDisk"], 5242880);
+      assert.equal(sizesData["totalUncompressedBytes"], 24117248);
+      assert.ok(Array.isArray(sizesData["tables"]));
+      assert.equal(sizesData["tables"].length, 2);
+    } finally {
+      await pluginServer.close();
+      await mockCh.close();
+    }
+  });
+});

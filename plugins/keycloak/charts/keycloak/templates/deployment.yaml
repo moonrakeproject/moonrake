@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.settings.replicas | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "keycloak.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "keycloak.selectorLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: keycloak
+          image: "{{ .Values.image.repository | default "quay.io/keycloak/keycloak" }}:{{ .Values.settings.version | default "26.1" }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            {{- if .Values.settings.databaseUrl }}
+            - start
+            {{- else }}
+            - start-dev
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: management
+              containerPort: 9000
+              protocol: TCP
+          env:
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-admin
+                  key: username
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-admin
+                  key: password
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: {{ .Values.settings.proxyHeaders | default "xforwarded" | quote }}
+            {{- if .Values.settings.hostname }}
+            - name: KC_HOSTNAME
+              value: {{ .Values.settings.hostname | quote }}
+            {{- else }}
+            - name: KC_HOSTNAME_STRICT
+              value: "false"
+            {{- end }}
+            {{- if .Values.settings.databaseUrl }}
+            - name: KC_DB
+              value: "postgres"
+            - name: KC_DB_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-admin
+                  key: database-url
+            {{- end }}
+            {{- if and .Values.moonrake .Values.moonrake.env }}
+            {{- toYaml .Values.moonrake.env | nindent 12 }}
+            {{- end }}
+          resources:
+            requests:
+              cpu: {{ .Values.settings.cpu | default "500m" | quote }}
+              memory: {{ .Values.settings.memory | default "1Gi" | quote }}
+            limits:
+              cpu: {{ .Values.settings.cpu | default "500m" | quote }}
+              memory: {{ .Values.settings.memory | default "1Gi" | quote }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+            initialDelaySeconds: 30
+            periodSeconds: 15

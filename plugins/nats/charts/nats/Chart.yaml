@@ -1,0 +1,6 @@
+apiVersion: v2
+name: nats
+description: Managed NATS JetStream StatefulSet chart for Moonrake
+type: application
+version: 0.1.0
+appVersion: "2.11"

@@ -1,0 +1,8 @@
+settings:
+  version: "2.11"
+  jetstreamEnabled: true
+  maxMemoryMb: 256
+  maxStorageGb: 10
+  storageSize: 10Gi
+  maxPayloadKb: 1024
+  username: nats

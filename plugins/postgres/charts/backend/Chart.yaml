@@ -1,0 +1,6 @@
+apiVersion: v2
+name: postgres-backend
+description: ConnectRPC backend chart for the PostgreSQL Moonrake plugin
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

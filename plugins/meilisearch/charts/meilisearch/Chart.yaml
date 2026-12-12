@@ -1,0 +1,6 @@
+apiVersion: v2
+name: meilisearch
+description: Helm chart for managed Meilisearch component instances
+type: application
+version: 0.1.0
+appVersion: "1.13"

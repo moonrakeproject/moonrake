@@ -1,0 +1,16 @@
+image:
+  repository: ghcr.io/moonrakeproject/plugin-app-backend
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+port: 8080
+serviceAccountName: plugin-app
+tokenSecretName: moonrake-plugin-token
+pluginName: app
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    memory: 192Mi

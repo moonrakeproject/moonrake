@@ -1,0 +1,17 @@
+{{- $maxMemGb := int (.Values.settings.maxMemoryUsageGb | default 4) -}}
+{{- $maxMemBytes := mul $maxMemGb 1073741824 -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    {{- include "clickhouse.labels" . | nindent 4 }}
+data:
+  memory-limits.xml: |
+    <clickhouse>
+      <profiles>
+        <default>
+          <max_memory_usage>{{ $maxMemBytes }}</max_memory_usage>
+        </default>
+      </profiles>
+    </clickhouse>

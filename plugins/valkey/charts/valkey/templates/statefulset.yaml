@@ -1,0 +1,124 @@
+{{- $version := (.Values.settings.version | default "8.1") -}}
+{{- $memoryMb := (.Values.settings.memoryMb | default 256 | int) -}}
+{{- $containerMemMb := add $memoryMb 64 -}}
+{{- $policy := (.Values.settings.maxmemoryPolicy | default "allkeys-lru") -}}
+{{- $persistence := (.Values.settings.persistence | default "rdb") -}}
+{{- $storageSize := (.Values.settings.storageSize | default "1Gi") -}}
+{{- $secretName := (.Values.settings.passwordSecretRef | default (printf "%s-auth" .Release.Name)) -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- if and .Values.moonrake .Values.moonrake.labels }}
+    {{- toYaml .Values.moonrake.labels | nindent 4 }}
+    {{- end }}
+spec:
+  serviceName: {{ .Release.Name }}-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- if and .Values.moonrake .Values.moonrake.labels }}
+        {{- toYaml .Values.moonrake.labels | nindent 8 }}
+        {{- end }}
+    spec:
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: valkey
+          image: {{ printf "valkey/valkey:%s-alpine" $version | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - valkey-server
+          args:
+            - --dir
+            - /data
+            - --maxmemory
+            - {{ printf "%dmb" $memoryMb | quote }}
+            - --maxmemory-policy
+            - {{ $policy | quote }}
+            - --requirepass
+            - $(VALKEY_PASSWORD)
+            {{- if eq $persistence "none" }}
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            {{- else if eq $persistence "aof" }}
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - everysec
+            {{- else }}
+            - --save
+            - "900 1"
+            - --save
+            - "300 10"
+            - --save
+            - "60 10000"
+            - --appendonly
+            - "no"
+            {{- end }}
+          ports:
+            - name: valkey
+              containerPort: 6379
+              protocol: TCP
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: password
+            {{- if and .Values.moonrake .Values.moonrake.env }}
+            {{- toYaml .Values.moonrake.env | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - valkey-cli -a "$VALKEY_PASSWORD" --no-auth-warning ping | grep -q PONG
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - valkey-cli -a "$VALKEY_PASSWORD" --no-auth-warning ping | grep -q PONG
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: {{ printf "%dMi" $memoryMb | quote }}
+            limits:
+              memory: {{ printf "%dMi" $containerMemMb | quote }}
+      {{- if eq $persistence "none" }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+  {{- if ne $persistence "none" }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: {{ $storageSize | quote }}
+  {{- end }}

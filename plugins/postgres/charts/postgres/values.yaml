@@ -1,0 +1,9 @@
+settings:
+  version: "17"
+  database: app
+  username: postgres
+  storageSize: 10Gi
+  maxConnections: 100
+  sharedBuffers: 256MB
+  cpu: 500m
+  memory: 512Mi

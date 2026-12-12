@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-config" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: nats
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- with .Values.moonrake }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- end }}
+data:
+  nats.conf: |
+    port: 4222
+    http_port: 8222
+    max_payload: {{ printf "%vKB" (.Values.settings.maxPayloadKb | default 1024) }}
+    {{- if .Values.settings.jetstreamEnabled }}
+    jetstream {
+      store_dir: /data/jetstream
+      max_mem: {{ printf "%vM" (.Values.settings.maxMemoryMb | default 256) }}
+      max_file: {{ printf "%vG" (.Values.settings.maxStorageGb | default 10) }}
+    }
+    {{- end }}

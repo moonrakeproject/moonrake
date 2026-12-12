@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "publicDomain": {
+        "default": "",
+        "description": "Optional public hostname to expose S3 via Gateway HTTPRoute",
+        "type": "string",
+        "x-moonrake": {
+          "group": "Networking",
+          "order": 5,
+          "placeholder": "s3.example.com",
+          "widget": "text"
+        }
+      },
+      "region": {
+        "default": "us-east-1",
+        "description": "S3 region name used for AWS SigV4 signing",
+        "minLength": 1,
+        "type": "string",
+        "x-moonrake": {
+          "group": "S3 API",
+          "order": 3,
+          "placeholder": "us-east-1",
+          "widget": "text"
+        }
+      },
+      "s3Port": {
+        "default": 8333,
+        "description": "TCP port exposed by the SeaweedFS S3 gateway",
+        "maximum": 65535,
+        "minimum": 1,
+        "type": "integer",
+        "x-moonrake": {
+          "group": "S3 API",
+          "order": 4,
+          "widget": "number"
+        }
+      },
+      "storageSize": {
+        "default": "20Gi",
+        "description": "Persistent volume size for SeaweedFS volumes and filer data",
+        "pattern": "^\\d+(Mi|Gi|Ti)$",
+        "type": "string",
+        "x-moonrake": {
+          "group": "Storage",
+          "order": 2,
+          "placeholder": "20Gi",
+          "widget": "text"
+        }
+      },
+      "version": {
+        "default": "3.85",
+        "description": "SeaweedFS container image tag (chrislusf/seaweedfs:<version>)",
+        "minLength": 1,
+        "type": "string",
+        "x-moonrake": {
+          "group": "Runtime",
+          "order": 1,
+          "placeholder": "3.85",
+          "widget": "text"
+        }
+      },
+      "volumeSizeLimitMb": {
+        "default": 1024,
+        "description": "Maximum size per SeaweedFS volume file in MiB",
+        "maximum": 30000,
+        "minimum": 64,
+        "type": "integer",
+        "x-moonrake": {
+          "group": "Storage",
+          "order": 6,
+          "unit": "MiB",
+          "widget": "number"
+        }
+      }
+    },
+    "required": [
+      "version",
+      "storageSize",
+      "region",
+      "s3Port",
+      "publicDomain",
+      "volumeSizeLimitMb"
+    ],
+    "type": "object"
+  }
+}
