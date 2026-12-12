@@ -32,7 +32,7 @@ export type MoonrakeWidget =
   | "key-value"
   | "tags";
 
-export type MoonrakeScope = "component" | "environment" | "both";
+export type MoonrakeScope = "project" | "component" | "environment" | "both";
 
 export interface MoonrakeSchemaHints {
   widget?: MoonrakeWidget;
@@ -52,6 +52,7 @@ export interface JsonSchemaProperty {
   title?: string;
   description?: string;
   default?: unknown;
+  examples?: readonly unknown[];
   enum?: readonly (string | number | boolean)[];
   const?: string | number | boolean;
   minimum?: number;
@@ -63,11 +64,22 @@ export interface JsonSchemaProperty {
   pattern?: string;
   format?: string;
   readOnly?: boolean;
+  writeOnly?: boolean;
   properties?: Record<string, JsonSchemaProperty>;
   required?: readonly string[];
   items?: JsonSchemaProperty;
   additionalProperties?: boolean | JsonSchemaProperty;
   "x-moonrake"?: MoonrakeSchemaHints;
+  widget?: MoonrakeWidget;
+  scope?: MoonrakeScope;
+  secret?: boolean;
+  varRef?: boolean;
+  group?: string;
+  immutable?: boolean;
+  order?: number;
+  placeholder?: string;
+  unit?: string;
+  language?: "sql" | "json" | "text";
 }
 
 export interface JsonSchemaObject extends JsonSchemaProperty {
@@ -119,10 +131,37 @@ function primaryType(prop: JsonSchemaProperty): string | undefined {
   return undefined;
 }
 
+function resolveHints(prop: JsonSchemaProperty): MoonrakeSchemaHints {
+  const xm = prop["x-moonrake"];
+  return {
+    widget: xm?.widget ?? prop.widget,
+    scope: xm?.scope ?? prop.scope,
+    secret: xm?.secret ?? prop.secret,
+    varRef: xm?.varRef ?? prop.varRef,
+    group: xm?.group ?? prop.group,
+    immutable: xm?.immutable ?? prop.immutable,
+    order: xm?.order ?? prop.order,
+    placeholder: xm?.placeholder ?? prop.placeholder,
+    unit: xm?.unit ?? prop.unit,
+    language: xm?.language ?? prop.language,
+  };
+}
+
+function resolvePlaceholder(prop: JsonSchemaProperty): string | undefined {
+  if (Array.isArray(prop.examples) && prop.examples.length > 0) {
+    const first = prop.examples[0];
+    if (first !== undefined && first !== null) {
+      return String(first);
+    }
+  }
+  return resolveHints(prop).placeholder;
+}
+
 function resolveWidget(prop: JsonSchemaProperty): MoonrakeWidget {
-  const hints = prop["x-moonrake"];
-  if (hints?.widget) return hints.widget;
-  if (hints?.secret || prop.format === "password") return "password";
+  const hints = resolveHints(prop);
+  if (prop.writeOnly || prop.format === "password") return "password";
+  if (hints.widget) return hints.widget;
+  if (hints.secret) return "password";
   if (prop.enum && prop.enum.length > 0) return "select";
   const kind = primaryType(prop);
   if (kind === "boolean") return "switch";
@@ -154,13 +193,16 @@ function groupFields({ schema }: GroupFieldsArgs): SchemaFieldGroup[] {
   const props = schema.properties ?? {};
   const requiredSet = new Set(schema.required ?? []);
   const entries: SchemaFieldEntry[] = Object.entries(props).map(
-    ([name, property], idx) => ({
-      name,
-      property,
-      required: requiredSet.has(name),
-      group: property["x-moonrake"]?.group ?? "",
-      order: property["x-moonrake"]?.order ?? idx,
-    }),
+    ([name, property], idx) => {
+      const hints = resolveHints(property);
+      return {
+        name,
+        property,
+        required: requiredSet.has(name),
+        group: hints.group ?? "",
+        order: hints.order ?? idx,
+      };
+    },
   );
 
   entries.sort((a, b) => a.order - b.order);
@@ -216,9 +258,9 @@ function validateSchema({
   const requiredSet = new Set(schema.required ?? []);
 
   for (const [key, prop] of Object.entries(props)) {
-    const hasOwn = Object.prototype.hasOwnProperty.call(values, key);
+    const hasOwn = Object.hasOwn(values, key);
     const val = hasOwn ? values[key] : baseValues?.[key];
-    const hints = prop["x-moonrake"];
+    const hints = resolveHints(prop);
     const kind = primaryType(prop);
 
     const isEmpty =
@@ -286,10 +328,7 @@ function validateSchema({
         errors[key] = `Must be at least ${prop.minimum}`;
         continue;
       }
-      if (
-        prop.exclusiveMinimum !== undefined &&
-        num <= prop.exclusiveMinimum
-      ) {
+      if (prop.exclusiveMinimum !== undefined && num <= prop.exclusiveMinimum) {
         errors[key] = `Must be greater than ${prop.exclusiveMinimum}`;
         continue;
       }
@@ -297,10 +336,7 @@ function validateSchema({
         errors[key] = `Must be at most ${prop.maximum}`;
         continue;
       }
-      if (
-        prop.exclusiveMaximum !== undefined &&
-        num >= prop.exclusiveMaximum
-      ) {
+      if (prop.exclusiveMaximum !== undefined && num >= prop.exclusiveMaximum) {
         errors[key] = `Must be less than ${prop.exclusiveMaximum}`;
         continue;
       }
@@ -585,7 +621,10 @@ function SchemaForm({
       noValidate
     >
       {groups.map((group, gIdx) => (
-        <div key={group.name || `group-${gIdx}`} className="flex flex-col gap-4">
+        <div
+          key={group.name || `group-${gIdx}`}
+          className="flex flex-col gap-4"
+        >
           {group.name && (
             <div className="space-y-2">
               {gIdx > 0 && <Separator />}
@@ -598,27 +637,31 @@ function SchemaForm({
           <div className="flex flex-col gap-4">
             {group.fields.map((entry) => {
               const { name, property, required } = entry;
-              const hints = property["x-moonrake"];
+              const hints = resolveHints(property);
               const widget = resolveWidget(property);
               const label = property.title ?? humanizeKey(name);
+              const placeholder = resolvePlaceholder(property);
+              const isSecret = Boolean(
+                property.writeOnly ||
+                  property.format === "password" ||
+                  hints.secret,
+              );
               const fieldError = mergedErrors[name];
 
               const isServiceOnlyInEnv =
-                scope === "environment" && hints?.scope === "component";
+                scope === "environment" &&
+                (hints.scope === "component" || hints.scope === "project");
               const isImmutableLocked =
-                mode === "edit" && Boolean(hints?.immutable);
+                Boolean(property.readOnly) ||
+                (mode === "edit" && Boolean(hints.immutable));
               const isEnvOverrideMode =
                 scope === "environment" &&
                 baseValues !== undefined &&
                 !isServiceOnlyInEnv;
               const isOverridden =
-                isEnvOverrideMode &&
-                Object.prototype.hasOwnProperty.call(values, name);
+                isEnvOverrideMode && Object.hasOwn(values, name);
 
-              const effectiveValue = Object.prototype.hasOwnProperty.call(
-                values,
-                name,
-              )
+              const effectiveValue = Object.hasOwn(values, name)
                 ? values[name]
                 : baseValues?.[name] !== undefined
                   ? baseValues[name]
@@ -641,17 +684,20 @@ function SchemaForm({
                   data-disabled={fieldDisabled ? "true" : undefined}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <FieldLabel htmlFor={inputId} className="text-xs font-medium">
+                    <FieldLabel
+                      htmlFor={inputId}
+                      className="text-xs font-medium"
+                    >
                       <span>{label}</span>
                       {required && (
                         <span className="text-severity-critical-text">*</span>
                       )}
-                      {hints?.secret && (
+                      {isSecret && (
                         <StatusBadge tone="warning" size="sm">
                           Secret
                         </StatusBadge>
                       )}
-                      {hints?.varRef && (
+                      {hints.varRef && (
                         <StatusBadge tone="info" size="sm">
                           <VariableIcon className="size-2.5" />
                           {"${{ ref }}"}
@@ -725,7 +771,7 @@ function SchemaForm({
                         className="size-4 cursor-pointer rounded border-border accent-primary disabled:cursor-not-allowed"
                       />
                       <span className="text-muted-foreground">
-                        {Boolean(effectiveValue) ? "Enabled" : "Disabled"}
+                        {effectiveValue ? "Enabled" : "Disabled"}
                       </span>
                     </label>
                   ) : widget === "select" && property.enum ? (
@@ -743,7 +789,10 @@ function SchemaForm({
                         const matched = property.enum?.find(
                           (item) => String(item) === raw,
                         );
-                        setFieldValue(name, matched !== undefined ? matched : raw);
+                        setFieldValue(
+                          name,
+                          matched !== undefined ? matched : raw,
+                        );
                       }}
                       className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
                     >
@@ -763,7 +812,7 @@ function SchemaForm({
                           : String(effectiveValue)
                       }
                       disabled={fieldDisabled}
-                      placeholder={hints?.placeholder}
+                      placeholder={placeholder}
                       aria-invalid={fieldError ? "true" : undefined}
                       onChange={(e) => setFieldValue(name, e.target.value)}
                     />
@@ -779,7 +828,7 @@ function SchemaForm({
                             : String(effectiveValue)
                         }
                         disabled={fieldDisabled}
-                        placeholder={hints?.placeholder}
+                        placeholder={placeholder}
                         aria-invalid={fieldError ? "true" : undefined}
                         onChange={(e) => setFieldValue(name, e.target.value)}
                         className="pr-9 font-mono"
@@ -805,8 +854,8 @@ function SchemaForm({
                     <div className="relative flex items-center">
                       <Input
                         id={inputId}
-                        type={hints?.varRef ? "text" : "number"}
-                        inputMode={hints?.varRef ? "text" : "decimal"}
+                        type={hints.varRef ? "text" : "number"}
+                        inputMode={hints.varRef ? "text" : "decimal"}
                         min={property.minimum}
                         max={property.maximum}
                         step={primaryType(property) === "integer" ? 1 : "any"}
@@ -817,7 +866,7 @@ function SchemaForm({
                             : String(effectiveValue)
                         }
                         disabled={fieldDisabled}
-                        placeholder={hints?.placeholder}
+                        placeholder={placeholder}
                         aria-invalid={fieldError ? "true" : undefined}
                         onChange={(e) => {
                           const raw = e.target.value;
@@ -825,7 +874,7 @@ function SchemaForm({
                             setFieldValue(name, undefined);
                             return;
                           }
-                          if (hints?.varRef && raw.includes("${{")) {
+                          if (hints.varRef && raw.includes("${{")) {
                             setFieldValue(name, raw);
                             return;
                           }
@@ -835,9 +884,9 @@ function SchemaForm({
                             Number.isNaN(parsed) ? raw : parsed,
                           );
                         }}
-                        className={cn("font-mono", hints?.unit && "pr-12")}
+                        className={cn("font-mono", hints.unit && "pr-12")}
                       />
-                      {hints?.unit && (
+                      {hints.unit && (
                         <span className="pointer-events-none absolute right-2.5 font-mono text-xs text-muted-foreground">
                           {hints.unit}
                         </span>
@@ -854,10 +903,10 @@ function SchemaForm({
                       }
                       onChange={(next) => setFieldValue(name, next)}
                       language={
-                        hints?.language ?? (widget === "json" ? "json" : "text")
+                        hints.language ?? (widget === "json" ? "json" : "text")
                       }
                       readOnly={fieldDisabled}
-                      placeholder={hints?.placeholder}
+                      placeholder={placeholder}
                       minHeight={110}
                       maxHeight={260}
                       ariaLabel={label}
@@ -873,7 +922,7 @@ function SchemaForm({
                       value={toStringArray(effectiveValue)}
                       onChange={(next) => setFieldValue(name, next)}
                       disabled={fieldDisabled}
-                      placeholder={hints?.placeholder}
+                      placeholder={placeholder}
                     />
                   ) : (
                     <Input
@@ -885,10 +934,10 @@ function SchemaForm({
                           : String(effectiveValue)
                       }
                       disabled={fieldDisabled}
-                      placeholder={hints?.placeholder}
+                      placeholder={placeholder}
                       aria-invalid={fieldError ? "true" : undefined}
                       onChange={(e) => setFieldValue(name, e.target.value)}
-                      className={hints?.varRef ? "font-mono" : undefined}
+                      className={hints.varRef ? "font-mono" : undefined}
                     />
                   )}
 

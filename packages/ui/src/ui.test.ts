@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { brand } from "../dist/brand.js";
 import {
   ActionButton,
   AreaChart,
@@ -31,7 +32,6 @@ import {
   treeView,
   UploadDropzone,
 } from "../dist/index.js";
-import { brand } from "../dist/brand.js";
 import { release } from "../dist/release.js";
 
 describe("@moonrake/ui entry points", () => {
@@ -51,8 +51,18 @@ describe("dataTable helpers", () => {
     { id: "3", name: "minio-storage", size: 2048 },
   ];
   const columns = [
-    { id: "name", header: "Name", accessor: (r: (typeof rows)[number]) => r.name, sortable: true },
-    { id: "size", header: "Size", accessor: (r: (typeof rows)[number]) => r.size, sortable: true },
+    {
+      id: "name",
+      header: "Name",
+      accessor: (r: (typeof rows)[number]) => r.name,
+      sortable: true,
+    },
+    {
+      id: "size",
+      header: "Size",
+      accessor: (r: (typeof rows)[number]) => r.size,
+      sortable: true,
+    },
   ];
 
   it("filters, sorts, and paginates rows", () => {
@@ -127,6 +137,57 @@ describe("schemaForm helpers", () => {
       baseValues: { host: "db.internal", port: 5432 },
     });
     assert.deepEqual(inheritedErrors, {});
+  });
+
+  it("supports standard JSON Schema keywords (writeOnly, readOnly, examples) and top-level metadata keys", () => {
+    const pureSchema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        engineVersion: {
+          type: "string",
+          title: "Engine Version",
+          readOnly: true,
+          default: "16",
+          group: "General",
+        },
+        apiToken: {
+          type: "string",
+          title: "API Token",
+          writeOnly: true,
+          examples: ["sk_live_example"],
+          group: "Security",
+        },
+        storageGi: {
+          type: "integer",
+          default: 20,
+          examples: [50],
+          unit: "Gi",
+          group: "Resources",
+        },
+      },
+    };
+
+    const groups = schemaForm.groupFields({ schema: pureSchema });
+    assert.deepEqual(
+      groups.map((g) => g.name),
+      ["General", "Security", "Resources"],
+    );
+
+    const html = renderToStaticMarkup(
+      React.createElement(SchemaForm, {
+        schema: pureSchema,
+        values: {},
+        onChange: () => {},
+      }),
+    );
+
+    assert.ok(html.includes('type="password"'));
+    assert.ok(html.includes('placeholder="sk_live_example"'));
+    assert.ok(html.includes('placeholder="50"'));
+    assert.ok(html.includes("Secret"));
+    assert.ok(html.includes("Immutable"));
+    assert.ok(html.includes("disabled"));
+    assert.ok(html.includes("Gi"));
   });
 });
 
@@ -214,7 +275,11 @@ describe("SSR rendering of plugin panel kit components", () => {
       React.createElement(
         "div",
         null,
-        React.createElement(StatusBadge, { tone: "success", dot: true }, "Healthy"),
+        React.createElement(
+          StatusBadge,
+          { tone: "success", dot: true },
+          "Healthy",
+        ),
         React.createElement(ActionButton, { onAction: () => {} }, "Run"),
         React.createElement(EmptyState, { title: "No records" }),
         React.createElement(ErrorState, { message: "Failed to fetch" }),
@@ -237,7 +302,10 @@ describe("SSR rendering of plugin panel kit components", () => {
           values: { name: "demo" },
           onChange: () => {},
         }),
-        React.createElement(CodeEditor, { value: "SELECT 1;", language: "sql" }),
+        React.createElement(CodeEditor, {
+          value: "SELECT 1;",
+          language: "sql",
+        }),
         React.createElement(JsonViewer, { value: { ok: true, count: 3 } }),
         React.createElement(LogViewer, {
           lines: [{ message: "GET /health 200 1ms" }],
@@ -256,12 +324,25 @@ describe("SSR rendering of plugin panel kit components", () => {
         }),
         React.createElement(FileBrowser, {
           prefix: "data/",
-          entries: [{ key: "data/dump.sql", name: "dump.sql", isDirectory: false, size: 1024 }],
+          entries: [
+            {
+              key: "data/dump.sql",
+              name: "dump.sql",
+              isDirectory: false,
+              size: 1024,
+            },
+          ],
           onNavigate: () => {},
         }),
         React.createElement(UploadDropzone, { onFiles: () => {} }),
         React.createElement(TreeView, {
-          nodes: [{ id: "p1", label: "my-project", children: [{ id: "e1", label: "prod" }] }],
+          nodes: [
+            {
+              id: "p1",
+              label: "my-project",
+              children: [{ id: "e1", label: "prod" }],
+            },
+          ],
           defaultExpandAll: true,
         }),
         React.createElement(SplitPane, {
