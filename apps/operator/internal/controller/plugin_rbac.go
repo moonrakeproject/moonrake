@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -55,6 +56,41 @@ var (
 		"impersonate": true,
 	}
 )
+
+const (
+	// PluginUITokenRBACName is the Role and RoleBinding name in
+	// moonrake-plugin-<name> granting the UI ServiceAccount get-only access to
+	// the moonrake-plugin-token Secret.
+	PluginUITokenRBACName = "moonrake-ui-plugin-token"
+	// OutputsUIRBACPrefix prefixes the Role and RoleBinding name in an
+	// Environment namespace granting the UI ServiceAccount get-only access to
+	// a component's <instance>-outputs Secret.
+	OutputsUIRBACPrefix = "moonrake-ui-outputs-"
+
+	defaultUIServiceAccountName = "moonrake-ui"
+)
+
+// OutputsUIRBACName returns the Role and RoleBinding name granting the UI
+// ServiceAccount get-only access to <instanceName>-outputs.
+func OutputsUIRBACName(instanceName string) string {
+	return OutputsUIRBACPrefix + instanceName
+}
+
+func effectiveUIServiceAccount(sa types.NamespacedName, operatorNamespace string) types.NamespacedName {
+	opNS := operatorNamespace
+	if opNS == "" {
+		opNS = "moonrake"
+	}
+	ns := sa.Namespace
+	if ns == "" {
+		ns = opNS
+	}
+	name := sa.Name
+	if name == "" {
+		name = defaultUIServiceAccountName
+	}
+	return types.NamespacedName{Namespace: ns, Name: name}
+}
 
 func pluginLabels(pluginName string) map[string]string {
 	return map[string]string{
@@ -388,12 +424,83 @@ func (r *PluginReconciler) reconcileEnvironmentRBAC(ctx context.Context, plugin 
 	return r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, desiredNamespaces)
 }
 
+func (r *PluginReconciler) reconcilePluginUITokenRBAC(ctx context.Context, pluginName, pluginNS string) error {
+	uiSA := effectiveUIServiceAccount(r.UIServiceAccount, r.OperatorNamespace)
+	labels := pluginLabels(pluginName)
+
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PluginUITokenRBACName,
+			Namespace: pluginNS,
+			Labels:    maps.Clone(labels),
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups:     []string{""},
+			Resources:     []string{"secrets"},
+			ResourceNames: []string{PluginTokenSecretName},
+			Verbs:         []string{"get"},
+		}},
+	}
+	if err := r.ensurePluginRole(ctx, role, pluginName); err != nil {
+		return fmt.Errorf("reconcile ui token role %s/%s: %w", pluginNS, PluginUITokenRBACName, err)
+	}
+
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PluginUITokenRBACName,
+			Namespace: pluginNS,
+			Labels:    maps.Clone(labels),
+		},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     PluginUITokenRBACName,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      uiSA.Name,
+			Namespace: uiSA.Namespace,
+		}},
+	}
+	if err := r.ensurePluginRoleBinding(ctx, rb, pluginName); err != nil {
+		return fmt.Errorf("reconcile ui token rolebinding %s/%s: %w", pluginNS, PluginUITokenRBACName, err)
+	}
+	return nil
+}
+
+func (r *PluginReconciler) deletePluginUITokenRBAC(ctx context.Context, pluginName, pluginNS string) error {
+	var rb rbacv1.RoleBinding
+	if err := r.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: PluginUITokenRBACName}, &rb); err == nil {
+		if isPluginManaged(&rb, pluginName) {
+			if err := client.IgnoreNotFound(r.Delete(ctx, &rb)); err != nil {
+				return fmt.Errorf("delete ui token rolebinding %s/%s: %w", pluginNS, PluginUITokenRBACName, err)
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get ui token rolebinding %s/%s: %w", pluginNS, PluginUITokenRBACName, err)
+	}
+
+	var role rbacv1.Role
+	if err := r.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: PluginUITokenRBACName}, &role); err == nil {
+		if isPluginManaged(&role, pluginName) {
+			if err := client.IgnoreNotFound(r.Delete(ctx, &role)); err != nil {
+				return fmt.Errorf("delete ui token role %s/%s: %w", pluginNS, PluginUITokenRBACName, err)
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get ui token role %s/%s: %w", pluginNS, PluginUITokenRBACName, err)
+	}
+	return nil
+}
+
 func (r *PluginReconciler) cleanupStaleEnvironmentRBAC(
 	ctx context.Context,
 	pluginName string,
 	desiredNamespaces map[string]bool,
 ) error {
 	selector := client.MatchingLabels(pluginLabels(pluginName))
+	pluginNS := v1alpha1.PluginNamespace(pluginName)
+	envRBACName := pluginRBACObjectName(pluginName)
 
 	var bindings rbacv1.RoleBindingList
 	if err := r.List(ctx, &bindings, selector); err != nil {
@@ -401,6 +508,9 @@ func (r *PluginReconciler) cleanupStaleEnvironmentRBAC(
 	}
 	for i := range bindings.Items {
 		rb := &bindings.Items[i]
+		if rb.Namespace == pluginNS || rb.Name != envRBACName {
+			continue
+		}
 		if !desiredNamespaces[rb.Namespace] {
 			if err := r.Delete(ctx, rb); client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete rolebinding %s/%s: %w", rb.Namespace, rb.Name, err)
@@ -414,6 +524,9 @@ func (r *PluginReconciler) cleanupStaleEnvironmentRBAC(
 	}
 	for i := range roles.Items {
 		role := &roles.Items[i]
+		if role.Namespace == pluginNS || role.Name != envRBACName {
+			continue
+		}
 		if !desiredNamespaces[role.Namespace] {
 			if err := r.Delete(ctx, role); client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete role %s/%s: %w", role.Namespace, role.Name, err)

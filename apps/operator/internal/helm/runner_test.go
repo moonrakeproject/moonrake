@@ -39,18 +39,45 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app: my-plugin
+      app.kubernetes.io/name: chart-app
+      app.kubernetes.io/instance: chart-release
   template:
     metadata:
       labels:
-        app: my-plugin
+        app.kubernetes.io/name: chart-app
+        app.kubernetes.io/instance: chart-release
     spec:
       containers:
         - name: server
           image: example/server:1.0.0
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: my-db
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgresql
+      app.kubernetes.io/instance: pg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgresql
+        app.kubernetes.io/instance: pg
+    spec:
+      containers:
+        - name: db
+          image: postgres:16
 `
 	pr := NewLabelPostRenderer(map[string]string{
 		"app.kubernetes.io/managed-by": "moonrake-operator",
+		"app.kubernetes.io/name":       "must-not-overwrite-pod-template",
+		"app.kubernetes.io/instance":   "must-not-overwrite-pod-template",
+		"moonrake.io/project":          "acme",
+		"moonrake.io/environment":      "prod",
+		"moonrake.io/component":        "pg",
+		"moonrake.io/instance":         "pg",
 		"moonrake.io/plugin":           "demo",
 	})
 	out, err := pr.Run(bytes.NewBufferString(input))
@@ -59,8 +86,8 @@ spec:
 	}
 
 	docs := strings.Split(strings.TrimSpace(out.String()), "\n---\n")
-	if len(docs) != 2 {
-		t.Fatalf("expected 2 rendered docs, got %d:\n%s", len(docs), out.String())
+	if len(docs) != 3 {
+		t.Fatalf("expected 3 rendered docs, got %d:\n%s", len(docs), out.String())
 	}
 
 	var svc map[string]any
@@ -84,12 +111,35 @@ spec:
 		t.Fatalf("missing deployment metadata label: %v", depMetaLabels)
 	}
 	podLabels := dep["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["labels"].(map[string]any)
-	if podLabels["app"] != "my-plugin" || podLabels["moonrake.io/plugin"] != "demo" {
-		t.Fatalf("unexpected pod template labels: %v", podLabels)
+	if podLabels["app.kubernetes.io/name"] != "chart-app" ||
+		podLabels["app.kubernetes.io/instance"] != "chart-release" ||
+		podLabels["moonrake.io/plugin"] != "demo" ||
+		podLabels["moonrake.io/instance"] != "pg" {
+		t.Fatalf("unexpected deployment pod template labels: %v", podLabels)
 	}
 	matchLabels := dep["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"].(map[string]any)
-	if len(matchLabels) != 1 || matchLabels["app"] != "my-plugin" {
+	if len(matchLabels) != 2 ||
+		matchLabels["app.kubernetes.io/name"] != "chart-app" ||
+		matchLabels["app.kubernetes.io/instance"] != "chart-release" {
 		t.Fatalf("selector.matchLabels should stay untouched: %v", matchLabels)
+	}
+
+	var sts map[string]any
+	if err := sigsyaml.Unmarshal([]byte(docs[2]), &sts); err != nil {
+		t.Fatalf("unmarshal statefulset: %v", err)
+	}
+	stsPodLabels := sts["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["labels"].(map[string]any)
+	if stsPodLabels["app.kubernetes.io/name"] != "postgresql" ||
+		stsPodLabels["app.kubernetes.io/instance"] != "pg" ||
+		stsPodLabels["moonrake.io/project"] != "acme" ||
+		stsPodLabels["moonrake.io/component"] != "pg" {
+		t.Fatalf("unexpected statefulset pod template labels: %v", stsPodLabels)
+	}
+	stsMatchLabels := sts["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"].(map[string]any)
+	if len(stsMatchLabels) != 2 ||
+		stsMatchLabels["app.kubernetes.io/name"] != "postgresql" ||
+		stsMatchLabels["app.kubernetes.io/instance"] != "pg" {
+		t.Fatalf("statefulset selector.matchLabels should stay untouched: %v", stsMatchLabels)
 	}
 }
 

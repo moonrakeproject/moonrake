@@ -40,8 +40,8 @@ type Options struct {
 	// with pullSecret scope Cluster.
 	OperatorNamespace string
 	// UIServiceAccount is the UI backend's ServiceAccount. When set, the
-	// operator binds it to the moonrake-ui-namespace ClusterRole in every Moonrake
-	// namespace.
+	// operator grants it least-privilege read access to plugin token Secrets and
+	// component outputs Secrets. Defaults to <OperatorNamespace>/moonrake-ui.
 	UIServiceAccount types.NamespacedName
 	// Gateway is the Gateway API Gateway that instance domains attach to.
 	Gateway Gateway
@@ -157,6 +157,7 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		Puller:                 puller,
 		Dependents:             opts.DependentsChecker,
 		OperatorNamespace:      opts.OperatorNamespace,
+		UIServiceAccount:       opts.UIServiceAccount,
 		AllowSecretPermissions: opts.AllowSecretPermissions,
 	}
 	if err := plugins.SetupWithManager(mgr); err != nil {

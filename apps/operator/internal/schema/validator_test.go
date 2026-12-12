@@ -126,4 +126,54 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 			t.Fatalf("error %q did not mention unknownKey", err.Error())
 		}
 	})
+
+	t.Run("rejects file:// external $ref", func(t *testing.T) {
+		fileRefSchema := `{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$ref": "file:///etc/passwd"
+		}`
+		err := v.Validate(schema.ValidateArgs{
+			ComponentType: "evil",
+			Schema:        []byte(fileRefSchema),
+			Settings:      map[string]any{},
+		})
+		if err == nil {
+			t.Fatal("expected error rejecting file:// $ref")
+		}
+		if !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("expected closedLoader rejection message, got: %v", err)
+		}
+	})
+
+	t.Run("rejects http(s):// external $ref while allowing internal $defs", func(t *testing.T) {
+		httpRefSchema := `{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$ref": "https://example.com/remote.schema.json"
+		}`
+		if err := v.Validate(schema.ValidateArgs{
+			ComponentType: "remote",
+			Schema:        []byte(httpRefSchema),
+			Settings:      map[string]any{},
+		}); err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("expected external https:// $ref rejection, got: %v", err)
+		}
+
+		internalRefSchema := `{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$defs": {
+				"port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+			},
+			"type": "object",
+			"properties": {
+				"port": { "$ref": "#/$defs/port" }
+			}
+		}`
+		if err := v.Validate(schema.ValidateArgs{
+			ComponentType: "local-defs",
+			Schema:        []byte(internalRefSchema),
+			Settings:      map[string]any{"port": 8080},
+		}); err != nil {
+			t.Fatalf("expected internal $defs $ref to succeed, got: %v", err)
+		}
+	})
 }

@@ -78,6 +78,31 @@ func ValidateRef(raw string, opts ...name.Option) (name.Reference, error) {
 	return tagRef, nil
 }
 
+// RefWithDigest returns a digest-pinned OCI reference (<repository>@<digest>)
+// derived from rawRef and an immutable sha256 digest. When digest is empty,
+// rawRef is returned unchanged.
+func RefWithDigest(rawRef, digest string) (string, error) {
+	if digest == "" {
+		return rawRef, nil
+	}
+	if _, err := parseSHA256Hex(digest); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidReference, err)
+	}
+	base := rawRef
+	if at := strings.IndexByte(base, '@'); at >= 0 {
+		base = base[:at]
+	}
+	lastSlash := strings.LastIndexByte(base, '/')
+	lastColon := strings.LastIndexByte(base, ':')
+	if lastColon > lastSlash {
+		base = base[:lastColon]
+	}
+	if base == "" {
+		return "", fmt.Errorf("%w: empty repository in %q", ErrInvalidReference, rawRef)
+	}
+	return base + "@" + digest, nil
+}
+
 // CheckAPICompatible verifies that pluginAPIVersion is compatible with
 // supportedRange (for example, any 1.x version is compatible with supported
 // "1.0", "1.x", or "^1.0", while "2.0" or invalid versions return an error

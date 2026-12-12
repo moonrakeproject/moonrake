@@ -931,3 +931,74 @@ func mustBuildRawTarGz(t *testing.T, hdr tar.Header, body []byte) []byte {
 	}
 	return buf.Bytes()
 }
+
+func TestRefWithDigest(t *testing.T) {
+	t.Parallel()
+
+	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const oldDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	tests := []struct {
+		name    string
+		ref     string
+		digest  string
+		want    string
+		wantErr bool
+	}{
+		{
+			name:   "tagged ref",
+			ref:    "ghcr.io/moonrakeproject/plugin-app:0.1.0",
+			digest: digest,
+			want:   "ghcr.io/moonrakeproject/plugin-app@" + digest,
+		},
+		{
+			name:   "host port tagged ref",
+			ref:    "127.0.0.1:5000/plugins/pg:1.0.0",
+			digest: digest,
+			want:   "127.0.0.1:5000/plugins/pg@" + digest,
+		},
+		{
+			name:   "replaces existing digest",
+			ref:    "ghcr.io/moonrakeproject/plugin-app@" + oldDigest,
+			digest: digest,
+			want:   "ghcr.io/moonrakeproject/plugin-app@" + digest,
+		},
+		{
+			name:   "strips tag and old digest",
+			ref:    "127.0.0.1:5000/plugins/pg:1.0.0@" + oldDigest,
+			digest: digest,
+			want:   "127.0.0.1:5000/plugins/pg@" + digest,
+		},
+		{
+			name:   "empty digest keeps ref unchanged",
+			ref:    "ghcr.io/moonrakeproject/plugin-app:0.1.0",
+			digest: "",
+			want:   "ghcr.io/moonrakeproject/plugin-app:0.1.0",
+		},
+		{
+			name:    "invalid digest rejected",
+			ref:     "ghcr.io/moonrakeproject/plugin-app:0.1.0",
+			digest:  "sha256:not-valid",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := RefWithDigest(tc.ref, tc.digest)
+			if tc.wantErr {
+				if !errors.Is(err, ErrInvalidReference) {
+					t.Fatalf("RefWithDigest(%q, %q) err = %v, want ErrInvalidReference", tc.ref, tc.digest, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RefWithDigest(%q, %q) unexpected error: %v", tc.ref, tc.digest, err)
+			}
+			if got != tc.want {
+				t.Fatalf("RefWithDigest(%q, %q) = %q, want %q", tc.ref, tc.digest, got, tc.want)
+			}
+		})
+	}
+}

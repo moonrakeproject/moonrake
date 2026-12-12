@@ -190,6 +190,32 @@ func TestPluginLifecycleAndScopeShrink(t *testing.T) {
 	if podSpec.ServiceAccountName != "plugin-demo" {
 		t.Fatalf("serviceAccountName = %q, want plugin-demo", podSpec.ServiceAccountName)
 	}
+	if !ptr.Deref(podSpec.AutomountServiceAccountToken, false) {
+		t.Fatalf("expected AutomountServiceAccountToken=true for plugin with approved permissions, got %v", podSpec.AutomountServiceAccountToken)
+	}
+
+	// Verify least-privilege UI token Role and RoleBinding in plugin namespace.
+	var tokenRole rbacv1.Role
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginUITokenRBACName}, &tokenRole); err != nil {
+		t.Fatalf("get ui token role: %v", err)
+	}
+	if len(tokenRole.Rules) != 1 ||
+		!slices.Equal(tokenRole.Rules[0].APIGroups, []string{""}) ||
+		!slices.Equal(tokenRole.Rules[0].Resources, []string{"secrets"}) ||
+		!slices.Equal(tokenRole.Rules[0].ResourceNames, []string{controller.PluginTokenSecretName}) ||
+		!slices.Equal(tokenRole.Rules[0].Verbs, []string{"get"}) {
+		t.Fatalf("unexpected ui token role rules: %+v", tokenRole.Rules)
+	}
+	var tokenRB rbacv1.RoleBinding
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginUITokenRBACName}, &tokenRB); err != nil {
+		t.Fatalf("get ui token rolebinding: %v", err)
+	}
+	if tokenRB.RoleRef.Kind != "Role" || tokenRB.RoleRef.Name != controller.PluginUITokenRBACName ||
+		len(tokenRB.Subjects) != 1 || tokenRB.Subjects[0].Kind != rbacv1.ServiceAccountKind ||
+		tokenRB.Subjects[0].Name != testOptions.UIServiceAccount.Name ||
+		tokenRB.Subjects[0].Namespace != testOptions.UIServiceAccount.Namespace {
+		t.Fatalf("unexpected ui token rolebinding: roleRef=%+v subjects=%+v", tokenRB.RoleRef, tokenRB.Subjects)
+	}
 	if podSpec.SecurityContext == nil || !ptr.Deref(podSpec.SecurityContext.RunAsNonRoot, false) ||
 		podSpec.SecurityContext.SeccompProfile == nil ||
 		podSpec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
@@ -816,16 +842,34 @@ func TestPluginBackendPullSecretDisableAndRemoveBackend(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &deploy); err != nil {
 		t.Fatalf("get backend deployment: %v", err)
 	}
+	if ptr.Deref(deploy.Spec.Template.Spec.AutomountServiceAccountToken, true) {
+		t.Fatalf("expected AutomountServiceAccountToken=false for 0-permission plugin, got %v", deploy.Spec.Template.Spec.AutomountServiceAccountToken)
+	}
 	if len(deploy.Spec.Template.Spec.ImagePullSecrets) != 1 ||
 		deploy.Spec.Template.Spec.ImagePullSecrets[0].Name != controller.PluginPullSecretName {
 		t.Fatalf("unexpected imagePullSecrets: %+v", deploy.Spec.Template.Spec.ImagePullSecrets)
+	}
+	var zeroPermNP networkingv1.NetworkPolicy
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginIsolationNetworkPolicyName}, &zeroPermNP); err != nil {
+		t.Fatalf("get networkpolicy: %v", err)
+	}
+	for _, rule := range zeroPermNP.Spec.Egress {
+		for _, p := range rule.Ports {
+			if p.Port != nil && (p.Port.IntVal == 443 || p.Port.IntVal == 6443) {
+				t.Fatalf("0-permission plugin must not allow K8s API egress port %d: %+v", p.Port.IntVal, zeroPermNP.Spec.Egress)
+			}
+		}
+	}
+	var tokenRole rbacv1.Role
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginUITokenRBACName}, &tokenRole); err != nil {
+		t.Fatalf("expected ui token role while enabled: %v", err)
 	}
 	wantEndpoint := fmt.Sprintf("http://toggle.%s.svc.cluster.local:8080", pluginNS)
 	if plugin.Status.BackendEndpoint != wantEndpoint {
 		t.Fatalf("backendEndpoint = %q, want %q", plugin.Status.BackendEndpoint, wantEndpoint)
 	}
 
-	// Disable plugin -> backend Deployment, Service, and synced pull Secret removed.
+	// Disable plugin -> backend Deployment, Service, UI token RBAC, and synced pull Secret removed.
 	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
 		p.Spec.Enabled = ptr.To(false)
 	})
@@ -845,6 +889,13 @@ func TestPluginBackendPullSecretDisableAndRemoveBackend(t *testing.T) {
 		}
 		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginPullSecretName}, &syncedPull); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("expected pull secret deleted when disabled, err=%w", err)
+		}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginUITokenRBACName}, &tokenRole); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected ui token role deleted when disabled, err=%w", err)
+		}
+		var tokenRB rbacv1.RoleBinding
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginUITokenRBACName}, &tokenRB); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected ui token rolebinding deleted when disabled, err=%w", err)
 		}
 		return readyIs(plugin.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPluginDisabled)
 	})
@@ -873,4 +924,142 @@ func TestPluginBackendPullSecretDisableAndRemoveBackend(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "toggle"}, &svc); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected no service for backend-less v2, err=%v", err)
 	}
+}
+
+func TestPluginRevokePermissionsAndDisableUnreachable(t *testing.T) {
+	ctx := t.Context()
+	newProject(t, "rev-proj", "prod")
+
+	ref, _ := pushTestPlugin(t, "plugins/revoke:1.0.0", &oci.Manifest{
+		Name:             "revoke",
+		Version:          "1.0.0",
+		PluginAPIVersion: "1.0",
+		Backend:          &oci.BackendManifest{Image: "ghcr.io/moonrakeproject/plugin-revoke:1.0.0"},
+		Actions: []oci.ActionManifest{
+			{ID: "run", Role: v1alpha1.PluginActionRoleEditor},
+		},
+		Permissions: []v1alpha1.PluginPolicyRule{
+			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list"}},
+		},
+	})
+
+	plugin := &v1alpha1.Plugin{
+		ObjectMeta: metav1.ObjectMeta{Name: "revoke"},
+		Spec: v1alpha1.PluginSpec{
+			Ref:   ref,
+			Scope: v1alpha1.PluginScope{Type: v1alpha1.PluginScopeProjects, Projects: []string{"rev-proj"}},
+			ApprovedPermissions: []v1alpha1.PluginPolicyRule{
+				{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list"}},
+				{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list"}},
+			},
+		},
+	}
+	create(t, plugin)
+
+	pluginNS := v1alpha1.PluginNamespace("revoke")
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if plugin.Status.Phase != v1alpha1.PluginPhaseReady {
+			return fmt.Errorf("phase=%s", plugin.Status.Phase)
+		}
+		var role rbacv1.Role
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "rev-proj-prod", Name: "moonrake-plugin-revoke"}, &role); err != nil {
+			return err
+		}
+		if len(role.Rules) != 2 {
+			return fmt.Errorf("expected 2 rules, got %d", len(role.Rules))
+		}
+		return nil
+	})
+
+	// 1. Revoke one permission -> env Role immediately shrinks to remaining approved rule.
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.ApprovedPermissions = []v1alpha1.PluginPolicyRule{
+			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list"}},
+		}
+	})
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if plugin.Status.Phase != v1alpha1.PluginPhasePendingApproval {
+			return fmt.Errorf("phase=%s, want PendingApproval", plugin.Status.Phase)
+		}
+		var role rbacv1.Role
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "rev-proj-prod", Name: "moonrake-plugin-revoke"}, &role); err != nil {
+			return err
+		}
+		if len(role.Rules) != 1 || role.Rules[0].Resources[0] != "jobs" {
+			return fmt.Errorf("expected revoked deployments rule pruned immediately, got %+v", role.Rules)
+		}
+		return nil
+	})
+
+	// 2. Revoke all permissions -> env Role and RoleBinding immediately deleted.
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.ApprovedPermissions = nil
+	})
+	eventually(t, func() error {
+		var role rbacv1.Role
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "rev-proj-prod", Name: "moonrake-plugin-revoke"}, &role); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected env role deleted on full revocation, err=%w", err)
+		}
+		var rb rbacv1.RoleBinding
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "rev-proj-prod", Name: "moonrake-plugin-revoke"}, &rb); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected env rolebinding deleted on full revocation, err=%w", err)
+		}
+		return nil
+	})
+
+	// 3. Re-approve, then set an unreachable ref + missing pullSecret + enabled=false ->
+	// disable runs BEFORE pull-secret/OCI inspect and tears down everything cleanly!
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.ApprovedPermissions = []v1alpha1.PluginPolicyRule{
+			{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list"}},
+		}
+	})
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if plugin.Status.Phase != v1alpha1.PluginPhaseReady {
+			return fmt.Errorf("phase=%s", plugin.Status.Phase)
+		}
+		return nil
+	})
+
+	patchPlugin(t, plugin, func(p *v1alpha1.Plugin) {
+		p.Spec.Ref = "127.0.0.1:1/plugins/unreachable:9.9.9"
+		p.Spec.PullSecretRef = &v1alpha1.LocalObjectReference{Name: "missing-secret"}
+		p.Spec.Enabled = ptr.To(false)
+	})
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		if err := readyIs(plugin.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPluginDisabled); err != nil {
+			return err
+		}
+		var deploy appsv1.Deployment
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: "revoke"}, &deploy); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected deployment deleted, err=%w", err)
+		}
+		var tokenRole rbacv1.Role
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: pluginNS, Name: controller.PluginUITokenRBACName}, &tokenRole); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected ui token role deleted, err=%w", err)
+		}
+		var cr rbacv1.ClusterRole
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "moonrake-plugin-revoke-editor"}, &cr); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected action clusterrole deleted, err=%w", err)
+		}
+		var envRole rbacv1.Role
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "rev-proj-prod", Name: "moonrake-plugin-revoke"}, &envRole); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected env role deleted, err=%w", err)
+		}
+		return nil
+	})
 }

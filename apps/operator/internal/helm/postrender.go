@@ -79,7 +79,7 @@ func injectLabels(obj map[string]any, labels map[string]string) {
 	}
 
 	// Also stamp Pod template labels on standard workload specs without touching
-	// immutable spec.selector.matchLabels.
+	// immutable spec.selector.matchLabels or overwriting chart-defined template labels.
 	spec, ok := obj["spec"].(map[string]any)
 	if !ok {
 		return
@@ -91,7 +91,9 @@ func injectLabels(obj map[string]any, labels map[string]string) {
 	tmplMeta := ensureMap(tmpl, "metadata")
 	tmplLabels := ensureMap(tmplMeta, "labels")
 	for k, v := range labels {
-		tmplLabels[k] = v
+		if _, exists := tmplLabels[k]; !exists {
+			tmplLabels[k] = v
+		}
 	}
 }
 

@@ -16,6 +16,14 @@ import (
 	"golang.org/x/text/message"
 )
 
+// closedLoader blocks external network and filesystem $ref resolution during
+// schema compilation.
+type closedLoader struct{}
+
+func (closedLoader) Load(url string) (any, error) {
+	return nil, fmt.Errorf("external schema reference %q is not allowed", url)
+}
+
 type cacheKey struct {
 	digest        string
 	componentType string
@@ -91,6 +99,7 @@ func (v *Validator) compiled(digest, componentType string, raw []byte) (*jsonsch
 
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.UseLoader(closedLoader{})
 
 	id := fmt.Sprintf("moonrake://plugin/%s/%s.schema.json", digest, componentType)
 	if digest == "" {

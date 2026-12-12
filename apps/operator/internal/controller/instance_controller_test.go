@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -24,6 +25,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/outputs"
 )
@@ -885,8 +887,19 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 			moonrake["component"] != "postgres" || moonrake["componentType"] != "postgres" {
 			return fmt.Errorf("moonrake values = %+v", moonrake)
 		}
-		if last.Labels[v1alpha1.LabelPlugin] != "pgstack" || last.Labels[v1alpha1.LabelComponent] != "postgres" {
+		if last.Labels[v1alpha1.LabelPlugin] != "pgstack" ||
+			last.Labels[v1alpha1.LabelComponent] != "postgres" ||
+			last.Labels[v1alpha1.LabelInstance] != "postgres" ||
+			last.Labels[v1alpha1.LabelProject] != "pgproj" ||
+			last.Labels[v1alpha1.LabelEnvironment] != "staging" ||
+			last.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
 			return fmt.Errorf("helm labels = %+v", last.Labels)
+		}
+		if _, hasK8sName := last.Labels["app.kubernetes.io/name"]; hasK8sName {
+			return fmt.Errorf("helm labels must not set app.kubernetes.io/name: %+v", last.Labels)
+		}
+		if _, hasK8sInst := last.Labels["app.kubernetes.io/instance"]; hasK8sInst {
+			return fmt.Errorf("helm labels must not set app.kubernetes.io/instance: %+v", last.Labels)
 		}
 		return nil
 	})
@@ -939,6 +952,37 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 	}
 	if string(outSecret.Data["DATABASE_URL"]) != wantDSN || string(outSecret.Data["PGPASSWORD"]) != "supersecret" {
 		t.Fatalf("unexpected postgres-outputs data: %v", outSecret.Data)
+	}
+
+	// Verify least-privilege UI Role & RoleBinding for postgres-outputs Secret.
+	pgInstRef := mustInstance(t, "pgproj-staging", "postgres")
+	outputsRBACName := controller.OutputsUIRBACName("postgres")
+	var outRole rbacv1.Role
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRole); err != nil {
+		t.Fatalf("get outputs ui role: %v", err)
+	}
+	if !metav1.IsControlledBy(&outRole, pgInstRef) {
+		t.Fatalf("outputs ui role not owned by Instance: %v", outRole.OwnerReferences)
+	}
+	if len(outRole.Rules) != 1 ||
+		!slices.Equal(outRole.Rules[0].APIGroups, []string{""}) ||
+		!slices.Equal(outRole.Rules[0].Resources, []string{"secrets"}) ||
+		!slices.Equal(outRole.Rules[0].ResourceNames, []string{outputs.SecretName("postgres")}) ||
+		!slices.Equal(outRole.Rules[0].Verbs, []string{"get"}) {
+		t.Fatalf("unexpected outputs ui role rules: %+v", outRole.Rules)
+	}
+	var outRB rbacv1.RoleBinding
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRB); err != nil {
+		t.Fatalf("get outputs ui rolebinding: %v", err)
+	}
+	if !metav1.IsControlledBy(&outRB, pgInstRef) {
+		t.Fatalf("outputs ui rolebinding not owned by Instance: %v", outRB.OwnerReferences)
+	}
+	if outRB.RoleRef.Kind != "Role" || outRB.RoleRef.Name != outputsRBACName ||
+		len(outRB.Subjects) != 1 || outRB.Subjects[0].Kind != rbacv1.ServiceAccountKind ||
+		outRB.Subjects[0].Name != testOptions.UIServiceAccount.Name ||
+		outRB.Subjects[0].Namespace != testOptions.UIServiceAccount.Namespace {
+		t.Fatalf("unexpected outputs ui rolebinding: roleRef=%+v subjects=%+v", outRB.RoleRef, outRB.Subjects)
 	}
 
 	// Plugin consumer job-runner resolves ${{ postgres.DATABASE_URL }} in memory into Helm values
@@ -1028,7 +1072,7 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 		t.Fatalf("Helm was called during InvalidSettings (before=%d, after=%d)", callsBeforeInvalid, got)
 	}
 
-	// Deleting the Component uninstalls its Instance's Helm release cleanly.
+	// Deleting the Component uninstalls its Instance's Helm release and outputs UI RBAC cleanly.
 	if err := k8s.Delete(ctx, pgComp); err != nil {
 		t.Fatal(err)
 	}
@@ -1036,13 +1080,19 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 		if fakeHelm.uninstallCount("pgproj-staging", "postgres") == 0 {
 			return errors.New("waiting for Helm uninstall on postgres deletion")
 		}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRole); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected outputs ui role deleted, err=%w", err)
+		}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRB); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected outputs ui rolebinding deleted, err=%w", err)
+		}
 		return gone(pgComp)()
 	})
 }
 
 func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 	ctx := t.Context()
-	newProject(t, "migproj", "prod")
+	newProject(t, "migproj", "prod", "staging")
 
 	schemaV1 := json.RawMessage(`{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1091,13 +1141,23 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		return nil
 	}))
 
-	// Apply a per-environment v1 override on the Instance so we verify both
-	// full Component settings and partial Instance overrides migrate cleanly.
+	// Apply a per-environment v1 override on prod AND an empty {} v1 override
+	// on staging so we verify:
+	//  - empty {} overrides skip jq and bump schemaVersion cleanly, and
+	//  - partial overrides do not get polluted with null for untouched keys even
+	//    when a migration script omits `if has(...)` guards.
 	prodInst := mustInstance(t, "migproj-prod", "main-db")
 	overridePatch := client.MergeFrom(prodInst.DeepCopy())
 	prodInst.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"storage":"50Gi"}`)}
 	prodInst.Spec.SchemaVersion = 1
 	if err := k8s.Patch(ctx, prodInst, overridePatch); err != nil {
+		t.Fatal(err)
+	}
+	stagingInst := mustInstance(t, "migproj-staging", "main-db")
+	emptyOverridePatch := client.MergeFrom(stagingInst.DeepCopy())
+	stagingInst.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{}`)}
+	stagingInst.Spec.SchemaVersion = 1
+	if err := k8s.Patch(ctx, stagingInst, emptyOverridePatch); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() error {
@@ -1133,11 +1193,9 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 			]
 		}`),
 		"db/0002_rename_storage.jq": []byte(`
-			(if has("storage") then .storageSize = .storage | del(.storage) else . end)
-			| (if has("tier") then
-				.tier = (if .tier == "small" then "starter" elif .tier == "large" then "enterprise" else .tier end)
-				| .backupEnabled = (.backupEnabled // true)
-			else . end)
+			.storageSize = .storage | del(.storage)
+			| .tier = (if .tier == "small" then "starter" elif .tier == "large" then "enterprise" else .tier end)
+			| (if .tier != null then .backupEnabled = (.backupEnabled // true) else . end)
 		`),
 	}
 	refV2 := pushComponentPlugin(t, "plugins/migdb:2.0.0", &oci.Manifest{
@@ -1198,6 +1256,19 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		}
 		if ov["storageSize"] != "50Gi" || len(ov) != 1 {
 			return fmt.Errorf("migrated instance override = %+v, want {storageSize: 50Gi}", ov)
+		}
+		return nil
+	}))
+	eventually(t, instanceStatus("migproj-staging", "main-db", func(inst *v1alpha1.Instance) error {
+		if inst.Spec.SchemaVersion != 2 {
+			return fmt.Errorf("staging instance schemaVersion = %d, want 2 (conditions=%+v)", inst.Spec.SchemaVersion, inst.Status.Conditions)
+		}
+		var ov map[string]any
+		if err := json.Unmarshal(inst.Spec.Settings.Raw, &ov); err != nil {
+			return err
+		}
+		if len(ov) != 0 {
+			return fmt.Errorf("staging empty override polluted after migration: %+v", ov)
 		}
 		return nil
 	}))

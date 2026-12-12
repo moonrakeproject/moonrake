@@ -37,8 +37,8 @@ func main() {
 	flag.BoolVar(&opts.PluginOCIInsecure, "plugin-oci-insecure", envBool("MOONRAKE_PLUGIN_OCI_INSECURE", false),
 		"Allow plain-HTTP OCI plugin registries (opt-in for local development/E2E only; default false enforces HTTPS).")
 	var uiServiceAccount string
-	flag.StringVar(&uiServiceAccount, "ui-service-account", "",
-		"UI backend ServiceAccount as namespace/name, bound to the moonrake-ui-namespace ClusterRole in every Moonrake namespace; empty disables it.")
+	flag.StringVar(&uiServiceAccount, "ui-service-account", envOr("UI_SERVICE_ACCOUNT", ""),
+		"UI backend ServiceAccount as namespace/name, granted least-privilege read access to plugin token Secrets and component outputs Secrets; defaults to <operator-namespace>/moonrake-ui.")
 	var gateway string
 	flag.StringVar(&gateway, "gateway", "",
 		"Gateway API Gateway that instance domains attach to, as namespace/name or namespace/name/listener.")

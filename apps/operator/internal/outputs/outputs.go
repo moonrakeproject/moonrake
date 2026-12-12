@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +28,11 @@ func SecretName(instanceName string) string {
 	return instanceName + v1alpha1.OutputsSecretSuffix
 }
 
+var (
+	outputFieldRefPattern = regexp.MustCompile(`\.outputs\.([A-Za-z_][A-Za-z0-9_]*)`)
+	outputIndexRefPattern = regexp.MustCompile(`index\s+\.outputs\s+"([A-Za-z_][A-Za-z0-9_]*)"`)
+)
+
 // ExtractArgs configures output extraction for a single Instance.
 type ExtractArgs struct {
 	// Reader reads Secrets and Services directly from the API server.
@@ -34,6 +41,8 @@ type ExtractArgs struct {
 	Namespace string
 	// InstanceName is the Instance name.
 	InstanceName string
+	// ComponentName is the Component name (defaults to InstanceName when empty).
+	ComponentName string
 	// Declared lists the outputs from the plugin component type manifest.
 	Declared []oci.OutputManifest
 }
@@ -66,12 +75,14 @@ func Extract(ctx context.Context, args ExtractArgs) (*Result, error) {
 	}
 
 	resolved := make(map[string]string, len(args.Declared))
+	sensitiveSet := make(map[string]bool)
 	missingSet := make(map[string]bool)
 	var templates []oci.OutputManifest
 
-	record := func(o oci.OutputManifest, val string) {
+	record := func(o oci.OutputManifest, val string, sensitive bool) {
 		resolved[o.Name] = val
-		if o.Sensitive {
+		if sensitive {
+			sensitiveSet[o.Name] = true
 			res.StatusOutputs[o.Name] = v1alpha1.OutputValue{Sensitive: true}
 			res.SecretData[o.Name] = []byte(val)
 		} else {
@@ -96,21 +107,41 @@ func Extract(ctx context.Context, args ExtractArgs) (*Result, error) {
 			missingSet[o.Name] = true
 			continue
 		}
-		record(o, val)
+		record(o, val, o.Sensitive)
 	}
 
-	// Pass 2: template expressions referencing {{.instance}}, {{.namespace}}, {{.outputs.KEY}}.
-	for _, o := range templates {
-		expr := strings.TrimPrefix(o.Source, "template:")
-		val, found, err := expandTemplate(expr, args.InstanceName, args.Namespace, resolved)
-		if err != nil {
-			return nil, fmt.Errorf("output %q: %w", o.Name, err)
+	// Pass 2: multi-pass resolution for template expressions referencing
+	// {{.instance}}, {{.namespace}}, and {{.outputs.KEY}} so declaration order
+	// between interdependent templates does not matter.
+	pending := templates
+	for pass := 0; len(pending) > 0 && pass < len(templates); pass++ {
+		var next []oci.OutputManifest
+		progressed := false
+		for _, o := range pending {
+			expr := strings.TrimPrefix(o.Source, "template:")
+			val, found, tainted, err := expandTemplate(expr, args.InstanceName, args.Namespace, resolved, sensitiveSet)
+			if err != nil {
+				return nil, fmt.Errorf("output %q: %w", o.Name, err)
+			}
+			if !found {
+				next = append(next, o)
+				continue
+			}
+			record(o, val, o.Sensitive || tainted)
+			progressed = true
 		}
-		if !found {
+		pending = next
+		if !progressed {
+			break
+		}
+	}
+	if len(pending) > 0 {
+		if cycleName := detectTemplateCycle(pending); cycleName != "" {
+			return nil, fmt.Errorf("output %q: cyclic template output dependency detected", cycleName)
+		}
+		for _, o := range pending {
 			missingSet[o.Name] = true
-			continue
 		}
-		record(o, val)
 	}
 
 	if len(missingSet) > 0 {
@@ -142,6 +173,13 @@ func extractDirect(ctx context.Context, args ExtractArgs, source string) (val st
 		if err != nil {
 			return "", false, fmt.Errorf("expand secret name %q: %w", rawName, err)
 		}
+		componentName := args.ComponentName
+		if componentName == "" {
+			componentName = args.InstanceName
+		}
+		if name == v1alpha1.EnvironmentVariablesSecret {
+			return "", false, fmt.Errorf("secret %q is forbidden: cannot read environment variables secret", name)
+		}
 		if args.Reader == nil {
 			return "", false, nil
 		}
@@ -151,6 +189,9 @@ func extractDirect(ctx context.Context, args ExtractArgs, source string) (val st
 				return "", false, nil
 			}
 			return "", false, fmt.Errorf("get secret %s/%s: %w", args.Namespace, name, err)
+		}
+		if err := validateSecretOwnership(&secret, componentName, args.InstanceName); err != nil {
+			return "", false, err
 		}
 		data, exists := secret.Data[key]
 		if !exists {
@@ -224,10 +265,42 @@ func expandBasic(expr, instance, namespace string) (string, error) {
 	return buf.String(), nil
 }
 
-func expandTemplate(expr, instance, namespace string, resolved map[string]string) (string, bool, error) {
+func validateSecretOwnership(secret *corev1.Secret, componentName, instanceName string) error {
+	if secret.Name == v1alpha1.EnvironmentVariablesSecret {
+		return fmt.Errorf("secret %q is forbidden: cannot read environment variables secret", secret.Name)
+	}
+	if ownerComp := secret.Labels[v1alpha1.LabelComponent]; ownerComp != "" {
+		if ownerComp != componentName {
+			return fmt.Errorf("secret %q belongs to component %q, not %q", secret.Name, ownerComp, componentName)
+		}
+		return nil
+	}
+	if ownerInst := secret.Labels[v1alpha1.LabelInstance]; ownerInst != "" {
+		if ownerInst != instanceName {
+			return fmt.Errorf("secret %q belongs to instance %q, not %q", secret.Name, ownerInst, instanceName)
+		}
+		return nil
+	}
+	if appInst := secret.Labels["app.kubernetes.io/instance"]; appInst != "" {
+		if appInst == instanceName {
+			return nil
+		}
+		return fmt.Errorf("secret %q belongs to instance %q, not %q", secret.Name, appInst, instanceName)
+	}
+	if strings.HasPrefix(secret.Name, instanceName+"-") {
+		return nil
+	}
+	return fmt.Errorf("secret %q is not owned by component %q", secret.Name, componentName)
+}
+
+func expandTemplate(
+	expr, instance, namespace string,
+	resolved map[string]string,
+	sensitiveSet map[string]bool,
+) (val string, found bool, tainted bool, err error) {
 	tmpl, err := template.New("output").Option("missingkey=error").Parse(expr)
 	if err != nil {
-		return "", false, fmt.Errorf("parse template %q: %w", expr, err)
+		return "", false, false, fmt.Errorf("parse template %q: %w", expr, err)
 	}
 	var buf bytes.Buffer
 	err = tmpl.Execute(&buf, map[string]any{
@@ -238,9 +311,120 @@ func expandTemplate(expr, instance, namespace string, resolved map[string]string
 	if err != nil {
 		// Missing key in .outputs means a prerequisite output is not ready yet.
 		if strings.Contains(err.Error(), "map has no entry for key") {
-			return "", false, nil
+			return "", false, false, nil
 		}
-		return "", false, fmt.Errorf("execute template %q: %w", expr, err)
+		return "", false, false, fmt.Errorf("execute template %q: %w", expr, err)
 	}
-	return buf.String(), true, nil
+	out := buf.String()
+	return out, true, templateUsesSensitive(tmpl, expr, instance, namespace, resolved, sensitiveSet, out), nil
+}
+
+func templateUsesSensitive(
+	tmpl *template.Template,
+	expr, instance, namespace string,
+	resolved map[string]string,
+	sensitiveSet map[string]bool,
+	rendered string,
+) bool {
+	if len(sensitiveSet) == 0 {
+		return false
+	}
+	for _, ref := range extractTemplateOutputRefs(expr) {
+		if sensitiveSet[ref] {
+			return true
+		}
+	}
+
+	// Probe with sensitive keys removed to catch indirect forms like
+	// {{with .outputs}}{{.SECRET}}{{end}} or {{index .outputs "SECRET"}}.
+	nonSensitive := make(map[string]string, len(resolved))
+	mutated := maps.Clone(resolved)
+	for k, v := range resolved {
+		if !sensitiveSet[k] {
+			nonSensitive[k] = v
+			continue
+		}
+		marker := "__moonrake_taint_probe_" + k + "__"
+		if v == marker {
+			marker += "_alt"
+		}
+		mutated[k] = marker
+	}
+
+	var probeBuf bytes.Buffer
+	if err := tmpl.Execute(&probeBuf, map[string]any{
+		"instance":  instance,
+		"namespace": namespace,
+		"outputs":   nonSensitive,
+	}); err != nil || probeBuf.String() != rendered {
+		return true
+	}
+
+	probeBuf.Reset()
+	if err := tmpl.Execute(&probeBuf, map[string]any{
+		"instance":  instance,
+		"namespace": namespace,
+		"outputs":   mutated,
+	}); err != nil || probeBuf.String() != rendered {
+		return true
+	}
+	return false
+}
+
+func extractTemplateOutputRefs(expr string) []string {
+	var refs []string
+	for _, m := range outputFieldRefPattern.FindAllStringSubmatch(expr, -1) {
+		refs = append(refs, m[1])
+	}
+	for _, m := range outputIndexRefPattern.FindAllStringSubmatch(expr, -1) {
+		refs = append(refs, m[1])
+	}
+	return refs
+}
+
+func detectTemplateCycle(pending []oci.OutputManifest) string {
+	pendingSet := make(map[string]bool, len(pending))
+	deps := make(map[string][]string, len(pending))
+	for _, o := range pending {
+		pendingSet[o.Name] = true
+	}
+	for _, o := range pending {
+		expr := strings.TrimPrefix(o.Source, "template:")
+		for _, ref := range extractTemplateOutputRefs(expr) {
+			if pendingSet[ref] {
+				deps[o.Name] = append(deps[o.Name], ref)
+			}
+		}
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(pending))
+	var dfs func(name string) string
+	dfs = func(name string) string {
+		state[name] = visiting
+		for _, next := range deps[name] {
+			if state[next] == visiting {
+				return next
+			}
+			if state[next] == unvisited {
+				if cyc := dfs(next); cyc != "" {
+					return cyc
+				}
+			}
+		}
+		state[name] = visited
+		return ""
+	}
+	for _, o := range pending {
+		if state[o.Name] == unvisited {
+			if cyc := dfs(o.Name); cyc != "" {
+				return cyc
+			}
+		}
+	}
+	return ""
 }

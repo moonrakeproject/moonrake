@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -132,6 +133,10 @@ type PluginReconciler struct {
 	Dependents DependentsChecker
 	// OperatorNamespace holds optional plugin pull secrets and the UI backend.
 	OperatorNamespace string
+	// UIServiceAccount is the UI backend's ServiceAccount granted get-only
+	// access to moonrake-plugin-token in each plugin namespace. Defaults to
+	// <OperatorNamespace>/moonrake-ui.
+	UIServiceAccount types.NamespacedName
 	// AllowSecretPermissions permits approving core/secrets rules in plugin RBAC.
 	AllowSecretPermissions bool
 }
@@ -188,7 +193,29 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		setReady(&status.Conditions, plugin.Generation, metav1.ConditionFalse, reason, message)
 	}
 
-	// 1. Pull optional pullSecretRef from OperatorNamespace via uncached APIReader.
+	// 1. Disabled check runs BEFORE pull-secret lookup, OCI inspect, and
+	// permission approval so disabling an unreachable, incompatible, or
+	// unapproved plugin always tears down runtime resources and RBAC cleanly.
+	if plugin.Spec.Enabled != nil && !*plugin.Spec.Enabled {
+		pluginNS := v1alpha1.PluginNamespace(plugin.Name)
+		if err := r.deletePluginBackend(ctx, plugin.Name, pluginNS); err != nil {
+			return ctrl.Result{}, fmt.Errorf("clean up disabled plugin backend: %w", err)
+		}
+		if err := r.deletePluginUITokenRBAC(ctx, plugin.Name, pluginNS); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); err != nil {
+			return ctrl.Result{}, err
+		}
+		status.BackendEndpoint = ""
+		fail(v1alpha1.PluginPhasePending, v1alpha1.ReasonPluginDisabled, "plugin is disabled")
+		return ctrl.Result{}, nil
+	}
+
+	// 2. Pull optional pullSecretRef from OperatorNamespace via uncached APIReader.
 	pullSecretBytes, secretReason, secretMsg, err := r.readPullSecret(ctx, plugin)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -202,7 +229,7 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
 
-	// 2. Inspect OCI artifact manifest and verify API version compatibility.
+	// 3. Inspect OCI artifact manifest and verify API version compatibility.
 	inspect, err := r.Puller.Inspect(ctx, plugin.Spec.Ref, pullSecretBytes)
 	if err != nil {
 		switch {
@@ -235,8 +262,13 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		applyInspectMetadata(status, inspect)
 	}
 
-	// 3. Permission approval gate & zero-escalate ceiling validation.
+	// 4. Permission approval gate & zero-escalate ceiling validation.
+	// Always prune/reconcile Environment RBAC before returning Failed or
+	// PendingApproval so revoking permissions immediately revokes K8s RBAC.
 	if err := validateGrantablePermissions(plugin.Spec.ApprovedPermissions, r.AllowSecretPermissions); err != nil {
+		if cleanupErr := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); cleanupErr != nil {
+			return ctrl.Result{}, cleanupErr
+		}
 		setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionFalse, v1alpha1.ReasonPermissionsForbidden, err.Error())
 		fail(v1alpha1.PluginPhaseFailed, v1alpha1.ReasonPermissionsForbidden, err.Error())
 		return ctrl.Result{}, nil
@@ -244,6 +276,15 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 
 	unapproved := unapprovedPermissions(inspect.Summaries.DeclaredPermissions, plugin.Spec.ApprovedPermissions)
 	if len(unapproved) > 0 {
+		if len(plugin.Spec.ApprovedPermissions) == 0 || status.ResolvedDigest == "" {
+			if cleanupErr := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); cleanupErr != nil {
+				return ctrl.Result{}, cleanupErr
+			}
+		} else {
+			if rbacErr := r.reconcileEnvironmentRBAC(ctx, plugin); rbacErr != nil {
+				return ctrl.Result{}, rbacErr
+			}
+		}
 		msg := fmt.Sprintf("plugin declares unapproved permissions: %s", formatPolicyRules(unapproved))
 		setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionFalse, v1alpha1.ReasonPermissionsNotApproved, msg)
 		fail(v1alpha1.PluginPhasePendingApproval, v1alpha1.ReasonPermissionsNotApproved, msg)
@@ -256,25 +297,13 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 	}
 	setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionTrue, v1alpha1.ReasonPermissionsApproved, approvedMsg)
 
-	// 4. Disabled check.
-	if plugin.Spec.Enabled != nil && !*plugin.Spec.Enabled {
-		pluginNS := v1alpha1.PluginNamespace(plugin.Name)
-		if err := r.deletePluginBackend(ctx, plugin.Name, pluginNS); err != nil {
-			return ctrl.Result{}, fmt.Errorf("clean up disabled plugin backend: %w", err)
-		}
-		if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); err != nil {
-			return ctrl.Result{}, err
-		}
-		status.BackendEndpoint = ""
-		fail(v1alpha1.PluginPhasePending, v1alpha1.ReasonPluginDisabled, "plugin is disabled")
+	// 5. Full artifact fetch (pinned to the inspected digest) & isolated runtime namespace.
+	fetchRef, err := oci.RefWithDigest(plugin.Spec.Ref, inspect.Digest)
+	if err != nil {
+		fail(v1alpha1.PluginPhaseFailed, v1alpha1.ReasonInvalidRef, err.Error())
 		return ctrl.Result{}, nil
 	}
-
-	// 5. Full artifact fetch & isolated runtime namespace.
-	artifact, err := r.Puller.Fetch(ctx, plugin.Spec.Ref, pullSecretBytes)
+	artifact, err := r.Puller.Fetch(ctx, fetchRef, pullSecretBytes)
 	if err != nil {
 		phase := v1alpha1.PluginPhaseFailed
 		if status.ResolvedDigest != "" {
@@ -304,6 +333,9 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		return ctrl.Result{}, err
 	}
 	if err := r.ensurePluginTokenSecret(ctx, plugin.Name, pluginNS); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcilePluginUITokenRBAC(ctx, plugin.Name, pluginNS); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -501,6 +533,31 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			})
 	}
 
+	egress := []networkingv1.NetworkPolicyEgressRule{
+		// DNS.
+		{
+			Ports: []networkingv1.NetworkPolicyPort{
+				{Protocol: &udp, Port: &portDNS},
+				{Protocol: &tcp, Port: &portDNS},
+			},
+		},
+	}
+	if len(plugin.Spec.ApprovedPermissions) > 0 {
+		// Kubernetes API server (only granted when the plugin holds approved RBAC).
+		egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+			Ports: []networkingv1.NetworkPolicyPort{
+				{Protocol: &tcp, Port: &portHTTPS},
+				{Protocol: &tcp, Port: &portKubeAPI},
+			},
+		})
+	}
+	// In-scope Moonrake environment namespaces.
+	egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+		To: []networkingv1.NetworkPolicyPeer{
+			{NamespaceSelector: envNamespaceSelector},
+		},
+	})
+
 	want := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PluginIsolationNetworkPolicyName,
@@ -534,28 +591,7 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 					},
 				},
 			},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				// DNS.
-				{
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: &udp, Port: &portDNS},
-						{Protocol: &tcp, Port: &portDNS},
-					},
-				},
-				// Kubernetes API server.
-				{
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: &tcp, Port: &portHTTPS},
-						{Protocol: &tcp, Port: &portKubeAPI},
-					},
-				},
-				// In-scope Moonrake environment namespaces.
-				{
-					To: []networkingv1.NetworkPolicyPeer{
-						{NamespaceSelector: envNamespaceSelector},
-					},
-				},
-			},
+			Egress: egress,
 		},
 	}
 
@@ -655,6 +691,7 @@ func (r *PluginReconciler) reconcilePluginBackend(
 
 		podSpec := &deploy.Spec.Template.Spec
 		podSpec.ServiceAccountName = pluginServiceAccountName(plugin.Name)
+		podSpec.AutomountServiceAccountToken = ptr.To(len(plugin.Spec.ApprovedPermissions) > 0)
 		podSpec.ImagePullSecrets = imagePullSecrets
 		podSpec.SecurityContext = &corev1.PodSecurityContext{
 			RunAsNonRoot: ptr.To(true),
@@ -873,6 +910,9 @@ func (r *PluginReconciler) finalize(ctx context.Context, plugin *v1alpha1.Plugin
 
 	pluginNS := v1alpha1.PluginNamespace(plugin.Name)
 	if err := r.deletePluginBackend(ctx, plugin.Name, pluginNS); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.deletePluginUITokenRBAC(ctx, plugin.Name, pluginNS); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -108,7 +109,15 @@ func resolvePluginForComponent(
 		return nil, secretReason, secretMsg, true, nil
 	}
 
-	artifact, err := puller.Fetch(ctx, plugin.Spec.Ref, pullSecretBytes)
+	fetchRef := plugin.Spec.Ref
+	if plugin.Status.ResolvedDigest != "" {
+		pinnedRef, pinErr := oci.RefWithDigest(plugin.Spec.Ref, plugin.Status.ResolvedDigest)
+		if pinErr != nil {
+			return nil, v1alpha1.ReasonFetchFailed, fmt.Sprintf("pin plugin %q digest: %v", plugin.Name, pinErr), true, nil
+		}
+		fetchRef = pinnedRef
+	}
+	artifact, err := puller.Fetch(ctx, fetchRef, pullSecretBytes)
 	if err != nil {
 		return nil, v1alpha1.ReasonFetchFailed, fmt.Sprintf("fetch plugin %q: %v", plugin.Name, err), true, nil
 	}
@@ -235,6 +244,34 @@ func cloneJSONValue(v any) any {
 	}
 }
 
+// stripIntroducedNils removes keys whose value became nil during partial
+// override migration unless that key was already explicitly nil in original.
+// Nested maps that become empty solely because all their keys were newly
+// introduced nils are also omitted when the parent key was absent in original.
+func stripIntroducedNils(original, migrated map[string]any) map[string]any {
+	out := make(map[string]any, len(migrated))
+	for k, v := range migrated {
+		origVal, existed := original[k]
+		if v == nil {
+			if existed && origVal == nil {
+				out[k] = nil
+			}
+			continue
+		}
+		if subMap, ok := v.(map[string]any); ok {
+			origSub, _ := origVal.(map[string]any)
+			cleaned := stripIntroducedNils(origSub, subMap)
+			if len(cleaned) == 0 && len(subMap) > 0 && !existed {
+				continue
+			}
+			out[k] = cleaned
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func rawSettingsBackup(j *apiextensionsv1.JSON) string {
 	if j == nil || len(bytes.TrimSpace(j.Raw)) == 0 {
 		return "{}"
@@ -327,7 +364,7 @@ func (r *InstanceReconciler) reconcilePlugin(
 			return ctrl.Result{}, nil
 		}
 		if inst.Spec.SchemaVersion > 0 && inst.Spec.SchemaVersion < targetVer {
-			if inst.Spec.Settings != nil && len(bytes.TrimSpace(inst.Spec.Settings.Raw)) > 0 {
+			if len(instSettings) > 0 {
 				migratedOverride, migErr := migrate.Run(ctx, migrate.RunArgs{
 					MigrationsDir: resolved.artifact.MigrationsDir(),
 					ComponentType: comp.Spec.ComponentType,
@@ -339,6 +376,7 @@ func (r *InstanceReconciler) reconcilePlugin(
 					st.fail(v1alpha1.ReasonMigrationFailed, migErr.Error())
 					return ctrl.Result{}, nil
 				}
+				migratedOverride = stripIntroducedNils(instSettings, migratedOverride)
 				candidateMerged := deepMergeMaps(compSettings, migratedOverride)
 				if valErr := validator.Validate(schema.ValidateArgs{
 					Digest:        resolved.artifact.Digest,
@@ -394,7 +432,7 @@ func (r *InstanceReconciler) reconcilePlugin(
 
 	// Stamp initial schemaVersion on instance overrides once validated so future
 	// upgrades know which version they were written against.
-	if targetVer > 0 && inst.Spec.SchemaVersion == 0 && inst.Spec.Settings != nil && len(bytes.TrimSpace(inst.Spec.Settings.Raw)) > 0 {
+	if targetVer > 0 && inst.Spec.SchemaVersion == 0 && len(instSettings) > 0 {
 		base := inst.DeepCopy()
 		inst.Spec.SchemaVersion = targetVer
 		if err := r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -429,7 +467,7 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, fmt.Errorf("helm runner is not configured")
 	}
 
-	labels := pluginComponentLabels(project, env.Name, inst.Name, comp.Spec.Plugin, inst.Namespace)
+	labels := pluginComponentLabels(project, env.Name, comp.Name, inst.Name, comp.Spec.Plugin)
 	values := r.buildPluginHelmValues(project, env.Name, inst, comp, helmEnv, labels, resolvedSettings)
 	inputHash, err := computeHelmInputHash(resolved.artifact.Digest, chartPath, values, labels)
 	if err != nil {
@@ -470,10 +508,11 @@ func (r *InstanceReconciler) reconcilePlugin(
 		reader = r.Client
 	}
 	extracted, err := outputs.Extract(ctx, outputs.ExtractArgs{
-		Reader:       reader,
-		Namespace:    inst.Namespace,
-		InstanceName: inst.Name,
-		Declared:     resolved.componentType.Outputs,
+		Reader:        reader,
+		Namespace:     inst.Namespace,
+		InstanceName:  inst.Name,
+		ComponentName: comp.Name,
+		Declared:      resolved.componentType.Outputs,
 	})
 	if err != nil {
 		st.fail(v1alpha1.ReasonRolloutFailed, fmt.Sprintf("extract outputs: %v", err))
@@ -523,7 +562,10 @@ func (r *InstanceReconciler) finalize(ctx context.Context, inst *v1alpha1.Instan
 			return fmt.Errorf("uninstall helm release %s/%s: %w", inst.Namespace, inst.Name, err)
 		}
 	}
-	// Clean up owned outputs Secret explicitly (envtest has no GC controller).
+	// Clean up owned outputs Secret and its UI RBAC explicitly (envtest has no GC controller).
+	if err := r.deleteOutputsUIRBAC(ctx, inst); err != nil {
+		return err
+	}
 	var sec corev1.Secret
 	secKey := client.ObjectKey{Namespace: inst.Namespace, Name: outputs.SecretName(inst.Name)}
 	if err := r.Get(ctx, secKey, &sec); err == nil && metav1.IsControlledBy(&sec, inst) {
@@ -545,6 +587,9 @@ func (r *InstanceReconciler) syncOutputsSecret(
 ) error {
 	secretName := outputs.SecretName(inst.Name)
 	if len(secretData) == 0 {
+		if err := r.deleteOutputsUIRBAC(ctx, inst); err != nil {
+			return err
+		}
 		var existing corev1.Secret
 		err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: secretName}, &existing)
 		if err != nil {
@@ -569,18 +614,157 @@ func (r *InstanceReconciler) syncOutputsSecret(
 		WithOwnerReferences(owner).
 		WithType(corev1.SecretTypeOpaque).
 		WithData(secretData)
-	return r.apply(ctx, secApply)
+	if err := r.apply(ctx, secApply); err != nil {
+		return err
+	}
+	return r.reconcileOutputsUIRBAC(ctx, inst, labels, secretName)
 }
 
-func pluginComponentLabels(project, environment, component, plugin, namespace string) map[string]string {
+func (r *InstanceReconciler) reconcileOutputsUIRBAC(
+	ctx context.Context,
+	inst *v1alpha1.Instance,
+	labels map[string]string,
+	secretName string,
+) error {
+	uiSA := effectiveUIServiceAccount(r.UIServiceAccount, r.OperatorNamespace)
+	rbacName := OutputsUIRBACName(inst.Name)
+	rbacLabels := map[string]string{
+		v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:     labels[v1alpha1.LabelProject],
+		v1alpha1.LabelEnvironment: labels[v1alpha1.LabelEnvironment],
+		v1alpha1.LabelComponent:   labels[v1alpha1.LabelComponent],
+		v1alpha1.LabelInstance:    inst.Name,
+	}
+
+	wantRole := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      rbacName,
+			Namespace: inst.Namespace,
+			Labels:    maps.Clone(rbacLabels),
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups:     []string{""},
+			Resources:     []string{"secrets"},
+			ResourceNames: []string{secretName},
+			Verbs:         []string{"get"},
+		}},
+	}
+	if err := controllerutil.SetControllerReference(inst, wantRole, r.Scheme()); err != nil {
+		return fmt.Errorf("set owner reference on outputs role %s/%s: %w", inst.Namespace, rbacName, err)
+	}
+	if err := r.ensureOwnedRole(ctx, inst, wantRole); err != nil {
+		return fmt.Errorf("reconcile outputs role %s/%s: %w", inst.Namespace, rbacName, err)
+	}
+
+	wantRB := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      rbacName,
+			Namespace: inst.Namespace,
+			Labels:    maps.Clone(rbacLabels),
+		},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     rbacName,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      uiSA.Name,
+			Namespace: uiSA.Namespace,
+		}},
+	}
+	if err := controllerutil.SetControllerReference(inst, wantRB, r.Scheme()); err != nil {
+		return fmt.Errorf("set owner reference on outputs rolebinding %s/%s: %w", inst.Namespace, rbacName, err)
+	}
+	if err := r.ensureOwnedRoleBinding(ctx, inst, wantRB); err != nil {
+		return fmt.Errorf("reconcile outputs rolebinding %s/%s: %w", inst.Namespace, rbacName, err)
+	}
+	return nil
+}
+
+func (r *InstanceReconciler) ensureOwnedRole(ctx context.Context, inst *v1alpha1.Instance, want *rbacv1.Role) error {
+	var got rbacv1.Role
+	err := r.Get(ctx, client.ObjectKeyFromObject(want), &got)
+	switch {
+	case apierrors.IsNotFound(err):
+		return client.IgnoreAlreadyExists(r.Create(ctx, want))
+	case err != nil:
+		return err
+	case !metav1.IsControlledBy(&got, inst):
+		return fmt.Errorf("role %s/%s exists and is not owned by instance %q", want.Namespace, want.Name, inst.Name)
+	}
+	if equality.Semantic.DeepEqual(got.Rules, want.Rules) &&
+		maps.Equal(got.Labels, want.Labels) &&
+		equality.Semantic.DeepEqual(got.OwnerReferences, want.OwnerReferences) {
+		return nil
+	}
+	got.Rules = want.Rules
+	got.Labels = want.Labels
+	got.OwnerReferences = want.OwnerReferences
+	return r.Update(ctx, &got)
+}
+
+func (r *InstanceReconciler) ensureOwnedRoleBinding(ctx context.Context, inst *v1alpha1.Instance, want *rbacv1.RoleBinding) error {
+	var got rbacv1.RoleBinding
+	err := r.Get(ctx, client.ObjectKeyFromObject(want), &got)
+	switch {
+	case apierrors.IsNotFound(err):
+		return client.IgnoreAlreadyExists(r.Create(ctx, want))
+	case err != nil:
+		return err
+	case !metav1.IsControlledBy(&got, inst):
+		return fmt.Errorf("rolebinding %s/%s exists and is not owned by instance %q", want.Namespace, want.Name, inst.Name)
+	case got.RoleRef != want.RoleRef:
+		if err := r.Delete(ctx, &got); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		return client.IgnoreAlreadyExists(r.Create(ctx, want))
+	}
+	if equality.Semantic.DeepEqual(got.Subjects, want.Subjects) &&
+		maps.Equal(got.Labels, want.Labels) &&
+		equality.Semantic.DeepEqual(got.OwnerReferences, want.OwnerReferences) {
+		return nil
+	}
+	got.Subjects = want.Subjects
+	got.Labels = want.Labels
+	got.OwnerReferences = want.OwnerReferences
+	return r.Update(ctx, &got)
+}
+
+func (r *InstanceReconciler) deleteOutputsUIRBAC(ctx context.Context, inst *v1alpha1.Instance) error {
+	rbacName := OutputsUIRBACName(inst.Name)
+	var rb rbacv1.RoleBinding
+	if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: rbacName}, &rb); err == nil {
+		if metav1.IsControlledBy(&rb, inst) {
+			if err := client.IgnoreNotFound(r.Delete(ctx, &rb)); err != nil {
+				return fmt.Errorf("delete outputs rolebinding %s/%s: %w", inst.Namespace, rbacName, err)
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get outputs rolebinding %s/%s: %w", inst.Namespace, rbacName, err)
+	}
+
+	var role rbacv1.Role
+	if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: rbacName}, &role); err == nil {
+		if metav1.IsControlledBy(&role, inst) {
+			if err := client.IgnoreNotFound(r.Delete(ctx, &role)); err != nil {
+				return fmt.Errorf("delete outputs role %s/%s: %w", inst.Namespace, rbacName, err)
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get outputs role %s/%s: %w", inst.Namespace, rbacName, err)
+	}
+	return nil
+}
+
+func pluginComponentLabels(project, environment, component, instance, plugin string) map[string]string {
 	return map[string]string{
-		v1alpha1.LabelManagedBy:      v1alpha1.ManagedByValue,
-		v1alpha1.LabelProject:        project,
-		v1alpha1.LabelEnvironment:    environment,
-		v1alpha1.LabelComponent:      component,
-		v1alpha1.LabelPlugin:         plugin,
-		"app.kubernetes.io/name":     component,
-		"app.kubernetes.io/instance": namespace,
+		v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:     project,
+		v1alpha1.LabelEnvironment: environment,
+		v1alpha1.LabelComponent:   component,
+		v1alpha1.LabelInstance:    instance,
+		v1alpha1.LabelPlugin:      plugin,
 	}
 }
 

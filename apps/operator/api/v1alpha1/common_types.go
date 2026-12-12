@@ -11,6 +11,7 @@ const (
 	LabelProject     = "moonrake.io/project"
 	LabelEnvironment = "moonrake.io/environment"
 	LabelComponent   = "moonrake.io/component"
+	LabelInstance    = "moonrake.io/instance"
 	LabelPlugin      = "moonrake.io/plugin"
 
 	// PluginNamespacePrefix prefixes every dedicated Plugin runtime namespace
