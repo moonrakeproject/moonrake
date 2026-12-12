@@ -45,6 +45,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+      - run: pnpm --filter @moonrake/ui build
+
       - run: pnpm --filter @moonrake/marketing --filter @moonrake/docs build
         env:
           MOONRAKE_VERSION: ${{ steps.release.outputs.tag }}
