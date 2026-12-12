@@ -84,18 +84,19 @@ body {
 .site-title {
   display: inline-flex !important;
   align-items: center !important;
-  gap: 6px !important;
+  gap: 8.5px !important;
   color: var(--sl-color-white) !important;
-  font-size: 16.5px !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.03em !important;
+  font-family: "Newsreader", Georgia, serif !important;
+  font-size: 20.5px !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.025em !important;
   line-height: 1 !important;
 }
 
 .site-title img {
-  height: 12px !important;
-  width: auto !important;
-  transform: translateY(0.25px);
+  height: 20px !important;
+  width: 20px !important;
+  transform: translateY(-0.5px);
 }
 
 .social-icons a {

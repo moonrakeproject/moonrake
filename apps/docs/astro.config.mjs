@@ -34,6 +34,25 @@ export default defineConfig({
           attrs: { name: "theme-color", content: "#0e1011" },
         },
         {
+          tag: "link",
+          attrs: { rel: "preconnect", href: "https://fonts.googleapis.com" },
+        },
+        {
+          tag: "link",
+          attrs: {
+            rel: "preconnect",
+            href: "https://fonts.gstatic.com",
+            crossorigin: "",
+          },
+        },
+        {
+          tag: "link",
+          attrs: {
+            rel: "stylesheet",
+            href: "https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&display=swap",
+          },
+        },
+        {
           tag: "script",
           content:
             "(() => { try { if (!localStorage.getItem('starlight-theme')) { localStorage.setItem('starlight-theme', 'dark'); document.documentElement.dataset.theme = 'dark'; } } catch {} })();",

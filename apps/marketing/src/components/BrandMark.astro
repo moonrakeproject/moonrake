@@ -5,15 +5,26 @@ interface Props {
   height?: number;
 }
 
-const { height = 20 } = Astro.props;
+const { height = 22 } = Astro.props;
 ---
 
 <svg
+  width={height}
   height={height}
   viewBox={brand.viewBox}
   fill="none"
   xmlns="http://www.w3.org/2000/svg"
   aria-hidden="true"
 >
-  <path d={brand.logoPath} fill="currentColor" />
+  <circle
+    cx={brand.circle.cx}
+    cy={brand.circle.cy}
+    r={brand.circle.r}
+    fill="currentColor"
+  />
+  {
+    brand.crescents.map((crescent) => (
+      <path d={crescent.d} fill="currentColor" opacity={crescent.opacity} />
+    ))
+  }
 </svg>
