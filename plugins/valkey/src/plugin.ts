@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { valkey } from "./component.ts";
+import { valkey } from "./components/valkey/index.ts";
 
 export const plugin = definePlugin({
   name: "valkey",

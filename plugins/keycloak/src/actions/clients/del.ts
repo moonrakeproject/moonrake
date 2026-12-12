@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { keycloak } from "../../component.ts";
+import { keycloak } from "../../components/keycloak/index.ts";
 
 export const del = keycloak.mutation
   .role("editor")

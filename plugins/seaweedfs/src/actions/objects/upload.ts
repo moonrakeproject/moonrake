@@ -1,6 +1,6 @@
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
-import { seaweedfs } from "../../component.ts";
+import { seaweedfs } from "../../components/seaweedfs/index.ts";
 import { bucketNameSchema, stripQuotes } from "../schemas.ts";
 
 export const upload = seaweedfs.mutation

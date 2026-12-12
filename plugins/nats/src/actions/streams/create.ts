@@ -1,7 +1,7 @@
 import { PluginError } from "@moonrake/plugin";
 import { RetentionPolicy, StorageType } from "nats";
 import { z } from "zod";
-import { nats } from "../../component.ts";
+import { nats } from "../../components/nats/index.ts";
 import { streamSummarySchema, toStreamSummary } from "./list.ts";
 
 const RETENTION_MAP: Record<

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { valkey } from "../../component.ts";
+import { valkey } from "../../components/valkey/index.ts";
 
 export const scan = valkey.query
   .role("viewer")

@@ -47,7 +47,7 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:0.1.0
 
 ## Local Development
 
-The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component, workload spec & Zod settings), `src/plugin.ts` (actions & capabilities), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
+The plugin uses the Moonrake plugin SDK layout: `src/components/valkey/settings.ts` (Zod settings schema), `src/components/valkey/index.ts` (component & workload spec), `src/plugin.ts` (actions & capabilities), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install
@@ -59,7 +59,7 @@ npm run test:integration # Run Testcontainers Valkey integration tests (requires
 npm run build            # Bundle UI panels, migrations, and OCI plugin artifact
 ```
 
-When changing settings in `src/component.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
+When changing settings in `src/components/valkey/settings.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
 
 ```bash
 npm run migrate

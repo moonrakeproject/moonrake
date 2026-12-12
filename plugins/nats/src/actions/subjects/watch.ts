@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nats } from "../../component.ts";
+import { nats } from "../../components/nats/index.ts";
 import { assertNonBlankSubject } from "./publish.ts";
 
 const decoder = new TextDecoder();

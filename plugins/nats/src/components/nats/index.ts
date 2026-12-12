@@ -6,47 +6,7 @@ import {
   type JetStreamManager,
   type NatsConnection,
 } from "nats";
-import { z } from "zod";
-
-export const natsSettings = z.object({
-  version: z.enum(["2.10", "2.11"]).default("2.11").meta({
-    title: "NATS Version",
-    description: "NATS server version",
-    group: "Runtime",
-  }),
-  jetstreamEnabled: z.boolean().default(true).meta({
-    title: "JetStream Enabled",
-    description: "Enable JetStream persistence engine",
-    group: "JetStream",
-  }),
-  maxMemoryMb: z.number().int().min(32).max(65536).default(256).meta({
-    title: "Max Memory",
-    description: "JetStream maximum in-memory storage (MB)",
-    group: "JetStream",
-    unit: "MB",
-  }),
-  maxStorageGb: z.number().int().min(1).max(1024).default(10).meta({
-    title: "Max Storage",
-    description: "JetStream maximum file storage (GB)",
-    group: "JetStream",
-    unit: "GB",
-  }),
-  storageSize: z
-    .string()
-    .default("10Gi")
-    .meta({
-      title: "Storage Size",
-      description: "Persistent volume size for JetStream store (e.g. 10Gi)",
-      examples: ["10Gi", "50Gi"],
-      group: "Storage",
-    }),
-  maxPayloadKb: z.number().int().min(64).max(65536).default(1024).meta({
-    title: "Max Payload",
-    description: "Maximum NATS message payload size (KB)",
-    group: "Limits",
-    unit: "KB",
-  }),
-});
+import { settings } from "./settings.ts";
 
 const NATS_CONFIG_TEMPLATE = [
   "port: 4222",
@@ -156,7 +116,7 @@ export const nats = defineComponent({
       },
     },
   },
-  settings: natsSettings,
+  settings,
   outputs: {
     NATS_HOST: {
       description: "Cluster DNS hostname for NATS",

@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { seaweedfs } from "./component.ts";
+import { seaweedfs } from "./components/seaweedfs/index.ts";
 
 export const plugin = definePlugin({
   name: "seaweedfs",

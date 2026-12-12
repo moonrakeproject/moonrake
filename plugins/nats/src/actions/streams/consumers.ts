@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nats } from "../../component.ts";
+import { nats } from "../../components/nats/index.ts";
 
 const consumerSummarySchema = z.object({
   name: z.string(),

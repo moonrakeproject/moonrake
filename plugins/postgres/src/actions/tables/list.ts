@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { postgres } from "../../component.ts";
+import { postgres } from "../../components/postgres/index.ts";
 
 const columnSchema = z.object({
   name: z.string(),

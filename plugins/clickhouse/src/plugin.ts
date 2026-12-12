@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { clickhouse } from "./component.ts";
+import { clickhouse } from "./components/clickhouse/index.ts";
 
 export const plugin = definePlugin({
   name: "clickhouse",

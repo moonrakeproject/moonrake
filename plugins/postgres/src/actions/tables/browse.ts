@@ -1,6 +1,6 @@
 import { escapeIdentifier } from "pg";
 import { z } from "zod";
-import { postgres } from "../../component.ts";
+import { postgres } from "../../components/postgres/index.ts";
 import { readRowInt } from "./list.ts";
 
 export const browse = postgres.query

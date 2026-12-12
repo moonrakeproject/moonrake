@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clickhouse } from "../../component.ts";
+import { clickhouse } from "../../components/clickhouse/index.ts";
 
 interface RawTableSizeRow {
   readonly database: string;

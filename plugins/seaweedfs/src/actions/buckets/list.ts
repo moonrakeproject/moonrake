@@ -1,6 +1,6 @@
 import { ListBucketsCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
-import { seaweedfs } from "../../component.ts";
+import { seaweedfs } from "../../components/seaweedfs/index.ts";
 
 export const list = seaweedfs.query
   .role("viewer")

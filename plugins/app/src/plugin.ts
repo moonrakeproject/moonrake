@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { app } from "./component.ts";
+import { app } from "./components/app/index.ts";
 
 export const plugin = definePlugin({
   name: "app",

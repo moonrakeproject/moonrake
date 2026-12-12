@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { nats } from "./component.ts";
+import { nats } from "./components/nats/index.ts";
 
 export const plugin = definePlugin({
   name: "nats",

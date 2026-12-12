@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { valkey } from "../../component.ts";
+import { valkey } from "../../components/valkey/index.ts";
 
 function parseInfoMetrics(rawInfo: string): Record<string, string> {
   const out: Record<string, string> = {};

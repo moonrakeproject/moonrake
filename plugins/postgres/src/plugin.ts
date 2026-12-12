@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { postgres } from "./component.ts";
+import { postgres } from "./components/postgres/index.ts";
 
 export const plugin = definePlugin({
   name: "postgres",

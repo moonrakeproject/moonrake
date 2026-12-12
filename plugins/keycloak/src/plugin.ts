@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { keycloak } from "./component.ts";
+import { keycloak } from "./components/keycloak/index.ts";
 
 export const plugin = definePlugin({
   name: "keycloak",

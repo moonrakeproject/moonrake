@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clickhouse } from "../../component.ts";
+import { clickhouse } from "../../components/clickhouse/index.ts";
 import { queryResultSchema } from "./query.ts";
 
 export const execute = clickhouse.mutation

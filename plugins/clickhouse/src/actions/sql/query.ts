@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clickhouse } from "../../component.ts";
+import { clickhouse } from "../../components/clickhouse/index.ts";
 
 export const queryStatisticsSchema = z.object({
   elapsed: z.number(),

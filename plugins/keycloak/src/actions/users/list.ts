@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { keycloak } from "../../component.ts";
+import { keycloak } from "../../components/keycloak/index.ts";
 
 const userSchema = z.object({
   id: z.string(),

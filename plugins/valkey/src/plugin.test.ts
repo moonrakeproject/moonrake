@@ -9,7 +9,7 @@ import {
   toManifestPanels,
 } from "@moonrake/plugin";
 import { createTestCaller } from "@moonrake/plugin/test";
-import { valkeySettings } from "./component.ts";
+import { valkeySettings } from "./components/valkey/settings.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 

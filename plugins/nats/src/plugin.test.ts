@@ -11,7 +11,8 @@ import {
   createTestCaller,
   type TestActionContextOverrides,
 } from "@moonrake/plugin/test";
-import { nats, natsSettings } from "./component.ts";
+import { nats } from "./components/nats/index.ts";
+import { natsSettings } from "./components/nats/settings.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 

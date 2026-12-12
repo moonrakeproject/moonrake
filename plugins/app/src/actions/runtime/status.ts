@@ -1,6 +1,6 @@
 import type { PlatformComponentStatus } from "@moonrake/plugin";
 import { z } from "zod";
-import { app } from "../../component.ts";
+import { app } from "../../components/app/index.ts";
 
 function resolvePhase(status: PlatformComponentStatus): string {
   if (status.desiredReplicas === 0) {

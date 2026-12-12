@@ -4,7 +4,7 @@ import {
   createClient,
 } from "@clickhouse/client";
 import { defineComponent, PluginError } from "@moonrake/plugin";
-import { z } from "zod";
+import { settings } from "./settings.ts";
 
 function mapClickHouseError(err: unknown): PluginError {
   if (err instanceof PluginError) return err;
@@ -26,69 +26,6 @@ function mapClickHouseError(err: unknown): PluginError {
   }
   return PluginError.fromError(err);
 }
-
-export const clickhouseSettings = z.object({
-  version: z.enum(["24.8", "24.12", "25.1", "25.3"]).default("25.3").meta({
-    title: "Version",
-    description: "ClickHouse server image version",
-    scope: "project",
-    group: "Engine",
-  }),
-  database: z.string().min(1).max(63).default("default").meta({
-    title: "Database",
-    description: "Default database name created at startup",
-    readOnly: true,
-    scope: "component",
-    group: "Database",
-  }),
-  username: z.string().min(1).max(63).default("default").meta({
-    title: "Username",
-    description: "ClickHouse user name",
-    readOnly: true,
-    scope: "component",
-    group: "Database",
-  }),
-  storageSize: z
-    .string()
-    .min(1)
-    .default("20Gi")
-    .meta({
-      title: "Storage Size",
-      description: "Persistent volume size for table data",
-      examples: ["20Gi"],
-      scope: "environment",
-      group: "Storage",
-    }),
-  maxMemoryUsageGb: z.number().int().min(1).max(512).default(4).meta({
-    title: "Max Memory Usage",
-    description: "Maximum memory usage per query in GiB",
-    scope: "environment",
-    group: "Resources",
-    unit: "GiB",
-  }),
-  cpu: z
-    .string()
-    .min(1)
-    .default("1000m")
-    .meta({
-      title: "CPU",
-      description: "CPU request and limit (e.g. 1000m, 2)",
-      examples: ["1000m", "2"],
-      scope: "environment",
-      group: "Resources",
-    }),
-  memory: z
-    .string()
-    .min(1)
-    .default("2Gi")
-    .meta({
-      title: "Memory",
-      description: "Memory request and limit (e.g. 2Gi, 8Gi)",
-      examples: ["2Gi", "8Gi"],
-      scope: "environment",
-      group: "Resources",
-    }),
-});
 
 export const clickhouse = defineComponent({
   displayName: "ClickHouse",
@@ -128,7 +65,7 @@ export const clickhouse = defineComponent({
       },
     },
   },
-  settings: clickhouseSettings,
+  settings,
   outputs: {
     CLICKHOUSE_HOST: {
       value: "{{ .service.host }}",

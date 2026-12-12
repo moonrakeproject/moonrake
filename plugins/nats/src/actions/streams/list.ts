@@ -1,6 +1,6 @@
 import type { StreamInfo } from "nats";
 import { z } from "zod";
-import { nats } from "../../component.ts";
+import { nats } from "../../components/nats/index.ts";
 
 export const streamSummarySchema = z.object({
   name: z.string(),

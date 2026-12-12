@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { meilisearch } from "../../component.ts";
+import { meilisearch } from "../../components/meilisearch/index.ts";
 
 export const list = meilisearch.query
   .role("viewer")

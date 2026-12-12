@@ -1,6 +1,6 @@
 import { PluginError } from "@moonrake/plugin";
 import { z } from "zod";
-import { app } from "../../component.ts";
+import { app } from "../../components/app/index.ts";
 
 export const rollback = app.mutation
   .role("deployer")

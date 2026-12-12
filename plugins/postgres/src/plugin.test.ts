@@ -14,7 +14,8 @@ import {
   createTestServer,
   type TestActionContextOverrides,
 } from "@moonrake/plugin/test";
-import { postgres, postgresSettings } from "./component.ts";
+import { postgres } from "./components/postgres/index.ts";
+import { postgresSettings } from "./components/postgres/settings.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 

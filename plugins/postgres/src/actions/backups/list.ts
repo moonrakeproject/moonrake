@@ -1,6 +1,6 @@
 import type { PlatformJobInfo, PlatformJobPhase } from "@moonrake/plugin";
 import { z } from "zod";
-import { postgres } from "../../component.ts";
+import { postgres } from "../../components/postgres/index.ts";
 
 export const backupJobSchema = z.object({
   jobName: z.string(),

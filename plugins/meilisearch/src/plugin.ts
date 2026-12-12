@@ -1,6 +1,6 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { meilisearch } from "./component.ts";
+import { meilisearch } from "./components/meilisearch/index.ts";
 
 export const plugin = definePlugin({
   name: "meilisearch",

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { valkey } from "../../component.ts";
+import { valkey } from "../../components/valkey/index.ts";
 
 export const del = valkey.mutation
   .role("editor")

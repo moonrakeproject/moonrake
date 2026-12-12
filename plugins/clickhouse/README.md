@@ -50,7 +50,7 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-clickhouse:0.1.0
 
 ## Local Development
 
-The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
+The plugin uses the Moonrake plugin SDK layout: `src/components/clickhouse/` (`settings.ts` Zod schema & `index.ts` component definition), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install
@@ -62,7 +62,7 @@ npm run test:integration # Run Testcontainers ClickHouse integration tests (requ
 npm run build            # Bundle UI panels, migrations, and OCI plugin artifact
 ```
 
-When changing settings in `src/component.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
+When changing settings in `src/components/clickhouse/settings.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
 
 ```bash
 npm run migrate

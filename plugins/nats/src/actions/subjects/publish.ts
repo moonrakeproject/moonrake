@@ -1,7 +1,7 @@
 import { PluginError } from "@moonrake/plugin";
 import { headers as createHeaders } from "nats";
 import { z } from "zod";
-import { nats } from "../../component.ts";
+import { nats } from "../../components/nats/index.ts";
 
 const encoder = new TextEncoder();
 

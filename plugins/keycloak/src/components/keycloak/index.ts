@@ -1,81 +1,6 @@
 import KcAdminClient from "@keycloak/keycloak-admin-client";
 import { defineComponent, PluginError } from "@moonrake/plugin";
-import { z } from "zod";
-
-export const keycloakSettings = z.object({
-  databaseUrl: z
-    .string()
-    .default("")
-    .meta({
-      title: "Database URL",
-      description:
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
-        "PostgreSQL connection URL (wire a sibling database via ${{ postgres.DATABASE_URL }})",
-      writeOnly: true,
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
-      examples: ["${{ postgres.DATABASE_URL }}"],
-      varRef: true,
-      scope: "environment",
-      group: "Database",
-    }),
-  version: z.enum(["26.0", "26.1"]).default("26.1").meta({
-    title: "Version",
-    description: "Keycloak server image version",
-    scope: "project",
-    group: "Engine",
-  }),
-  adminUser: z.string().min(1).max(63).default("admin").meta({
-    title: "Admin User",
-    description: "Bootstrap administrator username",
-    readOnly: true,
-    scope: "component",
-    group: "Authentication",
-  }),
-  hostname: z
-    .string()
-    .default("")
-    .meta({
-      title: "Hostname",
-      description: "Public hostname for Keycloak (optional)",
-      examples: ["auth.example.com"],
-      scope: "environment",
-      group: "Networking",
-    }),
-  proxyHeaders: z.enum(["xforwarded", "forwarded"]).default("xforwarded").meta({
-    title: "Proxy Headers",
-    description: "Reverse proxy header mode",
-    scope: "environment",
-    group: "Networking",
-  }),
-  replicas: z.number().int().min(1).max(10).default(1).meta({
-    title: "Replicas",
-    description: "Number of Keycloak replicas",
-    scope: "environment",
-    group: "Scaling",
-  }),
-  cpu: z
-    .string()
-    .min(1)
-    .default("500m")
-    .meta({
-      title: "CPU",
-      description: "CPU request and limit (e.g. 500m, 2)",
-      examples: ["500m", "2"],
-      scope: "environment",
-      group: "Resources",
-    }),
-  memory: z
-    .string()
-    .min(1)
-    .default("1Gi")
-    .meta({
-      title: "Memory",
-      description: "Memory request and limit (e.g. 1Gi, 2Gi)",
-      examples: ["1Gi", "2Gi"],
-      scope: "environment",
-      group: "Resources",
-    }),
-});
+import { settings } from "./settings.ts";
 
 export const keycloak = defineComponent({
   displayName: "Keycloak",
@@ -137,7 +62,7 @@ export const keycloak = defineComponent({
       },
     },
   },
-  settings: keycloakSettings,
+  settings,
   outputs: {
     KEYCLOAK_INTERNAL_URL: {
       value: "http://{{ .service.host }}:{{ .service.port.http }}",

@@ -1,6 +1,6 @@
 import { PluginError } from "@moonrake/plugin";
 import { z } from "zod";
-import { valkey } from "../../component.ts";
+import { valkey } from "../../components/valkey/index.ts";
 
 export const set = valkey.mutation
   .role("editor")

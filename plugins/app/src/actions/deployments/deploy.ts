@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { app } from "../../component.ts";
+import { app } from "../../components/app/index.ts";
 
 export const deploy = app.mutation
   .role("deployer")

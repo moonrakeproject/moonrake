@@ -9,7 +9,7 @@ import {
   toManifestPanels,
 } from "@moonrake/plugin";
 import { createMemoryPlatform, createTestCaller } from "@moonrake/plugin/test";
-import { appSettings } from "./component.ts";
+import { appSettings } from "./components/app/settings.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 

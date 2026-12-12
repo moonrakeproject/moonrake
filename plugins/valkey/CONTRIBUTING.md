@@ -25,7 +25,7 @@ Thank you for your interest in contributing to the Moonrake Valkey plugin!
 
 - **No `as` casts**: Use explicit runtime checks, type guards, or proper typing instead of TypeScript `as` assertions.
 - **Conventional Commits**: Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, etc.).
-- **Settings Schema Migrations**: Whenever you modify `valkeySettings` in `src/component.ts`, run `npm run migrate` (`moonrake migrate`) to generate a Drizzle-style `.jq` migration and update `migrations/meta/_journal.json`.
+- **Settings Schema Migrations**: Whenever you modify `settings` in `src/components/valkey/settings.ts`, run `npm run migrate` (`moonrake migrate`) to generate a Drizzle-style `.jq` migration and update `migrations/meta/_journal.json`.
 - **Keep it simple**: Avoid unnecessary abstractions or over-engineering.
 
 ## Pull Request Checklist

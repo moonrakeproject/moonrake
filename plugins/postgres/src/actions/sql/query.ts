@@ -1,6 +1,6 @@
 import { PluginError } from "@moonrake/plugin";
 import { z } from "zod";
-import { postgres } from "../../component.ts";
+import { postgres } from "../../components/postgres/index.ts";
 
 export function assertNonBlankSql(sql: string): string {
   const trimmed = sql.trim();
