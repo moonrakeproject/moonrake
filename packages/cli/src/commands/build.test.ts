@@ -453,7 +453,7 @@ describe("build command", () => {
         },
       ]);
       assert.deepEqual(localManifest.backend, {
-        image: "ghcr.io/moonrakeproject/cache:0.2.0",
+        image: "ghcr.io/moonrakeproject/cache-backend:0.2.0",
         port: 8080,
         healthPath: "/healthz",
       });

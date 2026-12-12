@@ -452,7 +452,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
       imageOverride ??
       existingImage ??
       plugin.backend?.image ??
-      `ghcr.io/moonrakeproject/${plugin.name}:${plugin.version}`;
+      `ghcr.io/moonrakeproject/${plugin.name}-backend:${plugin.version}`;
     const resolvedPort = existingPort ?? plugin.backend?.port ?? 8080;
     const resolvedHealthPath =
       existingHealthPath ?? plugin.backend?.healthPath ?? "/healthz";

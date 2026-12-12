@@ -139,7 +139,7 @@ ENV HOST=0.0.0.0
 
 EXPOSE 8080
 
-CMD ["npx", "moonrake", "serve"]
+CMD ["./node_modules/.bin/moonrake-serve"]
 `;
 }
 
@@ -495,7 +495,7 @@ npm run dev
 
 ## Serving the Backend
 
-\`moonrake serve\` starts the ConnectRPC backend directly from \`src/plugin.ts\` (used by the \`Dockerfile\`):
+\`moonrake serve\` starts the ConnectRPC backend locally from \`src/plugin.ts\` (in production, the \`Dockerfile\` runs \`moonrake-serve\` from \`@moonrake/plugin\`):
 
 \`\`\`bash
 npm run serve

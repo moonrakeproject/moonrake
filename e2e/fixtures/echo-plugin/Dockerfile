@@ -4,13 +4,15 @@ WORKDIR /src
 RUN corepack enable
 
 COPY . .
-RUN pnpm install --frozen-lockfile --filter @moonrake/plugin --filter @moonrake/cli
-RUN pnpm --filter @moonrake/plugin build && pnpm --filter @moonrake/cli build
+RUN pnpm install --frozen-lockfile --filter @moonrake/plugin
+RUN pnpm --filter @moonrake/plugin build
 
-RUN mkdir -p /app/node_modules/@moonrake \
+RUN mkdir -p /app/node_modules/@moonrake /app/node_modules/.bin \
   && cp -r /src/e2e/fixtures/echo-plugin/package.json /src/e2e/fixtures/echo-plugin/src /app/ \
   && ln -s /src/packages/plugin /app/node_modules/@moonrake/plugin \
-  && ln -s /src/packages/plugin/node_modules/zod /app/node_modules/zod
+  && ln -s /src/packages/plugin/node_modules/zod /app/node_modules/zod \
+  && chmod +x /src/packages/plugin/dist/serve-bin.js \
+  && ln -s /src/packages/plugin/dist/serve-bin.js /app/node_modules/.bin/moonrake-serve
 
 WORKDIR /app
 USER node
@@ -20,4 +22,4 @@ ENV HOST=0.0.0.0
 
 EXPOSE 8080
 
-CMD ["node", "/src/packages/cli/dist/bin.js", "serve", "--dir", "/app"]
+CMD ["./node_modules/.bin/moonrake-serve"]
