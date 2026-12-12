@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
 test("every internal link on the marketing site and docs resolves", async ({
@@ -61,6 +63,24 @@ test("install.yaml installs the moonrake namespace, operator and UI", async ({
   expect(manifest).toContain("kind: CustomResourceDefinition");
   expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/operator:/);
   expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/backend:/);
+});
+
+test("the homepage lists every official plugin", async ({ page }) => {
+  const dir = fileURLToPath(new URL("../../../plugins", import.meta.url));
+  const official = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  expect(official.length).toBeGreaterThan(0);
+
+  await page.goto("/");
+  const listed = await page
+    .getByTestId("plugins")
+    .locator("[data-plugin]")
+    .evaluateAll((items) =>
+      items.map((item) => item.getAttribute("data-plugin") ?? ""),
+    );
+  expect(listed.sort()).toEqual(official);
 });
 
 test("the homepage has no horizontal scroll on a phone", async ({

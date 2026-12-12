@@ -34,8 +34,8 @@ const workspaceTabs = [
     caption:
       "Define repository, image, port, replicas, health path, and resource limits once. Override only what differs per environment.",
     src: "/moonrake-settings.webp",
-    width: 1742,
-    height: 1046,
+    width: 1188,
+    height: 914,
     alt: "Moonrake component settings showing repository, container image, replicas, health path, and CPU and memory limits",
   },
   {
@@ -44,8 +44,8 @@ const workspaceTabs = [
     caption:
       "Stream stdout directly from running pods across replicas and inspect Kubernetes events when a rollout stalls.",
     src: "/moonrake-logs.webp",
-    width: 1742,
-    height: 1046,
+    width: 1188,
+    height: 914,
     alt: "Moonrake live pod logs streaming production requests for the api component",
   },
   {
@@ -56,7 +56,7 @@ const workspaceTabs = [
     src: "/moonrake-canvas.webp",
     width: 2040,
     height: 1224,
-    alt: "Moonrake topology canvas displaying web, api, worker, and redis connected in production",
+    alt: "Moonrake topology canvas displaying web, api, worker, postgres, and valkey connected in production",
   },
 ];
 ---
@@ -150,16 +150,17 @@ const workspaceTabs = [
 
     <main id="main-content">
       <!-- Asymmetric Split Hero -->
-      <section class="pt-10 pb-20 sm:pt-16 sm:pb-24">
-        <div class="m-container">
-          <div class="grid items-center gap-10 lg:grid-cols-12 lg:gap-12">
-            <div class="min-w-0 lg:col-span-5">
+      <section class="m-hero-section pt-10 pb-20 sm:pt-16 sm:pb-24">
+        <div class="m-hero-eclipse" aria-hidden="true"></div>
+        <div class="m-container relative z-[1]">
+          <div class="m-hero-grid">
+            <div class="min-w-0">
               {preRelease && (
                 <a
                   href={preRelease.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="m-alpha mb-4"
+                  class="m-alpha mb-3.5"
                   title={preRelease.tag}
                   data-testid="release-notice"
                   data-version={preRelease.version}
@@ -169,13 +170,13 @@ const workspaceTabs = [
                 </a>
               )}
               <h1 class="m-h1">Deploy to your own Kubernetes.</h1>
-              <p class="m-lead mt-2.5">
-                Run your apps and the databases they need on any cluster.
-                Deploy from GitHub, add PostgreSQL or Valkey from the canvas,
-                and promote verified digests from staging to production.
+              <p class="m-lead mt-4">
+                Run apps and databases on your own cluster. Deploy from GitHub,
+                add PostgreSQL or Valkey from the canvas, and promote digests
+                from staging to production.
               </p>
 
-              <div class="mt-7 flex flex-wrap items-center gap-3">
+              <div class="mt-6 flex flex-wrap items-center gap-3">
                 <a
                   href="/docs/getting-started/installation/"
                   class="m-btn-primary"
@@ -185,8 +186,8 @@ const workspaceTabs = [
                 <a href="/docs/" class="m-btn-secondary">Read the docs</a>
               </div>
 
-              <div class="m-copy-bar mt-4">
-                <code class="m-mono min-w-0 flex-1 truncate text-[12px] text-[#e0e7e7]">
+              <div class="m-copy-bar mt-3">
+                <code class="m-mono min-w-0 flex-1 truncate text-[12px] text-[#aeb8bc]">
                   kubectl apply -f https://moonrake.io/install.yaml
                 </code>
                 <button
@@ -201,13 +202,13 @@ const workspaceTabs = [
               </div>
             </div>
 
-            <div class="min-w-0 lg:col-span-7">
+            <div class="min-w-0">
               <div class="m-hero-frame">
                 <img
                   src="/moonrake-canvas-panel-dark.webp"
-                  alt="Moonrake dark workspace displaying web, api, worker, and redis in production with live logs open for api"
-                  width="2120"
-                  height="1240"
+                  alt="Moonrake dark workspace displaying web, api, worker, and postgres in production with live logs open for api"
+                  width="2240"
+                  height="1310"
                   class="block h-auto w-full"
                   loading="eager"
                   fetchpriority="high"
@@ -292,7 +293,7 @@ const workspaceTabs = [
                 {
                   resourceMap.map((row) => (
                     <div
-                      class="grid grid-cols-1 gap-1 py-3.5 sm:grid-cols-12 sm:items-baseline sm:gap-4"
+                      class="grid grid-cols-1 gap-1 py-3.5 sm:grid-cols-12 sm:items-baseline sm:gap-8"
                       style="border-color: var(--m-line);"
                     >
                       <dt class="m-mono text-[13px] font-medium text-[#eef1f1] sm:col-span-4">
@@ -660,6 +661,47 @@ const workspaceTabs = [
           const nextId = tabs[nextIndex]?.dataset.mTab;
           if (nextId) activateTab(nextId, true);
         });
+      }
+    </script>
+    <div class="m-btn-switcher" role="group" aria-label="Button style switcher">
+      <span class="m-btn-switcher-label">Vermilion</span>
+      <button type="button" data-btn-opt="machined">Machined</button>
+      <button type="button" data-btn-opt="matte">Matte + Ghost</button>
+      <button type="button" data-btn-opt="pill">Pill</button>
+      <button type="button" data-btn-opt="ember">Ember</button>
+      <button type="button" data-btn-opt="deep">Deep</button>
+    </div>
+
+    <script>
+      const btnKey = "moonrake-btn-variant";
+      const btnRoot = document.querySelector(".m-btn-switcher");
+      if (btnRoot instanceof HTMLElement) {
+        const opts = Array.from(btnRoot.querySelectorAll("button[data-btn-opt]")).filter(
+          (el): el is HTMLButtonElement => el instanceof HTMLButtonElement,
+        );
+        const setVariant = (id: string) => {
+          document.documentElement.dataset.btnVariant = id;
+          try {
+            localStorage.setItem(btnKey, id);
+          } catch {}
+          for (const b of opts) {
+            b.setAttribute("aria-pressed", String(b.dataset.btnOpt === id));
+          }
+        };
+        let initial = "machined";
+        try {
+          const saved = localStorage.getItem(btnKey);
+          if (saved && opts.some((b) => b.dataset.btnOpt === saved)) {
+            initial = saved;
+          }
+        } catch {}
+        setVariant(initial);
+        for (const b of opts) {
+          b.addEventListener("click", () => {
+            const id = b.dataset.btnOpt;
+            if (id) setVariant(id);
+          });
+        }
       }
     </script>
   </body>
