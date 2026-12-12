@@ -91,7 +91,7 @@ function createInitialSettingsSchema(): JsonObject {
 function buildPackageJson(name: string): string {
   const pkg = {
     name: `moonrake-plugin-${name}`,
-    version: "0.1.0",
+    version: "0.1.0-alpha.1",
     private: true,
     type: "module",
     scripts: {
@@ -103,14 +103,14 @@ function buildPackageJson(name: string): string {
       test: "node --test src/**/*.test.ts",
     },
     dependencies: {
-      "@moonrake/plugin": "^0.1.0",
-      "@moonrake/ui": "^0.1.0",
+      "@moonrake/plugin": "^0.1.0-alpha.1",
+      "@moonrake/ui": "^0.1.0-alpha.1",
       react: "^19.0.0",
       "react-dom": "^19.0.0",
       zod: "^4.0.0",
     },
     devDependencies: {
-      "@moonrake/cli": "^0.1.0",
+      "@moonrake/cli": "^0.1.0-alpha.1",
       "@types/node": "^24.0.0",
       "@types/react": "^19.0.0",
       "@types/react-dom": "^19.0.0",
@@ -254,24 +254,22 @@ import { actions } from "./actions/index.ts";
 import { components } from "./components/index.ts";
 import panels from "./panels.ts";
 
-export const plugin = definePlugin({
+export default definePlugin({
   name: "${name}",
   displayName: "${displayName}",
   description: "Moonrake plugin for ${displayName}",
-  version: "0.1.0",
+  version: "0.1.0-alpha.1",
   capabilities: [],
   components,
   actions,
   panels,
 });
-
-export default plugin;
 `;
 }
 
 function buildApiTs(): string {
   return `import { createClient } from "@moonrake/plugin/react";
-import type { plugin } from "./plugin.ts";
+import type plugin from "./plugin.ts";
 
 export const api = createClient<typeof plugin>();
 `;
@@ -349,7 +347,7 @@ function buildPluginTestTs(name: string): string {
   return `import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { testPlugin } from "@moonrake/plugin/test";
-import { plugin } from "./plugin.ts";
+import plugin from "./plugin.ts";
 
 describe("${name} plugin", () => {
   const t = testPlugin(plugin);

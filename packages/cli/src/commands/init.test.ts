@@ -128,6 +128,8 @@ describe("init command", () => {
         /import \{ components \} from "\.\/components\/index\.ts";/,
       );
       assert.match(pluginTs, /import panels from "\.\/panels\.ts";/);
+      assert.match(pluginTs, /export default definePlugin\(\{/);
+      assert.equal(pluginTs.includes("export const plugin"), false);
       assert.match(pluginTs, /capabilities:\s*\[\]/);
 
       const readmeMd = readFileSync(join(targetDir, "README.md"), "utf8");
@@ -135,8 +137,9 @@ describe("init command", () => {
       assert.equal(readmeMd.includes("charts/backend"), false);
       assert.equal(/helm/i.test(readmeMd), false);
 
-      // Verify api.ts uses createClient<typeof plugin>().
+      // Verify api.ts uses default type import and createClient<typeof plugin>().
       const apiTs = readFileSync(join(targetDir, "src/api.ts"), "utf8");
+      assert.match(apiTs, /import type plugin from "\.\/plugin\.ts";/);
       assert.match(apiTs, /createClient<typeof plugin>\(\)/);
 
       // Verify panels.ts uses definePanels<typeof components, typeof actions> with lazy import.

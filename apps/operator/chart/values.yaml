@@ -124,7 +124,8 @@ plugins:
   app:
     enabled: true
     # Pinned OCI 1.1 artifact reference (:latest is rejected).
-    ref: ghcr.io/moonrakeproject/plugin-app:0.1.0
+    # Defaults to ghcr.io/moonrakeproject/plugin-app:<chart appVersion>.
+    ref: ""
     # Optional kubernetes.io/dockerconfigjson Secret in the operator namespace.
     pullSecretRef: ""
     # Scope: Cluster (all projects) or Projects (only listed projects).

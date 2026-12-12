@@ -9,7 +9,7 @@ metadata:
   labels:
     {{- include "moonrake.labels" . | nindent 4 }}
 spec:
-  ref: {{ $app.ref | quote }}
+  ref: {{ default (printf "ghcr.io/moonrakeproject/plugin-app:%s" .Chart.AppVersion) $app.ref | quote }}
   {{- if $app.pullSecretRef }}
   pullSecretRef:
     name: {{ $app.pullSecretRef | quote }}

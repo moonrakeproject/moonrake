@@ -334,10 +334,10 @@ importers:
   plugins/app:
     dependencies:
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       react:
         specifier: ^19.0.0
@@ -350,7 +350,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -377,10 +377,10 @@ importers:
         specifier: ^1.26.0
         version: 1.26.0
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       react:
         specifier: ^19.0.0
@@ -393,7 +393,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -423,10 +423,10 @@ importers:
         specifier: ^26.8.2
         version: 26.8.2
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       react:
         specifier: ^19.0.0
@@ -439,7 +439,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -466,10 +466,10 @@ importers:
   plugins/meilisearch:
     dependencies:
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       meilisearch:
         specifier: ^0.64.0
@@ -485,7 +485,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -512,10 +512,10 @@ importers:
   plugins/nats:
     dependencies:
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       nats:
         specifier: ^2.29.3
@@ -531,7 +531,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -558,10 +558,10 @@ importers:
   plugins/postgres:
     dependencies:
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       pg:
         specifier: ^8.13.1
@@ -577,7 +577,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -610,10 +610,10 @@ importers:
         specifier: ^3.1189.0
         version: 3.1189.0
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       react:
         specifier: ^19.0.0
@@ -626,7 +626,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0
@@ -653,10 +653,10 @@ importers:
   plugins/valkey:
     dependencies:
       '@moonrake/plugin':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/ui
       ioredis:
         specifier: ^6.1.1
@@ -672,7 +672,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0
+        specifier: ^0.1.0-alpha.1
         version: link:../../packages/cli
       '@types/node':
         specifier: ^24.0.0

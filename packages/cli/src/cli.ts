@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { ApiError } from "./client.ts";
 import { actionCommands } from "./commands/action.ts";
 import { authCommands } from "./commands/auth.ts";
@@ -17,7 +19,26 @@ import {
   formatErrorMessage,
 } from "./types.ts";
 
-export const CLI_VERSION = "0.1.0";
+function readCliVersion(): string {
+  try {
+    const pkgPath = fileURLToPath(new URL("../package.json", import.meta.url));
+    const parsed: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "version" in parsed &&
+      typeof parsed.version === "string" &&
+      parsed.version.length > 0
+    ) {
+      return parsed.version;
+    }
+  } catch {
+    // Fall back to pre-release version if package.json cannot be read.
+  }
+  return "0.1.0-alpha.1";
+}
+
+export const CLI_VERSION = readCliVersion();
 
 export interface RunCliArgs {
   argv: readonly string[];
