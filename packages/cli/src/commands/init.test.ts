@@ -31,6 +31,8 @@ describe("init command", () => {
         "README.md",
         "src/components/redis/settings.ts",
         "src/components/redis/index.ts",
+        "src/components/index.ts",
+        "src/actions/index.ts",
         "src/plugin.ts",
         "src/api.ts",
         "src/panels.ts",
@@ -118,13 +120,14 @@ describe("init command", () => {
       assert.match(componentTs, /workload:\s*\{/);
       assert.match(componentTs, /kind:\s*"stateless"/);
       assert.match(componentTs, /HOST:/);
-      assert.match(componentTs, /value:\s*"\{\{ \.ServiceHost \}\}"/);
+      assert.match(componentTs, /value:\s*"\{\{ \.service\.host \}\}"/);
 
       const pluginTs = readFileSync(join(targetDir, "src/plugin.ts"), "utf8");
       assert.match(
         pluginTs,
-        /import \{ redis \} from "\.\/components\/redis\/index\.ts";/,
+        /import \{ components \} from "\.\/components\/index\.ts";/,
       );
+      assert.match(pluginTs, /import panels from "\.\/panels\.ts";/);
       assert.match(pluginTs, /capabilities:\s*\[\]/);
 
       const readmeMd = readFileSync(join(targetDir, "README.md"), "utf8");
@@ -136,9 +139,9 @@ describe("init command", () => {
       const apiTs = readFileSync(join(targetDir, "src/api.ts"), "utf8");
       assert.match(apiTs, /createClient<typeof plugin>\(\)/);
 
-      // Verify panels.ts uses definePanels<typeof plugin> with lazy import.
+      // Verify panels.ts uses definePanels<typeof components, typeof actions> with lazy import.
       const panelsTs = readFileSync(join(targetDir, "src/panels.ts"), "utf8");
-      assert.match(panelsTs, /definePanels<typeof plugin>/);
+      assert.match(panelsTs, /definePanels<typeof components, typeof actions>/);
       assert.match(panelsTs, /import\("\.\/panels\/overview\.tsx"\)/);
 
       // Verify overview.tsx uses api.* hooks and @moonrake/ui.
@@ -150,13 +153,13 @@ describe("init command", () => {
       assert.match(overviewTsx, /api\.status\.useQuery\(\)/);
       assert.match(overviewTsx, /@moonrake\/ui/);
 
-      // Verify plugin.test.ts uses createTestCaller from @moonrake/plugin/test.
+      // Verify plugin.test.ts uses testPlugin from @moonrake/plugin/test.
       const testTs = readFileSync(
         join(targetDir, "src/plugin.test.ts"),
         "utf8",
       );
       assert.match(testTs, /@moonrake\/plugin\/test/);
-      assert.match(testTs, /createTestCaller/);
+      assert.match(testTs, /testPlugin/);
 
       // Verify Drizzle-style migration journal & initial v1 snapshot.
       const journal = JSON.parse(

@@ -944,4 +944,60 @@ export default function Overview() {
       await new Promise<void>((r) => blobStorageServer.close(() => r()));
     }
   });
+
+  it("rejects accidental runtime imports of backend modules or Node built-ins from UI panels", async () => {
+    const { viteLoader } = await import("../vite_loader.ts");
+    const panelsEntryPath = resolve("/tmp/example-plugin/src/panels.ts");
+    const rollupOpts = viteLoader.createPluginUiRollupOptions({
+      panelsEntryPath,
+    });
+    const plugins = rollupOpts["plugins"];
+    assert.ok(Array.isArray(plugins) && plugins.length > 0);
+    const guard = plugins[0];
+    assert.ok(
+      typeof guard === "object" &&
+        guard !== null &&
+        "resolveId" in guard &&
+        typeof guard.resolveId === "function",
+    );
+
+    const resolveId = (source: string, importer?: string): unknown =>
+      guard.resolveId(source, importer);
+
+    const panelImporter = resolve(
+      "/tmp/example-plugin/src/panels/overview.tsx",
+    );
+
+    // Safe frontend imports are allowed
+    assert.equal(resolveId("../api.ts", panelImporter), null);
+    assert.equal(resolveId("./subpanel.tsx", panelImporter), null);
+    assert.equal(resolveId("@moonrake/ui", panelImporter), null);
+    assert.equal(resolveId("./panels/overview.tsx", panelsEntryPath), null);
+
+    // Backend & Node built-in runtime imports fail loudly
+    assert.throws(
+      () => resolveId("../plugin.ts", panelImporter),
+      /UI bundle cannot import backend module/,
+    );
+    assert.throws(
+      () => resolveId("./plugin.ts", panelsEntryPath),
+      /UI bundle cannot import backend module/,
+    );
+    assert.throws(
+      () => resolveId("../actions/index.ts", panelImporter),
+      /UI bundle cannot import backend module/,
+    );
+    assert.throws(
+      () => resolveId("../components/valkey/index.ts", panelImporter),
+      /UI bundle cannot import backend module/,
+    );
+    assert.throws(
+      () => resolveId("node:fs", panelImporter),
+      /UI bundle cannot import Node built-in/,
+    );
+    assert.throws(
+      () => resolveId("crypto", panelImporter),
+      /UI bundle cannot import Node built-in/,
+    );
+  });
 });

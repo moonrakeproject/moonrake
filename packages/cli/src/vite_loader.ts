@@ -1,8 +1,61 @@
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { builtinModules, createRequire } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "./types.ts";
+
+const NODE_BUILTINS: ReadonlySet<string> = new Set(
+  builtinModules.flatMap((mod) =>
+    mod.startsWith("node:")
+      ? [mod, mod.slice("node:".length)]
+      : [mod, `node:${mod}`],
+  ),
+);
+
+const SERVER_ONLY_ENTRY_RE = /^plugin(?:\.[cm]?[jt]s)?$/i;
+const SERVER_ONLY_DIR_RE = /^(?:actions|components)(?:\/|$)/i;
+
+function normalizePosix(p: string): string {
+  return p.replaceAll("\\", "/");
+}
+
+function createBackendIsolationRollupPlugin(
+  panelsEntryPath: string,
+): Record<string, unknown> {
+  const srcDir = resolve(dirname(panelsEntryPath));
+
+  return {
+    name: "moonrake-backend-isolation-guard",
+    resolveId(source: string, importer?: string): null {
+      if (importer === undefined) {
+        return null;
+      }
+
+      if (source.startsWith("node:") || NODE_BUILTINS.has(source)) {
+        throw new Error(
+          `UI bundle cannot import Node built-in "${source}" (imported from "${importer}"). Keep server-only code out of panels.`,
+        );
+      }
+
+      if (source.startsWith(".")) {
+        const cleanSource = source.split("?")[0]?.split("#")[0] ?? source;
+        const cleanImporter = importer.split("?")[0]?.split("#")[0] ?? importer;
+        const resolvedTarget = resolve(dirname(cleanImporter), cleanSource);
+        const rel = normalizePosix(relative(srcDir, resolvedTarget));
+        if (
+          !rel.startsWith("../") &&
+          (SERVER_ONLY_ENTRY_RE.test(rel) || SERVER_ONLY_DIR_RE.test(rel))
+        ) {
+          throw new Error(
+            `UI bundle cannot import backend module "${source}" from "${importer}". Use "import type" for type-only references to keep backend code out of the browser bundle.`,
+          );
+        }
+      }
+
+      return null;
+    },
+  };
+}
 
 export const PLUGIN_UI_EXTERNALS: readonly string[] = [
   "react",
@@ -84,6 +137,7 @@ export function createPluginUiRollupOptions(
     },
     preserveEntrySignatures: "exports-only",
     external: [...PLUGIN_UI_EXTERNALS],
+    plugins: [createBackendIsolationRollupPlugin(args.panelsEntryPath)],
     output: {
       format: "es",
       entryFileNames: "[name].js",

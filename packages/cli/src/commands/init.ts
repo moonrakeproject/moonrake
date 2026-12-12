@@ -191,36 +191,68 @@ export const ${varName} = defineComponent({
   settings,
   workload: {
     kind: "stateless",
-    image: "{{ .Settings.image }}",
-    replicas: "{{ .Settings.replicas }}",
+    image: "{{ .settings.image }}",
+    replicas: "{{ .settings.replicas }}",
     ports: [
       {
         name: "http",
-        port: "{{ .Settings.port }}",
+        port: "{{ .settings.port }}",
       },
     ],
   },
   outputs: {
     HOST: {
       description: "Cluster DNS hostname for the component",
-      value: "{{ .ServiceHost }}",
+      value: "{{ .service.host }}",
     },
   },
 });
 `;
 }
 
-function buildPluginTs(
+function buildComponentsIndexTs(name: string, varName: string): string {
+  const entry = varName === name ? `  ${varName},` : `  "${name}": ${varName},`;
+  return `import { ${varName} } from "./${name}/index.ts";
+
+export const components = {
+${entry}
+};
+`;
+}
+
+function buildActionsIndexTs(
   name: string,
   displayName: string,
   varName: string,
 ): string {
-  const componentEntry =
-    varName === name ? `    ${varName},` : `    "${name}": ${varName},`;
+  return `import { z } from "zod";
+import { ${varName} } from "../components/${name}/index.ts";
 
+export const actions = {
+  status: ${varName}.query
+    .displayName("Status")
+    .description("Check runtime status of the ${displayName} component")
+    .output(
+      z.object({
+        ok: z.boolean(),
+        component: z.string(),
+        host: z.string(),
+      }),
+    )
+    .handler(async ({ ctx }) => ({
+      ok: true,
+      component: ctx.component,
+      host: ctx.outputs.HOST ?? "",
+    })),
+};
+`;
+}
+
+function buildPluginTs(name: string, displayName: string): string {
   return `import { definePlugin } from "@moonrake/plugin";
-import { z } from "zod";
-import { ${varName} } from "./components/${name}/index.ts";
+import { actions } from "./actions/index.ts";
+import { components } from "./components/index.ts";
+import panels from "./panels.ts";
 
 export const plugin = definePlugin({
   name: "${name}",
@@ -228,26 +260,9 @@ export const plugin = definePlugin({
   description: "Moonrake plugin for ${displayName}",
   version: "0.1.0",
   capabilities: [],
-  components: {
-${componentEntry}
-  },
-  actions: {
-    status: ${varName}.query
-      .displayName("Status")
-      .description("Check runtime status of the ${displayName} component")
-      .output(
-        z.object({
-          ok: z.boolean(),
-          component: z.string(),
-          host: z.string(),
-        }),
-      )
-      .handler(async ({ ctx }) => ({
-        ok: true,
-        component: ctx.component,
-        host: ctx.outputs.HOST ?? "",
-      })),
-  },
+  components,
+  actions,
+  panels,
 });
 
 export default plugin;
@@ -264,9 +279,10 @@ export const api = createClient<typeof plugin>();
 
 function buildPanelsTs(name: string): string {
   return `import { definePanels } from "@moonrake/plugin";
-import type { plugin } from "./plugin.ts";
+import type { actions } from "./actions/index.ts";
+import type { components } from "./components/index.ts";
 
-export default definePanels<typeof plugin>([
+export default definePanels<typeof components, typeof actions>([
   {
     id: "overview",
     title: "Overview",
@@ -332,22 +348,33 @@ export default function OverviewPanel() {
 function buildPluginTestTs(name: string): string {
   return `import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createTestCaller } from "@moonrake/plugin/test";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
 describe("${name} plugin", () => {
-  it("returns component status", async () => {
-    const caller = createTestCaller(plugin, {
+  const t = testPlugin(plugin);
+
+  it("passes contract validation", () => {
+    t.validate();
+  });
+
+  it("renders workload and returns component status", async () => {
+    const instance = t.component("${name}", { replicas: 2 }).with({
       component: "my-${name}",
-      componentType: "${name}",
-      outputs: { HOST: "my-${name}.acme-dev.svc.cluster.local" },
+      project: "acme",
+      environment: "dev",
     });
 
-    const result = await caller.status();
+    assert.equal(instance.workload.replicas, 2);
+    assert.deepEqual(instance.with({ role: "viewer" }).visiblePanels(), [
+      "overview",
+    ]);
+
+    const result = await instance.actions.status();
     assert.deepEqual(result, {
       ok: true,
       component: "my-${name}",
-      host: "my-${name}.acme-dev.svc.cluster.local",
+      host: "my-${name}.acme-dev.svc",
     });
   });
 });
@@ -541,8 +568,18 @@ async function run(args: InitCommandArgs): Promise<number> {
   );
   writeProjectFile(
     targetDir,
+    "src/components/index.ts",
+    buildComponentsIndexTs(name, varName),
+  );
+  writeProjectFile(
+    targetDir,
+    "src/actions/index.ts",
+    buildActionsIndexTs(name, displayName, varName),
+  );
+  writeProjectFile(
+    targetDir,
     "src/plugin.ts",
-    buildPluginTs(name, displayName, varName),
+    buildPluginTs(name, displayName),
   );
   writeProjectFile(targetDir, "src/api.ts", buildApiTs());
   writeProjectFile(targetDir, "src/panels.ts", buildPanelsTs(name));
