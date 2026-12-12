@@ -346,10 +346,10 @@ importers:
         specifier: ^26.8.2
         version: 26.8.2
       '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
+        specifier: ^0.1.0-alpha.2
         version: link:../packages/plugin
       '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
+        specifier: ^0.1.0-alpha.2
         version: link:../packages/ui
       ioredis:
         specifier: ^6.1.1
@@ -374,7 +374,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
+        specifier: ^0.1.0-alpha.2
         version: link:../packages/cli
       '@types/node':
         specifier: ^24.0.0
