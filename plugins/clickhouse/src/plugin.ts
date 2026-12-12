@@ -1,6 +1,7 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { clickhouse } from "./components/clickhouse/index.ts";
+import { components } from "./components/index.ts";
+import { panels } from "./panels.ts";
 
 export const plugin = definePlugin({
   name: "clickhouse",
@@ -14,8 +15,9 @@ export const plugin = definePlugin({
     image: "ghcr.io/moonrakeproject/plugin-clickhouse-backend:0.1.0",
     port: 8080,
   },
-  components: { clickhouse },
+  components,
   actions,
+  panels,
   capabilities: [],
 });
 

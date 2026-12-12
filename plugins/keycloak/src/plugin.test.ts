@@ -1,237 +1,150 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
-import {
-  ActionValidationError,
-  createCanProxy,
-  PluginError,
-  serializeManifest,
-  toManifestPanels,
-} from "@moonrake/plugin";
-import { createTestCaller } from "@moonrake/plugin/test";
-import panels from "./panels.ts";
+import { ActionValidationError, PluginError } from "@moonrake/plugin";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+describe("@moonrake/plugin-keycloak", () => {
+  const t = testPlugin(plugin);
 
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalize(item));
-  }
-  if (isPlainRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const entry = value[key];
-      if (entry !== undefined) {
-        out[key] = canonicalize(entry);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-describe("keycloak plugin", () => {
-  it("compiles databaseUrl with varRef/writeOnly metadata, nested actions, lazy panel, and matching snapshot", () => {
-    const manifest = serializeManifest(plugin, {
-      panels: toManifestPanels(panels),
-      uiEntry: "entry.js",
-      pluginApiVersion: "0.1.0",
-    });
-
+  it("validates manifest, databaseUrl metadata, templates, outputs, and panels", () => {
+    const manifest = t.validate();
     assert.equal(manifest.name, "keycloak");
-    assert.equal(manifest.uiEntry, "entry.js");
-    assert.equal(
-      manifest.backend?.image,
-      "ghcr.io/moonrakeproject/plugin-keycloak-backend:0.1.0",
-    );
-    assert.equal(manifest.componentTypes.length, 1);
-    assert.equal(manifest.componentTypes[0]?.id, "keycloak");
-    assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
-    assert.equal(manifest.componentTypes[0]?.workload.kind, "stateless");
-    assert.equal(
-      manifest.componentTypes[0]?.workload.image,
-      "quay.io/keycloak/keycloak:{{ .settings.version }}",
-    );
     assert.equal(manifest.capabilities, undefined);
-
-    const versionProp =
-      manifest.componentTypes[0]?.settingsSchema.properties["version"];
-    assert.deepEqual(versionProp?.enum, ["26.0", "26.1"]);
-
-    const dbProp =
-      manifest.componentTypes[0]?.settingsSchema.properties["databaseUrl"];
-    assert.ok(dbProp !== undefined);
-    assert.equal(dbProp.writeOnly, true);
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
-    assert.deepEqual(dbProp.examples, ["${{ postgres.DATABASE_URL }}"]);
-    assert.equal(dbProp["x-moonrake"]?.varRef, true);
-
-    const outputNames = manifest.componentTypes[0]?.outputs.map((o) => o.name);
-    assert.deepEqual(outputNames, [
-      "KEYCLOAK_INTERNAL_URL",
-      "KEYCLOAK_URL",
-      "KEYCLOAK_ADMIN_USER",
-      "KEYCLOAK_ADMIN_PASSWORD",
-    ]);
-
-    const sensitiveOutputs = manifest.componentTypes[0]?.outputs
-      .filter((o) => o.sensitive)
-      .map((o) => o.name);
-    assert.deepEqual(sensitiveOutputs, ["KEYCLOAK_ADMIN_PASSWORD"]);
-
-    assert.deepEqual(
-      manifest.actions.map((a) => ({
-        id: a.id,
-        role: a.role,
-        mutating: a.mutating,
-      })),
-      [
-        { id: "realms-list", role: "viewer", mutating: false },
-        { id: "realms-create", role: "editor", mutating: true },
-        { id: "users-list", role: "viewer", mutating: false },
-        { id: "users-create", role: "editor", mutating: true },
-        { id: "users-del", role: "editor", mutating: true },
-        { id: "clients-list", role: "viewer", mutating: false },
-        { id: "clients-create", role: "editor", mutating: true },
-        { id: "clients-del", role: "editor", mutating: true },
-      ],
-    );
-
     assert.deepEqual(
       manifest.panels.map((p) => p.id),
       ["admin"],
     );
 
-    const defaultVersion: "26.1" = "26.1";
-    const defaultProxyHeaders: "xforwarded" = "xforwarded";
-    const baseSettings = {
-      databaseUrl: "",
-      version: defaultVersion,
-      adminUser: "admin",
-      hostname: "",
-      proxyHeaders: defaultProxyHeaders,
-      replicas: 1,
-      cpu: "500m",
-      memory: "1Gi",
-    };
-    const panelComponent = {
-      name: "sso",
-      type: "keycloak",
-      project: "demo",
-      environment: "prod",
-    };
+    const dbProp =
+      manifest.componentTypes[0]?.settingsSchema.properties["databaseUrl"];
+    assert.equal(dbProp?.writeOnly, true);
+    assert.equal(dbProp?.["x-moonrake"]?.varRef, true);
+  });
+
+  it("renders start-dev mode when databaseUrl is empty and optimized Postgres + hostname route when configured", () => {
+    const dev = t.component("keycloak");
+    assert.equal(dev.workload.image, "quay.io/keycloak/keycloak:26.1");
+    assert.deepEqual(dev.workload.args, ["start-dev"]);
+    assert.equal(dev.workload.env["KC_BOOTSTRAP_ADMIN_USERNAME"], "admin");
+    assert.equal(dev.secrets["adminPassword"]?.length, 32);
     assert.equal(
-      panels[0]?.visible?.({
-        can: createCanProxy<typeof plugin.actions>(new Set(["realms-list"])),
-        settings: baseSettings,
-        component: panelComponent,
-      }),
-      true,
+      dev.workload.env["KC_BOOTSTRAP_ADMIN_PASSWORD"],
+      dev.secrets["adminPassword"],
     );
+    assert.equal(dev.workload.env["KC_DB"], undefined);
+    assert.equal(dev.workload.env["KC_DB_URL"], undefined);
+    assert.equal(dev.workload.env["KC_DB_USERNAME"], undefined);
+    assert.equal(dev.workload.env["KC_DB_PASSWORD"], undefined);
+    assert.equal(dev.workload.env["KC_HOSTNAME"], undefined);
+    assert.equal(dev.workload.route, undefined);
+    assert.equal(dev.outputs.KEYCLOAK_URL, dev.outputs.KEYCLOAK_INTERNAL_URL);
+
+    const prod = t.component("keycloak", {
+      databaseUrl:
+        "postgresql://kc_user:s3cr%40t@db.internal:5432/keycloak?sslmode=require",
+      hostname: "auth.example.com",
+      adminUser: "kc-admin",
+      replicas: 2,
+    });
+    assert.deepEqual(prod.workload.args, ["start", "--optimized"]);
+    assert.equal(prod.workload.replicas, 2);
+    assert.equal(prod.workload.env["KC_DB"], "postgres");
     assert.equal(
-      panels[0]?.visible?.({
-        can: createCanProxy<typeof plugin.actions>(new Set()),
-        settings: baseSettings,
-        component: panelComponent,
-      }),
-      false,
+      prod.workload.env["KC_DB_URL"],
+      "jdbc:postgresql://db.internal:5432/keycloak?sslmode=require",
+    );
+    assert.equal(prod.workload.env["KC_DB_USERNAME"], "kc_user");
+    assert.equal(prod.workload.env["KC_DB_PASSWORD"], "s3cr@t");
+    assert.equal(prod.workload.env["KC_HOSTNAME"], "auth.example.com");
+    assert.deepEqual(prod.workload.route, {
+      host: "auth.example.com",
+      port: 8080,
+      pathPrefix: "",
+      url: "http://auth.example.com",
+    });
+    assert.equal(prod.outputs.KEYCLOAK_URL, "http://auth.example.com");
+    assert.equal(prod.outputs.KEYCLOAK_ADMIN_USER, "kc-admin");
+  });
+
+  it("enforces role-based panel visibility and RBAC action permissions", async () => {
+    const instance = t.component("keycloak");
+
+    const viewer = instance.with({ role: "viewer" });
+    assert.deepEqual(viewer.visiblePanels(), ["admin"]);
+    await assert.rejects(
+      () => viewer.actions.realms.create({ realm: "demo" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
+    );
+    await assert.rejects(
+      () => viewer.actions.users.create({ realm: "master", username: "ada" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
+    );
+    await assert.rejects(
+      () => viewer.actions.clients.del({ realm: "master", id: "client-1" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
 
-    const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
-    const snapshotPath = join(
-      pluginDir,
-      "migrations",
-      "meta",
-      "keycloak_v1.snapshot.json",
+    const none = instance.with({ role: "none" });
+    assert.deepEqual(none.visiblePanels(), []);
+    await assert.rejects(
+      () => none.actions.realms.list(),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    const snapshotRaw: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
-    assert.ok(isPlainRecord(snapshotRaw));
+
     assert.deepEqual(
-      canonicalize(snapshotRaw),
-      canonicalize(manifest.componentTypes[0]?.settingsSchema),
+      instance.with({ allow: ["realms.list"] }).visiblePanels(),
+      ["admin"],
+    );
+    assert.deepEqual(
+      instance.with({ allow: ["users.list"] }).visiblePanels(),
+      [],
     );
   });
 
-  it("rejects actions with PRECONDITION_FAILED when required outputs are missing", async () => {
-    const emptyCaller = createTestCaller(plugin, {
-      component: "sso",
-      componentType: "keycloak",
-      outputs: {},
+  it("validates action inputs and rejects missing required outputs", async () => {
+    const instance = t.component("keycloak");
+
+    await assert.rejects(
+      () => instance.actions.realms.create({ realm: "bad realm!" }),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
+    );
+
+    await assert.rejects(
+      () => instance.actions.users.list({ realm: "master", max: 1000 }),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
+    );
+
+    await assert.rejects(
+      () => instance.actions.users.create({ realm: "master", username: "" }),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
+    );
+
+    await assert.rejects(
+      () => instance.actions.clients.del({ realm: "master", id: "" }),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
+    );
+
+    const missingUrl = instance.with({
+      outputs: { KEYCLOAK_INTERNAL_URL: "" },
     });
-
     await assert.rejects(
-      () => emptyCaller.realms.list(),
-      (err: unknown) => {
-        assert.ok(err instanceof PluginError);
-        assert.equal(err.code, "PRECONDITION_FAILED");
-        return true;
-      },
+      () => missingUrl.actions.realms.list(),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "PRECONDITION_FAILED",
     );
 
-    const missingCredsCaller = createTestCaller(plugin, {
-      component: "sso",
-      componentType: "keycloak",
-      outputs: {
-        KEYCLOAK_INTERNAL_URL: "http://sso.demo-prod.svc:8080",
-      },
+    const missingCreds = instance.with({
+      outputs: { KEYCLOAK_ADMIN_USER: "", KEYCLOAK_ADMIN_PASSWORD: "" },
     });
-
     await assert.rejects(
-      () => missingCredsCaller.users.list({ realm: "master" }),
-      (err: unknown) => {
-        assert.ok(err instanceof PluginError);
-        assert.equal(err.code, "PRECONDITION_FAILED");
-        return true;
-      },
-    );
-  });
-
-  it("validates action inputs with Zod before connecting to Keycloak", async () => {
-    const caller = createTestCaller(plugin, {
-      component: "sso",
-      componentType: "keycloak",
-      outputs: {},
-    });
-
-    await assert.rejects(
-      () => caller.realms.create({ realm: "bad realm!" }),
-      (err: unknown) => {
-        assert.ok(err instanceof ActionValidationError);
-        assert.equal(err.phase, "input");
-        return true;
-      },
-    );
-
-    await assert.rejects(
-      () => caller.users.list({ realm: "master", max: 1000 }),
-      (err: unknown) => {
-        assert.ok(err instanceof ActionValidationError);
-        assert.equal(err.phase, "input");
-        return true;
-      },
-    );
-
-    await assert.rejects(
-      () => caller.users.create({ realm: "master", username: "" }),
-      (err: unknown) => {
-        assert.ok(err instanceof ActionValidationError);
-        assert.equal(err.phase, "input");
-        return true;
-      },
-    );
-
-    await assert.rejects(
-      () => caller.clients.del({ realm: "master", id: "" }),
-      (err: unknown) => {
-        assert.ok(err instanceof ActionValidationError);
-        assert.equal(err.phase, "input");
-        return true;
-      },
+      () => missingCreds.actions.users.list({ realm: "master" }),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "PRECONDITION_FAILED",
     );
   });
 });

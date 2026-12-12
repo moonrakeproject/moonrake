@@ -1,83 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  ActionValidationError,
-  compileSettingsSchema,
-  createCanProxy,
-  PluginError,
-  serializeManifest,
-  toManifestPanels,
-} from "@moonrake/plugin";
-import { createTestCaller } from "@moonrake/plugin/test";
-import { valkeySettings } from "./components/valkey/settings.ts";
-import panels from "./panels.ts";
+import { ActionValidationError, PluginError } from "@moonrake/plugin";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
 describe("@moonrake/plugin-valkey", () => {
-  it("compiles settings schema metadata and serializes a valid plugin manifest", () => {
-    const compiled = compileSettingsSchema(valkeySettings);
-    assert.equal(compiled.type, "object");
-    assert.equal(compiled.properties["version"]?.title, "Valkey Version");
-    assert.equal(
-      compiled.properties["version"]?.["x-moonrake"]?.group,
-      "Engine",
-    );
-    assert.equal(compiled.properties["memoryMb"]?.["x-moonrake"]?.unit, "MiB");
-    assert.equal(
-      compiled.properties["storageSize"]?.["x-moonrake"]?.group,
-      "Storage",
-    );
-    assert.equal(compiled.properties["passwordSecretRef"], undefined);
+  const t = testPlugin(plugin);
 
-    const manifest = serializeManifest(plugin, {
-      panels: toManifestPanels(panels),
-      uiEntry: "entry.js",
-    });
+  it("passes plugin contract validation", () => {
+    const manifest = t.validate({ uiEntry: "entry.js" });
     assert.equal(manifest.name, "valkey");
-    assert.equal(manifest.version, "0.1.0");
-    assert.equal(manifest.uiEntry, "entry.js");
-    assert.equal(
-      manifest.backend?.image,
-      "ghcr.io/moonrakeproject/plugin-valkey-backend:0.1.0",
-    );
-    assert.ok(manifest.backend?.image.endsWith("-backend:0.1.0"));
     assert.equal(manifest.capabilities, undefined);
-    assert.equal(manifest.componentTypes.length, 1);
-
-    const valkeyType = manifest.componentTypes[0];
-    assert.ok(valkeyType);
-    assert.equal(valkeyType.id, "valkey");
-    assert.equal(valkeyType.icon, "zap");
-    assert.equal(valkeyType.workload.kind, "stateful");
-    assert.equal(
-      valkeyType.workload.image,
-      "valkey/valkey:{{ .settings.version }}-alpine",
-    );
-    assert.deepEqual(valkeyType.workload.ports, [
-      { name: "valkey", port: 6379 },
-    ]);
-    assert.deepEqual(valkeyType.workload.secrets, {
-      password: { generate: "alphanumeric", length: 32 },
-    });
-    assert.deepEqual(valkeyType.workload.probes, {
-      readiness: {
-        tcpSocket: { port: "valkey" },
-      },
-    });
-    assert.deepEqual(
-      valkeyType.outputs.map((o) => ({
-        name: o.name,
-        sensitive: Boolean(o.sensitive),
-      })),
-      [
-        { name: "VALKEY_HOST", sensitive: false },
-        { name: "VALKEY_PORT", sensitive: false },
-        { name: "VALKEY_PASSWORD", sensitive: true },
-        { name: "VALKEY_URL", sensitive: true },
-        { name: "REDIS_URL", sensitive: true },
-      ],
-    );
-
     assert.deepEqual(
       manifest.panels.map((p) => p.id),
       ["keys"],
@@ -88,58 +21,106 @@ describe("@moonrake/plugin-valkey", () => {
     );
   });
 
-  it("evaluates panel visibility synchronously with createCanProxy", () => {
-    const keysPanel = panels.find((p) => p.id === "keys");
-    assert.ok(keysPanel?.visible);
-
-    const baseCtx = {
-      settings: valkeySettings.parse({}),
-      component: {
-        name: "cache",
-        type: "valkey",
+  it("renders workload and outputs across rdb, aof, and none persistence modes", () => {
+    const rdb = t
+      .component("valkey", { persistence: "rdb", memoryMb: 256 })
+      .with({
         project: "acme",
         environment: "prod",
-      },
-    };
-
-    const canScan = createCanProxy<typeof plugin.actions>(
-      new Set(["keys-scan"]),
+        namespace: "acme-prod",
+        component: "cache",
+      });
+    const password = rdb.secrets["password"];
+    assert.ok(password && password.length === 32);
+    assert.equal(rdb.workload.image, "valkey/valkey:8.1-alpine");
+    assert.deepEqual(rdb.workload.args.slice(-3), ["--save", "60", "1"]);
+    assert.equal(rdb.workload.volumes.length, 1);
+    assert.equal(rdb.workload.volumes[0]?.mountPath, "/data");
+    assert.equal(rdb.workload.volumes[0]?.size, "1Gi");
+    assert.equal(rdb.outputs.VALKEY_HOST, "cache.acme-prod.svc");
+    assert.equal(rdb.outputs.VALKEY_PORT, "6379");
+    assert.equal(rdb.outputs.VALKEY_PASSWORD, password);
+    assert.equal(
+      rdb.outputs.VALKEY_URL,
+      `redis://:${password}@cache.acme-prod.svc:6379`,
     );
-    const canStatsOnly = createCanProxy<typeof plugin.actions>(
-      new Set(["stats-get"]),
+    assert.equal(rdb.outputs.REDIS_URL, rdb.outputs.VALKEY_URL);
+
+    const aof = t.component("valkey", {
+      version: "8.0",
+      persistence: "aof",
+      memoryMb: 512,
+      maxmemoryPolicy: "noeviction",
+      storageSize: "5Gi",
+    });
+    assert.equal(aof.workload.image, "valkey/valkey:8.0-alpine");
+    assert.ok(aof.workload.args.includes("512mb"));
+    assert.ok(aof.workload.args.includes("noeviction"));
+    assert.deepEqual(aof.workload.args.slice(-2), ["--appendonly", "yes"]);
+    assert.equal(aof.workload.volumes.length, 1);
+    assert.equal(aof.workload.volumes[0]?.size, "5Gi");
+
+    const none = t.component("valkey", { persistence: "none" });
+    assert.deepEqual(none.workload.args.slice(-2), ["--save", ""]);
+    assert.equal(none.workload.volumes.length, 0);
+  });
+
+  it("enforces role-based panel visibility and RBAC action permissions", async () => {
+    const cache = t.component("valkey").with({ component: "cache" });
+
+    const viewer = cache.with({ role: "viewer" });
+    assert.deepEqual(viewer.visiblePanels(), ["keys"]);
+    await assert.rejects(
+      () =>
+        viewer.actions.keys.set({
+          key: "session:1",
+          type: "string",
+          value: "ok",
+        }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
+    );
+    await assert.rejects(
+      () => viewer.actions.keys.del({ keys: ["session:1"] }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
 
-    assert.equal(keysPanel.visible({ ...baseCtx, can: canScan }), true);
-    assert.equal(keysPanel.visible({ ...baseCtx, can: canStatsOnly }), false);
+    const none = cache.with({ role: "none" });
+    assert.deepEqual(none.visiblePanels(), []);
+    await assert.rejects(
+      () => none.actions.stats.get(),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
+    );
+
+    assert.deepEqual(cache.with({ allow: ["stats.get"] }).visiblePanels(), []);
+    assert.deepEqual(cache.with({ allow: ["keys.scan"] }).visiblePanels(), [
+      "keys",
+    ]);
   });
 
   it("rejects invalid action inputs via Zod validation before connecting", async () => {
-    const caller = createTestCaller(plugin, {
-      component: "cache",
-      componentType: "valkey",
-    });
+    const cache = t.component("valkey").with({ component: "cache" });
 
     await assert.rejects(
-      () => caller.keys.get({ key: "" }),
+      () => cache.actions.keys.get({ key: "" }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
-      () => caller.keys.del({ keys: [] }),
+      () => cache.actions.keys.del({ keys: [] }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
-      () => caller.keys.scan({ count: 0 }),
+      () => cache.actions.keys.scan({ count: 0 }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
       () =>
-        caller.keys.set({
+        cache.actions.keys.set({
           key: "session:1",
           type: "string",
           value: "ok",

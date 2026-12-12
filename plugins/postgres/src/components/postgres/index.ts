@@ -121,6 +121,18 @@ export const postgres = defineComponent({
     try {
       return await next({ withPg });
     } catch (err) {
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err.code === "28P01" || err.code === "28000")
+      ) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "PostgreSQL authentication failed";
+        throw new PluginError("UNAUTHORIZED", message, { cause: err });
+      }
       throw PluginError.fromError(err);
     }
   },

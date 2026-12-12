@@ -1,6 +1,7 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { app } from "./components/app/index.ts";
+import { components } from "./components/index.ts";
+import panels from "./panels.ts";
 
 export const plugin = definePlugin({
   name: "app",
@@ -13,8 +14,9 @@ export const plugin = definePlugin({
     image: "ghcr.io/moonrakeproject/plugin-app-backend:0.1.0",
     port: 8080,
   },
-  components: { app },
+  components,
   actions,
+  panels,
   capabilities: ["component:read", "component:write"],
 });
 

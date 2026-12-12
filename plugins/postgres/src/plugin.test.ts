@@ -2,124 +2,23 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   ActionValidationError,
-  createCanProxy,
   PluginError,
   type PluginErrorCode,
-  serializeManifest,
-  toManifestPanels,
 } from "@moonrake/plugin";
-import {
-  createMemoryPlatform,
-  createTestCaller,
-  createTestServer,
-  type TestActionContextOverrides,
-} from "@moonrake/plugin/test";
-import { postgres } from "./components/postgres/index.ts";
-import { postgresSettings } from "./components/postgres/settings.ts";
-import panels from "./panels.ts";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
-function createTestContextOverrides(
-  overrides?: TestActionContextOverrides,
-): TestActionContextOverrides {
-  return {
-    project: "acme",
-    environment: "prod",
-    namespace: "acme-prod",
-    component: "orders-db",
-    componentType: "postgres",
-    actor: { user: "alice@acme.io", groups: ["editors"] },
-    settings: postgresSettings.parse({ database: "orders" }),
-    variables: {},
-    outputs: {
-      PGHOST: "orders-db.acme-prod.svc",
-      PGPORT: "5432",
-      PGDATABASE: "orders",
-      PGUSER: "postgres",
-      PGPASSWORD: "secret",
-      DATABASE_URL:
-        "postgresql://postgres:secret@orders-db.acme-prod.svc:5432/orders",
-    },
-    ...overrides,
-  };
-}
-
 describe("@moonrake/plugin-postgres", () => {
-  it("serializes a valid manifest with declarative workload, outputs, and jobs:run capability", () => {
-    const manifest = serializeManifest(plugin, {
-      panels: toManifestPanels(panels),
-      uiEntry: "entry.js",
-    });
+  const t = testPlugin(plugin);
 
+  it("passes plugin contract validation", () => {
+    const manifest = t.validate({ uiEntry: "entry.js" });
     assert.equal(manifest.name, "postgres");
-    assert.equal(manifest.version, "0.1.0");
-    assert.deepEqual(manifest.backend, {
-      image: "ghcr.io/moonrakeproject/plugin-postgres-backend:0.1.0",
-      port: 8080,
-      healthPath: "/healthz",
-    });
     assert.deepEqual(manifest.capabilities, ["jobs:run"]);
-    assert.equal(manifest.componentTypes.length, 1);
-
-    const ct = manifest.componentTypes[0];
-    assert.ok(ct);
-    assert.equal(ct.id, "postgres");
-    assert.equal(ct.icon, "database");
-    assert.equal(ct.schemaVersion, 1);
-    assert.equal(ct.workload.kind, "stateful");
-    assert.equal(ct.workload.image, "postgres:{{ .settings.version }}-alpine");
-    assert.deepEqual(ct.workload.ports, [{ name: "postgres", port: 5432 }]);
-    assert.deepEqual(ct.workload.secrets, {
-      password: { generate: "alphanumeric", length: 32 },
-    });
-    assert.deepEqual(ct.workload.volumes, [
-      {
-        name: "data",
-        mountPath: "/var/lib/postgresql/data",
-        size: "{{ .settings.storageSize }}",
-      },
-    ]);
-
-    const dbProp = ct.settingsSchema.properties["database"];
-    assert.ok(dbProp);
-    assert.equal(dbProp.title, "Database Name");
-    assert.equal(dbProp.readOnly, true);
-    assert.deepEqual(dbProp.examples, ["app"]);
-    assert.equal(dbProp["x-moonrake"]?.group, "Database");
-
-    const versionProp = ct.settingsSchema.properties["version"];
-    assert.ok(versionProp);
-    assert.deepEqual(versionProp.enum, ["15", "16", "17"]);
-    assert.equal(versionProp["x-moonrake"]?.group, "Engine");
-
     assert.deepEqual(
-      ct.outputs.map((o) => o.name),
-      [
-        "PGHOST",
-        "PGPORT",
-        "PGDATABASE",
-        "PGUSER",
-        "PGPASSWORD",
-        "DATABASE_URL",
-      ],
+      manifest.panels.map((p) => p.id),
+      ["sql-console", "tables"],
     );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "PGHOST")?.value,
-      "{{ .service.host }}",
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "PGPORT")?.value,
-      "{{ .service.port.postgres }}",
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "PGPASSWORD")?.sensitive,
-      true,
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "DATABASE_URL")?.sensitive,
-      true,
-    );
-
     assert.deepEqual(
       manifest.actions.map((a) => a.id),
       [
@@ -131,164 +30,198 @@ describe("@moonrake/plugin-postgres", () => {
         "backups-list",
       ],
     );
-    assert.deepEqual(
-      manifest.panels.map((p) => p.id),
-      ["sql-console", "tables"],
-    );
-    assert.equal(postgres.displayName, "PostgreSQL");
   });
 
-  it("evaluates panel visibility via definePanels and createCanProxy", () => {
-    const sqlPanel = panels.find((p) => p.id === "sql-console");
-    const tablesPanel = panels.find((p) => p.id === "tables");
-    assert.ok(sqlPanel?.visible);
-    assert.ok(tablesPanel?.visible);
+  it("renders workload tuning args, probes, volumes, and DATABASE_URL outputs", () => {
+    const db = t
+      .component("postgres", {
+        version: "16",
+        database: "orders",
+        username: "appuser",
+        maxConnections: 250,
+        sharedBuffers: "512MB",
+        storageSize: "50Gi",
+      })
+      .with({
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "orders-db",
+      });
 
-    const baseComponent = {
-      name: "orders-db",
-      type: "postgres",
+    const password = db.secrets["password"];
+    assert.ok(password && password.length === 32);
+    assert.equal(db.workload.kind, "stateful");
+    assert.equal(db.workload.image, "postgres:16-alpine");
+    assert.deepEqual(db.workload.args, [
+      "postgres",
+      "-c",
+      "max_connections=250",
+      "-c",
+      "shared_buffers=512MB",
+    ]);
+    assert.equal(db.workload.env["POSTGRES_DB"], "orders");
+    assert.equal(db.workload.env["POSTGRES_USER"], "appuser");
+    assert.equal(db.workload.env["POSTGRES_PASSWORD"], password);
+    assert.equal(db.workload.env["PGDATA"], "/var/lib/postgresql/data/pgdata");
+    assert.equal(db.workload.volumes.length, 1);
+    assert.equal(db.workload.volumes[0]?.size, "50Gi");
+    assert.deepEqual(db.workload.probes.readiness?.exec, [
+      "pg_isready",
+      "-U",
+      "appuser",
+      "-d",
+      "orders",
+    ]);
+
+    assert.equal(db.outputs.PGHOST, "orders-db.acme-prod.svc");
+    assert.equal(db.outputs.PGPORT, "5432");
+    assert.equal(db.outputs.PGDATABASE, "orders");
+    assert.equal(db.outputs.PGUSER, "appuser");
+    assert.equal(db.outputs.PGPASSWORD, password);
+    assert.equal(
+      db.outputs.DATABASE_URL,
+      `postgresql://appuser:${password}@orders-db.acme-prod.svc:5432/orders`,
+    );
+  });
+
+  it("enforces role-based panel visibility and RBAC action permissions", async () => {
+    const db = t.component("postgres").with({
       project: "acme",
       environment: "prod",
-    };
-    const defaultSettings = postgresSettings.parse({});
+      component: "orders-db",
+    });
 
-    const viewerCan = createCanProxy<typeof plugin.actions>(
-      new Set(["sql-query", "tables-list"]),
+    const viewer = db.with({ role: "viewer" });
+    assert.deepEqual(viewer.visiblePanels(), ["sql-console", "tables"]);
+    assert.deepEqual((await viewer.actions.backups.list()).backups, []);
+    await assert.rejects(
+      () => viewer.actions.backups.create({ format: "custom" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    assert.equal(
-      sqlPanel.visible({
-        can: viewerCan,
-        settings: defaultSettings,
-        component: baseComponent,
-      }),
-      true,
-    );
-    assert.equal(
-      tablesPanel.visible({
-        can: viewerCan,
-        settings: defaultSettings,
-        component: baseComponent,
-      }),
-      true,
+    await assert.rejects(
+      () => viewer.actions.sql.execute({ sql: "SELECT 1" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
 
-    const restrictedCan = createCanProxy<typeof plugin.actions>(
-      new Set(["backups-list"]),
+    const deployer = db.with({ role: "deployer" });
+    const job = await deployer.actions.backups.create({ format: "custom" });
+    assert.equal(job.format, "custom");
+    await assert.rejects(
+      () => deployer.actions.sql.execute({ sql: "SELECT 1" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    assert.equal(
-      sqlPanel.visible({
-        can: restrictedCan,
-        settings: defaultSettings,
-        component: baseComponent,
-      }),
-      false,
+
+    const none = db.with({ role: "none" });
+    assert.deepEqual(none.visiblePanels(), []);
+    await assert.rejects(
+      () => none.actions.backups.list(),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    assert.equal(
-      tablesPanel.visible({
-        can: restrictedCan,
-        settings: defaultSettings,
-        component: baseComponent,
-      }),
-      false,
-    );
+
+    assert.deepEqual(db.with({ allow: ["sql.query"] }).visiblePanels(), [
+      "sql-console",
+    ]);
+    assert.deepEqual(db.with({ allow: ["tables.list"] }).visiblePanels(), [
+      "tables",
+    ]);
+    assert.deepEqual(db.with({ allow: ["backups.list"] }).visiblePanels(), []);
   });
 
-  it("creates and lists pg_dump backup jobs via ctx.platform.jobs over ConnectRPC", async () => {
-    const platform = createMemoryPlatform({
-      jobs: [
-        {
-          name: "backup-existing",
-          jobName: "orders-db-backup-existing",
-          phase: "Succeeded",
-          labels: { format: "custom" },
-          createdAt: "2026-04-01T10:00:00.000Z",
-          startedAt: "2026-04-01T10:00:02.000Z",
-          completedAt: "2026-04-01T10:00:15.000Z",
-          active: 0,
-          succeeded: 1,
-          failed: 0,
+  it("creates and lists pg_dump backup jobs via ctx.platform.jobs", async () => {
+    const db = t
+      .component("postgres", { version: "16", database: "orders" })
+      .with({
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "orders-db",
+        platform: {
+          jobs: [
+            {
+              name: "backup-existing",
+              jobName: "orders-db-backup-existing",
+              phase: "Succeeded",
+              labels: { format: "custom" },
+              createdAt: "2026-04-01T10:00:00.000Z",
+              startedAt: "2026-04-01T10:00:02.000Z",
+              completedAt: "2026-04-01T10:00:15.000Z",
+              active: 0,
+              succeeded: 1,
+              failed: 0,
+            },
+          ],
         },
-      ],
+      });
+
+    const before = await db.actions.backups.list();
+    assert.equal(before.backups.length, 1);
+    assert.equal(before.backups[0]?.jobName, "orders-db-backup-existing");
+    assert.equal(before.backups[0]?.status, "succeeded");
+    assert.equal(before.backups[0]?.format, "custom");
+
+    const created = await db.actions.backups.create({
+      format: "plain",
+      label: "pre-release",
+    });
+    assert.equal(created.namespace, "acme-prod");
+    assert.equal(created.format, "plain");
+    assert.equal(created.status, "pending");
+
+    const ranJobs = db.platform.getRanJobs();
+    assert.equal(ranJobs.length, 1);
+    const jobSpec = ranJobs[0];
+    assert.ok(jobSpec);
+    assert.equal(jobSpec.image, "postgres:16-alpine");
+    assert.equal(jobSpec.command?.[0], "sh");
+    assert.equal(jobSpec.command?.[1], "-c");
+    assert.ok(jobSpec.command?.[2]?.includes("pg_dump -Fp"));
+    assert.deepEqual(jobSpec.env, {
+      PGHOST: "orders-db.acme-prod.svc",
+      PGPORT: "5432",
+      PGDATABASE: "orders",
+      PGUSER: "postgres",
+    });
+    assert.deepEqual(jobSpec.secretEnv, {
+      PGPASSWORD: "password",
+    });
+    assert.deepEqual(jobSpec.labels, {
+      format: "plain",
+      label: "pre-release",
     });
 
-    const server = await createTestServer(plugin, {
-      token: "pg-unit-token",
-      platform,
-      context: createTestContextOverrides({
-        settings: postgresSettings.parse({ version: "16", database: "orders" }),
-      }),
-    });
-
-    try {
-      const before = await server.caller.backups.list();
-      assert.equal(before.backups.length, 1);
-      assert.equal(before.backups[0]?.jobName, "orders-db-backup-existing");
-      assert.equal(before.backups[0]?.status, "succeeded");
-      assert.equal(before.backups[0]?.format, "custom");
-
-      const created = await server.caller.backups.create({
-        format: "plain",
-        label: "pre-release",
-      });
-      assert.equal(created.namespace, "acme-prod");
-      assert.equal(created.format, "plain");
-      assert.equal(created.status, "pending");
-
-      const ranJobs = platform.getRanJobs();
-      assert.equal(ranJobs.length, 1);
-      const jobSpec = ranJobs[0];
-      assert.ok(jobSpec);
-      assert.equal(jobSpec.image, "postgres:16-alpine");
-      assert.equal(jobSpec.command?.[0], "sh");
-      assert.equal(jobSpec.command?.[1], "-c");
-      assert.ok(jobSpec.command?.[2]?.includes("pg_dump -Fp"));
-      assert.deepEqual(jobSpec.env, {
-        PGHOST: "orders-db.acme-prod.svc",
-        PGPORT: "5432",
-        PGDATABASE: "orders",
-        PGUSER: "postgres",
-      });
-      assert.deepEqual(jobSpec.secretEnv, {
-        PGPASSWORD: "password",
-      });
-      assert.deepEqual(jobSpec.labels, {
-        format: "plain",
-        label: "pre-release",
-      });
-
-      const after = await server.caller.backups.list();
-      assert.equal(after.backups.length, 2);
-      assert.equal(after.backups[0]?.jobName, created.jobName);
-      assert.equal(after.backups[0]?.format, "plain");
-      assert.equal(after.backups[1]?.jobName, "orders-db-backup-existing");
-    } finally {
-      await server.close();
-    }
+    const after = await db.actions.backups.list();
+    assert.equal(after.backups.length, 2);
+    assert.equal(after.backups[0]?.jobName, created.jobName);
+    assert.equal(after.backups[0]?.format, "plain");
+    assert.equal(after.backups[1]?.jobName, "orders-db-backup-existing");
   });
 
   it("validates action inputs and maps HTTP status errors via PluginError.fromError", async () => {
-    const caller = createTestCaller(plugin, createTestContextOverrides());
+    const db = t.component("postgres").with({ component: "orders-db" });
 
     await assert.rejects(
-      () => caller.sql.query({ sql: "   " }),
+      () => db.actions.sql.query({ sql: "   " }),
       (err: unknown) =>
         err instanceof PluginError && err.code === "BAD_REQUEST",
     );
 
     await assert.rejects(
-      () => caller.sql.execute({ sql: "\n\t" }),
+      () => db.actions.sql.execute({ sql: "\n\t" }),
       (err: unknown) =>
         err instanceof PluginError && err.code === "BAD_REQUEST",
     );
 
     await assert.rejects(
-      () => caller.sql.query({ sql: "" }),
-      (err: unknown) => err instanceof ActionValidationError,
+      () => db.actions.sql.query({ sql: "" }),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
-      () => caller.tables.browse({ table: "orders", limit: 0 }),
-      (err: unknown) => err instanceof ActionValidationError,
+      () => db.actions.tables.browse({ table: "orders", limit: 0 }),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
     );
 
     const statusMappings: readonly (readonly [number, PluginErrorCode])[] = [

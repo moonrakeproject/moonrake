@@ -1,132 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  ActionValidationError,
-  createCanProxy,
-  PluginError,
-  serializeManifest,
-  toManifestPanels,
-} from "@moonrake/plugin";
-import {
-  createTestCaller,
-  type TestActionContextOverrides,
-} from "@moonrake/plugin/test";
-import { nats } from "./components/nats/index.ts";
-import { natsSettings } from "./components/nats/settings.ts";
-import panels from "./panels.ts";
+import { ActionValidationError, PluginError } from "@moonrake/plugin";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
-function createTestContextOverrides(
-  overrides?: TestActionContextOverrides,
-): TestActionContextOverrides {
-  return {
-    project: "acme",
-    environment: "prod",
-    namespace: "acme-prod",
-    component: "events-bus",
-    componentType: "nats",
-    actor: { user: "alice@acme.io", groups: ["editors"] },
-    settings: natsSettings.parse({}),
-    variables: {},
-    outputs: {
-      NATS_HOST: "events-bus.acme-prod.svc",
-      NATS_PORT: "4222",
-      NATS_MONITOR_URL: "http://events-bus.acme-prod.svc:8222",
-      NATS_TOKEN: "secret-token",
-      NATS_URL: "nats://secret-token@events-bus.acme-prod.svc:4222",
-    },
-    ...overrides,
-  };
-}
-
 describe("@moonrake/plugin-nats", () => {
-  it("serializes a valid manifest with declarative workload, outputs, and zero capabilities", () => {
-    const manifest = serializeManifest(plugin, {
-      panels: toManifestPanels(panels),
-      uiEntry: "entry.js",
-    });
+  const t = testPlugin(plugin);
 
+  it("passes plugin contract validation", () => {
+    const manifest = t.validate({ uiEntry: "entry.js" });
     assert.equal(manifest.name, "nats");
-    assert.equal(manifest.version, "0.1.0");
-    assert.deepEqual(manifest.backend, {
-      image: "ghcr.io/moonrakeproject/plugin-nats-backend:0.1.0",
-      port: 8080,
-      healthPath: "/healthz",
-    });
     assert.equal(manifest.capabilities, undefined);
-    assert.equal(manifest.componentTypes.length, 1);
-
-    const ct = manifest.componentTypes[0];
-    assert.ok(ct);
-    assert.equal(ct.id, "nats");
-    assert.equal(ct.icon, "radio");
-    assert.equal(ct.schemaVersion, 1);
-    assert.equal(ct.workload.kind, "stateful");
-    assert.equal(ct.workload.image, "nats:{{ .settings.version }}-alpine");
-    assert.deepEqual(ct.workload.ports, [
-      { name: "client", port: 4222 },
-      { name: "monitor", port: 8222 },
-    ]);
-    assert.deepEqual(ct.workload.secrets, {
-      token: { generate: "alphanumeric", length: 32 },
-    });
-    assert.deepEqual(ct.workload.args, ["-c", "/etc/nats/nats.conf"]);
-    assert.equal(ct.workload.files?.length, 1);
-    assert.equal(ct.workload.files?.[0]?.path, "/etc/nats/nats.conf");
-    assert.equal(ct.workload.files?.[0]?.secret, true);
-    assert.ok(
-      ct.workload.files?.[0]?.content.includes('token: "{{ .secrets.token }}"'),
-    );
-    assert.ok(ct.workload.files?.[0]?.content.includes("jetstream {"));
-    assert.deepEqual(ct.workload.volumes, [
-      {
-        name: "jetstream",
-        mountPath: "/data/jetstream",
-        size: "{{ .settings.storageSize }}",
-        when: ".jetstreamEnabled",
-      },
-    ]);
-    assert.deepEqual(ct.workload.probes?.readiness?.httpGet, {
-      path: "/healthz",
-      port: "monitor",
-    });
-
-    const maxMemProp = ct.settingsSchema.properties["maxMemoryMb"];
-    assert.ok(maxMemProp);
-    assert.equal(maxMemProp.title, "Max Memory");
-    assert.equal(maxMemProp["x-moonrake"]?.unit, "MB");
-    assert.equal(maxMemProp["x-moonrake"]?.group, "JetStream");
-
-    const storageProp = ct.settingsSchema.properties["storageSize"];
-    assert.ok(storageProp);
-    assert.deepEqual(storageProp.examples, ["10Gi", "50Gi"]);
-    assert.equal(storageProp["x-moonrake"]?.group, "Storage");
-
     assert.deepEqual(
-      ct.outputs.map((o) => o.name),
-      ["NATS_HOST", "NATS_PORT", "NATS_MONITOR_URL", "NATS_TOKEN", "NATS_URL"],
+      manifest.panels.map((p) => p.id),
+      ["streams"],
     );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "NATS_HOST")?.value,
-      "{{ .service.host }}",
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "NATS_PORT")?.value,
-      "{{ .service.port.client }}",
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "NATS_MONITOR_URL")?.value,
-      "http://{{ .outputs.NATS_HOST }}:{{ .service.port.monitor }}",
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "NATS_TOKEN")?.sensitive,
-      true,
-    );
-    assert.equal(
-      ct.outputs.find((o) => o.name === "NATS_URL")?.sensitive,
-      true,
-    );
-
     assert.deepEqual(
       manifest.actions.map((a) => a.id),
       [
@@ -141,71 +29,122 @@ describe("@moonrake/plugin-nats", () => {
       manifest.actions.find((a) => a.id === "subjects-watch")?.streaming,
       true,
     );
-    assert.deepEqual(
-      manifest.panels.map((p) => p.id),
-      ["streams"],
-    );
-    assert.equal(nats.displayName, "NATS");
   });
 
-  it("evaluates panel visibility via definePanels and createCanProxy", () => {
-    const streamsPanel = panels.find((p) => p.id === "streams");
-    assert.ok(streamsPanel?.visible);
+  it("renders nats.conf, jetstream volume, probes, and outputs for jetstreamEnabled true vs false", () => {
+    const jsOn = t
+      .component("nats", {
+        jetstreamEnabled: true,
+        maxMemoryMb: 512,
+        maxStorageGb: 20,
+        storageSize: "25Gi",
+      })
+      .with({
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "events-bus",
+      });
 
-    const defaultSettings = natsSettings.parse({});
-    const componentSummary = {
-      name: "events-bus",
-      type: "nats",
-      project: "acme",
-      environment: "prod",
-    };
-
-    const allowedCan = createCanProxy<typeof plugin.actions>(
-      new Set(["streams-list"]),
-    );
+    const token = jsOn.secrets["token"];
+    assert.ok(token && token.length === 32);
+    assert.equal(jsOn.workload.image, "nats:2.11-alpine");
+    assert.deepEqual(jsOn.workload.args, ["-c", "/etc/nats/nats.conf"]);
+    assert.equal(jsOn.workload.files.length, 1);
+    const conf = jsOn.workload.files[0];
+    assert.ok(conf);
+    assert.equal(conf.path, "/etc/nats/nats.conf");
+    assert.equal(conf.secret, true);
+    assert.ok(conf.content.includes(`token: "${token}"`));
+    assert.ok(conf.content.includes("jetstream {"));
+    assert.ok(conf.content.includes("max_mem: 512M"));
+    assert.ok(conf.content.includes("max_file: 20G"));
+    assert.equal(jsOn.workload.volumes.length, 1);
+    assert.equal(jsOn.workload.volumes[0]?.mountPath, "/data/jetstream");
+    assert.equal(jsOn.workload.volumes[0]?.size, "25Gi");
+    assert.deepEqual(jsOn.workload.probes.readiness?.httpGet, {
+      path: "/healthz",
+      port: 8222,
+    });
+    assert.equal(jsOn.outputs.NATS_HOST, "events-bus.acme-prod.svc");
+    assert.equal(jsOn.outputs.NATS_PORT, "4222");
     assert.equal(
-      streamsPanel.visible({
-        can: allowedCan,
-        settings: defaultSettings,
-        component: componentSummary,
-      }),
-      true,
+      jsOn.outputs.NATS_MONITOR_URL,
+      "http://events-bus.acme-prod.svc:8222",
+    );
+    assert.equal(jsOn.outputs.NATS_TOKEN, token);
+    assert.equal(
+      jsOn.outputs.NATS_URL,
+      `nats://${token}@events-bus.acme-prod.svc:4222`,
     );
 
-    const deniedCan = createCanProxy<typeof plugin.actions>(
-      new Set(["subjects-publish"]),
+    const jsOff = t.component("nats", {
+      jetstreamEnabled: false,
+      maxPayloadKb: 2048,
+    });
+    const offConf = jsOff.workload.files[0];
+    assert.ok(offConf);
+    assert.ok(offConf.content.includes("max_payload: 2048KB"));
+    assert.equal(offConf.content.includes("jetstream {"), false);
+    assert.equal(jsOff.workload.volumes.length, 0);
+  });
+
+  it("enforces role-based panel visibility and RBAC action permissions", async () => {
+    const bus = t.component("nats").with({ component: "events-bus" });
+
+    const viewer = bus.with({ role: "viewer" });
+    assert.deepEqual(viewer.visiblePanels(), ["streams"]);
+    await assert.rejects(
+      () =>
+        viewer.actions.streams.create({
+          name: "orders",
+          subjects: ["orders.*"],
+        }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    assert.equal(
-      streamsPanel.visible({
-        can: deniedCan,
-        settings: defaultSettings,
-        component: componentSummary,
-      }),
-      false,
+    await assert.rejects(
+      () =>
+        viewer.actions.subjects.publish({
+          subject: "orders.created",
+          payload: "ok",
+        }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
+
+    const none = bus.with({ role: "none" });
+    assert.deepEqual(none.visiblePanels(), []);
+    await assert.rejects(
+      () => none.actions.streams.list(),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
+    );
+
+    assert.deepEqual(
+      bus.with({ allow: ["subjects.publish"] }).visiblePanels(),
+      [],
+    );
+    assert.deepEqual(bus.with({ allow: ["streams.list"] }).visiblePanels(), [
+      "streams",
+    ]);
   });
 
   it("enforces JetStream-disabled precondition and input validation without opening a connection", async () => {
-    const jsDisabledCaller = createTestCaller(
-      plugin,
-      createTestContextOverrides({
-        settings: natsSettings.parse({ jetstreamEnabled: false }),
-      }),
-    );
+    const jsDisabled = t
+      .component("nats", { jetstreamEnabled: false })
+      .with({ component: "events-bus" });
 
     await assert.rejects(
-      () => jsDisabledCaller.streams.list(),
+      () => jsDisabled.actions.streams.list(),
       (err: unknown) =>
         err instanceof PluginError && err.code === "PRECONDITION_FAILED",
     );
     await assert.rejects(
-      () => jsDisabledCaller.streams.consumers({ stream: "orders" }),
+      () => jsDisabled.actions.streams.consumers({ stream: "orders" }),
       (err: unknown) =>
         err instanceof PluginError && err.code === "PRECONDITION_FAILED",
     );
     await assert.rejects(
       () =>
-        jsDisabledCaller.streams.create({
+        jsDisabled.actions.streams.create({
           name: "orders",
           subjects: ["orders.*"],
         }),
@@ -213,16 +152,16 @@ describe("@moonrake/plugin-nats", () => {
         err instanceof PluginError && err.code === "PRECONDITION_FAILED",
     );
 
-    const caller = createTestCaller(plugin, createTestContextOverrides());
+    const bus = t.component("nats").with({ component: "events-bus" });
 
     await assert.rejects(
-      () => caller.subjects.publish({ subject: "   ", payload: "hello" }),
+      () => bus.actions.subjects.publish({ subject: "   ", payload: "hello" }),
       (err: unknown) =>
         err instanceof PluginError && err.code === "BAD_REQUEST",
     );
     await assert.rejects(
       () =>
-        caller.streams.create({
+        bus.actions.streams.create({
           name: "EMPTY",
           subjects: ["   "],
         }),
@@ -231,15 +170,18 @@ describe("@moonrake/plugin-nats", () => {
     );
     await assert.rejects(
       () =>
-        caller.streams.create({
+        bus.actions.streams.create({
           name: "bad name!",
           subjects: ["orders.*"],
         }),
-      (err: unknown) => err instanceof ActionValidationError,
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "input",
     );
     await assert.rejects(
       async () => {
-        for await (const _ev of caller.subjects.watch({ subject: "   " })) {
+        for await (const _ev of bus.actions.subjects.watch({
+          subject: "   ",
+        })) {
           // should fail before yielding
         }
       },

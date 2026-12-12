@@ -1,21 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { PluginError } from "@moonrake/plugin";
-import {
-  createTestCaller,
-  createTestServer,
-  type TestServer,
-} from "@moonrake/plugin/test";
-import {
-  GenericContainer,
-  type StartedTestContainer,
-  Wait,
-} from "testcontainers";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
-
-const MEILI_IMAGE = "getmeili/meilisearch:v1.12";
-const MEILI_PORT = 7700;
-const MASTER_KEY = "meili-integration-master-key-1234567890";
 
 interface WaitForTaskArgs {
   readonly url: string;
@@ -26,19 +13,6 @@ interface WaitForTaskArgs {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isConnectError(
-  err: unknown,
-): err is Error & { readonly code: number; readonly rawMessage: string } {
-  return (
-    err instanceof Error &&
-    err.name === "ConnectError" &&
-    "code" in err &&
-    typeof err.code === "number" &&
-    "rawMessage" in err &&
-    typeof err.rawMessage === "string"
-  );
 }
 
 async function waitForMeiliTask(args: WaitForTaskArgs): Promise<void> {
@@ -75,56 +49,20 @@ async function waitForMeiliTask(args: WaitForTaskArgs): Promise<void> {
   throw new Error(`Timed out waiting for Meilisearch task ${args.taskUid}`);
 }
 
-describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
-  let container: StartedTestContainer | undefined;
-  let testServer: TestServer<typeof plugin> | undefined;
-  let meiliUrl = "";
+describe("@moonrake/plugin-meilisearch integration", () => {
+  const t = testPlugin(plugin);
 
-  before(async () => {
-    container = await new GenericContainer(MEILI_IMAGE)
-      .withEnvironment({
-        MEILI_MASTER_KEY: MASTER_KEY,
-        MEILI_ENV: "development",
-        MEILI_NO_ANALYTICS: "true",
-      })
-      .withExposedPorts(MEILI_PORT)
-      .withWaitStrategy(Wait.forHttp("/health", MEILI_PORT).forStatusCode(200))
+  it("runs index/document CRUD, search, settings, and auth errors against live Meilisearch", async () => {
+    await using instance = await t
+      .component("meilisearch", { env: "development" })
       .start();
 
-    meiliUrl = `http://${container.getHost()}:${container.getMappedPort(MEILI_PORT)}`;
-
-    testServer = await createTestServer(plugin, {
-      token: "meili-integration-rpc-token",
-      context: {
-        project: "integration",
-        environment: "test",
-        namespace: "integration-test",
-        component: "search",
-        componentType: "meilisearch",
-        actor: { user: "ci", groups: ["editors"] },
-        outputs: {
-          MEILI_URL: meiliUrl,
-          MEILI_MASTER_KEY: MASTER_KEY,
-        },
-      },
-    });
-  });
-
-  after(async () => {
-    if (testServer !== undefined) {
-      await testServer.close();
-    }
-    if (container !== undefined) {
-      await container.stop();
-    }
-  });
-
-  it("creates an index, indexes documents, searches, reads settings, and deletes a document over ConnectRPC", async () => {
-    assert.ok(testServer !== undefined);
     const indexUid = "books";
+    const meiliUrl = instance.outputs.MEILI_URL;
+    const masterKey = instance.outputs.MEILI_MASTER_KEY;
 
-    // 1. indexes.create
-    const createTask = await testServer.caller.indexes.create({
+    // 1. indexes.create -> indexes.list
+    const createTask = await instance.actions.indexes.create({
       uid: indexUid,
       primaryKey: "id",
     });
@@ -132,19 +70,18 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.equal(createTask.type, "indexCreation");
     await waitForMeiliTask({
       url: meiliUrl,
-      masterKey: MASTER_KEY,
+      masterKey,
       taskUid: createTask.taskUid,
     });
 
-    // 2. indexes.list
-    const listed = await testServer.caller.indexes.list();
+    const listed = await instance.actions.indexes.list();
     assert.equal(listed.total, 1);
     const createdIndex = listed.results.find((idx) => idx.uid === indexUid);
     assert.ok(createdIndex !== undefined, "Created index must appear in list");
     assert.equal(createdIndex.primaryKey, "id");
 
-    // 3. documents.add -> wait -> documents.search
-    const addTask = await testServer.caller.documents.add({
+    // 2. documents.add -> documents.search
+    const addTask = await instance.actions.documents.add({
       indexUid,
       documents: [
         {
@@ -170,11 +107,11 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.equal(addTask.indexUid, indexUid);
     await waitForMeiliTask({
       url: meiliUrl,
-      masterKey: MASTER_KEY,
+      masterKey,
       taskUid: addTask.taskUid,
     });
 
-    const searchRes = await testServer.caller.documents.search({
+    const searchRes = await instance.actions.documents.search({
       indexUid,
       query: "Neuromancer",
       limit: 10,
@@ -184,8 +121,8 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.equal(searchRes.hits[0]?.["id"], "book-2");
     assert.equal(searchRes.hits[0]?.["author"], "William Gibson");
 
-    // 4. indexes.settings
-    const settingsRes = await testServer.caller.indexes.settings({ indexUid });
+    // 3. indexes.settings
+    const settingsRes = await instance.actions.indexes.settings({ indexUid });
     assert.equal(settingsRes.indexUid, indexUid);
     assert.ok(
       Array.isArray(settingsRes.settings["searchableAttributes"]),
@@ -196,19 +133,19 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
       "Settings must include rankingRules array",
     );
 
-    // 5. documents.del -> wait -> verify removal
-    const deleteTask = await testServer.caller.documents.del({
+    // 4. documents.del -> verify removal
+    const deleteTask = await instance.actions.documents.del({
       indexUid,
       documentId: "book-2",
     });
     assert.equal(deleteTask.indexUid, indexUid);
     await waitForMeiliTask({
       url: meiliUrl,
-      masterKey: MASTER_KEY,
+      masterKey,
       taskUid: deleteTask.taskUid,
     });
 
-    const afterDelete = await testServer.caller.documents.search({
+    const afterDelete = await instance.actions.documents.search({
       indexUid,
       query: "Neuromancer",
       limit: 10,
@@ -216,50 +153,22 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.equal(afterDelete.estimatedTotalHits, 0);
     assert.equal(afterDelete.hits.length, 0);
 
-    const remaining = await testServer.caller.documents.search({
+    const remaining = await instance.actions.documents.search({
       indexUid,
       query: "",
       limit: 10,
     });
     assert.equal(remaining.estimatedTotalHits, 2);
-  });
 
-  it("maps invalid API key errors to PluginError and ConnectError", async () => {
-    const badOutputs = {
-      MEILI_URL: meiliUrl,
-      MEILI_MASTER_KEY: "wrong-master-key",
-    };
-
-    // In-process caller maps to PluginError (FORBIDDEN or UNAUTHORIZED)
-    const badCaller = createTestCaller(plugin, {
-      component: "search",
-      componentType: "meilisearch",
-      outputs: badOutputs,
+    // 5. Invalid master key maps to PluginError(FORBIDDEN | UNAUTHORIZED)
+    const badAuth = instance.with({
+      outputs: { MEILI_MASTER_KEY: "wrong-master-key" },
     });
     await assert.rejects(
-      () => badCaller.indexes.list(),
+      () => badAuth.actions.indexes.list(),
       (err: unknown) =>
         err instanceof PluginError &&
         (err.code === "FORBIDDEN" || err.code === "UNAUTHORIZED"),
     );
-
-    // ConnectRPC server maps to ConnectError (PermissionDenied=7 or Unauthenticated=16)
-    const badServer = await createTestServer(plugin, {
-      token: "meili-bad-auth-rpc-token",
-      context: {
-        component: "search",
-        componentType: "meilisearch",
-        outputs: badOutputs,
-      },
-    });
-    try {
-      await assert.rejects(
-        () => badServer.caller.indexes.list(),
-        (err: unknown) =>
-          isConnectError(err) && (err.code === 7 || err.code === 16),
-      );
-    } finally {
-      await badServer.close();
-    }
   });
 });

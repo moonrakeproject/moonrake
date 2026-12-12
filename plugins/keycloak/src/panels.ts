@@ -1,7 +1,8 @@
 import { definePanels } from "@moonrake/plugin";
-import type plugin from "./plugin.ts";
+import type { actions } from "./actions/index.ts";
+import type { components } from "./components/index.ts";
 
-export default definePanels<typeof plugin>([
+export const panels = definePanels<typeof components, typeof actions>([
   {
     id: "admin",
     title: "Realms, Users & Clients",
@@ -11,3 +12,5 @@ export default definePanels<typeof plugin>([
     component: () => import("./panels/admin.tsx"),
   },
 ]);
+
+export default panels;

@@ -163,6 +163,17 @@ export const nats = defineComponent({
     try {
       return await next({ getNats, jetstream });
     } catch (err) {
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err.code === "AUTHORIZATION_VIOLATION" ||
+          err.code === "AUTHENTICATION_EXPIRED")
+      ) {
+        const message =
+          err instanceof Error ? err.message : "NATS authentication failed";
+        throw new PluginError("UNAUTHORIZED", message, { cause: err });
+      }
       throw PluginError.fromError(err);
     } finally {
       if (conn !== undefined) {

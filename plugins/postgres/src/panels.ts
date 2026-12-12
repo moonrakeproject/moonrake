@@ -1,7 +1,8 @@
 import { definePanels } from "@moonrake/plugin";
-import type plugin from "./plugin.ts";
+import type { actions } from "./actions/index.ts";
+import type { components } from "./components/index.ts";
 
-export default definePanels<typeof plugin>([
+export default definePanels<typeof components, typeof actions>([
   {
     id: "sql-console",
     title: "SQL Console",

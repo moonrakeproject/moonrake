@@ -1,6 +1,7 @@
 import { definePlugin } from "@moonrake/plugin";
 import { actions } from "./actions/index.ts";
-import { meilisearch } from "./components/meilisearch/index.ts";
+import { components } from "./components/index.ts";
+import { panels } from "./panels.ts";
 
 export const plugin = definePlugin({
   name: "meilisearch",
@@ -13,8 +14,9 @@ export const plugin = definePlugin({
     image: "ghcr.io/moonrakeproject/plugin-meilisearch-backend:0.1.0",
     port: 8080,
   },
-  components: { meilisearch },
+  components,
   actions,
+  panels,
   capabilities: [],
 });
 

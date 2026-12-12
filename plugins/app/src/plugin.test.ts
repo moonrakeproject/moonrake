@@ -1,86 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  ActionValidationError,
-  compileSettingsSchema,
-  createCanProxy,
-  PluginError,
-  serializeManifest,
-  toManifestPanels,
-} from "@moonrake/plugin";
-import { createMemoryPlatform, createTestCaller } from "@moonrake/plugin/test";
-import { appSettings } from "./components/app/settings.ts";
-import panels from "./panels.ts";
+import { ActionValidationError, PluginError } from "@moonrake/plugin";
+import { testPlugin } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
 describe("@moonrake/plugin-app", () => {
-  it("compiles settings schema metadata and serializes a valid plugin manifest", () => {
-    const compiled = compileSettingsSchema(appSettings);
-    assert.equal(compiled.type, "object");
-    assert.equal(compiled.properties["sourceType"]?.title, "Source Type");
-    assert.equal(
-      compiled.properties["sourceType"]?.["x-moonrake"]?.group,
-      "Source",
-    );
-    assert.equal(
-      compiled.properties["command"]?.["x-moonrake"]?.widget,
-      "tags",
-    );
-    assert.equal(compiled.properties["port"]?.["x-moonrake"]?.group, "Runtime");
-    assert.equal(
-      compiled.properties["replicas"]?.["x-moonrake"]?.group,
-      "Scaling",
-    );
+  const t = testPlugin(plugin);
 
-    const manifest = serializeManifest(plugin, {
-      panels: toManifestPanels(panels),
-      uiEntry: "entry.js",
-    });
+  it("passes plugin contract validation", () => {
+    const manifest = t.validate({ uiEntry: "entry.js" });
     assert.equal(manifest.name, "app");
-    assert.equal(manifest.version, "0.1.0");
-    assert.equal(manifest.uiEntry, "entry.js");
-    assert.equal(
-      manifest.backend?.image,
-      "ghcr.io/moonrakeproject/plugin-app-backend:0.1.0",
-    );
-    assert.ok(manifest.backend?.image.endsWith("-backend:0.1.0"));
     assert.deepEqual(manifest.capabilities, [
       "component:read",
       "component:write",
     ]);
-    assert.equal(manifest.componentTypes.length, 1);
-
-    const appType = manifest.componentTypes[0];
-    assert.ok(appType);
-    assert.equal(appType.id, "app");
-    assert.equal(appType.schemaVersion, 1);
-    assert.equal(appType.workload.kind, "stateless");
-    assert.equal(
-      appType.workload.image,
-      "{{ imageRef .settings.image .settings.tag }}",
-    );
-    assert.equal(appType.workload.replicas, "{{ .settings.replicas }}");
-    assert.equal(appType.workload.inheritEnvVars, true);
-    assert.deepEqual(appType.workload.ports, [
-      { name: "http", port: "{{ .settings.port }}" },
-    ]);
-    assert.deepEqual(appType.workload.resources, {
-      cpu: "{{ .settings.cpu }}",
-      memory: "{{ .settings.memory }}",
-    });
-    assert.deepEqual(
-      appType.outputs.map((o) => ({ name: o.name, value: o.value })),
-      [
-        { name: "HOST", value: "{{ .service.host }}" },
-        { name: "PORT", value: "{{ .service.port.http }}" },
-        {
-          name: "INTERNAL_URL",
-          value: "http://{{ .service.host }}:{{ .service.port.http }}",
-        },
-        { name: "URL", value: "{{ .route.url }}" },
-      ],
-    );
-
     assert.deepEqual(
       manifest.panels.map((p) => p.id),
       ["overview", "deployments"],
@@ -97,117 +30,162 @@ describe("@moonrake/plugin-app", () => {
     );
   });
 
-  it("evaluates panel visibility synchronously with createCanProxy", () => {
-    const overview = panels.find((p) => p.id === "overview");
-    const deployments = panels.find((p) => p.id === "deployments");
-    assert.ok(overview?.visible);
-    assert.ok(deployments?.visible);
-
-    const baseCtx = {
-      settings: appSettings.parse({}),
-      component: {
-        name: "web",
-        type: "app",
+  it("renders workload imageRef, replicas, port, resources, and outputs", () => {
+    const custom = t
+      .component("app", {
+        image: "ghcr.io/acme/web",
+        tag: "1.2.3",
+        replicas: 3,
+        port: 3000,
+        cpu: "500m",
+        memory: "512Mi",
+      })
+      .with({
         project: "acme",
         environment: "prod",
-      },
-    };
+        namespace: "acme-prod",
+        component: "web",
+      });
 
-    const canStatusOnly = createCanProxy<typeof plugin.actions>(
-      new Set(["runtime-status"]),
+    assert.equal(custom.workload.kind, "stateless");
+    assert.equal(custom.workload.image, "ghcr.io/acme/web:1.2.3");
+    assert.equal(custom.workload.replicas, 3);
+    assert.equal(custom.workload.inheritEnvVars, true);
+    assert.deepEqual(custom.workload.ports, [
+      { name: "http", port: 3000, protocol: "TCP" },
+    ]);
+    assert.deepEqual(custom.workload.resources, {
+      cpu: "500m",
+      memory: "512Mi",
+    });
+    assert.equal(custom.outputs.HOST, "web.acme-prod.svc");
+    assert.equal(custom.outputs.PORT, "3000");
+    assert.equal(custom.outputs.INTERNAL_URL, "http://web.acme-prod.svc:3000");
+
+    // Embedded tag in image takes precedence over tag setting
+    const defaults = t.component("app");
+    assert.equal(defaults.workload.image, "nginx:alpine");
+    assert.equal(defaults.workload.replicas, 1);
+  });
+
+  it("enforces role-based panel visibility and RBAC action permissions", async () => {
+    const app = t.component("app").with({
+      project: "acme",
+      environment: "prod",
+      component: "web",
+    });
+
+    const viewer = app.with({ role: "viewer" });
+    assert.deepEqual(viewer.visiblePanels(), ["overview", "deployments"]);
+    const status = await viewer.actions.runtime.status();
+    assert.equal(status.phase, "running");
+    await assert.rejects(
+      () => viewer.actions.runtime.scale({ replicas: 2 }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    assert.equal(overview.visible({ ...baseCtx, can: canStatusOnly }), true);
-    assert.equal(
-      deployments.visible({ ...baseCtx, can: canStatusOnly }),
-      false,
+    await assert.rejects(
+      () => viewer.actions.deployments.deploy({ image: "ghcr.io/acme/web:2" }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
+    );
+    await assert.rejects(
+      () => viewer.actions.deployments.rollback({ revision: 1 }),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
 
-    const canAll = createCanProxy<typeof plugin.actions>(
-      new Set(["runtime-status", "deployments-list"]),
+    const deployer = app.with({ role: "deployer" });
+    assert.deepEqual(await deployer.actions.runtime.scale({ replicas: 2 }), {
+      replicas: 2,
+    });
+
+    const none = app.with({ role: "none" });
+    assert.deepEqual(none.visiblePanels(), []);
+    await assert.rejects(
+      () => none.actions.runtime.status(),
+      (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
-    assert.equal(overview.visible({ ...baseCtx, can: canAll }), true);
-    assert.equal(deployments.visible({ ...baseCtx, can: canAll }), true);
+
+    assert.deepEqual(app.with({ allow: ["runtime.status"] }).visiblePanels(), [
+      "overview",
+    ]);
+    assert.deepEqual(
+      app.with({ allow: ["deployments.list"] }).visiblePanels(),
+      ["deployments"],
+    );
   });
 
   it("rejects invalid action inputs via Zod validation", async () => {
-    const caller = createTestCaller(plugin, {
-      component: "web",
-      componentType: "app",
-      platform: createMemoryPlatform(),
-    });
+    const app = t.component("app").with({ component: "web" });
 
     await assert.rejects(
-      () => caller.runtime.scale({ replicas: -1 }),
+      () => app.actions.runtime.scale({ replicas: -1 }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
-      () => caller.runtime.scale({ replicas: 101 }),
+      () => app.actions.runtime.scale({ replicas: 101 }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
-      () => caller.deployments.deploy({ image: "" }),
+      () => app.actions.deployments.deploy({ image: "" }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
 
     await assert.rejects(
-      () => caller.deployments.rollback({ revision: 0 }),
+      () => app.actions.deployments.rollback({ revision: 0 }),
       (err: unknown) =>
         err instanceof ActionValidationError && err.phase === "input",
     );
   });
 
   it("executes runtime and deployment actions through ctx.platform.component", async () => {
-    const platform = createMemoryPlatform({
-      settings: { image: "ghcr.io/acme/web:1.0.0", replicas: 2 },
-      status: {
-        revision: 1,
-        image: "ghcr.io/acme/web:1.0.0",
-        desiredReplicas: 2,
-        readyReplicas: 2,
-        availableReplicas: 2,
-        updatedReplicas: 2,
-        pods: [
-          {
-            name: "web-0",
-            phase: "Running",
-            ready: true,
-            restarts: 0,
+    const app = t
+      .component("app", { image: "ghcr.io/acme/web:1.0.0", replicas: 2 })
+      .with({
+        component: "web",
+        platform: {
+          status: {
+            revision: 1,
             image: "ghcr.io/acme/web:1.0.0",
-            startedAt: "2026-01-01T00:00:00.000Z",
+            desiredReplicas: 2,
+            readyReplicas: 2,
+            availableReplicas: 2,
+            updatedReplicas: 2,
+            pods: [
+              {
+                name: "web-0",
+                phase: "Running",
+                ready: true,
+                restarts: 0,
+                image: "ghcr.io/acme/web:1.0.0",
+                startedAt: "2026-01-01T00:00:00.000Z",
+              },
+            ],
           },
-        ],
-      },
-    });
+        },
+      });
 
-    const caller = createTestCaller(plugin, {
-      component: "web",
-      componentType: "app",
-      platform,
-    });
-
-    const currentStatus = await caller.runtime.status();
+    const currentStatus = await app.actions.runtime.status();
     assert.equal(currentStatus.phase, "running");
     assert.equal(currentStatus.revision, 1);
     assert.equal(currentStatus.image, "ghcr.io/acme/web:1.0.0");
     assert.equal(currentStatus.pods.length, 1);
 
-    const scaled = await caller.runtime.scale({ replicas: 4 });
+    const scaled = await app.actions.runtime.scale({ replicas: 4 });
     assert.deepEqual(scaled, { replicas: 4 });
-    assert.equal(platform.getSettings()["replicas"], 4);
+    assert.equal(app.platform.getSettings()["replicas"], 4);
 
-    const deployed = await caller.deployments.deploy({
+    const deployed = await app.actions.deployments.deploy({
       image: "ghcr.io/acme/web:2.0.0",
     });
     assert.equal(deployed.image, "ghcr.io/acme/web:2.0.0");
     assert.equal(deployed.revision, 3);
-    assert.equal(platform.getSettings()["image"], "ghcr.io/acme/web:2.0.0");
+    assert.equal(app.platform.getSettings()["image"], "ghcr.io/acme/web:2.0.0");
 
-    const listed = await caller.deployments.list();
+    const listed = await app.actions.deployments.list();
     assert.equal(listed.currentRevision, 3);
     assert.equal(listed.revisions[0]?.revision, 3);
     assert.equal(listed.revisions[0]?.active, true);
@@ -216,13 +194,13 @@ describe("@moonrake/plugin-app", () => {
       true,
     );
 
-    const rolledBack = await caller.deployments.rollback({ revision: 1 });
+    const rolledBack = await app.actions.deployments.rollback({ revision: 1 });
     assert.equal(rolledBack.targetRevision, 1);
     assert.equal(rolledBack.image, "ghcr.io/acme/web:1.0.0");
     assert.equal(rolledBack.revision, 4);
 
     await assert.rejects(
-      () => caller.deployments.rollback({ revision: 99 }),
+      () => app.actions.deployments.rollback({ revision: 99 }),
       (err: unknown) => err instanceof PluginError && err.code === "NOT_FOUND",
     );
   });

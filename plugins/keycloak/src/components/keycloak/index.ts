@@ -16,8 +16,8 @@ export const keycloak = defineComponent({
       adminPassword: { generate: "alphanumeric", length: 32 },
     },
     args: [
-      { when: 'databaseUrl != ""', value: ["start", "--optimized"] },
-      { when: 'databaseUrl == ""', value: ["start-dev"] },
+      { when: '.databaseUrl != ""', value: ["start", "--optimized"] },
+      { when: '.databaseUrl == ""', value: ["start-dev"] },
     ],
     env: {
       KC_BOOTSTRAP_ADMIN_USERNAME: "{{ .settings.adminUser }}",
@@ -26,23 +26,23 @@ export const keycloak = defineComponent({
       KC_HEALTH_ENABLED: "true",
       KC_HTTP_ENABLED: "true",
       KC_HOSTNAME: {
-        when: 'hostname != ""',
+        when: '.hostname != ""',
         value: "{{ .settings.hostname }}",
       },
       KC_DB: {
-        when: 'databaseUrl != ""',
+        when: '.databaseUrl != ""',
         value: "postgres",
       },
       KC_DB_URL: {
-        when: 'databaseUrl != ""',
+        when: '.databaseUrl != ""',
         value: "{{ pgToJdbc .settings.databaseUrl }}",
       },
       KC_DB_USERNAME: {
-        when: 'databaseUrl != ""',
+        when: '.databaseUrl != ""',
         value: "{{ pgUser .settings.databaseUrl }}",
       },
       KC_DB_PASSWORD: {
-        when: 'databaseUrl != ""',
+        when: '.databaseUrl != ""',
         value: "{{ pgPassword .settings.databaseUrl }}",
       },
     },
@@ -51,7 +51,7 @@ export const keycloak = defineComponent({
       memory: "{{ .settings.memory }}",
     },
     route: {
-      when: 'hostname != ""',
+      when: '.hostname != ""',
       host: "{{ .settings.hostname }}",
       port: "http",
     },
