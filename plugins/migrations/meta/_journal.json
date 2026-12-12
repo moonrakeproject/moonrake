@@ -1,0 +1,61 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "app",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/app_v1.snapshot.json",
+      "when": 1797042521552
+    },
+    {
+      "componentType": "postgres",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/postgres_v1.snapshot.json",
+      "when": 1797042691430
+    },
+    {
+      "componentType": "valkey",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/valkey_v1.snapshot.json",
+      "when": 1797042652319
+    },
+    {
+      "componentType": "nats",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/nats_v1.snapshot.json",
+      "when": 1797042691625
+    },
+    {
+      "componentType": "clickhouse",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/clickhouse_v1.snapshot.json",
+      "when": 1797042607408
+    },
+    {
+      "componentType": "meilisearch",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/meilisearch_v1.snapshot.json",
+      "when": 1797042560381
+    },
+    {
+      "componentType": "seaweedfs",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/seaweedfs_v1.snapshot.json",
+      "when": 1797042560570
+    },
+    {
+      "componentType": "keycloak",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/keycloak_v1.snapshot.json",
+      "when": 1797042607600
+    }
+  ]
+}

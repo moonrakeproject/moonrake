@@ -95,6 +95,9 @@ importers:
       '@fontsource/geist-mono':
         specifier: ^5.3.1
         version: 5.3.1
+      '@fontsource/newsreader':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@moonrake/plugin':
         specifier: workspace:*
         version: link:../../packages/plugin
@@ -331,238 +334,32 @@ importers:
         specifier: ^8.4.2
         version: 8.4.2(@types/node@26.6.11)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
 
-  plugins/app:
+  plugins:
     dependencies:
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/clickhouse:
-    dependencies:
+      '@aws-sdk/client-s3':
+        specifier: ^3.1189.0
+        version: 3.1189.0
       '@clickhouse/client':
         specifier: ^1.26.0
         version: 1.26.0
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/keycloak:
-    dependencies:
       '@keycloak/keycloak-admin-client':
         specifier: ^26.8.2
         version: 26.8.2
       '@moonrake/plugin':
         specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
+        version: link:../packages/plugin
       '@moonrake/ui':
         specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/meilisearch:
-    dependencies:
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
+        version: link:../packages/ui
+      ioredis:
+        specifier: ^6.1.1
+        version: 6.1.1
       meilisearch:
         specifier: ^0.64.0
         version: 0.64.0
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/nats:
-    dependencies:
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
       nats:
         specifier: ^2.29.3
         version: 2.29.3
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/postgres:
-    dependencies:
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
       pg:
         specifier: ^8.13.1
         version: 8.23.1
@@ -578,105 +375,13 @@ importers:
     devDependencies:
       '@moonrake/cli':
         specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
+        version: link:../packages/cli
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5
       '@types/pg':
         specifier: ^8.11.10
         version: 8.23.1
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/seaweedfs:
-    dependencies:
-      '@aws-sdk/client-s3':
-        specifier: ^3.1189.0
-        version: 3.1189.0
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      '@vitejs/plugin-react':
-        specifier: ^6.0.0
-        version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
-      typescript:
-        specifier: ^6.0.0
-        version: 6.0.3
-      vite:
-        specifier: ^8.0.0
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-
-  plugins/valkey:
-    dependencies:
-      '@moonrake/plugin':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/plugin
-      '@moonrake/ui':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/ui
-      ioredis:
-        specifier: ^6.1.1
-        version: 6.1.1
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
-    devDependencies:
-      '@moonrake/cli':
-        specifier: ^0.1.0-alpha.1
-        version: link:../../packages/cli
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
       '@types/react':
         specifier: ^19.0.0
         version: 19.3.3
@@ -1931,6 +1636,9 @@ packages:
 
   '@fontsource/geist-mono@5.3.1':
     resolution: {integrity: sha512-Zln23k+Zpo++dJfjTYZ0rJ9fBmWoNBP2b2F60kkeViwTzx1J0EmpEvSMpP4IBrpxJvNTnp3AVCCjgZA4hffS5g==}
+
+  '@fontsource/newsreader@5.3.1':
+    resolution: {integrity: sha512-J5p6/1kMOBRwz09Jg+7S2TI3nIe/zYrIIW9ZK1LA4Xm2onRR2vd5BYMoisQ3/jeu/i9bzbTuf6i8b6BJCrdRdw==}
 
   '@grpc/grpc-js@1.14.7':
     resolution: {integrity: sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ==}
@@ -7658,6 +7366,8 @@ snapshots:
 
   '@fontsource/geist-mono@5.3.1': {}
 
+  '@fontsource/newsreader@5.3.1': {}
+
   '@grpc/grpc-js@1.14.7':
     dependencies:
       '@grpc/proto-loader': 0.8.1
@@ -8552,7 +8262,7 @@ snapshots:
 
   '@types/pg@8.23.1':
     dependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.11
       pg-protocol: 1.16.1
       pg-types: 2.2.0
 

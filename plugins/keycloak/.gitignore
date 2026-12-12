@@ -1,5 +1,0 @@
-node_modules/
-dist/
-.moonrake/dist/
-*.tgz
-.DS_Store

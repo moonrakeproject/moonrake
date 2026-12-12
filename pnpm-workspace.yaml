@@ -1,7 +1,7 @@
 packages:
   - apps/*
   - packages/*
-  - plugins/*
+  - plugins
   - e2e
 
 linkWorkspacePackages: true

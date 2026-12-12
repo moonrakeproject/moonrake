@@ -1,0 +1,35 @@
+import { z } from "zod";
+import { keycloak } from "../../../components/keycloak/index.ts";
+
+export const create = keycloak.mutation
+  .role("editor")
+  .displayName("Create Realm")
+  .description("Create a new Keycloak realm")
+  .input(
+    z.object({
+      realm: z
+        .string()
+        .min(1)
+        .max(63)
+        .regex(
+          /^[a-zA-Z0-9_-]+$/,
+          "Realm name may contain letters, digits, '-' and '_'",
+        ),
+      displayName: z.string().optional(),
+      enabled: z.boolean().default(true),
+    }),
+  )
+  .output(
+    z.object({
+      realm: z.string(),
+      enabled: z.boolean(),
+    }),
+  )
+  .handler(async ({ ctx, input }) => {
+    await ctx.kc.realms.create({
+      realm: input.realm,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
+      enabled: input.enabled,
+    });
+    return { realm: input.realm, enabled: input.enabled };
+  });
