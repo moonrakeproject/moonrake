@@ -1,6 +1,6 @@
 # Moonrake PostgreSQL Plugin
 
-Official Moonrake plugin providing managed PostgreSQL relational databases (`postgres` component type), interactive **SQL Console** and **Table Browser** panels, and on-demand Kubernetes `pg_dump` backup jobs.
+Official Moonrake plugin providing managed PostgreSQL relational databases (`postgres` component type), interactive **SQL Console** and **Table Browser** panels, and on-demand `pg_dump` backup jobs.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
@@ -12,8 +12,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-postgres:0.1.0
 
 ## Component Type: `postgres`
 
-- **Chart:** `charts/postgres` (StatefulSet + PersistentVolumeClaim + credentials Secret + ClusterIP Service)
-- **Kubernetes RBAC Permissions:** Scoped `batch/v1` `jobs` (`create`, `get`, `list`, `watch`) in the target environment namespace for `pg_dump` backup jobs
+- **Workload:** Declarative `stateful` workload (`postgres:{{ .settings.version }}-alpine`, persistent data volume, auto-generated `password` secret, and `pg_isready` readiness probe)
+- **Platform Capabilities:** `jobs:run` (triggers managed `pg_dump` backup jobs via `ctx.platform.jobs`)
 
 ### Settings
 
@@ -43,8 +43,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-postgres:0.1.0
 - `sql.execute` (`editor`, mutating) — Execute write or DDL SQL statements
 - `tables.list` (`viewer`) — List schemas, tables, columns, indexes, and estimated row counts
 - `tables.browse` (`viewer`) — Fetch paginated rows from a table with safely quoted identifiers
-- `backups.create` (`deployer`, mutating) — Launch a Kubernetes `batch/v1` `pg_dump` backup Job
-- `backups.list` (`viewer`) — List `pg_dump` backup Jobs for the database
+- `backups.create` (`deployer`, mutating) — Launch a managed `pg_dump` backup job via `ctx.platform.jobs.run`
+- `backups.list` (`viewer`) — List `pg_dump` backup jobs for the database via `ctx.platform.jobs.list`
 
 ### Panels
 
@@ -53,7 +53,7 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-postgres:0.1.0
 
 ## Local Development
 
-The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions & RBAC), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
+The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component, declarative workload & Zod settings), `src/plugin.ts` (actions & capabilities), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install
@@ -61,7 +61,7 @@ npm run dev              # Local plugin dev server with hot-reloading UI
 npm run serve            # Serve ConnectRPC backend directly via moonrake serve
 npm run typecheck        # Type-check with tsc --noEmit
 npm test                 # Run unit tests
-npm run test:integration # Run PostgreSQL & k3s integration tests (requires Docker)
+npm run test:integration # Run PostgreSQL integration tests (requires Docker)
 npm run build            # Bundle UI panels, migrations, and OCI plugin artifact
 ```
 

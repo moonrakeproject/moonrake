@@ -12,8 +12,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-seaweedfs:0.1.0
 
 ## Component Type: `seaweedfs`
 
-- **Chart:** `charts/seaweedfs`
-- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+- **Workload:** Stateful (`chrislusf/seaweedfs:{{ .settings.version }}`), persistent volume at `/data`, generated S3 credentials mounted to `/etc/seaweedfs/s3.json`, optional public route when `publicDomain` is set
+- **Platform Capabilities:** None (`capabilities: []`)
 
 ### Settings
 

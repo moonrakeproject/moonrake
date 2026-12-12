@@ -1,6 +1,0 @@
-settings:
-  version: "1.13"
-  env: production
-  storageSize: 10Gi
-  maxIndexingMemoryMb: 1024
-  noAnalytics: true

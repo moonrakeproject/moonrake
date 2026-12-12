@@ -36,9 +36,12 @@ function canonicalizeJson(value: unknown): unknown {
 }
 
 describe("@moonrake/plugin-seaweedfs", () => {
-  it("serializes a valid manifest, schema snapshot, and zero K8s permissions", () => {
+  it("serializes a valid manifest, workload spec, schema snapshot, and zero capabilities", () => {
+    assert.deepEqual(plugin.capabilities, []);
+
     const manifest = serializeManifest(plugin, {
       panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
     });
     assert.equal(manifest.name, "seaweedfs");
     assert.equal(manifest.version, "0.1.0");
@@ -46,7 +49,7 @@ describe("@moonrake/plugin-seaweedfs", () => {
       manifest.backend?.image,
       "ghcr.io/moonrakeproject/plugin-seaweedfs-backend:0.1.0",
     );
-    assert.equal(manifest.declaredPermissions, undefined);
+    assert.equal(manifest.capabilities, undefined);
     assert.equal(manifest.componentTypes.length, 1);
 
     const st = manifest.componentTypes[0];
@@ -54,15 +57,81 @@ describe("@moonrake/plugin-seaweedfs", () => {
     assert.equal(st.id, "seaweedfs");
     assert.equal(st.icon, "hard-drive");
     assert.equal(st.schemaVersion, 1);
-    assert.equal(st.chart, "charts/seaweedfs");
+    assert.equal(st.workload.kind, "stateful");
+    assert.equal(
+      st.workload.image,
+      "chrislusf/seaweedfs:{{ .settings.version }}",
+    );
+    assert.deepEqual(st.workload.ports, [
+      { name: "s3", port: "{{ .settings.s3Port }}" },
+      { name: "master", port: 9333 },
+      { name: "filer", port: 8888 },
+    ]);
+    assert.deepEqual(st.workload.secrets, {
+      accessKeyId: { generate: "alphanumeric", length: 20 },
+      secretAccessKey: { generate: "alphanumeric", length: 40 },
+    });
+    assert.equal(st.workload.files?.length, 1);
+    assert.equal(st.workload.files?.[0]?.path, "/etc/seaweedfs/s3.json");
+    assert.equal(st.workload.files?.[0]?.secret, true);
+    assert.deepEqual(st.workload.args, [
+      "server",
+      "-dir=/data",
+      "-s3",
+      "-s3.port={{ .settings.s3Port }}",
+      "-s3.config=/etc/seaweedfs/s3.json",
+      "-volume.max=0",
+      "-master.volumeSizeLimitMB={{ .settings.volumeSizeLimitMb }}",
+    ]);
+    assert.deepEqual(st.workload.volumes, [
+      {
+        name: "data",
+        mountPath: "/data",
+        size: "{{ .settings.storageSize }}",
+      },
+    ]);
+    assert.deepEqual(st.workload.route, {
+      when: '(.publicDomain // "") != ""',
+      host: "{{ .settings.publicDomain }}",
+      port: "s3",
+    });
+    assert.deepEqual(st.workload.probes?.readiness, {
+      tcpSocket: { port: "s3" },
+      initialDelaySeconds: 5,
+      periodSeconds: 10,
+    });
     assert.deepEqual(
-      st.outputs.map((o) => ({ name: o.name, sensitive: o.sensitive })),
+      st.outputs.map((o) => ({
+        name: o.name,
+        value: o.value,
+        sensitive: Boolean(o.sensitive),
+      })),
       [
-        { name: "S3_ENDPOINT", sensitive: false },
-        { name: "S3_REGION", sensitive: false },
-        { name: "S3_PUBLIC_URL", sensitive: false },
-        { name: "S3_ACCESS_KEY_ID", sensitive: true },
-        { name: "S3_SECRET_ACCESS_KEY", sensitive: true },
+        {
+          name: "S3_ENDPOINT",
+          value: "http://{{ .service.host }}:{{ .service.port.s3 }}",
+          sensitive: false,
+        },
+        {
+          name: "S3_REGION",
+          value: "{{ .settings.region }}",
+          sensitive: false,
+        },
+        {
+          name: "S3_PUBLIC_URL",
+          value: "{{ .route.url | default .outputs.S3_ENDPOINT }}",
+          sensitive: false,
+        },
+        {
+          name: "S3_ACCESS_KEY_ID",
+          value: "{{ .secrets.accessKeyId }}",
+          sensitive: true,
+        },
+        {
+          name: "S3_SECRET_ACCESS_KEY",
+          value: "{{ .secrets.secretAccessKey }}",
+          sensitive: true,
+        },
       ],
     );
 

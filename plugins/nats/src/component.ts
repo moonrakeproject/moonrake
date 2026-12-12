@@ -14,20 +14,9 @@ export const natsSettings = z.object({
     description: "NATS server version",
     group: "Runtime",
   }),
-  username: z
-    .string()
-    .min(1)
-    .max(63)
-    .default("nats")
-    .meta({
-      title: "Username",
-      description: "Client authentication username",
-      examples: ["nats"],
-      group: "Authentication",
-    }),
   jetstreamEnabled: z.boolean().default(true).meta({
     title: "JetStream Enabled",
-    description: "Enable JetStream persistence engine (-js)",
+    description: "Enable JetStream persistence engine",
     group: "JetStream",
   }),
   maxMemoryMb: z.number().int().min(32).max(65536).default(256).meta({
@@ -59,47 +48,66 @@ export const natsSettings = z.object({
   }),
 });
 
+const NATS_CONFIG_TEMPLATE = [
+  "port: 4222",
+  "http_port: 8222",
+  "max_payload: {{ .settings.maxPayloadKb }}KB",
+  "authorization {",
+  '  token: "{{ .secrets.token }}"',
+  "}",
+  "{{ if .settings.jetstreamEnabled -}}",
+  "jetstream {",
+  "  store_dir: /data/jetstream",
+  "  max_mem: {{ .settings.maxMemoryMb }}M",
+  "  max_file: {{ .settings.maxStorageGb }}G",
+  "}",
+  "{{ end -}}",
+  "",
+].join("\n");
+
 interface ResolveNatsOptionsArgs {
   readonly serviceHost: string;
-  readonly settings: {
-    readonly username: string;
-  };
   readonly outputs: Readonly<Record<string, string | undefined>>;
 }
 
 function resolveNatsOptions(args: ResolveNatsOptionsArgs): ConnectionOptions {
-  const token = args.outputs["NATS_TOKEN"] || undefined;
+  const explicitToken = args.outputs["NATS_TOKEN"]?.trim() || undefined;
   const natsUrl = args.outputs["NATS_URL"];
   if (natsUrl && natsUrl.trim().length > 0) {
     try {
       const parsed = new URL(natsUrl);
-      const user = parsed.username
+      const urlUser = parsed.username
         ? decodeURIComponent(parsed.username)
-        : args.outputs["NATS_USER"];
-      const pass = parsed.password
+        : undefined;
+      const urlPass = parsed.password
         ? decodeURIComponent(parsed.password)
-        : args.outputs["NATS_PASSWORD"];
+        : undefined;
+      const token =
+        explicitToken ?? (urlUser && !urlPass ? urlUser : undefined);
       return {
         servers: `nats://${parsed.hostname}:${parsed.port || "4222"}`,
-        ...(user ? { user } : {}),
-        ...(pass ? { pass } : {}),
-        ...(token ? { token } : {}),
+        ...(token
+          ? { token }
+          : {
+              ...(urlUser ? { user: urlUser } : {}),
+              ...(urlPass ? { pass: urlPass } : {}),
+            }),
         timeout: 5000,
       };
     } catch {
-      return { servers: natsUrl, ...(token ? { token } : {}), timeout: 5000 };
+      return {
+        servers: natsUrl,
+        ...(explicitToken ? { token: explicitToken } : {}),
+        timeout: 5000,
+      };
     }
   }
 
   const host = args.outputs["NATS_HOST"] || args.serviceHost || "127.0.0.1";
   const port = args.outputs["NATS_PORT"] ?? "4222";
-  const user = args.outputs["NATS_USER"] ?? args.settings.username;
-  const pass = args.outputs["NATS_PASSWORD"];
   return {
     servers: `nats://${host}:${port}`,
-    ...(user ? { user } : {}),
-    ...(pass ? { pass } : {}),
-    ...(token ? { token } : {}),
+    ...(explicitToken ? { token: explicitToken } : {}),
     timeout: 5000,
   };
 }
@@ -114,31 +122,64 @@ export const nats = defineComponent({
   displayName: "NATS",
   icon: "radio",
   description: "Managed NATS & JetStream messaging broker",
-  chart: "charts/nats",
+  workload: {
+    kind: "stateful",
+    image: "nats:{{ .settings.version }}-alpine",
+    ports: [
+      { name: "client", port: 4222 },
+      { name: "monitor", port: 8222 },
+    ],
+    secrets: {
+      token: { generate: "alphanumeric", length: 32 },
+    },
+    files: [
+      {
+        path: "/etc/nats/nats.conf",
+        secret: true,
+        content: NATS_CONFIG_TEMPLATE,
+      },
+    ],
+    args: ["-c", "/etc/nats/nats.conf"],
+    volumes: [
+      {
+        name: "jetstream",
+        mountPath: "/data/jetstream",
+        size: "{{ .settings.storageSize }}",
+        when: ".jetstreamEnabled",
+      },
+    ],
+    probes: {
+      readiness: {
+        httpGet: { path: "/healthz", port: "monitor" },
+        initialDelaySeconds: 3,
+        periodSeconds: 10,
+      },
+    },
+  },
   settings: natsSettings,
   outputs: {
     NATS_HOST: {
       description: "Cluster DNS hostname for NATS",
-      source: "service:{{.instance}}:host",
+      value: "{{ .service.host }}",
     },
     NATS_PORT: {
       description: "NATS client TCP port",
-      source: "service:{{.instance}}:port:client",
+      value: "{{ .service.port.client }}",
     },
-    NATS_USER: {
-      description: "NATS client username",
-      source: "secret:{{.instance}}-auth:username",
+    NATS_MONITOR_URL: {
+      description: "NATS HTTP monitoring endpoint URL",
+      value: "http://{{ .outputs.NATS_HOST }}:{{ .service.port.monitor }}",
     },
-    NATS_PASSWORD: {
-      description: "NATS client password",
+    NATS_TOKEN: {
+      description: "NATS client authentication token",
       sensitive: true,
-      source: "secret:{{.instance}}-auth:password",
+      value: "{{ .secrets.token }}",
     },
     NATS_URL: {
       description: "Authenticated NATS connection URL",
       sensitive: true,
-      source:
-        "template:nats://{{.outputs.NATS_USER}}:{{.outputs.NATS_PASSWORD}}@{{.outputs.NATS_HOST}}:{{.outputs.NATS_PORT}}",
+      value:
+        "nats://{{ .outputs.NATS_TOKEN }}@{{ .outputs.NATS_HOST }}:{{ .outputs.NATS_PORT }}",
     },
   },
   use: async ({ ctx, next }) => {

@@ -47,10 +47,10 @@ describe("clickhouse plugin integration (testcontainers)", () => {
         outputs: {
           CLICKHOUSE_HOST: host,
           CLICKHOUSE_HTTP_PORT: String(port),
+          CLICKHOUSE_HTTP_URL: baseUrl,
           CLICKHOUSE_DATABASE: CLICKHOUSE_DB,
           CLICKHOUSE_USER,
           CLICKHOUSE_PASSWORD,
-          CLICKHOUSE_URL: `http://${encodeURIComponent(CLICKHOUSE_USER)}:${encodeURIComponent(CLICKHOUSE_PASSWORD)}@${host}:${port}/${CLICKHOUSE_DB}`,
         },
       },
     });

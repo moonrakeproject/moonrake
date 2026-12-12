@@ -1,6 +1,0 @@
-apiVersion: v2
-name: keycloak
-description: Helm chart for managed Keycloak identity and access management instances
-type: application
-version: 0.1.0
-appVersion: "26.1"

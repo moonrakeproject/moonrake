@@ -52,7 +52,16 @@ describe("keycloak plugin", () => {
     assert.equal(manifest.componentTypes.length, 1);
     assert.equal(manifest.componentTypes[0]?.id, "keycloak");
     assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
-    assert.equal(manifest.declaredPermissions, undefined);
+    assert.equal(manifest.componentTypes[0]?.workload.kind, "stateless");
+    assert.equal(
+      manifest.componentTypes[0]?.workload.image,
+      "quay.io/keycloak/keycloak:{{ .settings.version }}",
+    );
+    assert.equal(manifest.capabilities, undefined);
+
+    const versionProp =
+      manifest.componentTypes[0]?.settingsSchema.properties["version"];
+    assert.deepEqual(versionProp?.enum, ["26.0", "26.1"]);
 
     const dbProp =
       manifest.componentTypes[0]?.settingsSchema.properties["databaseUrl"];
@@ -64,8 +73,8 @@ describe("keycloak plugin", () => {
 
     const outputNames = manifest.componentTypes[0]?.outputs.map((o) => o.name);
     assert.deepEqual(outputNames, [
-      "KEYCLOAK_URL",
       "KEYCLOAK_INTERNAL_URL",
+      "KEYCLOAK_URL",
       "KEYCLOAK_ADMIN_USER",
       "KEYCLOAK_ADMIN_PASSWORD",
     ]);

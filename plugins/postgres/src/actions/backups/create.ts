@@ -1,14 +1,11 @@
 import { z } from "zod";
-import { backupJob } from "../../backup_job.ts";
 import { postgres } from "../../component.ts";
 import { backupJobSchema, mapBackupJob } from "./list.ts";
 
 export const create = postgres.mutation
   .role("deployer")
   .displayName("Create Backup")
-  .description(
-    "Trigger a Kubernetes batch/v1 Job running pg_dump in the component namespace",
-  )
+  .description("Trigger a pg_dump backup job for this database")
   .input(
     z
       .object({
@@ -20,33 +17,31 @@ export const create = postgres.mutation
   .output(backupJobSchema)
   .handler(async ({ ctx, input }) => {
     const pgVersion = ctx.settings.version.trim() || "17";
-    const jobName = backupJob.buildName({
-      component: ctx.component,
-      label: input.label,
-    });
-    const manifest = backupJob.buildManifest({
-      jobName,
-      namespace: ctx.namespace,
-      component: ctx.component,
-      serviceHost: ctx.serviceHost,
-      pgVersion,
-      format: input.format,
+    const dumpFlag = input.format === "plain" ? "-Fp" : "-Fc";
+    const ext = input.format === "plain" ? "sql" : "dump";
+
+    const job = await ctx.platform.jobs.run({
+      image: `postgres:${pgVersion}-alpine`,
+      command: [
+        "sh",
+        "-c",
+        `set -eu; out="/tmp/backup-$(date -u +%Y%m%d%H%M%S).${ext}"; pg_dump ${dumpFlag} -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -f "$out" && ls -lh "$out"`,
+      ],
+      env: {
+        PGHOST: ctx.outputs.PGHOST || ctx.serviceHost || "127.0.0.1",
+        PGPORT: ctx.outputs.PGPORT || "5432",
+        PGDATABASE: ctx.outputs.PGDATABASE || ctx.settings.database,
+        PGUSER: ctx.outputs.PGUSER || ctx.settings.username,
+      },
+      secretEnv: {
+        PGPASSWORD: "password",
+      },
+      labels: {
+        format: input.format,
+        ...(input.label ? { label: input.label } : {}),
+      },
+      ttlSecondsAfterFinished: 86400,
     });
 
-    const created = await ctx.getBatchApi().createNamespacedJob({
-      namespace: ctx.namespace,
-      body: manifest,
-    });
-    return (
-      mapBackupJob(created, ctx.namespace) ?? {
-        jobName,
-        namespace: ctx.namespace,
-        status: "pending",
-        format: input.format,
-        createdAt: new Date().toISOString(),
-        active: 0,
-        succeeded: 0,
-        failed: 0,
-      }
-    );
+    return mapBackupJob(job, ctx.namespace);
   });

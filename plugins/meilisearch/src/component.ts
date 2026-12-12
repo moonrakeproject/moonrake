@@ -46,21 +46,55 @@ export const meilisearch = defineComponent({
   displayName: "Meilisearch",
   icon: "search",
   description: "Fast, typo-tolerant full-text search engine",
-  chart: "charts/meilisearch",
+  workload: {
+    kind: "stateful",
+    image: "getmeili/meilisearch:v{{ .settings.version }}",
+    ports: [{ name: "http", port: 7700 }],
+    secrets: {
+      masterKey: { generate: "alphanumeric", length: 32 },
+    },
+    env: {
+      MEILI_HTTP_ADDR: "0.0.0.0:7700",
+      MEILI_DB_PATH: "/meili_data/data.ms",
+      MEILI_ENV: "{{ .settings.env }}",
+      MEILI_MASTER_KEY: "{{ .secrets.masterKey }}",
+      MEILI_MAX_INDEXING_MEMORY: "{{ .settings.maxIndexingMemoryMb }}Mb",
+      MEILI_NO_ANALYTICS: "{{ .settings.noAnalytics }}",
+    },
+    volumes: [
+      {
+        name: "data",
+        mountPath: "/meili_data",
+        size: "{{ .settings.storageSize }}",
+      },
+    ],
+    probes: {
+      readiness: {
+        httpGet: { path: "/health", port: "http" },
+        initialDelaySeconds: 5,
+        periodSeconds: 10,
+      },
+      liveness: {
+        httpGet: { path: "/health", port: "http" },
+        initialDelaySeconds: 15,
+        periodSeconds: 20,
+      },
+    },
+  },
   settings: meilisearchSettings,
   outputs: {
     MEILI_HOST: {
+      value: "{{ .service.host }}",
       description: "Cluster DNS hostname for the Meilisearch instance",
-      source: "service:{{.instance}}:host",
     },
     MEILI_URL: {
+      value: "http://{{ .service.host }}:{{ .service.port.http }}",
       description: "Internal HTTP URL for the Meilisearch REST API",
-      source: "template:http://{{.outputs.MEILI_HOST}}:7700",
     },
     MEILI_MASTER_KEY: {
+      value: "{{ .secrets.masterKey }}",
       description: "Master API key used to authenticate Meilisearch requests",
       sensitive: true,
-      source: "secret:{{.instance}}-master-key:MEILI_MASTER_KEY",
     },
   },
   use: async ({ ctx, next }) => {

@@ -1,208 +1,136 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, it } from "node:test";
-import { AppsV1Api, CoreV1Api, KubeConfig } from "@kubernetes/client-node";
-import { createTestServer } from "@moonrake/plugin/test";
-import { K3sContainer } from "@testcontainers/k3s";
+import { createMemoryPlatform, createTestServer } from "@moonrake/plugin/test";
 import { plugin } from "./plugin.ts";
 
-interface WaitForArgs<T> {
-  readonly description: string;
-  readonly timeoutMs: number;
-  readonly intervalMs?: number;
-  readonly check: () => Promise<T | undefined>;
-}
+const CONNECT_CODE_NOT_FOUND = 5;
 
-async function waitFor<T>(args: WaitForArgs<T>): Promise<T> {
-  const intervalMs = args.intervalMs ?? 500;
-  const deadline = Date.now() + args.timeoutMs;
-  let lastError: unknown;
-
-  while (Date.now() < deadline) {
-    try {
-      const value = await args.check();
-      if (value !== undefined) {
-        return value;
-      }
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-
-  const suffix =
-    lastError instanceof Error ? ` (last error: ${lastError.message})` : "";
-  throw new Error(
-    `Timed out after ${args.timeoutMs}ms waiting for ${args.description}${suffix}`,
+function isNotFoundConnectError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.name === "ConnectError" &&
+    "code" in err &&
+    err.code === CONNECT_CODE_NOT_FOUND
   );
 }
 
-describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
-  it("runs runtime.status, runtime.scale, deployments.deploy, deployments.list, and deployments.rollback against live k3s", async () => {
-    const container = await new K3sContainer(
-      "rancher/k3s:v1.31.4-k3s1",
-    ).start();
-    const tempDir = await mkdtemp(join(tmpdir(), "moonrake-app-k3s-"));
-    const prevKubeConfig = process.env["KUBECONFIG"];
+describe("@moonrake/plugin-app integration (ConnectRPC + memory platform)", () => {
+  it("runs runtime.status, runtime.scale, deployments.deploy, deployments.list, and deployments.rollback over ConnectRPC", async () => {
+    const initialImage = "ghcr.io/acme/demo:1.0.0";
+    const updatedImage = "ghcr.io/acme/demo:2.0.0";
+
+    const platform = createMemoryPlatform({
+      settings: {
+        image: initialImage,
+        tag: "1.0.0",
+        replicas: 1,
+      },
+      status: {
+        revision: 1,
+        image: initialImage,
+        desiredReplicas: 1,
+        readyReplicas: 1,
+        availableReplicas: 1,
+        updatedReplicas: 1,
+        pods: [
+          {
+            name: "demo-abc123",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            image: initialImage,
+            startedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    const server = await createTestServer(plugin, {
+      token: "app-integration-token",
+      platform,
+      context: {
+        project: "acme",
+        environment: "integration",
+        namespace: "acme-integration",
+        component: "demo",
+        componentType: "app",
+        actor: { user: "deployer", groups: ["moonrake:deployers"] },
+      },
+    });
 
     try {
-      const rawKubeConfig = container.getKubeConfig();
-      const kubeconfigPath = join(tempDir, "kubeconfig.yaml");
-      await writeFile(kubeconfigPath, rawKubeConfig, "utf8");
-      process.env["KUBECONFIG"] = kubeconfigPath;
+      // 1. runtime.status reports initial running state and pod health
+      const initialStatus = await server.caller.runtime.status();
+      assert.equal(initialStatus.phase, "running");
+      assert.equal(initialStatus.desiredReplicas, 1);
+      assert.equal(initialStatus.readyReplicas, 1);
+      assert.equal(initialStatus.image, initialImage);
+      assert.equal(initialStatus.revision, 1);
+      assert.equal(initialStatus.pods.length, 1);
+      assert.equal(initialStatus.pods[0]?.name, "demo-abc123");
 
-      const kubeConfig = new KubeConfig();
-      kubeConfig.loadFromString(rawKubeConfig);
+      // 2. runtime.scale persists replicas via platform.component.updateSettings
+      const scaled = await server.caller.runtime.scale({ replicas: 3 });
+      assert.deepEqual(scaled, { replicas: 3 });
+      assert.equal(platform.getSettings()["replicas"], 3);
 
-      const coreApi = kubeConfig.makeApiClient(CoreV1Api);
-      const appsApi = kubeConfig.makeApiClient(AppsV1Api);
-
-      const namespace = "moonrake-app-it";
-      const deploymentName = "demo";
-      const initialImage = "registry.k8s.io/pause:3.9";
-      const updatedImage = "registry.k8s.io/pause:3.10";
-
-      await coreApi.createNamespace({
-        body: {
-          metadata: {
-            name: namespace,
-          },
-        },
+      platform.setStatus({
+        desiredReplicas: 3,
+        readyReplicas: 1,
+        availableReplicas: 1,
+        updatedReplicas: 1,
       });
+      const scalingStatus = await server.caller.runtime.status();
+      assert.equal(scalingStatus.phase, "deploying");
+      assert.equal(scalingStatus.desiredReplicas, 3);
 
-      await appsApi.createNamespacedDeployment({
-        namespace,
-        body: {
-          metadata: {
-            name: deploymentName,
-            namespace,
-            labels: {
-              "moonrake.io/component": deploymentName,
-            },
-          },
-          spec: {
-            replicas: 1,
-            selector: {
-              matchLabels: {
-                "moonrake.io/component": deploymentName,
-              },
-            },
-            template: {
-              metadata: {
-                labels: {
-                  "moonrake.io/component": deploymentName,
-                },
-              },
-              spec: {
-                containers: [
-                  {
-                    name: "app",
-                    image: initialImage,
-                  },
-                ],
-              },
-            },
-          },
-        },
+      // 3. deployments.deploy updates image/tag settings and bumps revision
+      const deployed = await server.caller.deployments.deploy({
+        image: updatedImage,
+        tag: "2.0.0",
       });
+      assert.equal(deployed.image, updatedImage);
+      assert.equal(deployed.revision, 3);
+      assert.ok(deployed.restartedAt.length > 0);
+      assert.equal(platform.getSettings()["image"], updatedImage);
+      assert.equal(platform.getSettings()["tag"], "2.0.0");
 
-      const server = await createTestServer(plugin, {
-        token: "app-integration-token",
-        context: {
-          project: "acme",
-          environment: "integration",
-          namespace,
-          component: deploymentName,
-          componentType: "app",
-          actor: { user: "deployer", groups: ["moonrake:deployers"] },
-        },
+      // 4. deployments.list returns sorted revision history with active marker
+      const history = await server.caller.deployments.list();
+      assert.equal(history.currentRevision, 3);
+      assert.equal(history.revisions.length, 3);
+      assert.equal(history.revisions[0]?.revision, 3);
+      assert.equal(history.revisions[0]?.image, updatedImage);
+      assert.equal(history.revisions[0]?.active, true);
+      assert.equal(
+        history.revisions.some(
+          (rev) =>
+            rev.revision === 1 && rev.image === initialImage && !rev.active,
+        ),
+        true,
+      );
+
+      // 5. deployments.rollback to revision 1 reverts image and settings
+      const rolledBack = await server.caller.deployments.rollback({
+        revision: 1,
       });
+      assert.equal(rolledBack.targetRevision, 1);
+      assert.equal(rolledBack.image, initialImage);
+      assert.equal(rolledBack.revision, 4);
+      assert.equal(platform.getSettings()["image"], initialImage);
+      assert.equal(platform.getSettings()["replicas"], 1);
 
-      try {
-        // 1. Wait for k3s Deployment controller to reconcile revision 1 and verify runtime.status
-        const initialStatus = await waitFor({
-          description: "Deployment revision 1 in k3s",
-          timeoutMs: 60_000,
-          check: async () => {
-            const status = await server.caller.runtime.status();
-            return status.revision >= 1 ? status : undefined;
-          },
-        });
-        assert.equal(initialStatus.desiredReplicas, 1);
-        assert.equal(initialStatus.image, initialImage);
-        assert.equal(initialStatus.revision, 1);
+      const revertedStatus = await server.caller.runtime.status();
+      assert.equal(revertedStatus.image, initialImage);
+      assert.equal(revertedStatus.revision, 4);
 
-        // 2. runtime.scale to 2 replicas and verify real Deployment spec in k3s
-        const scaled = await server.caller.runtime.scale({ replicas: 2 });
-        assert.equal(scaled.replicas, 2);
-
-        const afterScaleDep = await appsApi.readNamespacedDeployment({
-          name: deploymentName,
-          namespace,
-        });
-        assert.equal(afterScaleDep.spec?.replicas, 2);
-
-        const scaledStatus = await server.caller.runtime.status();
-        assert.equal(scaledStatus.desiredReplicas, 2);
-
-        // 3. deployments.deploy new image tag, triggering ReplicaSet revision 2 in k3s
-        const deployed = await server.caller.deployments.deploy({
-          tag: "3.10",
-        });
-        assert.equal(deployed.image, updatedImage);
-        assert.ok(deployed.restartedAt.length > 0);
-
-        // 4. deployments.list verifies real ReplicaSet history in k3s
-        const history = await waitFor({
-          description: "ReplicaSet revision 2 in k3s",
-          timeoutMs: 60_000,
-          check: async () => {
-            const listed = await server.caller.deployments.list();
-            const hasRev1 = listed.revisions.some(
-              (r) => r.revision === 1 && r.image === initialImage,
-            );
-            const hasRev2 = listed.revisions.some(
-              (r) => r.revision === 2 && r.image === updatedImage && r.active,
-            );
-            return listed.currentRevision >= 2 && hasRev1 && hasRev2
-              ? listed
-              : undefined;
-          },
-        });
-        assert.equal(history.currentRevision, 2);
-        assert.ok(history.revisions.length >= 2);
-
-        // 5. deployments.rollback to revision 1 and verify image reverted on real Deployment
-        const rolledBack = await server.caller.deployments.rollback({
-          revision: 1,
-        });
-        assert.equal(rolledBack.targetRevision, 1);
-        assert.equal(rolledBack.image, initialImage);
-
-        const revertedDep = await appsApi.readNamespacedDeployment({
-          name: deploymentName,
-          namespace,
-        });
-        assert.equal(
-          revertedDep.spec?.template?.spec?.containers?.[0]?.image,
-          initialImage,
-        );
-
-        const revertedStatus = await server.caller.runtime.status();
-        assert.equal(revertedStatus.image, initialImage);
-      } finally {
-        await server.close();
-      }
+      // 6. deployments.rollback with missing revision returns ConnectError NotFound
+      await assert.rejects(
+        () => server.caller.deployments.rollback({ revision: 999 }),
+        (err: unknown) => isNotFoundConnectError(err),
+      );
     } finally {
-      if (prevKubeConfig === undefined) {
-        delete process.env["KUBECONFIG"];
-      } else {
-        process.env["KUBECONFIG"] = prevKubeConfig;
-      }
-      await rm(tempDir, { recursive: true, force: true });
-      await container.stop();
+      await server.close();
     }
   });
 });

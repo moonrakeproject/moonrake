@@ -8,20 +8,18 @@ Thank you for your interest in contributing to the Moonrake PostgreSQL plugin!
 
 - [Node.js](https://nodejs.org/) 24+
 - [Docker](https://www.docker.com/) (required for container-backed integration tests via `npm run test:integration`)
-- [Helm](https://helm.sh/) 3+
 
 ## Commands
 
-| Command                     | Description                                                            |
-| --------------------------- | ---------------------------------------------------------------------- |
-| `npm run dev`               | Start the local Moonrake plugin dev server with hot-reloading UI       |
-| `npm run serve`             | Run the ConnectRPC plugin backend directly from `src/plugin.ts`        |
-| `npm run typecheck`         | Type-check TypeScript sources (`tsc --noEmit`)                         |
-| `npm test`                  | Run unit tests (`src/plugin.test.ts`)                                  |
-| `npm run test:integration`  | Run PostgreSQL & k3s integration tests (requires Docker)               |
-| `npm run build`             | Bundle UI panels, package migrations, and generate the plugin artifact |
-| `npm run migrate`           | Generate a `gojq` (`.jq`) migration after settings schema changes      |
-| `helm lint charts/postgres` | Lint the `postgres` component Helm chart                               |
+| Command                    | Description                                                            |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `npm run dev`              | Start the local Moonrake plugin dev server with hot-reloading UI       |
+| `npm run serve`            | Run the ConnectRPC plugin backend directly from `src/plugin.ts`        |
+| `npm run typecheck`        | Type-check TypeScript sources (`tsc --noEmit`)                         |
+| `npm test`                 | Run unit tests (`src/plugin.test.ts`)                                  |
+| `npm run test:integration` | Run PostgreSQL integration tests (requires Docker)                     |
+| `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact |
+| `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes      |
 
 ## Code Conventions
 
@@ -40,10 +38,9 @@ Thank you for your interest in contributing to the Moonrake PostgreSQL plugin!
    npm run typecheck
    npm test
    npm run build
-   helm lint charts/postgres
    ```
 
-   Run `npm run test:integration` when modifying SQL queries, table browsing, or Kubernetes backup job behavior.
+   Run `npm run test:integration` when modifying SQL queries, table browsing, or backup job behavior.
 4. Open a pull request on `moonrakeproject/moonrake` with a clear description of your change.
 
 ## Code of Conduct

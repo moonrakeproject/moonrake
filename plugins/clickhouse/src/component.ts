@@ -95,51 +95,79 @@ export const clickhouse = defineComponent({
   icon: "database",
   description:
     "Column-oriented analytical database (OLAP) for real-time SQL queries",
-  chart: "charts/clickhouse",
+  workload: {
+    kind: "stateful",
+    image: "clickhouse/clickhouse-server:{{ .settings.version }}-alpine",
+    ports: [
+      { name: "http", port: 8123 },
+      { name: "native", port: 9000 },
+    ],
+    secrets: {
+      password: { generate: "alphanumeric", length: 32 },
+    },
+    env: {
+      CLICKHOUSE_DB: "{{ .settings.database }}",
+      CLICKHOUSE_USER: "{{ .settings.username }}",
+      CLICKHOUSE_PASSWORD: "{{ .secrets.password }}",
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1",
+    },
+    volumes: [
+      {
+        name: "data",
+        mountPath: "/var/lib/clickhouse",
+        size: "{{ .settings.storageSize }}",
+      },
+    ],
+    resources: {
+      cpu: "{{ .settings.cpu }}",
+      memory: "{{ .settings.memory }}",
+    },
+    probes: {
+      readiness: {
+        httpGet: { path: "/ping", port: "http" },
+      },
+    },
+  },
   settings: clickhouseSettings,
   outputs: {
     CLICKHOUSE_HOST: {
+      value: "{{ .service.host }}",
       description: "Cluster-internal DNS hostname for ClickHouse",
-      source: "service:{{.instance}}:host",
     },
     CLICKHOUSE_HTTP_PORT: {
+      value: "{{ .service.port.http }}",
       description: "ClickHouse HTTP interface port",
-      source: "service:{{.instance}}:port:http",
     },
     CLICKHOUSE_NATIVE_PORT: {
+      value: "{{ .service.port.native }}",
       description: "ClickHouse native TCP protocol port",
-      source: "service:{{.instance}}:port:native",
+    },
+    CLICKHOUSE_HTTP_URL: {
+      value: "http://{{ .service.host }}:{{ .service.port.http }}",
+      description: "ClickHouse HTTP interface URL",
     },
     CLICKHOUSE_DATABASE: {
+      value: "{{ .settings.database }}",
       description: "Default ClickHouse database name",
-      source: "secret:{{.instance}}-credentials:database",
     },
     CLICKHOUSE_USER: {
+      value: "{{ .settings.username }}",
       description: "ClickHouse username",
-      source: "secret:{{.instance}}-credentials:username",
     },
     CLICKHOUSE_PASSWORD: {
+      value: "{{ .secrets.password }}",
       description: "ClickHouse user password",
       sensitive: true,
-      source: "secret:{{.instance}}-credentials:password",
-    },
-    CLICKHOUSE_URL: {
-      description: "Full ClickHouse HTTP connection URL with credentials",
-      sensitive: true,
-      source:
-        "template:http://{{.outputs.CLICKHOUSE_USER}}:{{.outputs.CLICKHOUSE_PASSWORD}}@{{.outputs.CLICKHOUSE_HOST}}:{{.outputs.CLICKHOUSE_HTTP_PORT}}/{{.outputs.CLICKHOUSE_DATABASE}}",
     },
   },
   use: async ({ ctx, next }) => {
     const port = ctx.outputs.CLICKHOUSE_HTTP_PORT?.trim() || "8123";
     const host = ctx.outputs.CLICKHOUSE_HOST?.trim() || ctx.serviceHost.trim();
-    const url = ctx.outputs.CLICKHOUSE_HOST?.trim()
-      ? `http://${ctx.outputs.CLICKHOUSE_HOST.trim()}:${port}`
-      : ctx.outputs.CLICKHOUSE_URL?.trim()
-        ? new URL(ctx.outputs.CLICKHOUSE_URL.trim()).origin
-        : host.length > 0
-          ? `http://${host}:${port}`
-          : ctx.requireOutput("CLICKHOUSE_HOST");
+    const url = ctx.outputs.CLICKHOUSE_HTTP_URL?.trim()
+      ? new URL(ctx.outputs.CLICKHOUSE_HTTP_URL.trim()).origin
+      : host.length > 0
+        ? `http://${host}:${port}`
+        : ctx.requireOutput("CLICKHOUSE_HOST");
     const ch = createClient({
       url,
       username: ctx.requireOutput("CLICKHOUSE_USER"),

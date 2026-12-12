@@ -41,19 +41,9 @@ export const valkeySettings = z.object({
     .default("1Gi")
     .meta({
       title: "Storage Size",
-      description: "PersistentVolumeClaim size when persistence is enabled",
+      description: "Persistent volume size when persistence is enabled",
       examples: ["1Gi", "5Gi", "10Gi"],
       group: "Storage",
-    }),
-  passwordSecretRef: z
-    .string()
-    .default("")
-    .meta({
-      title: "Password Secret Reference",
-      description:
-        "Optional existing Secret name (key: password) to use instead of auto-generating a password",
-      examples: ["my-valkey-secret"],
-      group: "Security",
     }),
 });
 
@@ -61,33 +51,65 @@ export const valkey = defineComponent({
   displayName: "Valkey",
   icon: "zap",
   description: "Managed in-memory Valkey (Redis-compatible) data store",
-  chart: "charts/valkey",
+  workload: {
+    kind: "stateful",
+    image: "valkey/valkey:{{ .settings.version }}-alpine",
+    ports: [{ name: "valkey", port: 6379 }],
+    secrets: {
+      password: { generate: "alphanumeric", length: 32 },
+    },
+    args: [
+      "valkey-server",
+      "--requirepass",
+      "{{ .secrets.password }}",
+      "--maxmemory",
+      "{{ .settings.memoryMb }}mb",
+      "--maxmemory-policy",
+      "{{ .settings.maxmemoryPolicy }}",
+      { when: '.persistence == "rdb"', value: ["--save", "60", "1"] },
+      { when: '.persistence == "aof"', value: ["--appendonly", "yes"] },
+      { when: '.persistence == "none"', value: ["--save", ""] },
+    ],
+    volumes: [
+      {
+        name: "data",
+        mountPath: "/data",
+        size: "{{ .settings.storageSize }}",
+        when: '.persistence != "none"',
+      },
+    ],
+    probes: {
+      readiness: {
+        tcpSocket: { port: "valkey" },
+      },
+    },
+  },
   settings: valkeySettings,
   outputs: {
     VALKEY_HOST: {
       description: "Cluster-internal DNS hostname for Valkey",
-      source: "service:{{.instance}}:host",
+      value: "{{ .service.host }}",
     },
     VALKEY_PORT: {
       description: "TCP port for Valkey",
-      source: "service:{{.instance}}:port",
+      value: "{{ .service.port.valkey }}",
     },
     VALKEY_PASSWORD: {
       description: "Authentication password for Valkey",
       sensitive: true,
-      source: "secret:{{.instance}}-auth:password",
+      value: "{{ .secrets.password }}",
     },
     VALKEY_URL: {
       description: "Connection URI for Valkey clients",
       sensitive: true,
-      source:
-        "template:redis://:{{.outputs.VALKEY_PASSWORD}}@{{.outputs.VALKEY_HOST}}:{{.outputs.VALKEY_PORT}}",
+      value:
+        "redis://:{{ .secrets.password }}@{{ .service.host }}:{{ .service.port.valkey }}",
     },
     REDIS_URL: {
       description: "Redis-compatible connection URI alias",
       sensitive: true,
-      source:
-        "template:redis://:{{.outputs.VALKEY_PASSWORD}}@{{.outputs.VALKEY_HOST}}:{{.outputs.VALKEY_PORT}}",
+      value:
+        "redis://:{{ .secrets.password }}@{{ .service.host }}:{{ .service.port.valkey }}",
     },
   },
   use: async ({ ctx, next }) => {

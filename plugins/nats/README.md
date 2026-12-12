@@ -12,16 +12,15 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-nats:0.1.0
 
 ## Component Type: `nats`
 
-- **Chart:** `charts/nats` (StatefulSet with JetStream `-js` + PersistentVolumeClaim + authentication Secret + ClusterIP Service)
-- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+- **Workload:** Declarative `stateful` workload (`nats:{{ .settings.version }}-alpine`, generated `/etc/nats/nats.conf` with token auth and optional JetStream block, conditional persistent volume, and `/healthz` HTTP readiness probe)
+- **Platform Capabilities:** None required (`capabilities: []`)
 
 ### Settings
 
 | Field              | Type               | Default  | Description                                              |
 | ------------------ | ------------------ | -------- | -------------------------------------------------------- |
 | `version`          | `"2.10" \| "2.11"` | `"2.11"` | NATS server version                                      |
-| `username`         | `string`           | `"nats"` | Client authentication username                           |
-| `jetstreamEnabled` | `boolean`          | `true`   | Enable JetStream persistence engine (`-js`)              |
+| `jetstreamEnabled` | `boolean`          | `true`   | Enable JetStream persistence engine                      |
 | `maxMemoryMb`      | `integer`          | `256`    | JetStream maximum in-memory storage in MB (`32`–`65536`) |
 | `maxStorageGb`     | `integer`          | `10`     | JetStream maximum file storage in GB (`1`–`1024`)        |
 | `storageSize`      | `string`           | `"10Gi"` | Persistent volume size for JetStream store               |
@@ -31,8 +30,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-nats:0.1.0
 
 - `NATS_HOST` — Cluster DNS hostname for NATS
 - `NATS_PORT` — NATS client TCP port
-- `NATS_USER` — NATS client username
-- `NATS_PASSWORD` _(sensitive)_ — NATS client password
+- `NATS_MONITOR_URL` — NATS HTTP monitoring endpoint URL
+- `NATS_TOKEN` _(sensitive)_ — NATS client authentication token
 - `NATS_URL` _(sensitive)_ — Authenticated NATS connection URL
 
 ### Actions
@@ -49,7 +48,7 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-nats:0.1.0
 
 ## Local Development
 
-The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
+The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component, declarative workload & Zod settings), `src/plugin.ts` (actions & capabilities), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install

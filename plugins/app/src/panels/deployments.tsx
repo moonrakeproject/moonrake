@@ -61,12 +61,6 @@ export default function DeploymentsPanel() {
       cell: (row) => <span className="font-mono text-xs">{row.image}</span>,
     },
     {
-      id: "replicas",
-      header: "Replicas",
-      accessor: (row) => `${row.readyReplicas}/${row.desiredReplicas}`,
-      align: "right",
-    },
-    {
       id: "createdAt",
       header: "Created",
       accessor: (row) => row.createdAt,
@@ -90,7 +84,7 @@ export default function DeploymentsPanel() {
             loadingLabel="Rolling back..."
             confirm={{
               title: `Roll back to revision #${row.revision}?`,
-              description: `Deployment "${component}" will switch back to ${row.image || "this revision"}.`,
+              description: `App "${component}" will switch back to ${row.image || "this revision"}.`,
               confirmLabel: "Roll back",
             }}
             onAction={async () => {
@@ -111,7 +105,7 @@ export default function DeploymentsPanel() {
             Deployments
           </h2>
           <p className="text-xs text-muted-foreground">
-            ReplicaSet revision history and image rollouts for {component}.
+            Rollout revision history and image deployments for {component}.
           </p>
         </div>
 
@@ -176,7 +170,7 @@ export default function DeploymentsPanel() {
       <DataTable
         data={listQuery.data?.revisions ?? []}
         columns={columns}
-        getRowId={(row) => row.name}
+        getRowId={(row) => String(row.revision)}
         isLoading={listQuery.isLoading && !listQuery.data}
         searchable
         searchPlaceholder="Filter revisions or images..."
@@ -184,7 +178,7 @@ export default function DeploymentsPanel() {
           <EmptyState
             compact
             title="No deployment revisions"
-            description="ReplicaSet revisions will appear here after the first rollout."
+            description="Rollout revisions will appear here after the first deployment."
           />
         }
       />

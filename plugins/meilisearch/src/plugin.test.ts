@@ -36,9 +36,12 @@ function canonicalizeJson(value: unknown): unknown {
 }
 
 describe("@moonrake/plugin-meilisearch", () => {
-  it("serializes a valid manifest, schema snapshot, and zero K8s permissions", () => {
+  it("serializes a valid manifest, workload spec, schema snapshot, and zero capabilities", () => {
+    assert.deepEqual(plugin.capabilities, []);
+
     const manifest = serializeManifest(plugin, {
       panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
     });
     assert.equal(manifest.name, "meilisearch");
     assert.equal(manifest.version, "0.1.0");
@@ -46,7 +49,7 @@ describe("@moonrake/plugin-meilisearch", () => {
       manifest.backend?.image,
       "ghcr.io/moonrakeproject/plugin-meilisearch-backend:0.1.0",
     );
-    assert.equal(manifest.declaredPermissions, undefined);
+    assert.equal(manifest.capabilities, undefined);
     assert.equal(manifest.componentTypes.length, 1);
 
     const st = manifest.componentTypes[0];
@@ -54,13 +57,57 @@ describe("@moonrake/plugin-meilisearch", () => {
     assert.equal(st.id, "meilisearch");
     assert.equal(st.icon, "search");
     assert.equal(st.schemaVersion, 1);
-    assert.equal(st.chart, "charts/meilisearch");
+    assert.equal(st.workload.kind, "stateful");
+    assert.equal(
+      st.workload.image,
+      "getmeili/meilisearch:v{{ .settings.version }}",
+    );
+    assert.deepEqual(st.workload.ports, [{ name: "http", port: 7700 }]);
+    assert.deepEqual(st.workload.secrets, {
+      masterKey: { generate: "alphanumeric", length: 32 },
+    });
+    assert.deepEqual(st.workload.env, {
+      MEILI_HTTP_ADDR: "0.0.0.0:7700",
+      MEILI_DB_PATH: "/meili_data/data.ms",
+      MEILI_ENV: "{{ .settings.env }}",
+      MEILI_MASTER_KEY: "{{ .secrets.masterKey }}",
+      MEILI_MAX_INDEXING_MEMORY: "{{ .settings.maxIndexingMemoryMb }}Mb",
+      MEILI_NO_ANALYTICS: "{{ .settings.noAnalytics }}",
+    });
+    assert.deepEqual(st.workload.volumes, [
+      {
+        name: "data",
+        mountPath: "/meili_data",
+        size: "{{ .settings.storageSize }}",
+      },
+    ]);
+    assert.deepEqual(st.workload.probes?.readiness, {
+      httpGet: { path: "/health", port: "http" },
+      initialDelaySeconds: 5,
+      periodSeconds: 10,
+    });
     assert.deepEqual(
-      st.outputs.map((o) => ({ name: o.name, sensitive: o.sensitive })),
+      st.outputs.map((o) => ({
+        name: o.name,
+        value: o.value,
+        sensitive: Boolean(o.sensitive),
+      })),
       [
-        { name: "MEILI_HOST", sensitive: false },
-        { name: "MEILI_URL", sensitive: false },
-        { name: "MEILI_MASTER_KEY", sensitive: true },
+        {
+          name: "MEILI_HOST",
+          value: "{{ .service.host }}",
+          sensitive: false,
+        },
+        {
+          name: "MEILI_URL",
+          value: "http://{{ .service.host }}:{{ .service.port.http }}",
+          sensitive: false,
+        },
+        {
+          name: "MEILI_MASTER_KEY",
+          value: "{{ .secrets.masterKey }}",
+          sensitive: true,
+        },
       ],
     );
 

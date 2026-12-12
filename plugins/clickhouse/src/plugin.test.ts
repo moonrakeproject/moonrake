@@ -52,26 +52,28 @@ describe("clickhouse plugin", () => {
     assert.equal(manifest.componentTypes.length, 1);
     assert.equal(manifest.componentTypes[0]?.id, "clickhouse");
     assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
-    assert.equal(manifest.declaredPermissions, undefined);
+    assert.equal(manifest.componentTypes[0]?.workload.kind, "stateful");
+    assert.equal(
+      manifest.componentTypes[0]?.workload.image,
+      "clickhouse/clickhouse-server:{{ .settings.version }}-alpine",
+    );
+    assert.equal(manifest.capabilities, undefined);
 
     const outputNames = manifest.componentTypes[0]?.outputs.map((o) => o.name);
     assert.deepEqual(outputNames, [
       "CLICKHOUSE_HOST",
       "CLICKHOUSE_HTTP_PORT",
       "CLICKHOUSE_NATIVE_PORT",
+      "CLICKHOUSE_HTTP_URL",
       "CLICKHOUSE_DATABASE",
       "CLICKHOUSE_USER",
       "CLICKHOUSE_PASSWORD",
-      "CLICKHOUSE_URL",
     ]);
 
     const sensitiveOutputs = manifest.componentTypes[0]?.outputs
       .filter((o) => o.sensitive)
       .map((o) => o.name);
-    assert.deepEqual(sensitiveOutputs, [
-      "CLICKHOUSE_PASSWORD",
-      "CLICKHOUSE_URL",
-    ]);
+    assert.deepEqual(sensitiveOutputs, ["CLICKHOUSE_PASSWORD"]);
 
     assert.deepEqual(
       manifest.actions.map((a) => ({

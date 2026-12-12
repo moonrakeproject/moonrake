@@ -6,7 +6,7 @@ export const plugin = definePlugin({
   name: "postgres",
   displayName: "PostgreSQL",
   description:
-    "Managed PostgreSQL databases with SQL console, table browser, and Kubernetes pg_dump backup jobs",
+    "Managed PostgreSQL databases with SQL console, table browser, and pg_dump backup jobs",
   version: "0.1.0",
   repository: "https://github.com/moonrakeproject/plugin-postgres",
   backend: {
@@ -15,13 +15,7 @@ export const plugin = definePlugin({
   },
   components: { postgres },
   actions,
-  permissions: [
-    {
-      apiGroups: ["batch"],
-      resources: ["jobs"],
-      verbs: ["create", "get", "list", "watch"],
-    },
-  ],
+  capabilities: ["jobs:run"],
 });
 
 export default plugin;

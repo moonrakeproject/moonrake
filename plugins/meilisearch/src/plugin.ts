@@ -15,6 +15,7 @@ export const plugin = definePlugin({
   },
   components: { meilisearch },
   actions,
+  capabilities: [],
 });
 
 export default plugin;

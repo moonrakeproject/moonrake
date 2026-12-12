@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ApiException } from "@kubernetes/client-node";
 import {
   ActionValidationError,
   createCanProxy,
@@ -10,10 +9,11 @@ import {
   toManifestPanels,
 } from "@moonrake/plugin";
 import {
+  createMemoryPlatform,
   createTestCaller,
+  createTestServer,
   type TestActionContextOverrides,
 } from "@moonrake/plugin/test";
-import { backupJob } from "./backup_job.ts";
 import { postgres, postgresSettings } from "./component.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
@@ -44,9 +44,10 @@ function createTestContextOverrides(
 }
 
 describe("@moonrake/plugin-postgres", () => {
-  it("serializes a valid manifest with compiled settings schema and declared batch/jobs RBAC permissions", () => {
+  it("serializes a valid manifest with declarative workload, outputs, and jobs:run capability", () => {
     const manifest = serializeManifest(plugin, {
       panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
     });
 
     assert.equal(manifest.name, "postgres");
@@ -56,6 +57,7 @@ describe("@moonrake/plugin-postgres", () => {
       port: 8080,
       healthPath: "/healthz",
     });
+    assert.deepEqual(manifest.capabilities, ["jobs:run"]);
     assert.equal(manifest.componentTypes.length, 1);
 
     const ct = manifest.componentTypes[0];
@@ -63,7 +65,19 @@ describe("@moonrake/plugin-postgres", () => {
     assert.equal(ct.id, "postgres");
     assert.equal(ct.icon, "database");
     assert.equal(ct.schemaVersion, 1);
-    assert.equal(ct.chart, "charts/postgres");
+    assert.equal(ct.workload.kind, "stateful");
+    assert.equal(ct.workload.image, "postgres:{{ .settings.version }}-alpine");
+    assert.deepEqual(ct.workload.ports, [{ name: "postgres", port: 5432 }]);
+    assert.deepEqual(ct.workload.secrets, {
+      password: { generate: "alphanumeric", length: 32 },
+    });
+    assert.deepEqual(ct.workload.volumes, [
+      {
+        name: "data",
+        mountPath: "/var/lib/postgresql/data",
+        size: "{{ .settings.storageSize }}",
+      },
+    ]);
 
     const dbProp = ct.settingsSchema.properties["database"];
     assert.ok(dbProp);
@@ -89,6 +103,14 @@ describe("@moonrake/plugin-postgres", () => {
       ],
     );
     assert.equal(
+      ct.outputs.find((o) => o.name === "PGHOST")?.value,
+      "{{ .service.host }}",
+    );
+    assert.equal(
+      ct.outputs.find((o) => o.name === "PGPORT")?.value,
+      "{{ .service.port.postgres }}",
+    );
+    assert.equal(
       ct.outputs.find((o) => o.name === "PGPASSWORD")?.sensitive,
       true,
     );
@@ -96,14 +118,6 @@ describe("@moonrake/plugin-postgres", () => {
       ct.outputs.find((o) => o.name === "DATABASE_URL")?.sensitive,
       true,
     );
-
-    assert.deepEqual(manifest.declaredPermissions, [
-      {
-        apiGroups: ["batch"],
-        resources: ["jobs"],
-        verbs: ["create", "get", "list", "watch"],
-      },
-    ]);
 
     assert.deepEqual(
       manifest.actions.map((a) => a.id),
@@ -178,54 +192,80 @@ describe("@moonrake/plugin-postgres", () => {
     );
   });
 
-  it("builds valid Kubernetes pg_dump Job names and manifests", () => {
-    const now = new Date("2026-04-01T12:00:00Z");
-    const jobName = backupJob.buildName({
-      component: "orders-db",
-      now,
-      label: "Pre Release!",
-    });
-    assert.equal(jobName, "orders-db-backup-pre-release-20260401120000");
-
-    const longName = backupJob.buildName({
-      component: "a".repeat(80),
-      now,
-      label: "nightly-full-backup",
-    });
-    assert.ok(longName.length <= 63);
-    assert.match(longName, /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
-
-    const manifest = backupJob.buildManifest({
-      jobName,
-      namespace: "acme-prod",
-      component: "orders-db",
-      serviceHost: "orders-db.acme-prod.svc",
-      pgVersion: "16",
-      format: "plain",
+  it("creates and lists pg_dump backup jobs via ctx.platform.jobs over ConnectRPC", async () => {
+    const platform = createMemoryPlatform({
+      jobs: [
+        {
+          name: "backup-existing",
+          jobName: "orders-db-backup-existing",
+          phase: "Succeeded",
+          labels: { format: "custom" },
+          createdAt: "2026-04-01T10:00:00.000Z",
+          startedAt: "2026-04-01T10:00:02.000Z",
+          completedAt: "2026-04-01T10:00:15.000Z",
+          active: 0,
+          succeeded: 1,
+          failed: 0,
+        },
+      ],
     });
 
-    assert.equal(manifest.apiVersion, "batch/v1");
-    assert.equal(manifest.kind, "Job");
-    assert.equal(manifest.metadata?.name, jobName);
-    assert.equal(manifest.metadata?.namespace, "acme-prod");
-    assert.equal(
-      manifest.metadata?.labels?.["moonrake.io/backup-format"],
-      "plain",
-    );
+    const server = await createTestServer(plugin, {
+      token: "pg-unit-token",
+      platform,
+      context: createTestContextOverrides({
+        settings: postgresSettings.parse({ version: "16", database: "orders" }),
+      }),
+    });
 
-    const container = manifest.spec?.template.spec?.containers?.[0];
-    assert.ok(container);
-    assert.equal(container.image, "postgres:16-alpine");
-    assert.ok(container.command?.[2]?.includes("pg_dump -Fp"));
-    assert.ok(container.command?.[2]?.includes(`/tmp/${jobName}.sql`));
-    assert.equal(
-      container.env?.find((e) => e.name === "PGPASSWORD")?.valueFrom
-        ?.secretKeyRef?.name,
-      "orders-db-credentials",
-    );
+    try {
+      const before = await server.caller.backups.list();
+      assert.equal(before.backups.length, 1);
+      assert.equal(before.backups[0]?.jobName, "orders-db-backup-existing");
+      assert.equal(before.backups[0]?.status, "succeeded");
+      assert.equal(before.backups[0]?.format, "custom");
+
+      const created = await server.caller.backups.create({
+        format: "plain",
+        label: "pre-release",
+      });
+      assert.equal(created.namespace, "acme-prod");
+      assert.equal(created.format, "plain");
+      assert.equal(created.status, "pending");
+
+      const ranJobs = platform.getRanJobs();
+      assert.equal(ranJobs.length, 1);
+      const jobSpec = ranJobs[0];
+      assert.ok(jobSpec);
+      assert.equal(jobSpec.image, "postgres:16-alpine");
+      assert.equal(jobSpec.command?.[0], "sh");
+      assert.equal(jobSpec.command?.[1], "-c");
+      assert.ok(jobSpec.command?.[2]?.includes("pg_dump -Fp"));
+      assert.deepEqual(jobSpec.env, {
+        PGHOST: "orders-db.acme-prod.svc",
+        PGPORT: "5432",
+        PGDATABASE: "orders",
+        PGUSER: "postgres",
+      });
+      assert.deepEqual(jobSpec.secretEnv, {
+        PGPASSWORD: "password",
+      });
+      assert.deepEqual(jobSpec.labels, {
+        format: "plain",
+        label: "pre-release",
+      });
+
+      const after = await server.caller.backups.list();
+      assert.equal(after.backups.length, 2);
+      assert.equal(after.backups[0]?.jobName, created.jobName);
+      assert.equal(after.backups[0]?.format, "plain");
+      assert.equal(after.backups[1]?.jobName, "orders-db-backup-existing");
+    } finally {
+      await server.close();
+    }
   });
 
-  it("validates action inputs and maps Kubernetes ApiException via PluginError.fromError", async () => {
+  it("validates action inputs and maps HTTP status errors via PluginError.fromError", async () => {
     const caller = createTestCaller(plugin, createTestContextOverrides());
 
     await assert.rejects(
@@ -260,15 +300,12 @@ describe("@moonrake/plugin-postgres", () => {
     ];
 
     for (const [httpStatus, expectedCode] of statusMappings) {
-      const apiErr = new ApiException(
-        httpStatus,
-        `HTTP ${httpStatus}`,
-        JSON.stringify({ message: `k8s error ${httpStatus}` }),
-        {},
-      );
-      const mapped = PluginError.fromError(apiErr);
+      const mapped = PluginError.fromError({
+        status: httpStatus,
+        message: `platform error ${httpStatus}`,
+      });
       assert.equal(mapped.code, expectedCode);
-      assert.ok(mapped.message.includes(`k8s error ${httpStatus}`));
+      assert.ok(mapped.message.includes(`platform error ${httpStatus}`));
     }
   });
 });

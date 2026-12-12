@@ -67,12 +67,6 @@ export interface WaitForPluginPhaseArgs {
   timeoutMs?: number;
 }
 
-export interface ScalePluginBackendArgs {
-  plugin: string;
-  replicas: number;
-  timeoutMs?: number;
-}
-
 export interface PatchPluginRefArgs {
   name: string;
   ref: string;
@@ -227,7 +221,7 @@ export async function waitForPluginPhase(
   return getPlugin(args.name);
 }
 
-/** Updates a Plugin CR spec.ref directly without changing approvedPermissions. */
+/** Updates a Plugin CR spec.ref directly without changing approvedCapabilities. */
 export async function patchPluginRef(args: PatchPluginRefArgs): Promise<void> {
   const raw: unknown = await custom().getClusterCustomObject({
     group,
@@ -334,53 +328,6 @@ export async function listBackendServices(
     namespace: pluginNamespace(pluginName),
   });
   return list.items;
-}
-
-export async function scaleBackend(
-  args: ScalePluginBackendArgs,
-): Promise<string[]> {
-  const ns = pluginNamespace(args.plugin);
-  const deployments = await listBackendDeployments(args.plugin);
-  const scaledNames: string[] = [];
-
-  for (const dep of deployments) {
-    const depName = dep.metadata?.name;
-    if (!depName) continue;
-    const scale = await apps().readNamespacedDeploymentScale({
-      namespace: ns,
-      name: depName,
-    });
-    await apps().replaceNamespacedDeploymentScale({
-      namespace: ns,
-      name: depName,
-      body: {
-        ...scale,
-        spec: {
-          ...scale.spec,
-          replicas: args.replicas,
-        },
-      },
-    });
-    scaledNames.push(depName);
-  }
-
-  const timeout = args.timeoutMs ?? 90_000;
-  for (const depName of scaledNames) {
-    await expect
-      .poll(
-        async () => {
-          const current = await apps().readNamespacedDeployment({
-            namespace: ns,
-            name: depName,
-          });
-          return current.status?.readyReplicas ?? 0;
-        },
-        { timeout, intervals: [1_000, 2_000] },
-      )
-      .toBe(args.replicas);
-  }
-
-  return scaledNames;
 }
 
 export async function getInstance(

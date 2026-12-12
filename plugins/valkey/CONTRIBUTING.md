@@ -8,7 +8,6 @@ Thank you for your interest in contributing to the Moonrake Valkey plugin!
 
 - [Node.js](https://nodejs.org/) 24+
 - [Docker](https://www.docker.com/) (required for container-backed integration tests via `npm run test:integration`)
-- [Helm](https://helm.sh/) 3+
 
 ## Commands
 
@@ -21,7 +20,6 @@ Thank you for your interest in contributing to the Moonrake Valkey plugin!
 | `npm run test:integration` | Run Valkey Testcontainers integration tests (requires Docker)          |
 | `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact |
 | `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes      |
-| `helm lint charts/valkey`  | Lint the `valkey` component Helm chart                                 |
 
 ## Code Conventions
 
@@ -40,7 +38,6 @@ Thank you for your interest in contributing to the Moonrake Valkey plugin!
    npm run typecheck
    npm test
    npm run build
-   helm lint charts/valkey
    ```
 
    Run `npm run test:integration` when modifying RESP client or key action behavior.

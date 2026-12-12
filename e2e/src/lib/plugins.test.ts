@@ -206,14 +206,14 @@ describe("plugins CLI runner & isolated workspace", () => {
                 ref: "ghcr.io/moonrake/plugin-postgres:v0.1.0",
                 scope: { type: "Cluster" },
                 enabled: true,
-                approvedPermissions: [],
+                approvedCapabilities: [],
                 status: {
                   phase: "Ready",
                   version: "0.1.0",
                   componentTypes: [
                     { id: "postgres", displayName: "PostgreSQL" },
                   ],
-                  declaredPermissions: [],
+                  declaredCapabilities: [],
                 },
               },
             ]
@@ -229,16 +229,10 @@ describe("plugins CLI runner & isolated workspace", () => {
           displayName: "PostgreSQL",
           version: "0.1.0",
           resolvedDigest: "sha256:deadbeef",
-          pluginApiVersion: "v1",
+          pluginApiVersion: "1.0",
           compatible: true,
           componentTypes: [{ id: "postgres", displayName: "PostgreSQL" }],
-          declaredPermissions: [
-            {
-              apiGroups: ["batch"],
-              resources: ["jobs"],
-              verbs: ["create", "get", "list", "watch"],
-            },
-          ],
+          declaredCapabilities: ["jobs:run"],
         });
         return;
       }
@@ -251,18 +245,12 @@ describe("plugins CLI runner & isolated workspace", () => {
           ref: "ghcr.io/moonrake/plugin-postgres:v0.1.0",
           scope: { type: "Cluster" },
           enabled: true,
-          approvedPermissions: [
-            {
-              apiGroups: ["batch"],
-              resources: ["jobs"],
-              verbs: ["create", "get", "list", "watch"],
-            },
-          ],
+          approvedCapabilities: ["jobs:run"],
           status: {
             phase: "Ready",
             version: "0.1.0",
             componentTypes: [{ id: "postgres", displayName: "PostgreSQL" }],
-            declaredPermissions: [],
+            declaredCapabilities: [],
           },
         });
         return;

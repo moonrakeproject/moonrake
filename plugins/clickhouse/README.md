@@ -12,8 +12,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-clickhouse:0.1.0
 
 ## Component Type: `clickhouse`
 
-- **Chart:** `charts/clickhouse` (StatefulSet + PersistentVolumeClaim + credentials Secret + ClusterIP Service exposing HTTP `8123` and Native `9000`)
-- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+- **Workload:** Declarative `stateful` workload (`clickhouse/clickhouse-server:<version>-alpine`, persistent volume at `/var/lib/clickhouse`, operator-generated password secret, HTTP `8123` and Native `9000` ports, `/ping` readiness probe)
+- **Platform Capabilities:** None required (`capabilities: []`)
 
 ### Settings
 
@@ -32,10 +32,10 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-clickhouse:0.1.0
 - `CLICKHOUSE_HOST` — Cluster-internal DNS hostname for ClickHouse
 - `CLICKHOUSE_HTTP_PORT` — ClickHouse HTTP interface port
 - `CLICKHOUSE_NATIVE_PORT` — ClickHouse native TCP protocol port
+- `CLICKHOUSE_HTTP_URL` — ClickHouse HTTP interface URL
 - `CLICKHOUSE_DATABASE` — Default ClickHouse database name
 - `CLICKHOUSE_USER` — ClickHouse username
 - `CLICKHOUSE_PASSWORD` _(sensitive)_ — ClickHouse user password
-- `CLICKHOUSE_URL` _(sensitive)_ — Full ClickHouse HTTP connection URL with credentials
 
 ### Actions
 

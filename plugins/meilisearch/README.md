@@ -12,8 +12,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-meilisearch:0.1.0
 
 ## Component Type: `meilisearch`
 
-- **Chart:** `charts/meilisearch`
-- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+- **Workload:** Stateful (`getmeili/meilisearch:v{{ .settings.version }}`), persistent volume at `/meili_data`, generated `masterKey` secret
+- **Platform Capabilities:** None (`capabilities: []`)
 
 ### Settings
 
@@ -29,7 +29,7 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-meilisearch:0.1.0
 
 - `MEILI_HOST` — Cluster DNS hostname for the Meilisearch service
 - `MEILI_URL` — Internal HTTP URL (`http://<MEILI_HOST>:7700`)
-- `MEILI_MASTER_KEY` _(sensitive)_ — Generated master API key stored in a Kubernetes Secret
+- `MEILI_MASTER_KEY` _(sensitive)_ — Generated master API key managed by Moonrake
 
 ### Actions
 

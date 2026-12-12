@@ -41,13 +41,6 @@ export interface GetInstanceArgs {
   component: string;
 }
 
-export interface PluginPolicyRule {
-  apiGroups: string[];
-  resources: string[];
-  verbs: string[];
-  resourceNames?: string[];
-}
-
 export interface PluginScope {
   type: "Cluster" | "Projects";
   projects?: string[];
@@ -61,8 +54,8 @@ export interface PluginInspectResult {
   pluginApiVersion: string;
   compatible: boolean;
   incompatibleReason?: string;
-  declaredPermissions: PluginPolicyRule[];
-  addedPermissions?: PluginPolicyRule[];
+  declaredCapabilities: string[];
+  addedCapabilities?: string[];
 }
 
 export interface PluginRecord {
@@ -70,7 +63,7 @@ export interface PluginRecord {
   ref: string;
   scope: PluginScope;
   enabled: boolean;
-  approvedPermissions: PluginPolicyRule[];
+  approvedCapabilities: string[];
   status: {
     phase: string;
     version?: string;
@@ -110,7 +103,7 @@ export interface InstallPluginArgs {
   ref: string;
   scope?: PluginScope;
   enabled?: boolean;
-  approvedPermissions: PluginPolicyRule[];
+  approvedCapabilities: string[];
   pullSecretRef?: { name: string };
 }
 
@@ -119,8 +112,13 @@ export interface UpdatePluginArgs {
   ref?: string;
   scope?: PluginScope;
   enabled?: boolean;
-  approvedPermissions?: PluginPolicyRule[];
+  approvedCapabilities?: string[];
   pullSecretRef?: { name: string };
+}
+
+export interface SetPluginEnabledArgs {
+  name: string;
+  enabled: boolean;
 }
 
 export interface RemovePluginArgs {
@@ -283,24 +281,6 @@ function readStringArray(
   return out;
 }
 
-function parsePolicyRules(raw: unknown): PluginPolicyRule[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const rules: PluginPolicyRule[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    const resourceNames = readStringArray(item, "resourceNames");
-    rules.push({
-      apiGroups: readStringArray(item, "apiGroups"),
-      resources: readStringArray(item, "resources"),
-      verbs: readStringArray(item, "verbs"),
-      ...(resourceNames.length > 0 ? { resourceNames } : {}),
-    });
-  }
-  return rules;
-}
-
 function parsePluginScope(raw: unknown): PluginScope {
   if (!isRecord(raw)) {
     return { type: "Cluster" };
@@ -321,7 +301,7 @@ function parsePluginRecord(raw: unknown): PluginRecord {
     ref: readString(raw, "ref") ?? "",
     scope: parsePluginScope(raw["scope"]),
     enabled: readBoolean(raw, "enabled") ?? true,
-    approvedPermissions: parsePolicyRules(raw["approvedPermissions"]),
+    approvedCapabilities: readStringArray(raw, "approvedCapabilities"),
     status: {
       phase: readString(rawStatus, "phase") ?? "Pending",
       version: readString(rawStatus, "version"),
@@ -343,9 +323,9 @@ function parsePluginInspect(raw: unknown): PluginInspectResult {
     pluginApiVersion: readString(raw, "pluginApiVersion") ?? "",
     compatible: readBoolean(raw, "compatible") ?? false,
     incompatibleReason: readString(raw, "incompatibleReason"),
-    declaredPermissions: parsePolicyRules(raw["declaredPermissions"]),
-    ...(Array.isArray(raw["addedPermissions"])
-      ? { addedPermissions: parsePolicyRules(raw["addedPermissions"]) }
+    declaredCapabilities: readStringArray(raw, "declaredCapabilities"),
+    ...(Array.isArray(raw["addedCapabilities"])
+      ? { addedCapabilities: readStringArray(raw, "addedCapabilities") }
       : {}),
   };
 }
@@ -611,7 +591,7 @@ export const plugins = {
         ref: args.ref,
         scope: args.scope ?? { type: "Cluster" },
         enabled: args.enabled ?? true,
-        approvedPermissions: args.approvedPermissions,
+        approvedCapabilities: args.approvedCapabilities,
         ...(args.pullSecretRef ? { pullSecretRef: args.pullSecretRef } : {}),
       },
     });
@@ -647,6 +627,23 @@ export const plugins = {
       data: res.ok() ? parsePluginRecord(body) : undefined,
       body,
     };
+  },
+
+  async setEnabled(
+    request: APIRequestContext,
+    args: SetPluginEnabledArgs,
+  ): Promise<PluginRecord> {
+    const updated = await plugins.update(request, {
+      name: args.name,
+      enabled: args.enabled,
+    });
+    expect(updated.ok, JSON.stringify(updated.body)).toBe(true);
+    if (!updated.data) {
+      throw new Error(
+        `Failed to update enabled state for plugin "${args.name}"`,
+      );
+    }
+    return updated.data;
   },
 
   async dependents(
@@ -693,7 +690,7 @@ export const plugins = {
       name: pluginName,
       ref: args.ref,
       scope: args.scope ?? { type: "Cluster" },
-      approvedPermissions: manifest.declaredPermissions,
+      approvedCapabilities: manifest.declaredCapabilities,
     });
     expect(installed.ok, JSON.stringify(installed.body)).toBe(true);
     if (!installed.data) {

@@ -15,8 +15,6 @@
   "keywords": [
     "moonrake",
     "moonrake-plugin",
-    "kubernetes",
-    "helm",
     "containers",
     "deployment",
     "github"
@@ -28,10 +26,9 @@
     "migrate": "moonrake migrate",
     "typecheck": "tsc --noEmit",
     "test": "node --test src/plugin.test.ts",
-    "test:integration": "node --test --test-timeout=300000 src/integration.test.ts"
+    "test:integration": "node --test src/integration.test.ts"
   },
   "dependencies": {
-    "@kubernetes/client-node": "^2.0.2",
     "@moonrake/plugin": "^0.1.0",
     "@moonrake/ui": "^0.1.0",
     "react": "^19.0.0",
@@ -40,12 +37,10 @@
   },
   "devDependencies": {
     "@moonrake/cli": "^0.1.0",
-    "@testcontainers/k3s": "^12.2.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
-    "testcontainers": "^12.2.2",
     "typescript": "^6.0.0",
     "vite": "^8.0.0"
   }

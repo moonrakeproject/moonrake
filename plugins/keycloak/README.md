@@ -12,16 +12,16 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-keycloak:0.1.0
 
 ## Component Type: `keycloak`
 
-- **Chart:** `charts/keycloak` (Deployment + admin credentials Secret + ClusterIP Service + optional Gateway `HTTPRoute`)
-- **Cross-Plugin Database Wiring:** `databaseUrl` supports Moonrake variable references (e.g. `${{ postgres.DATABASE_URL }}`), wiring `KC_DB=postgres` and `KC_DB_URL` into the Keycloak Deployment.
-- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+- **Workload:** Declarative `stateless` workload (`quay.io/keycloak/keycloak:<version>`, operator-generated bootstrap admin password secret, HTTP port `8080`, `/realms/master` readiness probe, optional Gateway `HTTPRoute`)
+- **Cross-Plugin Database Wiring:** `databaseUrl` supports Moonrake variable references (e.g. `${{ postgres.DATABASE_URL }}`), wiring `KC_DB=postgres`, `KC_DB_URL`, `KC_DB_USERNAME`, and `KC_DB_PASSWORD` into the Keycloak workload and switching args from `start-dev` to `start --optimized`.
+- **Platform Capabilities:** None required (`capabilities: []`)
 
 ### Settings
 
 | Field          | Type                          | Default        | Description                                                                            |
 | -------------- | ----------------------------- | -------------- | -------------------------------------------------------------------------------------- |
 | `databaseUrl`  | `string` _(secret / varRef)_  | `""`           | PostgreSQL connection URL (wire a sibling database via `${{ postgres.DATABASE_URL }}`) |
-| `version`      | `"25.0" \| "26.0" \| "26.1"`  | `"26.1"`       | Keycloak server image version                                                          |
+| `version`      | `"26.0" \| "26.1"`            | `"26.1"`       | Keycloak server image version                                                          |
 | `adminUser`    | `string`                      | `"admin"`      | Bootstrap administrator username (immutable)                                           |
 | `hostname`     | `string`                      | `""`           | Optional public hostname for Keycloak (e.g. `auth.example.com`)                        |
 | `proxyHeaders` | `"xforwarded" \| "forwarded"` | `"xforwarded"` | Reverse proxy header mode                                                              |
@@ -31,8 +31,8 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-keycloak:0.1.0
 
 ### Outputs
 
-- `KEYCLOAK_URL` — Public or cluster URL for Keycloak
 - `KEYCLOAK_INTERNAL_URL` — Cluster-internal HTTP URL (`http://<instance>.<namespace>.svc:8080`)
+- `KEYCLOAK_URL` — Public or cluster URL for Keycloak
 - `KEYCLOAK_ADMIN_USER` — Keycloak bootstrap administrator username
 - `KEYCLOAK_ADMIN_PASSWORD` _(sensitive)_ — Keycloak bootstrap administrator password
 

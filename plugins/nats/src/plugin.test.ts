@@ -30,18 +30,19 @@ function createTestContextOverrides(
     outputs: {
       NATS_HOST: "events-bus.acme-prod.svc",
       NATS_PORT: "4222",
-      NATS_USER: "nats",
-      NATS_PASSWORD: "secret",
-      NATS_URL: "nats://nats:secret@events-bus.acme-prod.svc:4222",
+      NATS_MONITOR_URL: "http://events-bus.acme-prod.svc:8222",
+      NATS_TOKEN: "secret-token",
+      NATS_URL: "nats://secret-token@events-bus.acme-prod.svc:4222",
     },
     ...overrides,
   };
 }
 
 describe("@moonrake/plugin-nats", () => {
-  it("serializes a valid manifest with compiled settings schema and zero Kubernetes RBAC permissions", () => {
+  it("serializes a valid manifest with declarative workload, outputs, and zero capabilities", () => {
     const manifest = serializeManifest(plugin, {
       panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
     });
 
     assert.equal(manifest.name, "nats");
@@ -51,7 +52,7 @@ describe("@moonrake/plugin-nats", () => {
       port: 8080,
       healthPath: "/healthz",
     });
-    assert.equal(manifest.declaredPermissions, undefined);
+    assert.equal(manifest.capabilities, undefined);
     assert.equal(manifest.componentTypes.length, 1);
 
     const ct = manifest.componentTypes[0];
@@ -59,7 +60,35 @@ describe("@moonrake/plugin-nats", () => {
     assert.equal(ct.id, "nats");
     assert.equal(ct.icon, "radio");
     assert.equal(ct.schemaVersion, 1);
-    assert.equal(ct.chart, "charts/nats");
+    assert.equal(ct.workload.kind, "stateful");
+    assert.equal(ct.workload.image, "nats:{{ .settings.version }}-alpine");
+    assert.deepEqual(ct.workload.ports, [
+      { name: "client", port: 4222 },
+      { name: "monitor", port: 8222 },
+    ]);
+    assert.deepEqual(ct.workload.secrets, {
+      token: { generate: "alphanumeric", length: 32 },
+    });
+    assert.deepEqual(ct.workload.args, ["-c", "/etc/nats/nats.conf"]);
+    assert.equal(ct.workload.files?.length, 1);
+    assert.equal(ct.workload.files?.[0]?.path, "/etc/nats/nats.conf");
+    assert.equal(ct.workload.files?.[0]?.secret, true);
+    assert.ok(
+      ct.workload.files?.[0]?.content.includes('token: "{{ .secrets.token }}"'),
+    );
+    assert.ok(ct.workload.files?.[0]?.content.includes("jetstream {"));
+    assert.deepEqual(ct.workload.volumes, [
+      {
+        name: "jetstream",
+        mountPath: "/data/jetstream",
+        size: "{{ .settings.storageSize }}",
+        when: ".jetstreamEnabled",
+      },
+    ]);
+    assert.deepEqual(ct.workload.probes?.readiness?.httpGet, {
+      path: "/healthz",
+      port: "monitor",
+    });
 
     const maxMemProp = ct.settingsSchema.properties["maxMemoryMb"];
     assert.ok(maxMemProp);
@@ -74,10 +103,22 @@ describe("@moonrake/plugin-nats", () => {
 
     assert.deepEqual(
       ct.outputs.map((o) => o.name),
-      ["NATS_HOST", "NATS_PORT", "NATS_USER", "NATS_PASSWORD", "NATS_URL"],
+      ["NATS_HOST", "NATS_PORT", "NATS_MONITOR_URL", "NATS_TOKEN", "NATS_URL"],
     );
     assert.equal(
-      ct.outputs.find((o) => o.name === "NATS_PASSWORD")?.sensitive,
+      ct.outputs.find((o) => o.name === "NATS_HOST")?.value,
+      "{{ .service.host }}",
+    );
+    assert.equal(
+      ct.outputs.find((o) => o.name === "NATS_PORT")?.value,
+      "{{ .service.port.client }}",
+    );
+    assert.equal(
+      ct.outputs.find((o) => o.name === "NATS_MONITOR_URL")?.value,
+      "http://{{ .outputs.NATS_HOST }}:{{ .service.port.monitor }}",
+    );
+    assert.equal(
+      ct.outputs.find((o) => o.name === "NATS_TOKEN")?.sensitive,
       true,
     );
     assert.equal(

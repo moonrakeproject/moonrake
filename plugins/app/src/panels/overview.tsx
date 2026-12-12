@@ -208,7 +208,7 @@ export default function OverviewPanel() {
           <div>
             <div className="text-xs font-medium text-foreground">Scaling</div>
             <p className="text-xs text-muted-foreground">
-              Adjust desired Deployment replicas (0–100).
+              Adjust desired app replicas (0–100).
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -257,7 +257,7 @@ export default function OverviewPanel() {
           <EmptyState
             compact
             title="No running pods"
-            description="No pods matched this Deployment yet."
+            description="No pods are running for this app yet."
           />
         }
       />

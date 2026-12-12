@@ -104,50 +104,30 @@ function stageEchoVariant(args) {
   );
   writeFileSync(compPath, compSrc, "utf8");
 
-  // Update plugin.ts version and optional expanded permissions.
+  // Update plugin.ts version and optional expanded capabilities.
   const pluginPath = join(stageDir, "src", "plugin.ts");
   let pluginSrc = readFileSync(pluginPath, "utf8");
   pluginSrc = pluginSrc.replace(
     'version: "1.0.0"',
     `version: "${args.version}"`,
   );
-  if (args.expandedPermissions) {
-    pluginSrc = pluginSrc.replace(
-      `  permissions: [
-    {
-      apiGroups: [""],
-      resources: ["configmaps"],
-      verbs: ["get", "list"],
-    },
-  ],`,
-      `  permissions: [
-    {
-      apiGroups: [""],
-      resources: ["configmaps"],
-      verbs: ["get", "list"],
-    },
-    {
-      apiGroups: ["batch"],
-      resources: ["jobs"],
-      verbs: ["get", "list", "create"],
-    },
-  ],`,
+  if (args.expandedCapabilities) {
+    const updated = pluginSrc.replace(
+      '  capabilities: ["component:read"],',
+      '  capabilities: ["component:read", "jobs:run"],',
     );
+    if (updated === pluginSrc) {
+      throw new Error("Failed to expand capabilities in staged echo plugin.ts");
+    }
+    pluginSrc = updated;
   }
   writeFileSync(pluginPath, pluginSrc, "utf8");
 
-  // Update package.json and Chart.yaml versions.
+  // Update package.json version.
   const pkgPath = join(stageDir, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   pkg.version = args.version;
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
-
-  const chartPath = join(stageDir, "charts", "echo", "Chart.yaml");
-  const chartSrc = readFileSync(chartPath, "utf8").replace(
-    "version: 1.0.0",
-    `version: ${args.version}`,
-  );
-  writeFileSync(chartPath, chartSrc, "utf8");
 
   // Generate v2 snapshot with `moonrake migrate --yes`, then install the real gojq rename script.
   runCli(["migrate", "--dir", stageDir, "--yes"], stageDir);
@@ -217,7 +197,7 @@ buildAndMaybePush({
 // 2. echo v2.0.0 (gojq v1 -> v2 schema migration: greeting -> message)
 const echoV2Dir = stageEchoVariant({
   version: "2.0.0",
-  expandedPermissions: false,
+  expandedCapabilities: false,
 });
 try {
   buildAndMaybePush({
@@ -231,10 +211,10 @@ try {
   rmSync(echoV2Dir, { recursive: true, force: true });
 }
 
-// 3. echo v2.1.0 (v2 schema + expanded batch/jobs RBAC for PendingApproval test)
+// 3. echo v2.1.0 (v2 schema + expanded jobs:run capability for PendingApproval test)
 const echoV2PermsDir = stageEchoVariant({
   version: "2.1.0",
-  expandedPermissions: true,
+  expandedCapabilities: true,
 });
 try {
   buildAndMaybePush({

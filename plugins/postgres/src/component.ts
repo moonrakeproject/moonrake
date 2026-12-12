@@ -1,4 +1,3 @@
-import { BatchV1Api, KubeConfig } from "@kubernetes/client-node";
 import { defineComponent, PluginError } from "@moonrake/plugin";
 import { Client, type ClientConfig } from "pg";
 import { z } from "zod";
@@ -104,35 +103,79 @@ export const postgres = defineComponent({
   displayName: "PostgreSQL",
   icon: "database",
   description: "Managed PostgreSQL relational database",
-  chart: "charts/postgres",
+  workload: {
+    kind: "stateful",
+    image: "postgres:{{ .settings.version }}-alpine",
+    ports: [{ name: "postgres", port: 5432 }],
+    secrets: {
+      password: { generate: "alphanumeric", length: 32 },
+    },
+    args: [
+      "postgres",
+      "-c",
+      "max_connections={{ .settings.maxConnections }}",
+      "-c",
+      "shared_buffers={{ .settings.sharedBuffers }}",
+    ],
+    env: {
+      POSTGRES_DB: "{{ .settings.database }}",
+      POSTGRES_USER: "{{ .settings.username }}",
+      POSTGRES_PASSWORD: "{{ .secrets.password }}",
+      PGDATA: "/var/lib/postgresql/data/pgdata",
+    },
+    volumes: [
+      {
+        name: "data",
+        mountPath: "/var/lib/postgresql/data",
+        size: "{{ .settings.storageSize }}",
+      },
+    ],
+    resources: {
+      cpu: "{{ .settings.cpu }}",
+      memory: "{{ .settings.memory }}",
+    },
+    probes: {
+      readiness: {
+        exec: [
+          "pg_isready",
+          "-U",
+          "{{ .settings.username }}",
+          "-d",
+          "{{ .settings.database }}",
+        ],
+        initialDelaySeconds: 5,
+        periodSeconds: 10,
+      },
+    },
+  },
   settings: postgresSettings,
   outputs: {
     PGHOST: {
       description: "Cluster DNS hostname for PostgreSQL",
-      source: "service:{{.instance}}:host",
+      value: "{{ .service.host }}",
     },
     PGPORT: {
       description: "TCP port for PostgreSQL",
-      source: "service:{{.instance}}:port:postgres",
+      value: "{{ .service.port.postgres }}",
     },
     PGDATABASE: {
       description: "Default database name",
-      source: "secret:{{.instance}}-credentials:database",
+      value: "{{ .settings.database }}",
     },
     PGUSER: {
       description: "PostgreSQL username",
-      source: "secret:{{.instance}}-credentials:username",
+      value: "{{ .settings.username }}",
     },
     PGPASSWORD: {
       description: "PostgreSQL password",
       sensitive: true,
-      source: "secret:{{.instance}}-credentials:password",
+      value: "{{ .secrets.password }}",
     },
     DATABASE_URL: {
       description: "PostgreSQL connection URI",
       sensitive: true,
-      source:
-        "template:postgresql://{{.outputs.PGUSER}}:{{.outputs.PGPASSWORD}}@{{.outputs.PGHOST}}:{{.outputs.PGPORT}}/{{.outputs.PGDATABASE}}",
+      value:
+        "postgresql://{{ .outputs.PGUSER }}:{{ .outputs.PGPASSWORD }}@{{ .outputs.PGHOST }}:{{ .outputs.PGPORT }}/{{ .outputs.PGDATABASE }}",
     },
   },
   use: async ({ ctx, next }) => {
@@ -148,13 +191,8 @@ export const postgres = defineComponent({
         await client.end().catch(() => undefined);
       }
     };
-    const getBatchApi = (): BatchV1Api => {
-      const kc = new KubeConfig();
-      kc.loadFromDefault();
-      return kc.makeApiClient(BatchV1Api);
-    };
     try {
-      return await next({ withPg, getBatchApi });
+      return await next({ withPg });
     } catch (err) {
       throw PluginError.fromError(err);
     }

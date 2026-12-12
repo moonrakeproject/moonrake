@@ -1,6 +1,6 @@
 # Moonrake Valkey Plugin
 
-Official Moonrake plugin providing managed Valkey (Redis-compatible) in-memory data stores (`valkey` component type) with a zero-dependency RESP2/RESP3 backend and an interactive **Key Browser** UI panel.
+Official Moonrake plugin providing managed Valkey (Redis-compatible) in-memory data stores (`valkey` component type) with a ConnectRPC backend and an interactive **Key Browser** UI panel.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
@@ -12,19 +12,18 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:0.1.0
 
 ## Component Type: `valkey`
 
-- **Chart:** `charts/valkey`
-- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+- **Workload:** Declarative `stateful` workload reconciled directly by Moonrake with operator-generated authentication secret and conditional persistent storage
+- **Platform Capabilities:** None required
 
 ### Settings
 
-| Field               | Type                                                                                                                                            | Default         | Description                                                                |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------- |
-| `version`           | `"8.1" \| "8.0" \| "7.2"`                                                                                                                       | `"8.1"`         | Valkey container image major.minor version                                 |
-| `memoryMb`          | `integer`                                                                                                                                       | `256`           | Maximum memory limit in MiB (`32`–`65536`)                                 |
-| `maxmemoryPolicy`   | `"noeviction" \| "allkeys-lru" \| "volatile-lru" \| "allkeys-lfu" \| "volatile-lfu" \| "allkeys-random" \| "volatile-random" \| "volatile-ttl"` | `"allkeys-lru"` | Eviction policy when `maxmemory` is reached                                |
-| `persistence`       | `"none" \| "rdb" \| "aof"`                                                                                                                      | `"rdb"`         | Data persistence mode                                                      |
-| `storageSize`       | `string`                                                                                                                                        | `"1Gi"`         | PersistentVolumeClaim size when persistence is enabled                     |
-| `passwordSecretRef` | `string`                                                                                                                                        | `""`            | Optional existing Secret name (key: `password`) instead of auto-generation |
+| Field             | Type                                                                                                                                            | Default         | Description                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | -------------------------------------------------- |
+| `version`         | `"8.1" \| "8.0" \| "7.2"`                                                                                                                       | `"8.1"`         | Valkey container image major.minor version         |
+| `memoryMb`        | `integer`                                                                                                                                       | `256`           | Maximum memory limit in MiB (`32`–`65536`)         |
+| `maxmemoryPolicy` | `"noeviction" \| "allkeys-lru" \| "volatile-lru" \| "allkeys-lfu" \| "volatile-lfu" \| "allkeys-random" \| "volatile-random" \| "volatile-ttl"` | `"allkeys-lru"` | Eviction policy when `maxmemory` is reached        |
+| `persistence`     | `"none" \| "rdb" \| "aof"`                                                                                                                      | `"rdb"`         | Data persistence mode                              |
+| `storageSize`     | `string`                                                                                                                                        | `"1Gi"`         | Persistent volume size when persistence is enabled |
 
 ### Outputs
 
@@ -48,7 +47,7 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:0.1.0
 
 ## Local Development
 
-The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
+The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component, workload spec & Zod settings), `src/plugin.ts` (actions & capabilities), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install

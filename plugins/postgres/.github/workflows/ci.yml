@@ -31,8 +31,6 @@ jobs:
           node-version: "24"
           cache: pnpm
 
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -47,6 +45,3 @@ jobs:
 
       - name: Build plugin artifact
         run: pnpm build
-
-      - name: Lint Helm chart
-        run: helm lint charts/postgres

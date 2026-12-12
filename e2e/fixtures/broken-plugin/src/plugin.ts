@@ -14,12 +14,33 @@ const broken = defineComponent({
   displayName: "Broken",
   description:
     "Fixture component whose UI panel throws to test fault isolation",
-  chart: "charts/broken",
+  workload: {
+    kind: "stateless",
+    image: "busybox:1.36",
+    command: [
+      "sh",
+      "-c",
+      "mkdir -p /tmp/www && printf 'ok\\n' > /tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www",
+    ],
+    ports: [{ name: "http", port: 8080 }],
+    resources: {
+      cpu: "10m",
+      memory: "16Mi",
+      memoryLimit: "64Mi",
+    },
+    probes: {
+      readiness: {
+        httpGet: { path: "/", port: "http" },
+        initialDelaySeconds: 1,
+        periodSeconds: 2,
+      },
+    },
+  },
   settings: brokenSettings,
   outputs: {
     BROKEN_HOST: {
+      value: "{{ .service.host }}",
       description: "Cluster-internal DNS hostname",
-      source: "service:{{.instance}}:host",
     },
   },
 });
@@ -33,7 +54,7 @@ export const plugin = definePlugin({
     broken,
   },
   actions: {},
-  permissions: [],
+  capabilities: [],
 });
 
 export default plugin;

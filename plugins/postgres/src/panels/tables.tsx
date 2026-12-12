@@ -275,7 +275,7 @@ export default function TableBrowserPanel() {
             confirm={{
               title: "Start pg_dump Backup Job",
               description:
-                "Creates a Kubernetes Job running pg_dump against this PostgreSQL database.",
+                "Runs a managed pg_dump backup job against this PostgreSQL database.",
               confirmLabel: "Run Backup",
             }}
             onAction={async () => {
@@ -442,7 +442,7 @@ export default function TableBrowserPanel() {
                     pageSize={25}
                     className="h-full"
                     emptyTitle="No backups yet"
-                    emptyDescription="Click Backup Now to launch a Kubernetes pg_dump Job."
+                    emptyDescription="Click Backup Now to launch a pg_dump backup job."
                   />
                 )}
               </TabsContent>

@@ -4,12 +4,12 @@
   "properties": {
     "jetstreamEnabled": {
       "default": true,
-      "description": "Enable JetStream persistence engine (-js)",
+      "description": "Enable JetStream persistence engine",
       "title": "JetStream Enabled",
       "type": "boolean",
       "x-moonrake": {
         "group": "JetStream",
-        "order": 2
+        "order": 1
       }
     },
     "maxMemoryMb": {
@@ -21,7 +21,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "JetStream",
-        "order": 3,
+        "order": 2,
         "unit": "MB"
       }
     },
@@ -34,7 +34,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "Limits",
-        "order": 6,
+        "order": 5,
         "unit": "KB"
       }
     },
@@ -47,7 +47,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "JetStream",
-        "order": 4,
+        "order": 3,
         "unit": "GB"
       }
     },
@@ -59,20 +59,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage",
-        "order": 5
-      }
-    },
-    "username": {
-      "default": "nats",
-      "description": "Client authentication username",
-      "examples": ["nats"],
-      "maxLength": 63,
-      "minLength": 1,
-      "title": "Username",
-      "type": "string",
-      "x-moonrake": {
-        "group": "Authentication",
-        "order": 1
+        "order": 4
       }
     },
     "version": {
@@ -89,7 +76,6 @@
   },
   "required": [
     "version",
-    "username",
     "jetstreamEnabled",
     "maxMemoryMb",
     "maxStorageGb",

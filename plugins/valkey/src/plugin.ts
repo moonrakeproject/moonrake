@@ -15,7 +15,7 @@ export const plugin = definePlugin({
   },
   components: { valkey },
   actions,
-  permissions: [],
+  capabilities: [],
 });
 
 export default plugin;

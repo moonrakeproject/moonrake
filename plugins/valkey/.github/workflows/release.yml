@@ -26,9 +26,6 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Setup Helm
-        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-
       - name: Install dependencies
         run: npm ci || npm install
 
@@ -37,9 +34,6 @@ jobs:
 
       - name: Test
         run: npm test
-
-      - name: Lint Helm chart
-        run: helm lint charts/valkey
 
       - name: Build and push backend image and OCI plugin artifact
         env:
@@ -55,4 +49,5 @@ jobs:
           printf '%s' "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx create --driver docker-container --use
           docker buildx build --platform linux/amd64,linux/arm64 --push -t "${backend_image}" .
+          npm run build -- --image "${backend_image}" --push "ghcr.io/${repo}:${version}"
           npm run build -- --image "${backend_image}" --push "ghcr.io/${repo}:${REF_NAME}"

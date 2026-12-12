@@ -126,13 +126,7 @@ export const plugin = definePlugin({
         }
       }),
   },
-  permissions: [
-    {
-      apiGroups: [""],
-      resources: ["configmaps"],
-      verbs: ["get", "list"],
-    },
-  ],
+  capabilities: ["component:read"],
 });
 
 export default plugin;

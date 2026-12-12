@@ -242,9 +242,6 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
     devDependencies:
-      '@kubernetes/client-node':
-        specifier: ^2.0.2
-        version: 2.0.2(bare-buffer@3.7.4)
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -336,9 +333,6 @@ importers:
 
   plugins/app:
     dependencies:
-      '@kubernetes/client-node':
-        specifier: ^2.0.2
-        version: 2.0.2(bare-buffer@3.7.4)
       '@moonrake/plugin':
         specifier: ^0.1.0
         version: link:../../packages/plugin
@@ -358,9 +352,6 @@ importers:
       '@moonrake/cli':
         specifier: ^0.1.0
         version: link:../../packages/cli
-      '@testcontainers/k3s':
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5
@@ -373,9 +364,6 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.0
         version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      testcontainers:
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
       typescript:
         specifier: ^6.0.0
         version: 6.0.3
@@ -569,9 +557,6 @@ importers:
 
   plugins/postgres:
     dependencies:
-      '@kubernetes/client-node':
-        specifier: ^2.0.2
-        version: 2.0.2(bare-buffer@3.7.4)
       '@moonrake/plugin':
         specifier: ^0.1.0
         version: link:../../packages/plugin
@@ -594,9 +579,6 @@ importers:
       '@moonrake/cli':
         specifier: ^0.1.0
         version: link:../../packages/cli
-      '@testcontainers/k3s':
-        specifier: ^12.2.2
-        version: 12.2.2(bare-buffer@3.7.4)
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5
@@ -2854,9 +2836,6 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
-
-  '@testcontainers/k3s@12.2.2':
-    resolution: {integrity: sha512-Fi0bwJ/sw5wIoHyY+F4lH5ePZJ0d+jKUSisBoG29p2TvJRa/XmiGxE9zRmcd3XHMVg0KgsPnTAqXO3kHLX89Cg==}
 
   '@ts-morph/common@0.29.1':
     resolution: {integrity: sha512-P6hGYQ+taPsxmoY4svs0uFNiaLdOPDE+F5FqTBwoA76x8HmEggQXbEhSo78ZsyrGzUxbQfdr/5P7lHYUHF0r2Q==}
@@ -8477,16 +8456,6 @@ snapshots:
       react: 19.3.1
     optionalDependencies:
       '@types/react': 19.3.3
-
-  '@testcontainers/k3s@12.2.2(bare-buffer@3.7.4)':
-    dependencies:
-      tar-stream: 3.3.0(bare-buffer@3.7.4)
-      testcontainers: 12.2.2(bare-buffer@3.7.4)
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - bare-buffer
-      - react-native-b4a
-      - supports-color
 
   '@ts-morph/common@0.29.1':
     dependencies:

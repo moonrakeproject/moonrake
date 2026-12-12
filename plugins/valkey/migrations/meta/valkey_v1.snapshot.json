@@ -35,17 +35,6 @@
         "unit": "MiB"
       }
     },
-    "passwordSecretRef": {
-      "default": "",
-      "description": "Optional existing Secret name (key: password) to use instead of auto-generating a password",
-      "examples": ["my-valkey-secret"],
-      "title": "Password Secret Reference",
-      "type": "string",
-      "x-moonrake": {
-        "group": "Security",
-        "order": 5
-      }
-    },
     "persistence": {
       "default": "rdb",
       "description": "Data persistence mode",
@@ -59,7 +48,7 @@
     },
     "storageSize": {
       "default": "1Gi",
-      "description": "PersistentVolumeClaim size when persistence is enabled",
+      "description": "Persistent volume size when persistence is enabled",
       "examples": ["1Gi", "5Gi", "10Gi"],
       "title": "Storage Size",
       "type": "string",
@@ -85,8 +74,7 @@
     "memoryMb",
     "maxmemoryPolicy",
     "persistence",
-    "storageSize",
-    "passwordSecretRef"
+    "storageSize"
   ],
   "type": "object"
 }

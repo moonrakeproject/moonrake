@@ -1,6 +1,0 @@
-apiVersion: v2
-name: postgres
-description: Managed PostgreSQL StatefulSet chart for Moonrake
-type: application
-version: 0.1.0
-appVersion: "17"

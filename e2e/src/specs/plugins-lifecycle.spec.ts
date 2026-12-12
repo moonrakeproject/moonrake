@@ -93,7 +93,7 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
       await api.createProject(request, slug);
       await k8s.rbac.waitForNamespace(`${slug}-production`);
 
-      await test.step("install echo plugin via UI with permission approval and verify hardened backend", async () => {
+      await test.step("install echo plugin via UI with capability approval and verify hardened Kubernetes-free backend", async () => {
         await page.goto("/plugins");
         await expect(page.getByTestId("plugins-page")).toBeVisible();
         await page.getByTestId("plugin-install-button").click();
@@ -104,7 +104,7 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
           timeout: 30_000,
         });
 
-        // Echo declares core/configmaps permissions, so confirm stays disabled until approved.
+        // Echo declares the component:read capability, so confirm stays disabled until approved.
         await expect(page.getByTestId("plugin-confirm-install")).toBeDisabled();
         await page.getByTestId("plugin-approve-permissions-checkbox").check();
         await expect(page.getByTestId("plugin-confirm-install")).toBeEnabled();
@@ -115,7 +115,7 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
           phase: "Ready",
         });
 
-        // Verify isolated plugin namespace, NetworkPolicy, hardened backend Deployment/Service, and plugin RBAC.
+        // Verify isolated plugin namespace, NetworkPolicy, hardened backend Deployment/Service, and zero env RBAC.
         const echoNs = k8s.plugins.pluginNamespace("echo");
         expect(await k8s.plugins.namespaceExists(echoNs)).toBe(true);
         const netpol = await k8s.plugins.getIsolationNetworkPolicy("echo");
@@ -126,6 +126,7 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
         const deployments = await k8s.plugins.listBackendDeployments("echo");
         expect(deployments.length).toBe(1);
         const podSpec = deployments[0]?.spec?.template?.spec;
+        expect(podSpec?.automountServiceAccountToken).toBe(false);
         expect(podSpec?.securityContext?.runAsNonRoot).toBe(true);
         const container = podSpec?.containers?.[0];
         expect(container?.securityContext?.allowPrivilegeEscalation).toBe(
@@ -145,8 +146,8 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
           `${slug}-production`,
           "echo",
         );
-        expect(roles.length).toBeGreaterThan(0);
-        expect(bindings.length).toBeGreaterThan(0);
+        expect(roles).toHaveLength(0);
+        expect(bindings).toHaveLength(0);
       });
 
       await test.step("install broken plugin via CLI and list installed plugins", async () => {

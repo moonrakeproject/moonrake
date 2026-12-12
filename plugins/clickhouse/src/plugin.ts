@@ -16,7 +16,7 @@ export const plugin = definePlugin({
   },
   components: { clickhouse },
   actions,
-  permissions: [],
+  capabilities: [],
 });
 
 export default plugin;

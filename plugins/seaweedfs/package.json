@@ -16,8 +16,6 @@
   "keywords": [
     "moonrake",
     "moonrake-plugin",
-    "kubernetes",
-    "helm",
     "seaweedfs",
     "s3",
     "object-storage"

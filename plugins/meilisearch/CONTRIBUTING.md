@@ -8,20 +8,18 @@ Thank you for your interest in contributing to the Moonrake Meilisearch plugin!
 
 - [Node.js](https://nodejs.org/) 24+
 - [Docker](https://www.docker.com/) (required for container-backed integration tests via `npm run test:integration`)
-- [Helm](https://helm.sh/) 3+
 
 ## Commands
 
-| Command                        | Description                                                            |
-| ------------------------------ | ---------------------------------------------------------------------- |
-| `npm run dev`                  | Start the local Moonrake plugin dev server with hot-reloading UI       |
-| `npm run serve`                | Run the ConnectRPC plugin backend directly from `src/plugin.ts`        |
-| `npm run typecheck`            | Type-check TypeScript sources (`tsc --noEmit`)                         |
-| `npm test`                     | Run unit tests (`src/plugin.test.ts`)                                  |
-| `npm run test:integration`     | Run Meilisearch Testcontainers integration tests (requires Docker)     |
-| `npm run build`                | Bundle UI panels, package migrations, and generate the plugin artifact |
-| `npm run migrate`              | Generate a `gojq` (`.jq`) migration after settings schema changes      |
-| `helm lint charts/meilisearch` | Lint the `meilisearch` component Helm chart                            |
+| Command                    | Description                                                            |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `npm run dev`              | Start the local Moonrake plugin dev server with hot-reloading UI       |
+| `npm run serve`            | Run the ConnectRPC plugin backend directly from `src/plugin.ts`        |
+| `npm run typecheck`        | Type-check TypeScript sources (`tsc --noEmit`)                         |
+| `npm test`                 | Run unit tests (`src/plugin.test.ts`)                                  |
+| `npm run test:integration` | Run Meilisearch Testcontainers integration tests (requires Docker)     |
+| `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact |
+| `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes      |
 
 ## Code Conventions
 
@@ -40,7 +38,6 @@ Thank you for your interest in contributing to the Moonrake Meilisearch plugin!
    npm run typecheck
    npm test
    npm run build
-   helm lint charts/meilisearch
    ```
 
    Run `npm run test:integration` when modifying Meilisearch HTTP client or search/index actions.

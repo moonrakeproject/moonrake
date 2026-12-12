@@ -7,8 +7,6 @@ Thank you for your interest in contributing to the Moonrake App plugin!
 ## Prerequisites
 
 - [Node.js](https://nodejs.org/) 24+
-- [Docker](https://www.docker.com/) (required for container-backed integration tests via `npm run test:integration`)
-- [Helm](https://helm.sh/) 3+
 
 ## Commands
 
@@ -18,10 +16,9 @@ Thank you for your interest in contributing to the Moonrake App plugin!
 | `npm run serve`            | Run the ConnectRPC plugin backend directly from `src/plugin.ts`        |
 | `npm run typecheck`        | Type-check TypeScript sources (`tsc --noEmit`)                         |
 | `npm test`                 | Run unit tests (`src/plugin.test.ts`)                                  |
-| `npm run test:integration` | Run k3s-backed integration tests (requires Docker)                     |
+| `npm run test:integration` | Run ConnectRPC integration tests against in-memory platform            |
 | `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact |
 | `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes      |
-| `helm lint charts/app`     | Lint the `app` component Helm chart                                    |
 
 ## Code Conventions
 
@@ -39,11 +36,10 @@ Thank you for your interest in contributing to the Moonrake App plugin!
    ```bash
    npm run typecheck
    npm test
+   npm run test:integration
    npm run build
-   helm lint charts/app
    ```
 
-   Run `npm run test:integration` when modifying Kubernetes or runtime deployment behavior.
 4. Open a pull request on `moonrakeproject/moonrake` with a clear description of your change.
 
 ## Code of Conduct

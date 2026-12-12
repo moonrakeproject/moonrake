@@ -8,7 +8,6 @@ Thank you for your interest in contributing to the Moonrake NATS plugin!
 
 - [Node.js](https://nodejs.org/) 24+
 - [Docker](https://www.docker.com/) (required for container-backed integration tests via `npm run test:integration`)
-- [Helm](https://helm.sh/) 3+
 
 ## Commands
 
@@ -21,7 +20,6 @@ Thank you for your interest in contributing to the Moonrake NATS plugin!
 | `npm run test:integration` | Run NATS JetStream integration tests (requires Docker)                 |
 | `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact |
 | `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes      |
-| `helm lint charts/nats`    | Lint the `nats` component Helm chart                                   |
 
 ## Code Conventions
 
@@ -40,7 +38,6 @@ Thank you for your interest in contributing to the Moonrake NATS plugin!
    npm run typecheck
    npm test
    npm run build
-   helm lint charts/nats
    ```
 
    Run `npm run test:integration` when modifying JetStream or streaming subject watch behavior.

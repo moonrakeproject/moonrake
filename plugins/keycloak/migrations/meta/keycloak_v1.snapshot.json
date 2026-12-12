@@ -96,7 +96,7 @@
     "version": {
       "default": "26.1",
       "description": "Keycloak server image version",
-      "enum": ["25.0", "26.0", "26.1"],
+      "enum": ["26.0", "26.1"],
       "title": "Version",
       "type": "string",
       "x-moonrake": {

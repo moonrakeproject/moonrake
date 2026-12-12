@@ -7,7 +7,7 @@ test.describe("plugins: fault isolation", () => {
     "Set E2E_PLUGIN_REGISTRY (e.g. registry.moonrake-e2e.svc.cluster.local:5000) to run plugin fault-isolation specs.",
   );
 
-  test("scaling plugin backend to 0 isolates 503 PLUGIN_UNAVAILABLE while workload & core tabs stay healthy", async ({
+  test("disabling plugin isolates 503 PLUGIN_UNAVAILABLE while workload & core tabs stay healthy", async ({
     page,
     request,
     slug,
@@ -48,12 +48,14 @@ test.describe("plugins: fault isolation", () => {
       )
       .toBe("Running");
 
-    // Scale plugin backend Deployment in moonrake-plugin-echo to 0 replicas.
-    const scaled = await k8s.plugins.scaleBackend({
-      plugin: "echo",
-      replicas: 0,
-    });
-    expect(scaled.length).toBeGreaterThan(0);
+    // Disable the echo plugin cleanly via API so PluginReconciler tears down its backend without fighting watches.
+    await api.plugins.setEnabled(request, { name: "echo", enabled: false });
+    await expect
+      .poll(
+        async () => (await k8s.plugins.listBackendDeployments("echo")).length,
+        { timeout: 30_000, intervals: [1_000, 2_000] },
+      )
+      .toBe(0);
 
     try {
       // (a) API returns 503 PLUGIN_UNAVAILABLE and panel displays isolated error state.
@@ -84,7 +86,7 @@ test.describe("plugins: fault isolation", () => {
         .getByTestId("component.drawer.tab.plugin:echo:console")
         .click();
       await expect(drawer).toContainText(
-        /Plugin "echo" is unavailable|unavailable/i,
+        /Plugin "echo" is (disabled|unavailable)|disabled|unavailable/i,
         { timeout: 20_000 },
       );
 
@@ -121,10 +123,11 @@ test.describe("plugins: fault isolation", () => {
         "true",
       );
     } finally {
-      await k8s.plugins.scaleBackend({ plugin: "echo", replicas: 1 });
+      await api.plugins.setEnabled(request, { name: "echo", enabled: true });
     }
 
-    // Confirm plugin recovers once scaled back to 1.
+    // Confirm plugin recovers once re-enabled.
+    await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
     await expect
       .poll(
         async () => {
@@ -248,7 +251,7 @@ test.describe("plugins: fault isolation", () => {
   });
 });
 
-test.describe("plugins: schema migration & permission re-approval on upgrade", () => {
+test.describe("plugins: schema migration & capability re-approval on upgrade", () => {
   test.skip(
     !plugins.hasPluginRegistry(),
     "Set E2E_PLUGIN_REGISTRY (e.g. registry.moonrake-e2e.svc.cluster.local:5000) to run plugin upgrade specs.",
@@ -353,14 +356,17 @@ test.describe("plugins: schema migration & permission re-approval on upgrade", (
     }
   });
 
-  test("upgrading to a plugin version with expanded RBAC pauses in PendingApproval until re-approved in UI", async ({
+  test("upgrading to a plugin version with expanded capabilities pauses in PendingApproval until re-approved in UI", async ({
     page,
     request,
   }) => {
     const { echoV1: baseRef, echoV2ExpandedPerms: expandedRef } =
       plugins.resolveFixtureRefs();
     if (!baseRef || !expandedRef || baseRef === expandedRef) {
-      test.skip(true, "Missing distinct echo base and expanded-perms OCI refs");
+      test.skip(
+        true,
+        "Missing distinct echo base and expanded-capabilities OCI refs",
+      );
       return;
     }
 
@@ -380,7 +386,7 @@ test.describe("plugins: schema migration & permission re-approval on upgrade", (
     await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
 
     try {
-      // Point Plugin CR directly at expanded-permissions ref without approving new batch/jobs rules.
+      // Point Plugin CR directly at expanded-capabilities ref without approving the new jobs:run capability.
       await k8s.plugins.patchPluginRef({ name: "echo", ref: expandedRef });
 
       await k8s.plugins.waitForPluginPhase({

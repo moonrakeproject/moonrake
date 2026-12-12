@@ -16,8 +16,6 @@
   "keywords": [
     "moonrake",
     "moonrake-plugin",
-    "kubernetes",
-    "helm",
     "meilisearch",
     "search",
     "full-text-search"

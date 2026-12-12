@@ -1,6 +1,5 @@
-import { defineComponent, PluginError } from "@moonrake/plugin";
+import { defineComponent } from "@moonrake/plugin";
 import { z } from "zod";
-import { k8s } from "./k8s.ts";
 
 export const appSettings = z.object({
   sourceType: z.enum(["image", "github"]).default("image").meta({
@@ -107,31 +106,34 @@ export const app = defineComponent({
   displayName: "App",
   description:
     "Containerized application deployed from a container registry image or GitHub repository",
-  chart: "charts/app",
+  workload: {
+    kind: "stateless",
+    image: "{{ imageRef .settings.image .settings.tag }}",
+    replicas: "{{ .settings.replicas }}",
+    inheritEnvVars: true,
+    ports: [{ name: "http", port: "{{ .settings.port }}" }],
+    resources: {
+      cpu: "{{ .settings.cpu }}",
+      memory: "{{ .settings.memory }}",
+    },
+  },
   settings: appSettings,
   outputs: {
     HOST: {
       description: "Cluster-internal DNS hostname for the app Service",
-      source: "service:{{.instance}}:host",
+      value: "{{ .service.host }}",
     },
     PORT: {
       description: "Service port exposed by the application",
-      source: "service:{{.instance}}:port",
+      value: "{{ .service.port.http }}",
     },
     INTERNAL_URL: {
       description: "In-cluster HTTP URL for service-to-service communication",
-      source: "template:http://{{.outputs.HOST}}:{{.outputs.PORT}}",
+      value: "http://{{ .service.host }}:{{ .service.port.http }}",
     },
     URL: {
       description: "Primary HTTP URL for the application",
-      source: "template:http://{{.outputs.HOST}}:{{.outputs.PORT}}",
+      value: "{{ .route.url }}",
     },
-  },
-  use: async ({ next }) => {
-    try {
-      return await next({ k8s: k8s.getClients() });
-    } catch (err) {
-      throw PluginError.fromError(err);
-    }
   },
 });

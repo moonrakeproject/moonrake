@@ -15,8 +15,6 @@
   "keywords": [
     "moonrake",
     "moonrake-plugin",
-    "kubernetes",
-    "helm",
     "postgresql",
     "postgres",
     "sql",
@@ -32,7 +30,6 @@
     "test:integration": "node --test --test-timeout=300000 src/integration.test.ts"
   },
   "dependencies": {
-    "@kubernetes/client-node": "^2.0.2",
     "@moonrake/plugin": "^0.1.0",
     "@moonrake/ui": "^0.1.0",
     "pg": "^8.13.1",
@@ -42,7 +39,6 @@
   },
   "devDependencies": {
     "@moonrake/cli": "^0.1.0",
-    "@testcontainers/k3s": "^12.2.2",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
     "@types/react": "^19.0.0",

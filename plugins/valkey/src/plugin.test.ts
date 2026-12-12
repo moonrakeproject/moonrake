@@ -27,10 +27,7 @@ describe("@moonrake/plugin-valkey", () => {
       compiled.properties["storageSize"]?.["x-moonrake"]?.group,
       "Storage",
     );
-    assert.equal(
-      compiled.properties["passwordSecretRef"]?.["x-moonrake"]?.group,
-      "Security",
-    );
+    assert.equal(compiled.properties["passwordSecretRef"], undefined);
 
     const manifest = serializeManifest(plugin, {
       panels: toManifestPanels(panels),
@@ -44,15 +41,34 @@ describe("@moonrake/plugin-valkey", () => {
       "ghcr.io/moonrakeproject/plugin-valkey-backend:0.1.0",
     );
     assert.ok(manifest.backend?.image.endsWith("-backend:0.1.0"));
-    assert.equal(manifest.declaredPermissions, undefined);
+    assert.equal(manifest.capabilities, undefined);
     assert.equal(manifest.componentTypes.length, 1);
 
     const valkeyType = manifest.componentTypes[0];
     assert.ok(valkeyType);
     assert.equal(valkeyType.id, "valkey");
     assert.equal(valkeyType.icon, "zap");
+    assert.equal(valkeyType.workload.kind, "stateful");
+    assert.equal(
+      valkeyType.workload.image,
+      "valkey/valkey:{{ .settings.version }}-alpine",
+    );
+    assert.deepEqual(valkeyType.workload.ports, [
+      { name: "valkey", port: 6379 },
+    ]);
+    assert.deepEqual(valkeyType.workload.secrets, {
+      password: { generate: "alphanumeric", length: 32 },
+    });
+    assert.deepEqual(valkeyType.workload.probes, {
+      readiness: {
+        tcpSocket: { port: "valkey" },
+      },
+    });
     assert.deepEqual(
-      valkeyType.outputs.map((o) => ({ name: o.name, sensitive: o.sensitive })),
+      valkeyType.outputs.map((o) => ({
+        name: o.name,
+        sensitive: Boolean(o.sensitive),
+      })),
       [
         { name: "VALKEY_HOST", sensitive: false },
         { name: "VALKEY_PORT", sensitive: false },

@@ -10,6 +10,8 @@ import { plugin } from "./plugin.ts";
 interface BuildNatsContextArgs {
   readonly host: string;
   readonly port: number;
+  readonly monitorPort: number;
+  readonly token: string;
 }
 
 interface WaitForSubjectSubscriptionArgs {
@@ -41,13 +43,14 @@ function buildNatsContext(
       maxStorageGb: 10,
       storageSize: "10Gi",
       maxPayloadKb: 1024,
-      username: "nats",
     },
     variables: {},
     outputs: {
       NATS_HOST: args.host,
       NATS_PORT: portStr,
-      NATS_URL: `nats://${args.host}:${portStr}`,
+      NATS_MONITOR_URL: `http://${args.host}:${String(args.monitorPort)}`,
+      NATS_TOKEN: args.token,
+      NATS_URL: `nats://${args.token}@${args.host}:${portStr}`,
     },
   };
 }
@@ -90,8 +93,9 @@ async function waitForSubjectSubscription(
 
 describe("@moonrake/plugin-nats integration", () => {
   it("exercises JetStream streams, publishing, consumers, and live ConnectRPC subject watching against real NATS", async () => {
+    const authToken = "integ-nats-token-123";
     const container = await new GenericContainer("nats:2-alpine")
-      .withCommand(["-js", "-m", "8222"])
+      .withCommand(["-js", "-m", "8222", "--auth", authToken])
       .withExposedPorts(4222, 8222)
       .withWaitStrategy(Wait.forLogMessage("Server is ready"))
       .withStartupTimeout(120_000)
@@ -105,7 +109,12 @@ describe("@moonrake/plugin-nats integration", () => {
 
       const testServer = await createTestServer(plugin, {
         token: "nats-integration-token",
-        context: buildNatsContext({ host, port: clientPort }),
+        context: buildNatsContext({
+          host,
+          port: clientPort,
+          monitorPort,
+          token: authToken,
+        }),
       });
 
       try {

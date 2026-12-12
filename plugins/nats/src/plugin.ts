@@ -15,7 +15,7 @@ export const plugin = definePlugin({
   },
   components: { nats },
   actions,
-  permissions: [],
+  capabilities: [],
 });
 
 export default plugin;

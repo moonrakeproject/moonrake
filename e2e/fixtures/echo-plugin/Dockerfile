@@ -15,7 +15,7 @@ RUN mkdir -p /app/node_modules/@moonrake /app/node_modules/.bin \
   && ln -s /src/packages/plugin/dist/serve-bin.js /app/node_modules/.bin/moonrake-serve
 
 WORKDIR /app
-USER node
+USER 1000:1000
 ENV NODE_ENV=production
 ENV PORT=8080
 ENV HOST=0.0.0.0

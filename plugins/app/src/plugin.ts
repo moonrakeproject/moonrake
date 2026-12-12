@@ -15,20 +15,7 @@ export const plugin = definePlugin({
   },
   components: { app },
   actions,
-  permissions: [
-    {
-      apiGroups: ["apps"],
-      resources: ["deployments"],
-      verbs: ["get", "list", "patch"],
-    },
-    { apiGroups: ["apps"], resources: ["replicasets"], verbs: ["get", "list"] },
-    { apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] },
-    {
-      apiGroups: ["moonrake.io"],
-      resources: ["instances"],
-      verbs: ["get", "list", "patch"],
-    },
-  ],
+  capabilities: ["component:read", "component:write"],
 });
 
 export default plugin;

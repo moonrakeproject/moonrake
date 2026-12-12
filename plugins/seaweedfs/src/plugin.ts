@@ -15,6 +15,7 @@ export const plugin = definePlugin({
   },
   components: { seaweedfs },
   actions,
+  capabilities: [],
 });
 
 export default plugin;

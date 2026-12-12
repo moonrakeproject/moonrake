@@ -16,7 +16,7 @@ export const plugin = definePlugin({
   },
   components: { keycloak },
   actions,
-  permissions: [],
+  capabilities: [],
 });
 
 export default plugin;
