@@ -1,7 +1,7 @@
 ---
 import "../styles/global.css";
 import { release } from "@moonrake/ui/release";
-import ExperimentMarks from "../components/ExperimentMarks.astro";
+import BrandMark from "../components/BrandMark.astro";
 
 // The newest release, set by the Pages workflow. Pre-releases get a notice.
 const current = release.current();
@@ -10,20 +10,33 @@ const preRelease = current && current.stage !== "stable" ? current : undefined;
 const resourceMap = [
   { crd: "Project", target: "Namespace and shared project scope" },
   { crd: "Environment", target: "Isolated Namespace (staging, production)" },
-  { crd: "Service", target: "Shared image, port, health check, defaults" },
-  { crd: "ServiceInstance", target: "Deployment, ClusterIP Service, HTTPRoute" },
+  { crd: "Component", target: "An app, database, or cache, defined once" },
+  { crd: "Instance", target: "A Component in one environment, with its own digest and overrides" },
+  { crd: "Plugin", target: "Component types such as PostgreSQL, Valkey, and NATS" },
+];
+
+// One entry per official plugin in plugins/; the site e2e test keeps them in sync.
+const plugins = [
+  { id: "app", name: "App", body: "Containers from an image or a GitHub repository" },
+  { id: "postgres", name: "PostgreSQL", body: "Relational database with a ready DATABASE_URL" },
+  { id: "valkey", name: "Valkey", body: "In-memory cache with a key browser" },
+  { id: "nats", name: "NATS", body: "JetStream messaging and streams" },
+  { id: "clickhouse", name: "ClickHouse", body: "Column store for analytics" },
+  { id: "meilisearch", name: "Meilisearch", body: "Full-text search" },
+  { id: "seaweedfs", name: "SeaweedFS", body: "S3-compatible object storage" },
+  { id: "keycloak", name: "Keycloak", body: "Identity, login, and SSO" },
 ];
 
 const workspaceTabs = [
   {
     id: "settings",
-    label: "Service settings",
+    label: "Component settings",
     caption:
       "Define repository, image, port, replicas, health path, and resource limits once. Override only what differs per environment.",
     src: "/moonrake-settings.webp",
     width: 1742,
     height: 1046,
-    alt: "Moonrake service settings showing repository, container image, replicas, health path, and CPU and memory limits",
+    alt: "Moonrake component settings showing repository, container image, replicas, health path, and CPU and memory limits",
   },
   {
     id: "logs",
@@ -33,13 +46,13 @@ const workspaceTabs = [
     src: "/moonrake-logs.webp",
     width: 1742,
     height: 1046,
-    alt: "Moonrake live pod logs streaming production requests for the api service",
+    alt: "Moonrake live pod logs streaming production requests for the api component",
   },
   {
     id: "canvas",
     label: "Topology canvas",
     caption:
-      "Wire internal URLs with typed serviceRef variables and view every service in an environment on a single canvas.",
+      "Wire internal URLs and connection strings with typed componentRef variables and view every component in an environment on a single canvas.",
     src: "/moonrake-canvas.webp",
     width: 2040,
     height: 1224,
@@ -58,13 +71,13 @@ const workspaceTabs = [
     <meta name="theme-color" content="#0e1011" />
     <meta
       name="description"
-      content={`Open source platform for deploying apps on Kubernetes${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Connect a GitHub repo, promote verified image digests, and keep plain Kubernetes underneath.`}
+      content={`Open source platform for running apps and their databases on Kubernetes${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Deploy from GitHub, add PostgreSQL or Valkey from the canvas, and promote verified image digests.`}
     />
     <meta property="og:site_name" content="Moonrake" />
     <meta property="og:title" content="Moonrake — Deploy to your own Kubernetes" />
     <meta
       property="og:description"
-      content="Four custom resources, no external database, standard Gateway API routing. Everything keeps running if Moonrake is removed."
+      content="Five custom resources, no external database, standard Gateway API routing. Everything keeps running if Moonrake is removed."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://moonrake.io/" />
@@ -83,12 +96,11 @@ const workspaceTabs = [
     />
     <meta name="twitter:image" content="https://moonrake.io/og-image.png" />
     <title>Moonrake — Deploy to your own Kubernetes</title>
-    <!-- Throwaway experiment fonts for Tugway / Corvia / Moonrake wordmarks -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600&family=Instrument+Serif&family=Newsreader:opsz,wght@6..72,500&family=Plus+Jakarta+Sans:wght@700&family=Sora:wght@600&family=Space+Grotesk:wght@600&family=Syne:wght@700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&display=swap"
     />
   </head>
   <body>
@@ -100,11 +112,10 @@ const workspaceTabs = [
         class="inline-flex min-h-[36px] items-center text-[#eef1f1]"
         style="gap: 9.5px; text-decoration: none;"
       >
-        <span data-brand-mark-wrap style="display: inline-flex; transform: translateY(-0.5px);">
-          <ExperimentMarks height={22} />
+        <span style="display: inline-flex; transform: translateY(-0.5px);">
+          <BrandMark height={22} />
         </span>
         <span
-          data-brand-wordmark="header"
           class="text-[#eef1f1]"
           style="font-family: 'Newsreader', Georgia, serif; font-weight: 500; font-size: 22.5px; line-height: 1; letter-spacing: -0.025em; transform: translateY(1px);"
         >
@@ -159,9 +170,9 @@ const workspaceTabs = [
               )}
               <h1 class="m-h1">Deploy to your own Kubernetes.</h1>
               <p class="m-lead mt-2.5">
-                A light platform layer over any cluster. Connect a GitHub
-                repository, promote verified digests from staging to production,
-                and keep plain Kubernetes underneath.
+                Run your apps and the databases they need on any cluster.
+                Deploy from GitHub, add PostgreSQL or Valkey from the canvas,
+                and promote verified digests from staging to production.
               </p>
 
               <div class="mt-7 flex flex-wrap items-center gap-3">
@@ -207,6 +218,53 @@ const workspaceTabs = [
         </div>
       </section>
 
+      <!-- Plugins -->
+      <section class="m-divider py-20 sm:py-24" data-testid="plugins">
+        <div class="m-container">
+          <div class="grid gap-3 lg:grid-cols-12 lg:gap-12">
+            <div class="lg:col-span-4">
+              <div class="m-margin-label">Plugins</div>
+            </div>
+            <div class="min-w-0 lg:col-span-8">
+              <h2 class="m-h2">Add a database from the canvas.</h2>
+              <p class="m-lead mt-3">
+                Each plugin adds a component type with its own settings, panels,
+                and outputs that other components can reference. Install the
+                ones you need.
+              </p>
+
+              <ul class="m-plugin-grid mt-10">
+                {
+                  plugins.map((plugin) => (
+                    <li class="m-plugin" data-plugin={plugin.id}>
+                      <div class="m-h3">{plugin.name}</div>
+                      <p class="m-body mt-1">{plugin.body}</p>
+                    </li>
+                  ))
+                }
+              </ul>
+
+              <div class="mt-12 grid gap-5">
+                <div>
+                  <h3 class="m-h3">Build your own</h3>
+                  <p class="m-body mt-2" style="max-width: 620px;">
+                    Write a plugin in TypeScript with typed settings, actions,
+                    and React panels. Ship it as an OCI artifact to any registry.
+                  </p>
+                </div>
+                <div class="m-code-panel m-term">
+                  <div class="m-mono overflow-x-auto px-4 py-3 text-[12.5px] leading-[1.8]">
+                    <pre class="m-0"><code><span class="m-term-prompt">$</span> <span class="tok-str">moonrake init</span> <span class="tok-key">my-plugin</span>
+<span class="m-term-prompt">$</span> <span class="tok-str">moonrake dev</span>
+<span class="m-term-prompt">$</span> <span class="tok-str">moonrake build</span> <span class="tok-punct">--push</span> <span class="tok-key">ghcr.io/acme/my-plugin:v1</span></code></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Section 1: Architecture -->
       <section class="m-divider py-20 sm:py-24">
         <div class="m-container">
@@ -216,10 +274,10 @@ const workspaceTabs = [
             </div>
             <div class="min-w-0 lg:col-span-8">
               <h2 class="m-h2">
-                Four custom resources over plain Kubernetes.
+                Five custom resources over plain Kubernetes.
               </h2>
               <p class="m-lead mt-3">
-                Moonrake defines four types in{" "}
+                Moonrake defines five types in{" "}
                 <code class="m-inline-code">moonrake.io/v1alpha1</code> and
                 compiles them into native cluster resources. GitHub Actions
                 notifies Moonrake by webhook, and promotion pins the exact{" "}
@@ -260,10 +318,10 @@ const workspaceTabs = [
                   </p>
                 </div>
                 <div>
-                  <h3 class="m-h3">No external database</h3>
+                  <h3 class="m-h3">Nothing extra to run</h3>
                   <p class="m-body mt-2">
-                    Kubernetes is the only datastore, with no separate database
-                    to back up.
+                    Moonrake keeps its state in Kubernetes, so it has no
+                    database of its own to back up.
                   </p>
                 </div>
                 <div>
@@ -288,7 +346,7 @@ const workspaceTabs = [
             </div>
             <div class="min-w-0 lg:col-span-8">
               <h2 class="m-h2">
-                Configure services, inspect logs, and trace topology.
+                Configure components, inspect logs, and trace topology.
               </h2>
 
               <div
@@ -367,54 +425,25 @@ const workspaceTabs = [
 
               <div class="m-code-panel mt-10">
                 <div class="min-w-0 p-6 sm:p-7">
-                  <div
-                    class="m-mono mb-4 text-[12px]"
-                    style="color: var(--m-ink-muted);"
-                  >
-                    acme-api.yaml
-                  </div>
                   <div class="m-mono overflow-x-auto text-[13px] leading-[1.8]">
                     <pre class="m-0"><code><span class="tok-key">apiVersion</span><span class="tok-punct">:</span> <span class="tok-str">moonrake.io/v1alpha1</span>
-<span class="tok-key">kind</span><span class="tok-punct">:</span> <span class="tok-kind">Service</span>
+<span class="tok-key">kind</span><span class="tok-punct">:</span> <span class="tok-kind">Component</span>
 <span class="tok-key">metadata</span><span class="tok-punct">:</span>
-  <span class="tok-key">name</span><span class="tok-punct">:</span> <span class="tok-str">acme-api</span>
+  <span class="tok-key">name</span><span class="tok-punct">:</span> <span class="tok-str">api</span>
+  <span class="tok-key">namespace</span><span class="tok-punct">:</span> <span class="tok-str">acme</span>
 <span class="tok-key">spec</span><span class="tok-punct">:</span>
+  <span class="tok-key">source</span><span class="tok-punct">:</span>
+    <span class="tok-key">type</span><span class="tok-punct">:</span> <span class="tok-str">github</span>
+    <span class="tok-key">config</span><span class="tok-punct">:</span> <span class="tok-punct">&#123;</span> <span class="tok-key">repo</span><span class="tok-punct">:</span> <span class="tok-str">acme/api</span><span class="tok-punct">,</span> <span class="tok-key">image</span><span class="tok-punct">:</span> <span class="tok-str">ghcr.io/acme/api</span> <span class="tok-punct">&#125;</span>
   <span class="tok-key">port</span><span class="tok-punct">:</span> <span class="tok-num">8080</span>
   <span class="tok-key">replicas</span><span class="tok-punct">:</span> <span class="tok-num">3</span>
   <span class="tok-key">healthCheck</span><span class="tok-punct">:</span> <span class="tok-punct">&#123;</span> <span class="tok-key">path</span><span class="tok-punct">:</span> <span class="tok-str">/healthz</span> <span class="tok-punct">&#125;</span>
   <span class="tok-key">env</span><span class="tok-punct">:</span>
-    <span class="tok-punct">-</span> <span class="tok-key">name</span><span class="tok-punct">:</span> <span class="tok-str">CACHE_URL</span>
+    <span class="tok-punct">-</span> <span class="tok-key">name</span><span class="tok-punct">:</span> <span class="tok-str">DATABASE_URL</span>
       <span class="tok-key">valueFrom</span><span class="tok-punct">:</span>
-        <span class="tok-key">serviceRef</span><span class="tok-punct">:</span>
-          <span class="tok-key">name</span><span class="tok-punct">:</span> <span class="tok-str">acme-redis</span>
-          <span class="tok-key">output</span><span class="tok-punct">:</span> <span class="tok-str">internalUrl</span></code></pre>
-                  </div>
-                </div>
-
-                <div
-                  class="min-w-0 border-t p-6 sm:p-7"
-                  style="border-color: var(--m-line); background-color: var(--m-surface-deep);"
-                >
-                  <div
-                    class="m-mono mb-4 text-[12px]"
-                    style="color: var(--m-ink-muted);"
-                  >
-                    kubectl
-                  </div>
-                  <div class="m-mono overflow-x-auto text-[12px] leading-[1.8]">
-                    <pre class="m-0"><code><span class="tok-dim">$</span> <span class="tok-str">kubectl -n acme-production get si,deploy,svc,httproute</span>
-
-<span class="tok-dim">NAME                                  READY   DIGEST</span>
-<span class="tok-str">serviceinstance.moonrake.io/acme-api</span>  <span class="tok-ok">True</span>    sha256:4f1c2b3
-
-<span class="tok-dim">NAME                                  READY   AVAILABLE</span>
-<span class="tok-str">deployment.apps/acme-api</span>              <span class="tok-ok">3/3</span>     3
-
-<span class="tok-dim">NAME                                  TYPE        PORT(S)</span>
-<span class="tok-str">service/acme-api</span>                      ClusterIP   8080/TCP
-
-<span class="tok-dim">NAME                                  HOSTNAMES</span>
-<span class="tok-str">httproute.gateway.../acme-api</span>         api.acme.com</code></pre>
+        <span class="tok-key">componentRef</span><span class="tok-punct">:</span>
+          <span class="tok-key">name</span><span class="tok-punct">:</span> <span class="tok-str">db</span>
+          <span class="tok-key">output</span><span class="tok-punct">:</span> <span class="tok-str">DATABASE_URL</span></code></pre>
                   </div>
                 </div>
               </div>
@@ -528,10 +557,9 @@ const workspaceTabs = [
         <div class="flex items-center" style="gap: 10px;">
           <span class="inline-flex items-center text-[#eef1f1]" style="gap: 7px;">
             <span style="display: inline-flex; transform: translateY(-0.5px);">
-              <ExperimentMarks height={15} />
+              <BrandMark height={16} />
             </span>
             <span
-              data-brand-wordmark="footer"
               class="text-[#eef1f1]"
               style="font-family: 'Newsreader', Georgia, serif; font-weight: 500; font-size: 17px; line-height: 1; letter-spacing: -0.02em; transform: translateY(1px);"
             >
@@ -633,177 +661,6 @@ const workspaceTabs = [
           if (nextId) activateTab(nextId, true);
         });
       }
-
-      // Moonrake mark & wordmark font explorer:
-      // Up/Down = cycle all 15 marks, 1-9 = jump to #1-#9, 0 = jump to #10 (Twin Sails set), Left/Right = cycle fonts
-      const wordmarkFonts = [
-        {
-          label: "Newsreader",
-          headerStyle:
-            "font-family: 'Newsreader', Georgia, serif; font-weight: 500; font-size: 22.5px; line-height: 1; letter-spacing: -0.025em; transform: translateY(1px);",
-          footerStyle:
-            "font-family: 'Newsreader', Georgia, serif; font-weight: 500; font-size: 17px; line-height: 1; letter-spacing: -0.02em; transform: translateY(1px);",
-        },
-        {
-          label: "Bricolage Grotesque",
-          headerStyle:
-            "font-family: 'Bricolage Grotesque', 'Inter Variable', sans-serif; font-weight: 600; font-size: 20.5px; line-height: 1; letter-spacing: -0.03em;",
-          footerStyle:
-            "font-family: 'Bricolage Grotesque', 'Inter Variable', sans-serif; font-weight: 600; font-size: 16px; line-height: 1; letter-spacing: -0.03em;",
-        },
-        {
-          label: "Instrument Serif",
-          headerStyle:
-            "font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; font-size: 25.5px; line-height: 1; letter-spacing: -0.01em; transform: translateY(1px);",
-          footerStyle:
-            "font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; font-size: 19.5px; line-height: 1; letter-spacing: -0.01em; transform: translateY(1px);",
-        },
-        {
-          label: "Syne",
-          headerStyle:
-            "font-family: 'Syne', 'Inter Variable', sans-serif; font-weight: 700; font-size: 19.5px; line-height: 1; letter-spacing: -0.03em;",
-          footerStyle:
-            "font-family: 'Syne', 'Inter Variable', sans-serif; font-weight: 700; font-size: 15.5px; line-height: 1; letter-spacing: -0.03em;",
-        },
-        {
-          label: "Space Grotesk",
-          headerStyle:
-            "font-family: 'Space Grotesk', 'Inter Variable', sans-serif; font-weight: 600; font-size: 20px; line-height: 1; letter-spacing: -0.04em;",
-          footerStyle:
-            "font-family: 'Space Grotesk', 'Inter Variable', sans-serif; font-weight: 600; font-size: 15.5px; line-height: 1; letter-spacing: -0.035em;",
-        },
-        {
-          label: "Sora",
-          headerStyle:
-            "font-family: 'Sora', 'Inter Variable', sans-serif; font-weight: 600; font-size: 18.5px; line-height: 1; letter-spacing: -0.02em;",
-          footerStyle:
-            "font-family: 'Sora', 'Inter Variable', sans-serif; font-weight: 600; font-size: 14.5px; line-height: 1; letter-spacing: -0.02em;",
-        },
-        {
-          label: "Plus Jakarta Sans",
-          headerStyle:
-            "font-family: 'Plus Jakarta Sans', 'Inter Variable', sans-serif; font-weight: 700; font-size: 19px; line-height: 1; letter-spacing: -0.035em;",
-          footerStyle:
-            "font-family: 'Plus Jakarta Sans', 'Inter Variable', sans-serif; font-weight: 700; font-size: 15px; line-height: 1; letter-spacing: -0.03em;",
-        },
-        {
-          label: "Geist Mono",
-          headerStyle:
-            "font-family: 'Geist Mono', ui-monospace, monospace; font-weight: 500; font-size: 18px; line-height: 1; letter-spacing: -0.04em;",
-          footerStyle:
-            "font-family: 'Geist Mono', ui-monospace, monospace; font-weight: 500; font-size: 14.5px; line-height: 1; letter-spacing: -0.035em;",
-        },
-        {
-          label: "Inter",
-          headerStyle:
-            "font-family: 'Inter Variable', sans-serif; font-weight: 600; font-size: 19px; line-height: 1; letter-spacing: -0.03em;",
-          footerStyle:
-            "font-family: 'Inter Variable', sans-serif; font-weight: 600; font-size: 15px; line-height: 1; letter-spacing: -0.025em;",
-        },
-      ];
-
-      const wordmarkNodes = Array.from(
-        document.querySelectorAll<HTMLElement>("[data-brand-wordmark]"),
-      );
-      const brandMarks = Array.from(
-        document.querySelectorAll<SVGElement>("[data-brand-mark]"),
-      );
-      const markLabels = [
-        "3-Step Eclipse Tonal",
-        "3-Step Eclipse White",
-        "4-Step Cascade Tonal",
-        "3-Step Calligraphic",
-        "4-Step Elliptical",
-        "Earlier 3-Step M8",
-        "Original Twin Sails",
-        "Dome & Wireframe",
-        "Lunar Bowl & Rake",
-        "Sails · Tall Tonal",
-        "Sails · Pure White",
-        "Sails · 3-Step Cascade",
-        "Sails · Solid + Wireframe",
-        "Sails · Converging Spire",
-        "Sails · Lunar-Bounded",
-      ];
-      const MARK_COUNT = markLabels.length;
-      let markIndex = 9;
-      let fontIndex = 0;
-
-      const applyMoonrake = () => {
-        const font = wordmarkFonts[fontIndex];
-        const activeMarkIdx = String(markIndex);
-        for (const node of wordmarkNodes) {
-          if (node.dataset.brandWordmark === "header") {
-            node.setAttribute("style", font.headerStyle);
-          } else if (node.dataset.brandWordmark === "footer") {
-            node.setAttribute("style", font.footerStyle);
-          }
-        }
-        let activeSvg: SVGElement | null = null;
-        for (const mark of brandMarks) {
-          const isMatch = mark.dataset.markIdx === activeMarkIdx;
-          mark.style.display = isMatch ? "block" : "none";
-          if (isMatch && !activeSvg) activeSvg = mark;
-        }
-        document.title = `Moonrake (${font.label} · #${markIndex + 1}/${MARK_COUNT} ${markLabels[markIndex]}) — Deploy to your own Kubernetes`;
-
-        // Sync browser tab favicon with the active Moonrake mark on an obsidian tile
-        if (activeSvg) {
-          const inner = activeSvg.innerHTML.replaceAll("currentColor", "#eef1f1");
-          const favSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0e1011"/><g transform="translate(4 4)">${inner}</g></svg>`;
-          const iconLink = document.querySelector('link[rel="icon"]');
-          if (iconLink instanceof HTMLLinkElement) {
-            iconLink.href = `data:image/svg+xml,${encodeURIComponent(favSvg)}`;
-          }
-        }
-      };
-
-      applyMoonrake();
-
-      window.addEventListener("keydown", (event) => {
-        if (event.metaKey || event.altKey) return;
-        const target = event.target;
-        if (
-          target instanceof HTMLInputElement ||
-          target instanceof HTMLTextAreaElement ||
-          target instanceof HTMLSelectElement ||
-          (target instanceof HTMLElement &&
-            (target.isContentEditable || target.closest('[role="tab"]')))
-        ) {
-          return;
-        }
-
-        if (!event.ctrlKey && event.key >= "1" && event.key <= "9") {
-          event.preventDefault();
-          markIndex = Number(event.key) - 1;
-          applyMoonrake();
-          return;
-        }
-        if (!event.ctrlKey && event.key === "0") {
-          event.preventDefault();
-          markIndex = 9;
-          applyMoonrake();
-          return;
-        }
-
-        const isLR = event.key === "ArrowLeft" || event.key === "ArrowRight";
-        const isUD = event.key === "ArrowUp" || event.key === "ArrowDown";
-        if (!isLR && !isUD) return;
-        if (isUD && event.ctrlKey) return;
-        event.preventDefault();
-        if (isLR) {
-          fontIndex =
-            event.key === "ArrowRight"
-              ? (fontIndex + 1) % wordmarkFonts.length
-              : (fontIndex - 1 + wordmarkFonts.length) % wordmarkFonts.length;
-        } else {
-          markIndex =
-            event.key === "ArrowDown"
-              ? (markIndex + 1) % MARK_COUNT
-              : (markIndex - 1 + MARK_COUNT) % MARK_COUNT;
-        }
-        applyMoonrake();
-      });
     </script>
   </body>
 </html>

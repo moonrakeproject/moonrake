@@ -457,6 +457,37 @@ footer {
   background-color: var(--m-surface);
 }
 
+/* Terminal window for CLI examples */
+.m-term {
+  background-color: var(--m-surface-deep);
+  box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.8);
+}
+
+.m-term-prompt {
+  color: var(--m-accent);
+  user-select: none;
+}
+
+/* Plugin list: two columns of ruled rows */
+.m-plugin-grid {
+  display: grid;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--m-line);
+}
+
+@media (min-width: 640px) {
+  .m-plugin-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 2rem;
+  }
+}
+
+.m-plugin {
+  padding: 0.875rem 0;
+  border-bottom: 1px solid var(--m-line);
+}
+
 .m-tab-btn {
   position: relative;
   display: inline-flex;
