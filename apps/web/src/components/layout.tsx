@@ -59,8 +59,14 @@ function LayoutHeader({
           />
         </div>
         <span
-          className="ml-2 md:-ml-2 text-[13.5px] font-semibold tracking-tight whitespace-nowrap md:transition-opacity md:duration-200"
-          style={isMobile ? undefined : { opacity: open ? 1 : 0 }}
+          className="ml-2 md:-ml-1.5 text-[17.5px] font-medium whitespace-nowrap md:transition-opacity md:duration-200"
+          style={{
+            fontFamily: "'Newsreader', Georgia, serif",
+            letterSpacing: "-0.025em",
+            lineHeight: 1,
+            transform: "translateY(0.5px)",
+            ...(isMobile ? {} : { opacity: open ? 1 : 0 }),
+          }}
         >
           Moonrake
         </span>

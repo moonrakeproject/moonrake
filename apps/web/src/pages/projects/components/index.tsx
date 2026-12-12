@@ -151,8 +151,8 @@ function ComponentsCanvas() {
       target: link.target,
       type: "default",
       style: {
-        stroke: "color-mix(in oklch, var(--foreground), transparent 78%)",
-        strokeWidth: 1.4,
+        stroke: "color-mix(in oklch, var(--foreground), transparent 64%)",
+        strokeWidth: 1.5,
       },
     }));
     return {
@@ -456,7 +456,7 @@ function ComponentsCanvas() {
                     disabled={deployingAll}
                     onClick={handleDeployAll}
                     data-testid="component.canvas.deploy"
-                    className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] bg-primary px-3 text-[12px] font-medium text-primary-foreground shadow-[0_1px_2px_rgba(18,107,110,0.2)] hover:bg-primary/90 transition-colors disabled:opacity-50"
+                    className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] bg-primary px-3 text-[12px] font-medium text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.35)] hover:bg-primary/90 transition-colors disabled:opacity-50"
                   >
                     {deployingAll && (
                       <CircleNotch className="size-3 animate-spin" />

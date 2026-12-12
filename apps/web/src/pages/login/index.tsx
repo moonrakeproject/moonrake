@@ -124,11 +124,16 @@ export default function Login() {
                 <Button type="submit" className="w-full" isDisabled={login.isPending || !password} data-testid="login-submit">
                   {login.isPending ? <Spinner /> : "Sign in"}
                 </Button>
-                <p className="text-xs text-muted-foreground">
-                  The admin password is generated on install. Read it with{" "}
-                  <code className="rounded bg-muted px-1">
-                    kubectl -n moonrake get secret moonrake-ui-auth -o jsonpath='&#123;.data.password&#125;' | base64 -d
-                  </code>
+                <p className="pt-1 text-center text-xs text-muted-foreground">
+                  Need the admin password?{" "}
+                  <a
+                    href="https://moonrake.io/docs/getting-started/installation/#open-the-ui"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-4 transition-colors hover:text-foreground"
+                  >
+                    Read the docs
+                  </a>
                 </p>
               </form>
             )}

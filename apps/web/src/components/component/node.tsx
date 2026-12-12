@@ -144,7 +144,7 @@ export function ComponentNodeCard({
           isFailed
             ? "border-rose-500/55 hover:border-rose-500/75"
             : selected
-              ? "border-primary shadow-[0_0_0_1px_var(--primary),0_6px_18px_-8px_rgba(18,107,110,0.24)]"
+              ? "border-primary shadow-[0_0_0_1px_var(--primary),0_6px_20px_-8px_rgba(229,98,62,0.34)]"
               : "border-border hover:border-border-strong",
         )}
         data-testid="component.node"
