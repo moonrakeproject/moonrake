@@ -6,6 +6,7 @@ import {
   CliError,
   type CliRuntime,
   isRecord,
+  type PluginComponentTypeSummary,
   type PluginDependentEnvironment,
   type PluginDependentProject,
   type PluginDependentsResponse,
@@ -13,7 +14,6 @@ import {
   type PluginPolicyRule,
   type PluginResponse,
   type PluginScope,
-  type PluginServiceTypeSummary,
   readBoolean,
   readNumber,
   readString,
@@ -49,11 +49,11 @@ function parsePolicyRules(raw: unknown): PluginPolicyRule[] {
   return rules;
 }
 
-function parseServiceTypes(raw: unknown): PluginServiceTypeSummary[] {
+function parseComponentTypes(raw: unknown): PluginComponentTypeSummary[] {
   if (!Array.isArray(raw)) {
     return [];
   }
-  const out: PluginServiceTypeSummary[] = [];
+  const out: PluginComponentTypeSummary[] = [];
   for (const item of raw) {
     if (!isRecord(item)) {
       continue;
@@ -102,7 +102,7 @@ function parsePluginResponse(raw: unknown): PluginResponse {
   const resolvedDigest = readString(rawStatus, "resolvedDigest");
   const pluginApiVersion = readString(rawStatus, "pluginApiVersion");
   const backendEndpoint = readString(rawStatus, "backendEndpoint");
-  const serviceTypes = parseServiceTypes(rawStatus["serviceTypes"]);
+  const componentTypes = parseComponentTypes(rawStatus["componentTypes"]);
   const declaredPermissions = parsePolicyRules(
     rawStatus["declaredPermissions"],
   );
@@ -129,7 +129,7 @@ function parsePluginResponse(raw: unknown): PluginResponse {
       ...(resolvedDigest ? { resolvedDigest } : {}),
       ...(pluginApiVersion ? { pluginApiVersion } : {}),
       ...(backendEndpoint ? { backendEndpoint } : {}),
-      serviceTypes,
+      componentTypes,
       declaredPermissions,
     },
     ...(readString(raw, "createdAt")
@@ -150,7 +150,7 @@ function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
   const incompatibleReason = readString(raw, "incompatibleReason");
   const displayName = readString(raw, "displayName");
   const description = readString(raw, "description");
-  const serviceTypes = parseServiceTypes(raw["serviceTypes"]);
+  const componentTypes = parseComponentTypes(raw["componentTypes"]);
   const declaredPermissions = parsePolicyRules(raw["declaredPermissions"]);
   const addedPermissions = Array.isArray(raw["addedPermissions"])
     ? parsePolicyRules(raw["addedPermissions"])
@@ -170,7 +170,7 @@ function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
     pluginApiVersion,
     compatible,
     ...(incompatibleReason ? { incompatibleReason } : {}),
-    serviceTypes,
+    componentTypes,
     declaredPermissions,
     ...(addedPermissions ? { addedPermissions } : {}),
     ...(existingApprovedPermissions ? { existingApprovedPermissions } : {}),
@@ -182,7 +182,7 @@ function parsePluginDependentsResponse(raw: unknown): PluginDependentsResponse {
     throw new CliError("Invalid plugin dependents response from server.");
   }
   const plugin = readString(raw, "plugin") ?? "";
-  const totalServices = readNumber(raw, "totalServices") ?? 0;
+  const totalComponents = readNumber(raw, "totalComponents") ?? 0;
   const rawProjects = raw["projects"];
   const projects: PluginDependentProject[] = [];
 
@@ -200,15 +200,15 @@ function parsePluginDependentsResponse(raw: unknown): PluginDependentsResponse {
             continue;
           }
           const envName = readString(rawEnv, "environment") ?? "";
-          const services = readStringArray(rawEnv, "services") ?? [];
-          environments.push({ environment: envName, services });
+          const components = readStringArray(rawEnv, "components") ?? [];
+          environments.push({ environment: envName, components });
         }
       }
       projects.push({ project: projectName, environments });
     }
   }
 
-  return { plugin, totalServices, projects };
+  return { plugin, totalComponents, projects };
 }
 
 function formatScopeSummary(scope: PluginScope): string {
@@ -300,21 +300,21 @@ async function list(args: PluginCommandArgs): Promise<number> {
   }
 
   const rows = plugins.map((plugin) => {
-    const serviceTypes =
-      plugin.status.serviceTypes.length > 0
-        ? plugin.status.serviceTypes.map((st) => st.id).join(", ")
+    const componentTypes =
+      plugin.status.componentTypes.length > 0
+        ? plugin.status.componentTypes.map((ct) => ct.id).join(", ")
         : "-";
     return [
       plugin.name,
       plugin.status.phase,
       plugin.status.version ?? "-",
       formatScopeSummary(plugin.scope),
-      serviceTypes,
+      componentTypes,
     ];
   });
 
   const table = formatter.formatTable({
-    headers: ["NAME", "PHASE", "VERSION", "SCOPE", "SERVICE TYPES"],
+    headers: ["NAME", "PHASE", "VERSION", "SCOPE", "COMPONENT TYPES"],
     rows,
   });
   args.runtime.stdout.write(`${table}\n`);
@@ -374,15 +374,15 @@ async function install(args: PluginCommandArgs): Promise<number> {
   }
 
   const pluginName = parsed.strings["name"]?.trim() || inspect.name;
-  const serviceTypesSummary =
-    inspect.serviceTypes.length > 0
-      ? inspect.serviceTypes.map((st) => st.id).join(", ")
+  const componentTypesSummary =
+    inspect.componentTypes.length > 0
+      ? inspect.componentTypes.map((ct) => ct.id).join(", ")
       : "(none)";
 
   args.runtime.stdout.write(
-    `Plugin:        ${pluginName} (${inspect.version || "unknown"})\n`,
+    `Plugin:          ${pluginName} (${inspect.version || "unknown"})\n`,
   );
-  args.runtime.stdout.write(`Service types: ${serviceTypesSummary}\n`);
+  args.runtime.stdout.write(`Component types: ${componentTypesSummary}\n`);
 
   if (inspect.declaredPermissions.length === 0) {
     args.runtime.stdout.write("No Kubernetes API permissions requested\n");
@@ -546,13 +546,13 @@ async function remove(args: PluginCommandArgs): Promise<number> {
 
   const force = parsed.booleans["force"] === true;
 
-  if (dependents.totalServices > 0) {
+  if (dependents.totalComponents > 0) {
     const tree = formatter.formatDependentsTree(dependents);
     args.runtime.stderr.write(`${tree}\n`);
 
     if (!force) {
       throw new CliError(
-        `Cannot remove plugin "${name}": ${dependents.totalServices} service(s) still depend on it. Delete those services first or pass "--force" to remove anyway.`,
+        `Cannot remove plugin "${name}": ${dependents.totalComponents} component(s) still depend on it. Delete those components first or pass "--force" to remove anyway.`,
       );
     }
 

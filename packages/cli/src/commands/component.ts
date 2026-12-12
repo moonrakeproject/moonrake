@@ -11,24 +11,24 @@ import { schemaValidator } from "../schema.ts";
 import {
   CliError,
   type CliRuntime,
+  type ComponentResponse,
+  type InstanceResponse,
   isRecord,
   type JsonObject,
   readNumber,
   readString,
   readStringArray,
-  type ServiceInstanceResponse,
-  type ServiceResponse,
 } from "../types.ts";
 
-export interface ServiceCommandArgs {
+export interface ComponentCommandArgs {
   argv: readonly string[];
   runtime: CliRuntime;
   globalUrl?: string;
 }
 
-function parseServiceResponse(raw: unknown): ServiceResponse {
+function parseComponentResponse(raw: unknown): ComponentResponse {
   if (!isRecord(raw)) {
-    throw new CliError("Invalid service response from server.");
+    throw new CliError("Invalid component response from server.");
   }
   const name = readString(raw, "name") ?? "";
   const createdAt = readString(raw, "createdAt");
@@ -37,7 +37,7 @@ function parseServiceResponse(raw: unknown): ServiceResponse {
   const topSettings = isRecord(raw["settings"]) ? raw["settings"] : undefined;
 
   const rawSpec = isRecord(raw["spec"]) ? raw["spec"] : undefined;
-  let spec: ServiceResponse["spec"];
+  let spec: ComponentResponse["spec"];
   if (rawSpec) {
     const rawSource = isRecord(rawSpec["source"])
       ? rawSpec["source"]
@@ -108,16 +108,16 @@ function parseServiceResponse(raw: unknown): ServiceResponse {
   };
 }
 
-function parseServiceInstanceResponse(raw: unknown): ServiceInstanceResponse {
+function parseInstanceResponse(raw: unknown): InstanceResponse {
   if (!isRecord(raw)) {
-    throw new CliError("Invalid service instance response from server.");
+    throw new CliError("Invalid instance response from server.");
   }
   const name = readString(raw, "name") ?? "";
   const namespace = readString(raw, "namespace");
   const createdAt = readString(raw, "createdAt");
 
   const rawSpec = isRecord(raw["spec"]) ? raw["spec"] : undefined;
-  let spec: ServiceInstanceResponse["spec"];
+  let spec: InstanceResponse["spec"];
   if (rawSpec) {
     const rawRelease = isRecord(rawSpec["release"])
       ? rawSpec["release"]
@@ -127,8 +127,8 @@ function parseServiceInstanceResponse(raw: unknown): ServiceInstanceResponse {
         ? rawRelease["config"]
         : undefined;
     spec = {
-      ...(readString(rawSpec, "service")
-        ? { service: readString(rawSpec, "service") }
+      ...(readString(rawSpec, "component")
+        ? { component: readString(rawSpec, "component") }
         : {}),
       ...(readString(rawSpec, "plugin")
         ? { plugin: readString(rawSpec, "plugin") }
@@ -170,7 +170,7 @@ function parseServiceInstanceResponse(raw: unknown): ServiceInstanceResponse {
   }
 
   const rawStatus = isRecord(raw["status"]) ? raw["status"] : undefined;
-  let status: ServiceInstanceResponse["status"];
+  let status: InstanceResponse["status"];
   if (rawStatus) {
     status = {
       ...(readString(rawStatus, "phase")
@@ -200,19 +200,19 @@ function parseServiceInstanceResponse(raw: unknown): ServiceInstanceResponse {
   };
 }
 
-function getServicePlugin(svc: ServiceResponse): string | undefined {
-  return svc.spec?.plugin ?? svc.plugin;
+function getComponentPlugin(comp: ComponentResponse): string | undefined {
+  return comp.spec?.plugin ?? comp.plugin;
 }
 
-function getServiceType(svc: ServiceResponse): string | undefined {
-  return svc.spec?.type ?? svc.type;
+function getComponentType(comp: ComponentResponse): string | undefined {
+  return comp.spec?.type ?? comp.type;
 }
 
-function getServiceSettings(svc: ServiceResponse): JsonObject {
-  return svc.spec?.settings ?? svc.settings ?? {};
+function getComponentSettings(comp: ComponentResponse): JsonObject {
+  return comp.spec?.settings ?? comp.settings ?? {};
 }
 
-async function list(args: ServiceCommandArgs): Promise<number> {
+async function list(args: ComponentCommandArgs): Promise<number> {
   const parsed = parseCommandArgs({
     argv: args.argv,
     flags: {
@@ -225,7 +225,7 @@ async function list(args: ServiceCommandArgs): Promise<number> {
 
   if (parsed.positionals.length > 0) {
     throw new CliError(
-      `Unexpected argument "${parsed.positionals[0]}". Usage: moonrake service list [--project <p>] [--env <e>] [--json]`,
+      `Unexpected argument "${parsed.positionals[0]}". Usage: moonrake component list [--project <p>] [--env <e>] [--json]`,
     );
   }
 
@@ -242,8 +242,8 @@ async function list(args: ServiceCommandArgs): Promise<number> {
       path: `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances`,
       signal: args.runtime.signal,
     });
-    const instances: ServiceInstanceResponse[] = Array.isArray(raw)
-      ? raw.map((item) => parseServiceInstanceResponse(item))
+    const instances: InstanceResponse[] = Array.isArray(raw)
+      ? raw.map((item) => parseInstanceResponse(item))
       : [];
 
     if (parsed.booleans["json"]) {
@@ -252,30 +252,28 @@ async function list(args: ServiceCommandArgs): Promise<number> {
     }
 
     if (instances.length === 0) {
-      args.runtime.stdout.write(
-        `No service instances found in "${project}/${env}".\n`,
-      );
+      args.runtime.stdout.write(`No instances found in "${project}/${env}".\n`);
       return 0;
     }
 
-    const rows = instances.map((si) => {
-      const release = si.spec?.release?.type
-        ? si.spec.release.config?.tag
-          ? `${si.spec.release.type}:${si.spec.release.config.tag}`
-          : si.spec.release.type
-        : si.spec?.plugin && si.spec?.type
-          ? `${si.spec.plugin}/${si.spec.type}`
+    const rows = instances.map((inst) => {
+      const release = inst.spec?.release?.type
+        ? inst.spec.release.config?.tag
+          ? `${inst.spec.release.type}:${inst.spec.release.config.tag}`
+          : inst.spec.release.type
+        : inst.spec?.plugin && inst.spec?.type
+          ? `${inst.spec.plugin}/${inst.spec.type}`
           : "-";
       const ready =
-        si.status?.readyReplicas !== undefined
-          ? String(si.status.readyReplicas)
+        inst.status?.readyReplicas !== undefined
+          ? String(inst.status.readyReplicas)
           : "-";
       return [
-        si.name,
-        si.status?.phase ?? "Pending",
+        inst.name,
+        inst.status?.phase ?? "Pending",
         release,
         ready,
-        si.status?.url ?? "-",
+        inst.status?.url ?? "-",
       ];
     });
 
@@ -289,35 +287,35 @@ async function list(args: ServiceCommandArgs): Promise<number> {
 
   const raw = await ctx.client.requestJson({
     method: "GET",
-    path: `/api/projects/${encodeURIComponent(project)}/services`,
+    path: `/api/projects/${encodeURIComponent(project)}/components`,
     signal: args.runtime.signal,
   });
-  const services: ServiceResponse[] = Array.isArray(raw)
-    ? raw.map((item) => parseServiceResponse(item))
+  const components: ComponentResponse[] = Array.isArray(raw)
+    ? raw.map((item) => parseComponentResponse(item))
     : [];
 
   if (parsed.booleans["json"]) {
-    args.runtime.stdout.write(`${JSON.stringify(services, null, 2)}\n`);
+    args.runtime.stdout.write(`${JSON.stringify(components, null, 2)}\n`);
     return 0;
   }
 
-  if (services.length === 0) {
-    args.runtime.stdout.write(`No services found in project "${project}".\n`);
+  if (components.length === 0) {
+    args.runtime.stdout.write(`No components found in project "${project}".\n`);
     return 0;
   }
 
-  const rows = services.map((svc) => {
-    const plugin = getServicePlugin(svc);
-    const type = getServiceType(svc);
+  const rows = components.map((comp) => {
+    const plugin = getComponentPlugin(comp);
+    const type = getComponentType(comp);
     const kind =
       plugin && type
         ? `${plugin}/${type}`
-        : (svc.spec?.source?.config?.image ?? "-");
+        : (comp.spec?.source?.config?.image ?? "-");
     const envs =
-      svc.status?.instances && svc.status.instances.length > 0
-        ? svc.status.instances.join(", ")
+      comp.status?.instances && comp.status.instances.length > 0
+        ? comp.status.instances.join(", ")
         : "-";
-    return [svc.name, kind, envs];
+    return [comp.name, kind, envs];
   });
 
   const table = formatter.formatTable({
@@ -328,7 +326,7 @@ async function list(args: ServiceCommandArgs): Promise<number> {
   return 0;
 }
 
-async function create(args: ServiceCommandArgs): Promise<number> {
+async function create(args: ComponentCommandArgs): Promise<number> {
   const parsed = parseCommandArgs({
     argv: args.argv,
     flags: {
@@ -348,7 +346,7 @@ async function create(args: ServiceCommandArgs): Promise<number> {
 
   if (!name || !plugin || !type || parsed.positionals.length > 1) {
     throw new CliError(
-      "Usage: moonrake service create <name> --plugin <p> --type <t> [--settings '<json>' | --settings-file <path>] [--project <p>]",
+      "Usage: moonrake component create <name> --plugin <p> --type <t> [--settings '<json>' | --settings-file <path>] [--project <p>]",
     );
   }
 
@@ -385,7 +383,7 @@ async function create(args: ServiceCommandArgs): Promise<number> {
 
   const created = await ctx.client.requestJson({
     method: "POST",
-    path: `/api/projects/${encodeURIComponent(project)}/services`,
+    path: `/api/projects/${encodeURIComponent(project)}/components`,
     body: {
       name,
       plugin,
@@ -401,12 +399,12 @@ async function create(args: ServiceCommandArgs): Promise<number> {
   }
 
   args.runtime.stdout.write(
-    `Created service "${name}" (${plugin}/${type}) in project "${project}".\n`,
+    `Created component "${name}" (${plugin}/${type}) in project "${project}".\n`,
   );
   return 0;
 }
 
-async function config(args: ServiceCommandArgs): Promise<number> {
+async function config(args: ComponentCommandArgs): Promise<number> {
   const parsed = parseCommandArgs({
     argv: args.argv,
     flags: {
@@ -434,7 +432,7 @@ async function config(args: ServiceCommandArgs): Promise<number> {
     (!hasSettings && setPairs.length === 0)
   ) {
     throw new CliError(
-      "Usage: moonrake service config <name> [--settings '<json>' | --settings-file <path> | --set key=val] [--env <e>] [--project <p>]",
+      "Usage: moonrake component config <name> [--settings '<json>' | --settings-file <path> | --set key=val] [--env <e>] [--project <p>]",
     );
   }
 
@@ -445,15 +443,15 @@ async function config(args: ServiceCommandArgs): Promise<number> {
   const project = resolveProject(parsed.strings["project"], ctx.server);
   const env = parsed.strings["env"]?.trim();
 
-  const rawService = await ctx.client.requestJson({
+  const rawComponent = await ctx.client.requestJson({
     method: "GET",
-    path: `/api/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(name)}`,
+    path: `/api/projects/${encodeURIComponent(project)}/components/${encodeURIComponent(name)}`,
     signal: args.runtime.signal,
   });
-  const service = parseServiceResponse(rawService);
-  const serviceBaseSettings = getServiceSettings(service);
+  const component = parseComponentResponse(rawComponent);
+  const componentBaseSettings = getComponentSettings(component);
 
-  let currentTargetSettings: JsonObject = serviceBaseSettings;
+  let currentTargetSettings: JsonObject = componentBaseSettings;
   if (env && !hasSettings) {
     try {
       const rawInstance = await ctx.client.requestJson({
@@ -461,7 +459,7 @@ async function config(args: ServiceCommandArgs): Promise<number> {
         path: `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(name)}`,
         signal: args.runtime.signal,
       });
-      const instance = parseServiceInstanceResponse(rawInstance);
+      const instance = parseInstanceResponse(rawInstance);
       currentTargetSettings = instance.spec?.settings ?? {};
     } catch {
       currentTargetSettings = {};
@@ -489,8 +487,9 @@ async function config(args: ServiceCommandArgs): Promise<number> {
     });
   }
 
-  const plugin = parsed.strings["plugin"]?.trim() ?? getServicePlugin(service);
-  const type = parsed.strings["type"]?.trim() ?? getServiceType(service);
+  const plugin =
+    parsed.strings["plugin"]?.trim() ?? getComponentPlugin(component);
+  const type = parsed.strings["type"]?.trim() ?? getComponentType(component);
 
   if (plugin && type) {
     const schema = await ctx.client.requestJson({
@@ -499,10 +498,10 @@ async function config(args: ServiceCommandArgs): Promise<number> {
       signal: args.runtime.signal,
     });
 
-    const hasBaseSettings = Object.keys(serviceBaseSettings).length > 0;
+    const hasBaseSettings = Object.keys(componentBaseSettings).length > 0;
     const dataToValidate =
       env && hasBaseSettings
-        ? deepMergeObjects(serviceBaseSettings, nextSettings)
+        ? deepMergeObjects(componentBaseSettings, nextSettings)
         : nextSettings;
 
     const validationErrors = schemaValidator.validate({
@@ -520,7 +519,7 @@ async function config(args: ServiceCommandArgs): Promise<number> {
 
   const targetPath = env
     ? `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/instances/${encodeURIComponent(name)}`
-    : `/api/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(name)}`;
+    : `/api/projects/${encodeURIComponent(project)}/components/${encodeURIComponent(name)}`;
 
   const updated = await ctx.client.requestJson({
     method: "PATCH",
@@ -536,12 +535,12 @@ async function config(args: ServiceCommandArgs): Promise<number> {
 
   const scopeLabel = env ? `${project}/${env}` : project;
   args.runtime.stdout.write(
-    `Updated settings for service "${name}" in "${scopeLabel}".\n`,
+    `Updated settings for component "${name}" in "${scopeLabel}".\n`,
   );
   return 0;
 }
 
-async function dispatch(args: ServiceCommandArgs): Promise<number> {
+async function dispatch(args: ComponentCommandArgs): Promise<number> {
   const [subcommand, ...rest] = args.argv;
   switch (subcommand) {
     case "list":
@@ -557,24 +556,24 @@ async function dispatch(args: ServiceCommandArgs): Promise<number> {
     case "-h":
       args.runtime.stdout.write(
         [
-          "Usage: moonrake service <command> [options]",
+          "Usage: moonrake component <command> [options]",
           "",
           "Commands:",
-          "  list    List services in a project (or instances with --env <e>)",
-          "  create  Create a plugin-backed service with schema validation",
-          "  config  Update service or environment instance settings",
+          "  list    List components in a project (or instances with --env <e>)",
+          "  create  Create a plugin-backed component with schema validation",
+          "  config  Update component or environment instance settings",
           "",
         ].join("\n"),
       );
       return 0;
     default:
       throw new CliError(
-        `Unknown service subcommand "${subcommand}". Run "moonrake service --help" for usage.`,
+        `Unknown component subcommand "${subcommand}". Run "moonrake component --help" for usage.`,
       );
   }
 }
 
-export const serviceCommands = {
+export const componentCommands = {
   dispatch,
   list,
   create,

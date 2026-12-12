@@ -9,11 +9,11 @@ import {
   type PluginStreamEvent,
   type StreamActionBridgeArgs,
   type UseActionResult,
-  type UseServiceResult,
+  type UseComponentResult,
   type UseStreamActionResult,
   useAction,
   useCanAction,
-  useService,
+  useComponent,
   useStreamAction,
 } from "../dist/react.js";
 
@@ -23,9 +23,9 @@ function createTestBridge(
   return {
     project: { name: "acme", displayName: "Acme Corp" },
     environment: { name: "production", namespace: "acme-production" },
-    service: {
+    component: {
       name: "orders-db",
-      serviceType: "database",
+      componentType: "database",
       plugin: "postgres",
       status: "Ready",
       settings: { version: "16", replicas: 2 },
@@ -58,25 +58,25 @@ function createTestBridge(
   };
 }
 
-function ServiceAndCapabilitiesPanel({
+function ComponentAndCapabilitiesPanel({
   onCapture,
 }: {
   readonly onCapture: (result: {
-    readonly service: UseServiceResult;
+    readonly component: UseComponentResult;
     readonly canQuery: boolean;
     readonly canDrop: boolean;
     readonly canMissing: boolean;
   }) => void;
 }) {
-  const service = useService();
+  const component = useComponent();
   const canQuery = useCanAction("query");
   const canDrop = useCanAction("drop");
   const canMissing = useCanAction("unknown");
-  onCapture({ service, canQuery, canDrop, canMissing });
+  onCapture({ component, canQuery, canDrop, canMissing });
   return React.createElement(
     "div",
     null,
-    `${service.project.name}/${service.environment.name}/${service.service.name}`,
+    `${component.project.name}/${component.environment.name}/${component.component.name}`,
   );
 }
 
@@ -91,11 +91,11 @@ function ArrayCapabilitiesPanel({
   const canQuery = useCanAction("query");
   const canDelete = useCanAction("delete");
   onCapture({ canQuery, canDelete });
-  return React.createElement("span", null, useService().service.name);
+  return React.createElement("span", null, useComponent().component.name);
 }
 
 function OrphanPanel() {
-  useService();
+  useComponent();
   return null;
 }
 
@@ -138,11 +138,11 @@ function StreamPanel({
 }
 
 describe("@moonrake/plugin/react hooks", () => {
-  it("provides service metadata, settings, outputs, project, environment, and capabilities", () => {
+  it("provides component metadata, settings, outputs, project, environment, and capabilities", () => {
     const bridge = createTestBridge();
     let captured:
       | {
-          readonly service: UseServiceResult;
+          readonly component: UseComponentResult;
           readonly canQuery: boolean;
           readonly canDrop: boolean;
           readonly canMissing: boolean;
@@ -153,7 +153,7 @@ describe("@moonrake/plugin/react hooks", () => {
       React.createElement(
         PluginProvider,
         { bridge },
-        React.createElement(ServiceAndCapabilitiesPanel, {
+        React.createElement(ComponentAndCapabilitiesPanel, {
           onCapture: (result) => {
             captured = result;
           },
@@ -163,9 +163,12 @@ describe("@moonrake/plugin/react hooks", () => {
 
     assert.equal(html, "<div>acme/production/orders-db</div>");
     assert.ok(captured);
-    assert.deepEqual(captured.service.settings, { version: "16", replicas: 2 });
-    assert.equal(captured.service.outputs.length, 2);
-    assert.equal(captured.service.environment.namespace, "acme-production");
+    assert.deepEqual(captured.component.settings, {
+      version: "16",
+      replicas: 2,
+    });
+    assert.equal(captured.component.outputs.length, 2);
+    assert.equal(captured.component.environment.namespace, "acme-production");
     assert.equal(captured.canQuery, true);
     assert.equal(captured.canDrop, false);
     assert.equal(captured.canMissing, false);
@@ -183,7 +186,7 @@ describe("@moonrake/plugin/react hooks", () => {
       React.createElement(
         PluginProvider,
         {
-          service: bridge.service,
+          component: bridge.component,
           environment: bridge.environment,
           project: bridge.project,
           capabilities: bridge.capabilities,

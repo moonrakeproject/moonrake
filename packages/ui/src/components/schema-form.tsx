@@ -32,7 +32,7 @@ export type MoonrakeWidget =
   | "key-value"
   | "tags";
 
-export type MoonrakeScope = "service" | "environment" | "both";
+export type MoonrakeScope = "component" | "environment" | "both";
 
 export interface MoonrakeSchemaHints {
   widget?: MoonrakeWidget;
@@ -94,7 +94,7 @@ export interface SchemaFormProps {
   values: Record<string, unknown>;
   onChange: (values: Record<string, unknown>) => void;
   onSubmit?: (values: Record<string, unknown>) => void | Promise<void>;
-  scope?: "service" | "environment";
+  scope?: "component" | "environment";
   baseValues?: Record<string, unknown>;
   mode?: "create" | "edit";
   errors?: Record<string, string>;
@@ -506,7 +506,7 @@ function SchemaForm({
   values,
   onChange,
   onSubmit,
-  scope = "service",
+  scope = "component",
   baseValues,
   mode = "create",
   errors: externalErrors,
@@ -604,7 +604,7 @@ function SchemaForm({
               const fieldError = mergedErrors[name];
 
               const isServiceOnlyInEnv =
-                scope === "environment" && hints?.scope === "service";
+                scope === "environment" && hints?.scope === "component";
               const isImmutableLocked =
                 mode === "edit" && Boolean(hints?.immutable);
               const isEnvOverrideMode =

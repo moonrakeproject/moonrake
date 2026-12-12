@@ -10,9 +10,9 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseCommandArgs } from "../args.ts";
 import {
-  ANNOTATION_SERVICE_TYPE,
+  ANNOTATION_COMPONENT_TYPE,
   MEDIA_TYPE_BACKEND_CHART,
-  MEDIA_TYPE_SERVICE_CHART,
+  MEDIA_TYPE_COMPONENT_CHART,
   MEDIA_TYPE_UI,
   type OciLayerBlob,
   ociPush,
@@ -100,6 +100,7 @@ async function bundleUiPanels(args: {
         sourcemap: false,
         rollupOptions: {
           input: inputMap,
+          preserveEntrySignatures: "exports-only",
           external: [...PLUGIN_UI_EXTERNALS],
           output: {
             format: "es",
@@ -213,31 +214,31 @@ async function run(args: BuildCommandArgs): Promise<number> {
   const { plugin, pluginApiVersion } = loaded;
 
   // 2. Migration guard (strictly non-interactive).
-  for (const st of plugin.serviceTypes) {
-    const currentHash = schemaSnapshot.hashJsonSchema(st.settingsSchema);
+  for (const ct of plugin.componentTypes) {
+    const currentHash = schemaSnapshot.hashJsonSchema(ct.settingsSchema);
     const snapshot = schemaSnapshot.readSnapshot({
       pluginDir,
-      serviceType: st.id,
+      componentType: ct.id,
     });
     if (
       !snapshot ||
       snapshot.hash !== currentHash ||
-      snapshot.schemaVersion !== st.schemaVersion
+      snapshot.schemaVersion !== ct.schemaVersion
     ) {
       throw new CliError(
-        `Schema for service type '${st.id}' changed without a migration. Run 'moonrake migrate' and commit the generated migration.`,
+        `Schema for component type '${ct.id}' changed without a migration. Run 'moonrake migrate' and commit the generated migration.`,
       );
     }
 
     const chain = schemaSnapshot.verifyMigrationChain({
       pluginDir,
-      serviceType: st.id,
-      targetVersion: st.schemaVersion,
+      componentType: ct.id,
+      targetVersion: ct.schemaVersion,
     });
     if (!chain.valid) {
       throw new CliError(
         chain.error ??
-          `Incomplete migration chain for service type '${st.id}' up to v${st.schemaVersion}.`,
+          `Incomplete migration chain for component type '${ct.id}' up to v${ct.schemaVersion}.`,
       );
     }
   }
@@ -301,27 +302,27 @@ async function run(args: BuildCommandArgs): Promise<number> {
     });
   }
 
-  // 5. Package per-service-type Helm charts (sorted deterministically).
-  const sortedServiceTypes = [...plugin.serviceTypes].sort((a, b) =>
+  // 5. Package per-component-type Helm charts (sorted deterministically).
+  const sortedComponentTypes = [...plugin.componentTypes].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
-  for (const st of sortedServiceTypes) {
+  for (const ct of sortedComponentTypes) {
     const chartTarGz = packHelmChart({
       pluginDir,
-      chartRelPath: st.chart,
-      chartLabel: `service type "${st.id}"`,
+      chartRelPath: ct.chart,
+      chartLabel: `component type "${ct.id}"`,
     });
-    const fileName = `chart-${st.id}.tar.gz`;
+    const fileName = `chart-${ct.id}.tar.gz`;
     writeFileSync(join(outDir, fileName), chartTarGz);
-    const annotations = { [ANNOTATION_SERVICE_TYPE]: st.id };
+    const annotations = { [ANNOTATION_COMPONENT_TYPE]: ct.id };
     layers.push({
-      mediaType: MEDIA_TYPE_SERVICE_CHART,
+      mediaType: MEDIA_TYPE_COMPONENT_CHART,
       data: chartTarGz,
       annotations,
     });
     layerFiles.push({
       file: fileName,
-      mediaType: MEDIA_TYPE_SERVICE_CHART,
+      mediaType: MEDIA_TYPE_COMPONENT_CHART,
       digest: ociPush.sha256Digest(chartTarGz),
       size: chartTarGz.length,
       annotations,

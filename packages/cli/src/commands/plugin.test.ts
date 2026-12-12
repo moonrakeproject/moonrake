@@ -37,7 +37,7 @@ describe("plugin commands", () => {
             status: {
               phase: "Ready",
               version: "1.2.0",
-              serviceTypes: [{ id: "postgresql" }, { id: "pgbouncer" }],
+              componentTypes: [{ id: "postgresql" }, { id: "pgbouncer" }],
               declaredPermissions: [],
             },
           },
@@ -50,7 +50,7 @@ describe("plugin commands", () => {
             status: {
               phase: "Installing",
               version: "0.5.0",
-              serviceTypes: [{ id: "redis" }],
+              componentTypes: [{ id: "redis" }],
               declaredPermissions: [],
             },
           },
@@ -70,7 +70,7 @@ describe("plugin commands", () => {
       });
       assert.equal(code, 0, tableRun.getStderr());
       const out = tableRun.getStdout();
-      assert.match(out, /NAME\s+PHASE\s+VERSION\s+SCOPE\s+SERVICE TYPES/);
+      assert.match(out, /NAME\s+PHASE\s+VERSION\s+SCOPE\s+COMPONENT TYPES/);
       assert.match(
         out,
         /postgres\s+Ready\s+1\.2\.0\s+Cluster\s+postgresql, pgbouncer/,
@@ -111,7 +111,7 @@ describe("plugin commands", () => {
             pluginApiVersion: "9.0.0",
             compatible: false,
             incompatibleReason: "pluginApiVersion 9.0.0 is unsupported",
-            serviceTypes: [],
+            componentTypes: [],
             declaredPermissions: [],
           });
           return;
@@ -123,7 +123,7 @@ describe("plugin commands", () => {
             resolvedDigest: "sha256:bbb",
             pluginApiVersion: "0.1.0",
             compatible: true,
-            serviceTypes: [{ id: "static" }],
+            componentTypes: [{ id: "static" }],
             declaredPermissions: [],
           });
           return;
@@ -134,7 +134,7 @@ describe("plugin commands", () => {
           resolvedDigest: "sha256:ccc",
           pluginApiVersion: "0.1.0",
           compatible: true,
-          serviceTypes: [{ id: "postgresql" }],
+          componentTypes: [{ id: "postgresql" }],
           declaredPermissions: [
             {
               apiGroups: ["apps"],
@@ -155,7 +155,7 @@ describe("plugin commands", () => {
           scope: body["scope"] ?? { type: "Cluster", projects: [] },
           enabled: true,
           approvedPermissions: body["approvedPermissions"] ?? [],
-          status: { phase: "Installing", serviceTypes: [] },
+          status: { phase: "Installing", componentTypes: [] },
         });
         return;
       }
@@ -282,7 +282,7 @@ describe("plugin commands", () => {
           resolvedDigest: "sha256:ddd",
           pluginApiVersion: "0.1.0",
           compatible: true,
-          serviceTypes: [{ id: "postgresql" }],
+          componentTypes: [{ id: "postgresql" }],
           declaredPermissions: [
             {
               apiGroups: ["apps"],
@@ -306,7 +306,7 @@ describe("plugin commands", () => {
           scope: { type: "Cluster", projects: [] },
           enabled: true,
           approvedPermissions: [],
-          status: { phase: "Installing", serviceTypes: [] },
+          status: { phase: "Installing", componentTypes: [] },
         });
         return;
       }
@@ -372,22 +372,22 @@ describe("plugin commands", () => {
       ) {
         sendJson(res, 200, {
           plugin: "postgres",
-          totalServices: 3,
+          totalComponents: 3,
           projects: [
             {
               project: "acme",
               environments: [
                 {
                   environment: "production",
-                  services: ["orders-db", "users-db"],
+                  components: ["orders-db", "users-db"],
                 },
-                { environment: "staging", services: ["orders-db"] },
+                { environment: "staging", components: ["orders-db"] },
               ],
             },
             {
               project: "billing",
               environments: [
-                { environment: "production", services: ["ledger-db"] },
+                { environment: "production", components: ["ledger-db"] },
               ],
             },
           ],
@@ -401,7 +401,7 @@ describe("plugin commands", () => {
       ) {
         sendJson(res, 200, {
           plugin: "unused",
-          totalServices: 0,
+          totalComponents: 0,
           projects: [],
         });
         return;
@@ -428,7 +428,7 @@ describe("plugin commands", () => {
       });
       assert.equal(blockedCode, 1);
       const errOut = blockedRun.getStderr();
-      assert.match(errOut, /postgres \(3 services\)/);
+      assert.match(errOut, /postgres \(3 components\)/);
       assert.match(errOut, /\|-- acme/);
       assert.match(errOut, /`-- billing/);
       assert.match(errOut, /orders-db/);

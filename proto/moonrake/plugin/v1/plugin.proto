@@ -17,7 +17,7 @@ service PluginService {
   // StreamAction executes a server-streaming plugin action.
   rpc StreamAction(InvokeActionRequest) returns (stream StreamActionResponse);
 
-  // MigrateSettings transforms a service's settings from an older schema
+  // MigrateSettings transforms a component's settings from an older schema
   // version to a newer schema version inside the plugin's isolated backend.
   rpc MigrateSettings(MigrateSettingsRequest) returns (MigrateSettingsResponse);
 }
@@ -44,8 +44,8 @@ message ActionContext {
   string project = 1;
   string environment = 2;
   string namespace = 3;
-  string service = 4;
-  string service_type = 5;
+  string component = 4;
+  string component_type = 5;
   ActionActor actor = 6;
   google.protobuf.Struct settings = 7;
   map<string, string> variables = 8;
@@ -74,7 +74,7 @@ message StreamActionResponse {
 
 // MigrateSettingsRequest requests a settings migration between schema versions.
 message MigrateSettingsRequest {
-  string service_type = 1;
+  string component_type = 1;
   int32 from_version = 2;
   int32 to_version = 3;
   string settings_json = 4;

@@ -17,7 +17,7 @@ function escapeRegExp(value: string): string {
 
 function tryBumpSchemaVersionInEntry(args: {
   entryPath: string;
-  serviceTypeId: string;
+  componentTypeId: string;
   fromVersion: number;
   toVersion: number;
 }): boolean {
@@ -26,9 +26,9 @@ function tryBumpSchemaVersionInEntry(args: {
   }
   const source = readFileSync(args.entryPath, "utf8");
 
-  // Look for the service type id followed within a reasonable window by schemaVersion: <fromVersion>.
+  // Look for the component type id followed within a reasonable window by schemaVersion: <fromVersion>.
   const idPattern = new RegExp(
-    `(id\\s*:\\s*["']${escapeRegExp(args.serviceTypeId)}["'][\\s\\S]{0,400}?schemaVersion\\s*:\\s*)${args.fromVersion}\\b`,
+    `(id\\s*:\\s*["']${escapeRegExp(args.componentTypeId)}["'][\\s\\S]{0,400}?schemaVersion\\s*:\\s*)${args.fromVersion}\\b`,
   );
   if (idPattern.test(source)) {
     const updated = source.replace(idPattern, `$1${args.toVersion}`);
@@ -93,31 +93,31 @@ async function run(args: MigrateCommandArgs): Promise<number> {
   const loaded = await pluginLoader.loadPlugin({ pluginDir });
   const { plugin } = loaded;
 
-  if (plugin.serviceTypes.length === 0) {
+  if (plugin.componentTypes.length === 0) {
     args.runtime.stdout.write(
-      `Plugin "${plugin.name}" defines no service types.\n`,
+      `Plugin "${plugin.name}" defines no component types.\n`,
     );
     return 0;
   }
 
   let generatedCount = 0;
 
-  for (const st of plugin.serviceTypes) {
-    const currentHash = schemaSnapshot.hashJsonSchema(st.settingsSchema);
+  for (const ct of plugin.componentTypes) {
+    const currentHash = schemaSnapshot.hashJsonSchema(ct.settingsSchema);
     const previous = schemaSnapshot.readSnapshot({
       pluginDir,
-      serviceType: st.id,
+      componentType: ct.id,
     });
 
     if (!previous) {
       const snapshotPath = schemaSnapshot.writeSnapshot({
         pluginDir,
-        serviceType: st.id,
-        schemaVersion: st.schemaVersion,
-        schema: st.settingsSchema,
+        componentType: ct.id,
+        schemaVersion: ct.schemaVersion,
+        schema: ct.settingsSchema,
       });
       args.runtime.stdout.write(
-        `Created initial snapshot for "${st.id}" v${st.schemaVersion} at ${snapshotPath}\n`,
+        `Created initial snapshot for "${ct.id}" v${ct.schemaVersion} at ${snapshotPath}\n`,
       );
       generatedCount += 1;
       continue;
@@ -125,7 +125,7 @@ async function run(args: MigrateCommandArgs): Promise<number> {
 
     if (previous.hash === currentHash) {
       args.runtime.stdout.write(
-        `No schema changes for service type "${st.id}" (v${previous.schemaVersion}).\n`,
+        `No schema changes for component type "${ct.id}" (v${previous.schemaVersion}).\n`,
       );
       continue;
     }
@@ -134,18 +134,18 @@ async function run(args: MigrateCommandArgs): Promise<number> {
     const toVersion = fromVersion + 1;
 
     const planned = await migrateDiff.planMigration({
-      serviceType: st.id,
+      componentType: ct.id,
       fromVersion,
       toVersion,
       previousSchema: previous.schema,
-      currentSchema: st.settingsSchema,
+      currentSchema: ct.settingsSchema,
       nonInteractive,
       prompt: args.runtime.prompt,
     });
 
     const migrationPath = join(
       schemaSnapshot.resolveMigrationsRoot(pluginDir),
-      st.id,
+      ct.id,
       `v${fromVersion}_to_v${toVersion}.ts`,
     );
     mkdirSync(dirname(migrationPath), { recursive: true });
@@ -153,23 +153,23 @@ async function run(args: MigrateCommandArgs): Promise<number> {
 
     const snapshotPath = schemaSnapshot.writeSnapshot({
       pluginDir,
-      serviceType: st.id,
+      componentType: ct.id,
       schemaVersion: toVersion,
-      schema: st.settingsSchema,
+      schema: ct.settingsSchema,
     });
 
     let bumpedInSource = false;
-    if (st.schemaVersion < toVersion) {
+    if (ct.schemaVersion < toVersion) {
       bumpedInSource = tryBumpSchemaVersionInEntry({
         entryPath: loaded.entryPath,
-        serviceTypeId: st.id,
-        fromVersion: st.schemaVersion,
+        componentTypeId: ct.id,
+        fromVersion: ct.schemaVersion,
         toVersion,
       });
     }
 
     args.runtime.stdout.write(
-      `Generated migration for "${st.id}" (v${fromVersion} -> v${toVersion}):\n`,
+      `Generated migration for "${ct.id}" (v${fromVersion} -> v${toVersion}):\n`,
     );
     args.runtime.stdout.write(`  Migration: ${migrationPath}\n`);
     args.runtime.stdout.write(`  Snapshot:  ${snapshotPath}\n`);
@@ -179,14 +179,14 @@ async function run(args: MigrateCommandArgs): Promise<number> {
     for (const warning of planned.warnings) {
       args.runtime.stderr.write(`Warning: ${warning}\n`);
     }
-    if (st.schemaVersion < toVersion) {
+    if (ct.schemaVersion < toVersion) {
       if (bumpedInSource) {
         args.runtime.stdout.write(
           `  Updated schemaVersion to ${toVersion} in ${loaded.entryPath}\n`,
         );
       } else {
         args.runtime.stdout.write(
-          `Reminder: bump schemaVersion to ${toVersion} for service type "${st.id}" in ${loaded.entryPath}\n`,
+          `Reminder: bump schemaVersion to ${toVersion} for component type "${ct.id}" in ${loaded.entryPath}\n`,
         );
       }
     }
@@ -203,12 +203,12 @@ async function run(args: MigrateCommandArgs): Promise<number> {
     mkdirSync(dirname(indexPath), { recursive: true });
     writeFileSync(
       indexPath,
-      migrateDiff.renderMigrationsIndex({ stepsByServiceType: allSteps }),
+      migrateDiff.renderMigrationsIndex({ stepsByComponentType: allSteps }),
       "utf8",
     );
     args.runtime.stdout.write(`Updated migrations registry: ${indexPath}\n`);
   } else {
-    args.runtime.stdout.write("All service type schemas are up to date.\n");
+    args.runtime.stdout.write("All component type schemas are up to date.\n");
   }
 
   return 0;

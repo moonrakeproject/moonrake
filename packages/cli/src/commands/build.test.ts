@@ -12,11 +12,11 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runCli } from "../cli.ts";
 import {
-  ANNOTATION_SERVICE_TYPE,
+  ANNOTATION_COMPONENT_TYPE,
   MEDIA_TYPE_BACKEND_CHART,
+  MEDIA_TYPE_COMPONENT_CHART,
   MEDIA_TYPE_MANIFEST,
   MEDIA_TYPE_MIGRATIONS,
-  MEDIA_TYPE_SERVICE_CHART,
   MEDIA_TYPE_UI,
   OCI_MANIFEST_MEDIA_TYPE,
 } from "../oci_push.ts";
@@ -56,9 +56,9 @@ function setupBuildablePlugin(
 
   writeFileSync(
     join(pluginDir, "src", "panels", "overview.js"),
-    `import { useService } from "@moonrake/plugin/react";
+    `import { useComponent } from "@moonrake/plugin/react";
 export default function Overview() {
-  return useService().service.name;
+  return useComponent().component.name;
 }
 `,
     "utf8",
@@ -71,7 +71,7 @@ export default function Overview() {
   displayName: "Cache",
   description: "Test cache plugin",
   version: "0.2.0",
-  serviceTypes: [
+  componentTypes: [
     {
       id: "cache",
       displayName: "Cache",
@@ -93,7 +93,7 @@ export default function Overview() {
     {
       id: "overview",
       title: "Overview",
-      serviceTypes: ["cache"],
+      componentTypes: ["cache"],
       entrypoint: "src/panels/overview.js",
       requiredAction: "status",
     },
@@ -102,7 +102,7 @@ export default function Overview() {
     {
       id: "status",
       displayName: "Status",
-      serviceTypes: ["cache"],
+      componentTypes: ["cache"],
       role: "viewer",
       mutating: false,
       streaming: false,
@@ -331,7 +331,7 @@ describe("build command", () => {
       setupBuildablePlugin(pluginDir, 1, v2Schema);
       schemaSnapshot.writeSnapshot({
         pluginDir,
-        serviceType: "cache",
+        componentType: "cache",
         schemaVersion: 1,
         schema: v1Schema,
       });
@@ -348,7 +348,7 @@ describe("build command", () => {
       assert.equal(failCode, 1);
       assert.match(
         capFail.getStderr(),
-        /Schema for service type 'cache' changed without a migration\. Run 'moonrake migrate' and commit the generated migration\./,
+        /Schema for component type 'cache' changed without a migration\. Run 'moonrake migrate' and commit the generated migration\./,
       );
 
       // 2. Run migrate -> generates src/migrations/cache/v1_to_v2.ts, updates snapshot & schemaVersion.
@@ -423,7 +423,7 @@ describe("build command", () => {
         readFileSync(join(outDir, "manifest.json"), "utf8"),
       );
       assert.equal(localManifest.pluginApiVersion, "0.1");
-      assert.equal(localManifest.serviceTypes[0].schemaVersion, 2);
+      assert.equal(localManifest.componentTypes[0].schemaVersion, 2);
       assert.equal(localManifest.panels[0].entrypoint, "panels/overview.js");
 
       // Verify tar.gz contents are deterministic and properly structured.
@@ -456,14 +456,15 @@ describe("build command", () => {
       assert.deepEqual(layerTypes, [
         MEDIA_TYPE_UI,
         MEDIA_TYPE_BACKEND_CHART,
-        MEDIA_TYPE_SERVICE_CHART,
+        MEDIA_TYPE_COMPONENT_CHART,
       ]);
       assert.equal(layerTypes.includes(MEDIA_TYPE_MIGRATIONS), false);
 
       const chartLayer = ociManifest.layers.find(
-        (l: { mediaType: string }) => l.mediaType === MEDIA_TYPE_SERVICE_CHART,
+        (l: { mediaType: string }) =>
+          l.mediaType === MEDIA_TYPE_COMPONENT_CHART,
       );
-      assert.equal(chartLayer.annotations[ANNOTATION_SERVICE_TYPE], "cache");
+      assert.equal(chartLayer.annotations[ANNOTATION_COMPONENT_TYPE], "cache");
 
       for (const layer of ociManifest.layers) {
         assert.ok(

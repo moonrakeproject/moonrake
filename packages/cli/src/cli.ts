@@ -3,11 +3,11 @@ import { ApiError } from "./client.ts";
 import { actionCommands } from "./commands/action.ts";
 import { authCommands } from "./commands/auth.ts";
 import { buildCommand } from "./commands/build.ts";
+import { componentCommands } from "./commands/component.ts";
 import { devCommand } from "./commands/dev.ts";
 import { initCommand } from "./commands/init.ts";
 import { migrateCommand } from "./commands/migrate.ts";
 import { pluginCommands } from "./commands/plugin.ts";
-import { serviceCommands } from "./commands/service.ts";
 import { createTerminalPrompt } from "./prompt.ts";
 import {
   type BrowserOpener,
@@ -72,9 +72,9 @@ function printMainHelp(runtime: CliRuntime): void {
       "  use      Set active default project and optional environment",
       "",
       "Management Commands:",
-      "  plugin   Manage cluster plugins (list, install, update, remove)",
-      "  service  Manage project services (list, create, config)",
-      "  action   Run a unary or streaming plugin action on a service",
+      "  plugin     Manage cluster plugins (list, install, update, remove)",
+      "  component  Manage project components (list, create, config)",
+      "  action     Run a unary or streaming plugin action on a component",
       "",
       "Plugin Authoring Commands:",
       "  init     Scaffold a new Moonrake plugin repository",
@@ -192,9 +192,9 @@ export async function runCli(args: RunCliArgs): Promise<number> {
           runtime,
           globalUrl: leading.globalUrl,
         });
-      case "service":
-      case "services":
-        return await serviceCommands.dispatch({
+      case "component":
+      case "components":
+        return await componentCommands.dispatch({
           argv: leading.rest,
           runtime,
           globalUrl: leading.globalUrl,

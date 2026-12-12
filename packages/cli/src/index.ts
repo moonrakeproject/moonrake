@@ -23,6 +23,7 @@ export {
   buildCommand,
   PLUGIN_UI_EXTERNALS,
 } from "./commands/build.ts";
+export { componentCommands } from "./commands/component.ts";
 export {
   type CreateDevTunnelBridgeArgs,
   type DevCommandArgs,
@@ -36,7 +37,6 @@ export {
   migrateCommand,
 } from "./commands/migrate.ts";
 export { pluginCommands } from "./commands/plugin.ts";
-export { serviceCommands } from "./commands/service.ts";
 export {
   type ClearServerAuthArgs,
   configStore,
@@ -63,11 +63,11 @@ export {
   type SchemaFieldDescriptor,
 } from "./migrate_diff.ts";
 export {
-  ANNOTATION_SERVICE_TYPE,
+  ANNOTATION_COMPONENT_TYPE,
   MEDIA_TYPE_BACKEND_CHART,
+  MEDIA_TYPE_COMPONENT_CHART,
   MEDIA_TYPE_MANIFEST,
   MEDIA_TYPE_MIGRATIONS,
-  MEDIA_TYPE_SERVICE_CHART,
   MEDIA_TYPE_UI,
   OCI_MANIFEST_MEDIA_TYPE,
   type OciDescriptor,
@@ -87,11 +87,11 @@ export {
   DNS_1035_LABEL_RE,
   type LoadedActionDefinition,
   type LoadedBackendConfig,
+  type LoadedComponentTypeDefinition,
   type LoadedOutputDefinition,
   type LoadedPanelDefinition,
   type LoadedPluginDefinition,
   type LoadedPluginResult,
-  type LoadedServiceTypeDefinition,
   type LoadPluginArgs,
   pluginLoader,
   type ResolvePluginApiVersionArgs,
@@ -132,10 +132,17 @@ export {
   CliError,
   type CliRuntime,
   type CliStartResponse,
+  type ComponentResponse,
+  type ComponentSpec,
+  type ComponentStatus,
+  type InstanceResponse,
+  type InstanceSpec,
+  type InstanceStatus,
   type JsonObject,
   type MeResponse,
   type OutputStream,
   type PluginActionSummary,
+  type PluginComponentTypeSummary,
   type PluginDependentEnvironment,
   type PluginDependentProject,
   type PluginDependentsResponse,
@@ -143,16 +150,9 @@ export {
   type PluginPolicyRule,
   type PluginResponse,
   type PluginScope,
-  type PluginServiceTypeSummary,
   type PluginStatusResponse,
   type PromptReader,
   type ServerConfig,
-  type ServiceInstanceResponse,
-  type ServiceInstanceSpec,
-  type ServiceInstanceStatus,
-  type ServiceResponse,
-  type ServiceSpec,
-  type ServiceStatus,
   type SseEvent,
   type StoredAuth,
   type StoredContext,

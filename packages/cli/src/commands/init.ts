@@ -110,10 +110,10 @@ function buildPackageJson(name: string): string {
 function buildPluginTs(name: string, displayName: string): string {
   return `import {
   defineAction,
+  defineComponentType,
   defineOutput,
   definePanel,
   definePlugin,
-  defineServiceType,
   defineSettings,
 } from "@moonrake/plugin";
 import { z } from "zod";
@@ -143,17 +143,17 @@ const settings = defineSettings(
   },
 );
 
-const serviceType = defineServiceType({
+const componentType = defineComponentType({
   id: "${name}",
   displayName: "${displayName}",
-  description: "Managed ${displayName} service",
+  description: "Managed ${displayName} component",
   schemaVersion: 1,
   settings,
   chart: "charts/${name}",
   outputs: [
     defineOutput({
       name: "HOST",
-      description: "Cluster DNS hostname for the service",
+      description: "Cluster DNS hostname for the component",
       sensitive: false,
       source: {
         kind: "service",
@@ -167,19 +167,19 @@ const serviceType = defineServiceType({
 const statusAction = defineAction({
   id: "status",
   displayName: "Status",
-  description: "Check runtime status of the ${displayName} service",
-  serviceTypes: ["${name}"],
+  description: "Check runtime status of the ${displayName} component",
+  componentTypes: ["${name}"],
   role: "viewer",
   mutating: false,
   input: z.object({}),
   output: z.object({
     ok: z.boolean(),
-    service: z.string(),
+    component: z.string(),
     host: z.string(),
   }),
   handler: async (ctx) => ({
     ok: true,
-    service: ctx.service,
+    component: ctx.component,
     host: ctx.outputs["HOST"] ?? "",
   }),
 });
@@ -187,7 +187,7 @@ const statusAction = defineAction({
 const overviewPanel = definePanel({
   id: "overview",
   title: "Overview",
-  serviceTypes: ["${name}"],
+  componentTypes: ["${name}"],
   entrypoint: "src/panels/overview.tsx",
   requiredAction: "status",
 });
@@ -197,7 +197,7 @@ export const plugin = definePlugin({
   displayName: "${displayName}",
   description: "Moonrake plugin for ${displayName}",
   version: "0.1.0",
-  serviceTypes: [serviceType],
+  componentTypes: [componentType],
   actions: [statusAction],
   panels: [overviewPanel],
   backend: {
@@ -225,31 +225,31 @@ console.log(\`\${plugin.name} backend listening on \${address.url}\`);
 }
 
 function buildOverviewPanelTsx(displayName: string): string {
-  return `import { useAction, useService } from "@moonrake/plugin/react";
+  return `import { useAction, useComponent } from "@moonrake/plugin/react";
 import { ActionButton, Button, StatusBadge } from "@moonrake/ui";
 
 interface StatusResult {
   ok: boolean;
-  service: string;
+  component: string;
   host: string;
 }
 
 function parseStatusResult(raw: unknown): StatusResult {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     const entries = new Map(Object.entries(raw));
-    const serviceVal = entries.get("service");
+    const componentVal = entries.get("component");
     const hostVal = entries.get("host");
     return {
       ok: Boolean(entries.get("ok")),
-      service: typeof serviceVal === "string" ? serviceVal : "",
+      component: typeof componentVal === "string" ? componentVal : "",
       host: typeof hostVal === "string" ? hostVal : "",
     };
   }
-  return { ok: false, service: "", host: "" };
+  return { ok: false, component: "", host: "" };
 }
 
 export default function OverviewPanel() {
-  const { service, settings } = useService();
+  const { component, settings } = useComponent();
   const statusAction = useAction<Record<string, never>, StatusResult>(
     "status",
     { parse: parseStatusResult },
@@ -260,13 +260,13 @@ export default function OverviewPanel() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-base font-semibold">${displayName}</h2>
-          <p className="text-xs text-muted-foreground">{service.name}</p>
+          <p className="text-xs text-muted-foreground">{component.name}</p>
         </div>
         <StatusBadge
           tone={statusAction.data?.ok ? "success" : "neutral"}
           dot
         >
-          {statusAction.data?.ok ? "Healthy" : (service.status ?? "Ready")}
+          {statusAction.data?.ok ? "Healthy" : (component.status ?? "Ready")}
         </StatusBadge>
       </div>
 
@@ -303,17 +303,17 @@ export default function OverviewPanel() {
 `;
 }
 
-function buildServiceChartYaml(name: string): string {
+function buildComponentChartYaml(name: string): string {
   return `apiVersion: v2
 name: ${name}
-description: Helm chart for ${name} service instances
+description: Helm chart for ${name} component instances
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
 `;
 }
 
-function buildServiceValuesYaml(): string {
+function buildComponentValuesYaml(): string {
   return `settings:
   image: nginx:alpine
   port: 8080
@@ -321,7 +321,7 @@ function buildServiceValuesYaml(): string {
 `;
 }
 
-function buildServiceDeploymentYaml(name: string): string {
+function buildComponentDeploymentYaml(name: string): string {
   return `apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -350,7 +350,7 @@ spec:
 `;
 }
 
-function buildServiceServiceYaml(name: string): string {
+function buildComponentServiceYaml(name: string): string {
   return `apiVersion: v1
 kind: Service
 metadata:
@@ -502,14 +502,15 @@ function buildTsConfig(): string {
     compilerOptions: {
       target: "ES2024",
       lib: ["ES2024", "DOM", "DOM.Iterable"],
-      module: "NodeNext",
-      moduleResolution: "NodeNext",
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      allowImportingTsExtensions: true,
+      types: ["node"],
       jsx: "react-jsx",
       strict: true,
       noEmit: true,
       skipLibCheck: true,
       verbatimModuleSyntax: true,
-      rewriteRelativeImportExtensions: true,
       erasableSyntaxOnly: true,
     },
     include: ["src"],
@@ -529,7 +530,7 @@ dist/
 function buildReadme(name: string, displayName: string): string {
   return `# ${displayName} Moonrake Plugin
 
-Moonrake plugin providing the \`${name}\` service type, \`status\` action, and \`overview\` UI panel.
+Moonrake plugin providing the \`${name}\` component type, \`status\` action, and \`overview\` UI panel.
 
 ## Development
 
@@ -626,7 +627,7 @@ async function run(args: InitCommandArgs): Promise<number> {
   writeProjectFile(
     targetDir,
     "src/migrations/index.ts",
-    migrateDiff.renderMigrationsIndex({ stepsByServiceType: new Map() }),
+    migrateDiff.renderMigrationsIndex({ stepsByComponentType: new Map() }),
   );
   writeProjectFile(
     targetDir,
@@ -637,22 +638,22 @@ async function run(args: InitCommandArgs): Promise<number> {
   writeProjectFile(
     targetDir,
     `charts/${name}/Chart.yaml`,
-    buildServiceChartYaml(name),
+    buildComponentChartYaml(name),
   );
   writeProjectFile(
     targetDir,
     `charts/${name}/values.yaml`,
-    buildServiceValuesYaml(),
+    buildComponentValuesYaml(),
   );
   writeProjectFile(
     targetDir,
     `charts/${name}/templates/deployment.yaml`,
-    buildServiceDeploymentYaml(name),
+    buildComponentDeploymentYaml(name),
   );
   writeProjectFile(
     targetDir,
     `charts/${name}/templates/service.yaml`,
-    buildServiceServiceYaml(name),
+    buildComponentServiceYaml(name),
   );
 
   writeProjectFile(
@@ -678,7 +679,7 @@ async function run(args: InitCommandArgs): Promise<number> {
 
   schemaSnapshot.writeSnapshot({
     pluginDir: targetDir,
-    serviceType: name,
+    componentType: name,
     schemaVersion: 1,
     schema: createInitialSettingsSchema(),
   });

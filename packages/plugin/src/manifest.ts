@@ -30,7 +30,7 @@ export interface ManifestOutput {
   readonly source: OutputSource;
 }
 
-export interface ManifestServiceType {
+export interface ManifestComponentType {
   readonly id: string;
   readonly displayName: string;
   readonly description?: string;
@@ -45,7 +45,7 @@ export interface ManifestPanel {
   readonly id: string;
   readonly title: string;
   readonly icon?: string;
-  readonly serviceTypes: readonly string[];
+  readonly componentTypes: readonly string[];
   readonly entrypoint: string;
   readonly requiredAction?: string;
 }
@@ -54,7 +54,7 @@ export interface ManifestAction {
   readonly id: string;
   readonly displayName: string;
   readonly description?: string;
-  readonly serviceTypes: readonly string[];
+  readonly componentTypes: readonly string[];
   readonly role: ActionRole;
   readonly mutating: boolean;
   readonly streaming: boolean;
@@ -72,7 +72,7 @@ export interface PluginManifest {
   readonly icon?: string;
   readonly homepage?: string;
   readonly repository?: string;
-  readonly serviceTypes: readonly ManifestServiceType[];
+  readonly componentTypes: readonly ManifestComponentType[];
   readonly panels: readonly ManifestPanel[];
   readonly actions: readonly ManifestAction[];
   readonly declaredPermissions?: readonly PluginPolicyRule[];
@@ -95,9 +95,9 @@ function assertDns1035Label(
   }
 }
 
-function assertServiceTypeTarget(
+function assertComponentTypeTarget(
   target: string,
-  localServiceTypeIds: ReadonlySet<string>,
+  localComponentTypeIds: ReadonlySet<string>,
   ownerLabel: string,
 ): void {
   if (target === "*") {
@@ -107,21 +107,21 @@ function assertServiceTypeTarget(
   const slashIdx = target.indexOf("/");
   if (slashIdx !== -1) {
     const pluginName = target.slice(0, slashIdx);
-    const serviceTypeId = target.slice(slashIdx + 1);
-    if (serviceTypeId.includes("/")) {
+    const componentTypeId = target.slice(slashIdx + 1);
+    if (componentTypeId.includes("/")) {
       throw new Error(
-        `Invalid serviceType target "${target}" on ${ownerLabel}: expected local ID, "<plugin>/<serviceType>", or "*"`,
+        `Invalid componentType target "${target}" on ${ownerLabel}: expected local ID, "<plugin>/<componentType>", or "*"`,
       );
     }
     assertDns1035Label(pluginName, `${ownerLabel} target plugin`, 47);
-    assertDns1035Label(serviceTypeId, `${ownerLabel} target serviceType`);
+    assertDns1035Label(componentTypeId, `${ownerLabel} target componentType`);
     return;
   }
 
-  assertDns1035Label(target, `${ownerLabel} target serviceType`);
-  if (!localServiceTypeIds.has(target)) {
+  assertDns1035Label(target, `${ownerLabel} target componentType`);
+  if (!localComponentTypeIds.has(target)) {
     throw new Error(
-      `Unknown local serviceType "${target}" on ${ownerLabel}: declare it in plugin.serviceTypes or qualify it as "<plugin>/<serviceType>"`,
+      `Unknown local componentType "${target}" on ${ownerLabel}: declare it in plugin.componentTypes or qualify it as "<plugin>/<componentType>"`,
     );
   }
 }
@@ -202,37 +202,39 @@ export function serializeManifest(
     throw new Error("pluginApiVersion must be non-empty");
   }
 
-  const serviceTypeIds = new Set<string>();
-  const serviceTypes: ManifestServiceType[] = [];
+  const componentTypeIds = new Set<string>();
+  const componentTypes: ManifestComponentType[] = [];
 
-  for (const st of plugin.serviceTypes) {
-    assertDns1035Label(st.id, "serviceType id");
-    if (serviceTypeIds.has(st.id)) {
-      throw new Error(`Duplicate serviceType id "${st.id}"`);
+  for (const ct of plugin.componentTypes) {
+    assertDns1035Label(ct.id, "componentType id");
+    if (componentTypeIds.has(ct.id)) {
+      throw new Error(`Duplicate componentType id "${ct.id}"`);
     }
-    serviceTypeIds.add(st.id);
+    componentTypeIds.add(ct.id);
 
-    if (st.displayName.trim().length === 0) {
-      throw new Error(`serviceType "${st.id}" displayName must be non-empty`);
+    if (ct.displayName.trim().length === 0) {
+      throw new Error(`componentType "${ct.id}" displayName must be non-empty`);
     }
-    if (!Number.isInteger(st.schemaVersion) || st.schemaVersion < 1) {
+    if (!Number.isInteger(ct.schemaVersion) || ct.schemaVersion < 1) {
       throw new Error(
-        `serviceType "${st.id}" schemaVersion must be a positive integer`,
+        `componentType "${ct.id}" schemaVersion must be a positive integer`,
       );
     }
-    if (st.chart.trim().length === 0) {
-      throw new Error(`serviceType "${st.id}" chart must be non-empty`);
+    if (ct.chart.trim().length === 0) {
+      throw new Error(`componentType "${ct.id}" chart must be non-empty`);
     }
 
     const outputNames = new Set<string>();
     const outputs: ManifestOutput[] = [];
-    for (const out of st.outputs) {
+    for (const out of ct.outputs) {
       if (out.name.trim().length === 0) {
-        throw new Error(`serviceType "${st.id}" output name must be non-empty`);
+        throw new Error(
+          `componentType "${ct.id}" output name must be non-empty`,
+        );
       }
       if (outputNames.has(out.name)) {
         throw new Error(
-          `Duplicate output name "${out.name}" in serviceType "${st.id}"`,
+          `Duplicate output name "${out.name}" in componentType "${ct.id}"`,
         );
       }
       outputNames.add(out.name);
@@ -246,14 +248,14 @@ export function serializeManifest(
       });
     }
 
-    serviceTypes.push({
-      id: st.id,
-      displayName: st.displayName,
-      ...(st.description !== undefined ? { description: st.description } : {}),
-      ...(st.icon !== undefined ? { icon: st.icon } : {}),
-      schemaVersion: st.schemaVersion,
-      chart: st.chart,
-      settingsSchema: st.settings.jsonSchema,
+    componentTypes.push({
+      id: ct.id,
+      displayName: ct.displayName,
+      ...(ct.description !== undefined ? { description: ct.description } : {}),
+      ...(ct.icon !== undefined ? { icon: ct.icon } : {}),
+      schemaVersion: ct.schemaVersion,
+      chart: ct.chart,
+      settingsSchema: ct.settings.jsonSchema,
       outputs,
     });
   }
@@ -273,13 +275,17 @@ export function serializeManifest(
         `Invalid role "${action.role}" on action "${action.id}": expected one of viewer, deployer, editor, admin`,
       );
     }
-    if (action.serviceTypes.length === 0) {
+    if (action.componentTypes.length === 0) {
       throw new Error(
-        `Action "${action.id}" must target at least one serviceType`,
+        `Action "${action.id}" must target at least one componentType`,
       );
     }
-    for (const target of action.serviceTypes) {
-      assertServiceTypeTarget(target, serviceTypeIds, `action "${action.id}"`);
+    for (const target of action.componentTypes) {
+      assertComponentTypeTarget(
+        target,
+        componentTypeIds,
+        `action "${action.id}"`,
+      );
     }
 
     actions.push({
@@ -288,7 +294,7 @@ export function serializeManifest(
       ...(action.description !== undefined
         ? { description: action.description }
         : {}),
-      serviceTypes: [...action.serviceTypes],
+      componentTypes: [...action.componentTypes],
       role: action.role,
       mutating: action.mutating,
       streaming: action.streaming,
@@ -313,13 +319,17 @@ export function serializeManifest(
       throw new Error(`Panel "${panel.id}" title must be non-empty`);
     }
     assertRelativeEntrypoint(panel.entrypoint, panel.id);
-    if (panel.serviceTypes.length === 0) {
+    if (panel.componentTypes.length === 0) {
       throw new Error(
-        `Panel "${panel.id}" must target at least one serviceType`,
+        `Panel "${panel.id}" must target at least one componentType`,
       );
     }
-    for (const target of panel.serviceTypes) {
-      assertServiceTypeTarget(target, serviceTypeIds, `panel "${panel.id}"`);
+    for (const target of panel.componentTypes) {
+      assertComponentTypeTarget(
+        target,
+        componentTypeIds,
+        `panel "${panel.id}"`,
+      );
     }
     if (
       panel.requiredAction !== undefined &&
@@ -334,7 +344,7 @@ export function serializeManifest(
       id: panel.id,
       title: panel.title,
       ...(panel.icon !== undefined ? { icon: panel.icon } : {}),
-      serviceTypes: [...panel.serviceTypes],
+      componentTypes: [...panel.componentTypes],
       entrypoint: panel.entrypoint,
       ...(panel.requiredAction !== undefined
         ? { requiredAction: panel.requiredAction }
@@ -380,7 +390,7 @@ export function serializeManifest(
     ...(plugin.repository !== undefined
       ? { repository: plugin.repository }
       : {}),
-    serviceTypes,
+    componentTypes,
     panels,
     actions,
     ...(plugin.permissions.length > 0

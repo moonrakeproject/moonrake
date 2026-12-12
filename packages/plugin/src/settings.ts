@@ -16,7 +16,7 @@ export type MoonrakeWidget =
   | "key-value"
   | "tags";
 
-export type MoonrakeScope = "project" | "service" | "environment" | "both";
+export type MoonrakeScope = "project" | "component" | "environment" | "both";
 
 export interface MoonrakeSchemaHints {
   readonly widget?: MoonrakeWidget;

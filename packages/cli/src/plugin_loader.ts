@@ -34,7 +34,7 @@ export interface LoadedOutputDefinition {
   source: unknown;
 }
 
-export interface LoadedServiceTypeDefinition {
+export interface LoadedComponentTypeDefinition {
   id: string;
   displayName: string;
   description?: string;
@@ -49,7 +49,7 @@ export interface LoadedPanelDefinition {
   id: string;
   title: string;
   icon?: string;
-  serviceTypes: string[];
+  componentTypes: string[];
   entrypoint: string;
   requiredAction?: string;
 }
@@ -58,7 +58,7 @@ export interface LoadedActionDefinition {
   id: string;
   displayName: string;
   description?: string;
-  serviceTypes: string[];
+  componentTypes: string[];
   role: string;
   mutating: boolean;
   streaming: boolean;
@@ -80,7 +80,7 @@ export interface LoadedPluginDefinition {
   icon?: string;
   homepage?: string;
   repository?: string;
-  serviceTypes: LoadedServiceTypeDefinition[];
+  componentTypes: LoadedComponentTypeDefinition[];
   panels: LoadedPanelDefinition[];
   actions: LoadedActionDefinition[];
   permissions: PluginPolicyRule[];
@@ -104,7 +104,7 @@ export interface BuiltPluginManifest {
   icon?: string;
   homepage?: string;
   repository?: string;
-  serviceTypes: LoadedServiceTypeDefinition[];
+  componentTypes: LoadedComponentTypeDefinition[];
   panels: LoadedPanelDefinition[];
   actions: LoadedActionDefinition[];
   permissions?: PluginPolicyRule[];
@@ -315,13 +315,13 @@ export function resolvePluginEntry(
   );
 }
 
-function parseSettingsSchema(rawServiceType: JsonObject): JsonObject {
-  const settings = rawServiceType["settings"];
+function parseSettingsSchema(rawComponentType: JsonObject): JsonObject {
+  const settings = rawComponentType["settings"];
   if (isRecord(settings) && isRecord(settings["jsonSchema"])) {
     return settings["jsonSchema"];
   }
-  if (isRecord(rawServiceType["settingsSchema"])) {
-    return rawServiceType["settingsSchema"];
+  if (isRecord(rawComponentType["settingsSchema"])) {
+    return rawComponentType["settingsSchema"];
   }
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -397,22 +397,22 @@ function parsePluginObject(
     );
   }
 
-  const serviceTypes: LoadedServiceTypeDefinition[] = [];
-  const rawServiceTypes = raw["serviceTypes"];
-  if (Array.isArray(rawServiceTypes)) {
-    for (const item of rawServiceTypes) {
+  const componentTypes: LoadedComponentTypeDefinition[] = [];
+  const rawComponentTypes = raw["componentTypes"];
+  if (Array.isArray(rawComponentTypes)) {
+    for (const item of rawComponentTypes) {
       if (!isRecord(item)) {
         continue;
       }
       const id = readString(item, "id") ?? "";
-      const stDisplayName = readString(item, "displayName") ?? id;
+      const ctDisplayName = readString(item, "displayName") ?? id;
       const description = readString(item, "description");
       const icon = readString(item, "icon");
       const schemaVersion = readNumber(item, "schemaVersion") ?? 1;
       const chart = readString(item, "chart") ?? "";
-      serviceTypes.push({
+      componentTypes.push({
         id,
-        displayName: stDisplayName,
+        displayName: ctDisplayName,
         ...(description !== undefined ? { description } : {}),
         ...(icon !== undefined ? { icon } : {}),
         schemaVersion,
@@ -433,14 +433,14 @@ function parsePluginObject(
       const id = readString(item, "id") ?? "";
       const title = readString(item, "title") ?? "";
       const icon = readString(item, "icon");
-      const stList = readStringArray(item, "serviceTypes") ?? [];
+      const ctList = readStringArray(item, "componentTypes") ?? [];
       const entrypoint = readString(item, "entrypoint") ?? "";
       const requiredAction = readString(item, "requiredAction");
       panels.push({
         id,
         title,
         ...(icon !== undefined ? { icon } : {}),
-        serviceTypes: stList,
+        componentTypes: ctList,
         entrypoint,
         ...(requiredAction !== undefined ? { requiredAction } : {}),
       });
@@ -457,7 +457,7 @@ function parsePluginObject(
       const id = readString(item, "id") ?? "";
       const actionDisplayName = readString(item, "displayName") ?? id;
       const description = readString(item, "description");
-      const stList = readStringArray(item, "serviceTypes") ?? [];
+      const ctList = readStringArray(item, "componentTypes") ?? [];
       const role = readString(item, "role") ?? "viewer";
       const mutating = readBoolean(item, "mutating") ?? false;
       const streaming = readBoolean(item, "streaming") ?? false;
@@ -471,7 +471,7 @@ function parsePluginObject(
         id,
         displayName: actionDisplayName,
         ...(description !== undefined ? { description } : {}),
-        serviceTypes: stList,
+        componentTypes: ctList,
         role,
         mutating,
         streaming,
@@ -511,7 +511,7 @@ function parsePluginObject(
     ...(icon !== undefined ? { icon } : {}),
     ...(homepage !== undefined ? { homepage } : {}),
     ...(repository !== undefined ? { repository } : {}),
-    serviceTypes,
+    componentTypes,
     panels,
     actions,
     permissions,
@@ -553,7 +553,7 @@ export async function loadPlugin(
   };
 }
 
-function assertServiceTypeTarget(
+function assertComponentTypeTarget(
   target: string,
   localIds: ReadonlySet<string>,
   ownerLabel: string,
@@ -564,20 +564,20 @@ function assertServiceTypeTarget(
   const slashIdx = target.indexOf("/");
   if (slashIdx !== -1) {
     const pluginName = target.slice(0, slashIdx);
-    const serviceTypeId = target.slice(slashIdx + 1);
-    if (serviceTypeId.includes("/")) {
+    const componentTypeId = target.slice(slashIdx + 1);
+    if (componentTypeId.includes("/")) {
       throw new CliError(
-        `Invalid serviceType target "${target}" on ${ownerLabel}.`,
+        `Invalid componentType target "${target}" on ${ownerLabel}.`,
       );
     }
     assertDns1035Label(pluginName, `${ownerLabel} target plugin`, 47);
-    assertDns1035Label(serviceTypeId, `${ownerLabel} target serviceType`);
+    assertDns1035Label(componentTypeId, `${ownerLabel} target componentType`);
     return;
   }
-  assertDns1035Label(target, `${ownerLabel} target serviceType`);
+  assertDns1035Label(target, `${ownerLabel} target componentType`);
   if (!localIds.has(target)) {
     throw new CliError(
-      `Unknown local serviceType "${target}" on ${ownerLabel}.`,
+      `Unknown local componentType "${target}" on ${ownerLabel}.`,
     );
   }
 }
@@ -600,20 +600,20 @@ export function buildPluginManifest(
     throw new CliError("pluginApiVersion must be non-empty.");
   }
 
-  const serviceTypeIds = new Set<string>();
-  for (const st of plugin.serviceTypes) {
-    assertDns1035Label(st.id, "serviceType id");
-    if (serviceTypeIds.has(st.id)) {
-      throw new CliError(`Duplicate serviceType id "${st.id}".`);
+  const componentTypeIds = new Set<string>();
+  for (const ct of plugin.componentTypes) {
+    assertDns1035Label(ct.id, "componentType id");
+    if (componentTypeIds.has(ct.id)) {
+      throw new CliError(`Duplicate componentType id "${ct.id}".`);
     }
-    serviceTypeIds.add(st.id);
-    if (!Number.isInteger(st.schemaVersion) || st.schemaVersion < 1) {
+    componentTypeIds.add(ct.id);
+    if (!Number.isInteger(ct.schemaVersion) || ct.schemaVersion < 1) {
       throw new CliError(
-        `serviceType "${st.id}" schemaVersion must be a positive integer.`,
+        `componentType "${ct.id}" schemaVersion must be a positive integer.`,
       );
     }
-    if (st.chart.trim().length === 0) {
-      throw new CliError(`serviceType "${st.id}" chart must be non-empty.`);
+    if (ct.chart.trim().length === 0) {
+      throw new CliError(`componentType "${ct.id}" chart must be non-empty.`);
     }
   }
 
@@ -629,13 +629,17 @@ export function buildPluginManifest(
         `Invalid role "${action.role}" on action "${action.id}".`,
       );
     }
-    if (action.serviceTypes.length === 0) {
+    if (action.componentTypes.length === 0) {
       throw new CliError(
-        `Action "${action.id}" must target at least one serviceType.`,
+        `Action "${action.id}" must target at least one componentType.`,
       );
     }
-    for (const target of action.serviceTypes) {
-      assertServiceTypeTarget(target, serviceTypeIds, `action "${action.id}"`);
+    for (const target of action.componentTypes) {
+      assertComponentTypeTarget(
+        target,
+        componentTypeIds,
+        `action "${action.id}"`,
+      );
     }
   }
 
@@ -662,13 +666,17 @@ export function buildPluginManifest(
         `Panel "${panel.id}" entrypoint "${entrypoint}" must be a safe relative path.`,
       );
     }
-    if (panel.serviceTypes.length === 0) {
+    if (panel.componentTypes.length === 0) {
       throw new CliError(
-        `Panel "${panel.id}" must target at least one serviceType.`,
+        `Panel "${panel.id}" must target at least one componentType.`,
       );
     }
-    for (const target of panel.serviceTypes) {
-      assertServiceTypeTarget(target, serviceTypeIds, `panel "${panel.id}"`);
+    for (const target of panel.componentTypes) {
+      assertComponentTypeTarget(
+        target,
+        componentTypeIds,
+        `panel "${panel.id}"`,
+      );
     }
     if (
       panel.requiredAction !== undefined &&
@@ -746,7 +754,7 @@ export function buildPluginManifest(
     ...(plugin.repository !== undefined
       ? { repository: plugin.repository }
       : {}),
-    serviceTypes: plugin.serviceTypes.map((st) => ({ ...st })),
+    componentTypes: plugin.componentTypes.map((ct) => ({ ...ct })),
     panels,
     actions: plugin.actions.map((action) => ({ ...action })),
     ...(permissionsCopy

@@ -711,13 +711,13 @@ function printHelp(runtime: CliRuntime): void {
       "Options:",
       "  --dir <path>           Plugin repository directory (defaults to cwd)",
       "  --url <url>            Moonrake server URL override",
-      "  --project <project>    Project name (used with --service port-forward)",
-      "  --env <environment>    Environment name (used with --service port-forward)",
-      "  --service <service>    Cluster service to kubectl port-forward locally",
-      "  --service-port <port>  Target service port for kubectl port-forward (default: 80)",
-      "  --backend-port <port>  Local plugin ConnectRPC backend port (default: 8080)",
-      "  --ui-port <port>       Local Vite UI dev server port (default: 5173)",
-      "  -h, --help             Show help",
+      "  --project <project>       Project name (used with --component port-forward)",
+      "  --env <environment>       Environment name (used with --component port-forward)",
+      "  --component <component>   Cluster component to kubectl port-forward locally",
+      "  --component-port <port>   Target component port for kubectl port-forward (default: 80)",
+      "  --backend-port <port>     Local plugin ConnectRPC backend port (default: 8080)",
+      "  --ui-port <port>          Local Vite UI dev server port (default: 5173)",
+      "  -h, --help                Show help",
       "",
     ].join("\n"),
   );
@@ -731,8 +731,8 @@ async function run(args: DevCommandArgs): Promise<number> {
       url: { kind: "string", short: "u" },
       project: { kind: "string", short: "p" },
       env: { kind: "string", short: "e" },
-      service: { kind: "string", short: "s" },
-      "service-port": { kind: "string" },
+      component: { kind: "string", short: "c" },
+      "component-port": { kind: "string" },
       "backend-port": { kind: "string" },
       "ui-port": { kind: "string" },
       help: { kind: "boolean", short: "h" },
@@ -753,10 +753,10 @@ async function run(args: DevCommandArgs): Promise<number> {
     "backend-port",
   );
   const uiPort = parsePortFlag(parsed.strings["ui-port"], 5173, "ui-port");
-  const servicePort = parsePortFlag(
-    parsed.strings["service-port"],
+  const componentPort = parsePortFlag(
+    parsed.strings["component-port"],
     80,
-    "service-port",
+    "component-port",
   );
 
   // 1. Load plugin definition and build manifest.
@@ -833,10 +833,10 @@ async function run(args: DevCommandArgs): Promise<number> {
       );
     }
 
-    // 5. Optional kubectl port-forward when --service is provided.
+    // 5. Optional kubectl port-forward when --component is provided.
     let portForward: PortForwardTarget | undefined;
-    const serviceName = parsed.strings["service"]?.trim();
-    if (serviceName && serviceName.length > 0) {
+    const componentName = parsed.strings["component"]?.trim();
+    if (componentName && componentName.length > 0) {
       const project = resolveProject(parsed.strings["project"], server);
       const env = resolveEnvironment(parsed.strings["env"], server);
       const namespace = `${project}-${env}`;
@@ -847,8 +847,8 @@ async function run(args: DevCommandArgs): Promise<number> {
           "port-forward",
           "-n",
           namespace,
-          `svc/${serviceName}`,
-          `${localPort}:${servicePort}`,
+          `svc/${componentName}`,
+          `${localPort}:${componentPort}`,
         ],
         {
           env: args.runtime.env,
@@ -860,7 +860,7 @@ async function run(args: DevCommandArgs): Promise<number> {
       });
       portForward = { host: "127.0.0.1", port: localPort };
       args.runtime.stdout.write(
-        `Port-forwarding ${namespace}/svc/${serviceName}:${servicePort} -> 127.0.0.1:${localPort}\n`,
+        `Port-forwarding ${namespace}/svc/${componentName}:${componentPort} -> 127.0.0.1:${localPort}\n`,
       );
     }
 

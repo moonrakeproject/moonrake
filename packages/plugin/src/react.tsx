@@ -27,9 +27,9 @@ export interface PluginOutputMeta {
   readonly value?: string;
 }
 
-export interface PluginServiceInfo {
+export interface PluginComponentInfo {
   readonly name: string;
-  readonly serviceType: string;
+  readonly componentType: string;
   readonly plugin?: string;
   readonly status?: string;
   readonly settings: Readonly<Record<string, unknown>>;
@@ -59,7 +59,7 @@ export interface PluginStreamEvent<TData = unknown> {
 }
 
 export interface PluginRuntimeBridge {
-  readonly service: PluginServiceInfo;
+  readonly component: PluginComponentInfo;
   readonly environment: PluginEnvironmentInfo;
   readonly project: PluginProjectInfo;
   readonly capabilities: PluginCapabilities | readonly string[];
@@ -79,8 +79,8 @@ export type PluginProviderProps =
       readonly children?: ReactNode;
     };
 
-export interface UseServiceResult {
-  readonly service: PluginServiceInfo;
+export interface UseComponentResult {
+  readonly component: PluginComponentInfo;
   readonly settings: Readonly<Record<string, unknown>>;
   readonly outputs: readonly PluginOutputMeta[];
   readonly project: PluginProjectInfo;
@@ -135,7 +135,7 @@ function isAbortError(value: unknown): boolean {
 
 export function PluginProvider(props: PluginProviderProps): ReactElement {
   const explicitBridge = props.bridge;
-  const service = explicitBridge ? explicitBridge.service : props.service;
+  const component = explicitBridge ? explicitBridge.component : props.component;
   const environment = explicitBridge
     ? explicitBridge.environment
     : props.environment;
@@ -152,14 +152,14 @@ export function PluginProvider(props: PluginProviderProps): ReactElement {
 
   const value = useMemo<PluginRuntimeBridge>(
     () => ({
-      service,
+      component,
       environment,
       project,
       capabilities,
       invokeAction,
       streamAction,
     }),
-    [service, environment, project, capabilities, invokeAction, streamAction],
+    [component, environment, project, capabilities, invokeAction, streamAction],
   );
 
   return (
@@ -169,17 +169,17 @@ export function PluginProvider(props: PluginProviderProps): ReactElement {
   );
 }
 
-export function useService(): UseServiceResult {
+export function useComponent(): UseComponentResult {
   const bridge = usePluginBridge();
   return useMemo(
     () => ({
-      service: bridge.service,
-      settings: bridge.service.settings,
-      outputs: bridge.service.outputs,
+      component: bridge.component,
+      settings: bridge.component.settings,
+      outputs: bridge.component.outputs,
       project: bridge.project,
       environment: bridge.environment,
     }),
-    [bridge.service, bridge.project, bridge.environment],
+    [bridge.component, bridge.project, bridge.environment],
   );
 }
 

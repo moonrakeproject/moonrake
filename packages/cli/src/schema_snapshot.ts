@@ -13,11 +13,11 @@ const TS_MIGRATION_FILE_RE = /^v(\d+)_to_v(\d+)\.(ts|mts|js|mjs)$/;
 
 export interface ResolveSnapshotPathArgs {
   pluginDir: string;
-  serviceType: string;
+  componentType: string;
 }
 
 export interface SchemaSnapshotInfo {
-  serviceType: string;
+  componentType: string;
   schemaVersion: number;
   filePath: string;
   schema: JsonObject;
@@ -26,12 +26,12 @@ export interface SchemaSnapshotInfo {
 
 export interface ReadSnapshotArgs {
   pluginDir: string;
-  serviceType: string;
+  componentType: string;
 }
 
 export interface WriteSnapshotArgs {
   pluginDir: string;
-  serviceType: string;
+  componentType: string;
   schemaVersion: number;
   schema: JsonObject;
 }
@@ -46,12 +46,12 @@ export interface MigrationStepFile {
 
 export interface ListMigrationStepsArgs {
   pluginDir: string;
-  serviceType: string;
+  componentType: string;
 }
 
 export interface VerifyMigrationChainArgs {
   pluginDir: string;
-  serviceType: string;
+  componentType: string;
   targetVersion: number;
 }
 
@@ -100,7 +100,7 @@ export function resolveSnapshotsDir(pluginDir: string): string {
 export function resolveSnapshotPath(args: ResolveSnapshotPathArgs): string {
   return join(
     resolveSnapshotsDir(args.pluginDir),
-    `${args.serviceType}.schema.json`,
+    `${args.componentType}.schema.json`,
   );
 }
 
@@ -110,7 +110,7 @@ export function resolveMigrationsRoot(pluginDir: string): string {
 
 function parseSnapshotFile(
   filePath: string,
-  serviceType: string,
+  componentType: string,
 ): SchemaSnapshotInfo {
   let rawText: string;
   try {
@@ -141,7 +141,7 @@ function parseSnapshotFile(
   const embeddedVersion = readNumber(parsed, "schemaVersion");
   if (isRecord(embeddedSchema) && embeddedVersion !== undefined) {
     return {
-      serviceType,
+      componentType,
       schemaVersion: embeddedVersion,
       filePath,
       schema: embeddedSchema,
@@ -150,7 +150,7 @@ function parseSnapshotFile(
   }
 
   return {
-    serviceType,
+    componentType,
     schemaVersion: embeddedVersion ?? 1,
     filePath,
     schema: parsed,
@@ -165,13 +165,13 @@ export function readSnapshot(
   if (!existsSync(filePath)) {
     return undefined;
   }
-  return parseSnapshotFile(filePath, args.serviceType);
+  return parseSnapshotFile(filePath, args.componentType);
 }
 
 export function writeSnapshot(args: WriteSnapshotArgs): string {
   const filePath = resolveSnapshotPath({
     pluginDir: args.pluginDir,
-    serviceType: args.serviceType,
+    componentType: args.componentType,
   });
   mkdirSync(dirname(filePath), { recursive: true });
   const payload = {
@@ -185,7 +185,7 @@ export function writeSnapshot(args: WriteSnapshotArgs): string {
 export function listMigrationSteps(
   args: ListMigrationStepsArgs,
 ): MigrationStepFile[] {
-  const dir = join(resolveMigrationsRoot(args.pluginDir), args.serviceType);
+  const dir = join(resolveMigrationsRoot(args.pluginDir), args.componentType);
   if (!existsSync(dir)) {
     return [];
   }
@@ -216,14 +216,14 @@ export function listMigrationSteps(
       to <= from
     ) {
       throw new CliError(
-        `Invalid migration filename "${entry.name}" in src/migrations/${args.serviceType}: target version must exceed source version.`,
+        `Invalid migration filename "${entry.name}" in src/migrations/${args.componentType}: target version must exceed source version.`,
       );
     }
     const key = `${from}->${to}`;
     const duplicate = seen.get(key);
     if (duplicate) {
       throw new CliError(
-        `Ambiguous migration for service type "${args.serviceType}" v${from}->v${to}: both "${duplicate}" and "${entry.name}" exist.`,
+        `Ambiguous migration for component type "${args.componentType}" v${from}->v${to}: both "${duplicate}" and "${entry.name}" exist.`,
       );
     }
     seen.set(key, entry.name);
@@ -257,7 +257,7 @@ export function listAllMigrationSteps(
     }
     const steps = listMigrationSteps({
       pluginDir,
-      serviceType: entry.name,
+      componentType: entry.name,
     });
     if (steps.length > 0) {
       result.set(entry.name, steps);
@@ -275,7 +275,7 @@ export function verifyMigrationChain(
 
   const steps = listMigrationSteps({
     pluginDir: args.pluginDir,
-    serviceType: args.serviceType,
+    componentType: args.componentType,
   });
 
   const byFrom = new Map<number, MigrationStepFile[]>();
@@ -313,7 +313,7 @@ export function verifyMigrationChain(
       return {
         valid: false,
         steps,
-        error: `Missing contiguous migration chain for service type "${args.serviceType}": no migration file from v${version} to v${args.targetVersion} in src/migrations/${args.serviceType}/.`,
+        error: `Missing contiguous migration chain for component type "${args.componentType}": no migration file from v${version} to v${args.targetVersion} in src/migrations/${args.componentType}/.`,
       };
     }
   }

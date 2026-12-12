@@ -14,7 +14,7 @@ import {
   type AnyActionDefinition,
   type PluginDefinition,
   type SettingsMigration,
-  type SettingsMigrationsByServiceType,
+  type SettingsMigrationsByComponentType,
 } from "./define.js";
 import { PLUGIN_API_VERSION } from "./manifest.js";
 import {
@@ -33,7 +33,7 @@ export const PLUGIN_TOKEN_HEADER = "x-moonrake-plugin-token";
 
 export interface CreatePluginServerArgs {
   readonly plugin: PluginDefinition;
-  readonly migrations?: SettingsMigrationsByServiceType;
+  readonly migrations?: SettingsMigrationsByComponentType;
   readonly token?: string;
   readonly pluginApiVersion?: string;
 }
@@ -97,8 +97,8 @@ function toActionHandlerContext(
     project: protoCtx?.project ?? "",
     environment: protoCtx?.environment ?? "",
     namespace: protoCtx?.namespace ?? "",
-    service: protoCtx?.service ?? "",
-    serviceType: protoCtx?.serviceType ?? "",
+    component: protoCtx?.component ?? "",
+    componentType: protoCtx?.componentType ?? "",
     actor: {
       user: protoCtx?.actor?.user ?? "",
       groups: [...(protoCtx?.actor?.groups ?? [])],
@@ -158,7 +158,7 @@ function planMigrationChain(
   steps: readonly SettingsMigration[],
   fromVersion: number,
   toVersion: number,
-  serviceType: string,
+  componentType: string,
 ): readonly SettingsMigration[] {
   const byFrom = new Map<number, SettingsMigration[]>();
   for (const step of steps) {
@@ -205,7 +205,7 @@ function planMigrationChain(
   }
 
   throw new ConnectError(
-    `No migration path for service type "${serviceType}" from v${fromVersion} to v${toVersion}`,
+    `No migration path for component type "${componentType}" from v${fromVersion} to v${toVersion}`,
     Code.FailedPrecondition,
   );
 }
@@ -223,17 +223,17 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
     actionsById.set(action.id, action);
   }
 
-  const migrationsByServiceType = new Map<string, SettingsMigration[]>();
+  const migrationsByComponentType = new Map<string, SettingsMigration[]>();
   const registerMigrations = (
-    source: SettingsMigrationsByServiceType | undefined,
+    source: SettingsMigrationsByComponentType | undefined,
   ): void => {
     if (source === undefined) {
       return;
     }
-    for (const [serviceType, steps] of Object.entries(source)) {
-      const existing = migrationsByServiceType.get(serviceType) ?? [];
+    for (const [componentType, steps] of Object.entries(source)) {
+      const existing = migrationsByComponentType.get(componentType) ?? [];
       existing.push(...steps);
-      migrationsByServiceType.set(serviceType, existing);
+      migrationsByComponentType.set(componentType, existing);
     }
   };
   registerMigrations(plugin.migrations);
@@ -347,10 +347,10 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
       ) {
         assertAuthorized(context);
 
-        const serviceType = request.serviceType.trim();
-        if (serviceType.length === 0) {
+        const componentType = request.componentType.trim();
+        if (componentType.length === 0) {
           throw new ConnectError(
-            "service_type is required",
+            "component_type is required",
             Code.InvalidArgument,
           );
         }
@@ -368,12 +368,12 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
           });
         }
 
-        const steps = migrationsByServiceType.get(serviceType) ?? [];
+        const steps = migrationsByComponentType.get(componentType) ?? [];
         const chain = planMigrationChain(
           steps,
           request.fromVersion,
           request.toVersion,
-          serviceType,
+          componentType,
         );
 
         for (const step of chain) {
@@ -381,7 +381,7 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
             const next = await step.up(structuredClone(current));
             if (!isPlainRecord(next)) {
               throw new ConnectError(
-                `Migration v${step.from}->v${step.to} for "${serviceType}" did not return an object`,
+                `Migration v${step.from}->v${step.to} for "${componentType}" did not return an object`,
                 Code.Internal,
               );
             }
@@ -392,7 +392,7 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
             }
             const message = err instanceof Error ? err.message : String(err);
             throw new ConnectError(
-              `Migration v${step.from}->v${step.to} for "${serviceType}" failed: ${message}`,
+              `Migration v${step.from}->v${step.to} for "${componentType}" failed: ${message}`,
               Code.Internal,
             );
           }

@@ -49,9 +49,10 @@ function formatPolicyRule(rule: PluginPolicyRule): string {
 }
 
 function formatDependentsTree(dependents: PluginDependentsResponse): string {
-  const serviceWord = dependents.totalServices === 1 ? "service" : "services";
+  const componentWord =
+    dependents.totalComponents === 1 ? "component" : "components";
   const lines: string[] = [
-    `${dependents.plugin} (${dependents.totalServices} ${serviceWord})`,
+    `${dependents.plugin} (${dependents.totalComponents} ${componentWord})`,
   ];
 
   for (let pIdx = 0; pIdx < dependents.projects.length; pIdx++) {
@@ -76,14 +77,14 @@ function formatDependentsTree(dependents: PluginDependentsResponse): string {
         env.environment.length > 0 ? env.environment : "(no environment)";
       lines.push(`${projectPrefix}${envBranch}${envLabel}`);
 
-      for (let sIdx = 0; sIdx < env.services.length; sIdx++) {
-        const svc = env.services[sIdx];
-        if (!svc) {
+      for (let cIdx = 0; cIdx < env.components.length; cIdx++) {
+        const comp = env.components[cIdx];
+        if (!comp) {
           continue;
         }
-        const isLastSvc = sIdx === env.services.length - 1;
-        const svcBranch = isLastSvc ? "`-- " : "|-- ";
-        lines.push(`${projectPrefix}${envPrefix}${svcBranch}${svc}`);
+        const isLastComp = cIdx === env.components.length - 1;
+        const compBranch = isLastComp ? "`-- " : "|-- ";
+        lines.push(`${projectPrefix}${envPrefix}${compBranch}${comp}`);
       }
     }
   }

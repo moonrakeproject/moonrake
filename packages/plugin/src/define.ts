@@ -53,7 +53,7 @@ export function defineOutput(args: DefineOutputArgs): OutputDefinition {
   };
 }
 
-export interface DefineServiceTypeArgs<
+export interface DefineComponentTypeArgs<
   TSettingsShape extends z.ZodRawShape = z.ZodRawShape,
 > {
   readonly id: string;
@@ -66,7 +66,7 @@ export interface DefineServiceTypeArgs<
   readonly outputs?: readonly (OutputDefinition | DefineOutputArgs)[];
 }
 
-export interface AnyServiceTypeDefinition {
+export interface AnyComponentTypeDefinition {
   readonly id: string;
   readonly displayName: string;
   readonly description?: string;
@@ -77,27 +77,27 @@ export interface AnyServiceTypeDefinition {
   readonly outputs: readonly OutputDefinition[];
 }
 
-export interface ServiceTypeDefinition<
+export interface ComponentTypeDefinition<
   TSettingsShape extends z.ZodRawShape = z.ZodRawShape,
-> extends AnyServiceTypeDefinition {
+> extends AnyComponentTypeDefinition {
   readonly settings: SettingsDefinition<TSettingsShape>;
 }
 
 const emptySettings = defineSettings(z.object({}));
 
-export function defineServiceType<TSettingsShape extends z.ZodRawShape>(
-  args: DefineServiceTypeArgs<TSettingsShape> & {
+export function defineComponentType<TSettingsShape extends z.ZodRawShape>(
+  args: DefineComponentTypeArgs<TSettingsShape> & {
     readonly settings: SettingsDefinition<TSettingsShape>;
   },
-): ServiceTypeDefinition<TSettingsShape>;
-export function defineServiceType(
-  args: Omit<DefineServiceTypeArgs<z.ZodRawShape>, "settings"> & {
+): ComponentTypeDefinition<TSettingsShape>;
+export function defineComponentType(
+  args: Omit<DefineComponentTypeArgs<z.ZodRawShape>, "settings"> & {
     readonly settings?: undefined;
   },
-): ServiceTypeDefinition<Record<string, never>>;
-export function defineServiceType(
-  args: DefineServiceTypeArgs,
-): AnyServiceTypeDefinition {
+): ComponentTypeDefinition<Record<string, never>>;
+export function defineComponentType(
+  args: DefineComponentTypeArgs,
+): AnyComponentTypeDefinition {
   return {
     id: args.id,
     displayName: args.displayName,
@@ -119,8 +119,8 @@ export interface ActionHandlerContext {
   readonly project: string;
   readonly environment: string;
   readonly namespace: string;
-  readonly service: string;
-  readonly serviceType: string;
+  readonly component: string;
+  readonly componentType: string;
   readonly actor: ActionActorInfo;
   readonly settings: Readonly<Record<string, unknown>>;
   readonly variables: Readonly<Record<string, string>>;
@@ -151,7 +151,7 @@ interface BaseDefineActionArgs<
   readonly id: string;
   readonly displayName: string;
   readonly description?: string;
-  readonly serviceTypes: readonly string[];
+  readonly componentTypes: readonly string[];
   readonly role: ActionRole;
   readonly mutating: boolean;
   readonly input: TInputSchema;
@@ -191,7 +191,7 @@ export interface BaseActionDefinition {
   readonly id: string;
   readonly displayName: string;
   readonly description?: string;
-  readonly serviceTypes: readonly string[];
+  readonly componentTypes: readonly string[];
   readonly role: ActionRole;
   readonly mutating: boolean;
   readonly input: z.core.$ZodType;
@@ -299,7 +299,7 @@ export function defineAction<
       id: args.id,
       displayName: args.displayName,
       description: args.description,
-      serviceTypes: [...args.serviceTypes],
+      componentTypes: [...args.componentTypes],
       role: args.role,
       mutating: args.mutating,
       streaming,
@@ -335,7 +335,7 @@ export function defineAction<
     id: args.id,
     displayName: args.displayName,
     description: args.description,
-    serviceTypes: [...args.serviceTypes],
+    componentTypes: [...args.componentTypes],
     role: args.role,
     mutating: args.mutating,
     streaming,
@@ -350,7 +350,7 @@ export interface DefinePanelArgs {
   readonly id: string;
   readonly title: string;
   readonly icon?: string;
-  readonly serviceTypes: readonly string[];
+  readonly componentTypes: readonly string[];
   readonly entrypoint: string;
   readonly requiredAction?: string;
 }
@@ -359,7 +359,7 @@ export interface PanelDefinition {
   readonly id: string;
   readonly title: string;
   readonly icon?: string;
-  readonly serviceTypes: readonly string[];
+  readonly componentTypes: readonly string[];
   readonly entrypoint: string;
   readonly requiredAction?: string;
 }
@@ -369,7 +369,7 @@ export function definePanel(args: DefinePanelArgs): PanelDefinition {
     id: args.id,
     title: args.title,
     icon: args.icon,
-    serviceTypes: [...args.serviceTypes],
+    componentTypes: [...args.componentTypes],
     entrypoint: args.entrypoint,
     requiredAction: args.requiredAction,
   };
@@ -395,7 +395,7 @@ export interface SettingsMigration {
   ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
-export type SettingsMigrationsByServiceType = Readonly<
+export type SettingsMigrationsByComponentType = Readonly<
   Record<string, readonly SettingsMigration[]>
 >;
 
@@ -415,10 +415,10 @@ export interface DefinePluginArgs {
   readonly icon?: string;
   readonly homepage?: string;
   readonly repository?: string;
-  readonly serviceTypes?: readonly AnyServiceTypeDefinition[];
+  readonly componentTypes?: readonly AnyComponentTypeDefinition[];
   readonly panels?: readonly PanelDefinition[];
   readonly actions?: readonly AnyActionDefinition[];
-  readonly migrations?: SettingsMigrationsByServiceType;
+  readonly migrations?: SettingsMigrationsByComponentType;
   readonly permissions?: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
@@ -431,10 +431,10 @@ export interface PluginDefinition {
   readonly icon?: string;
   readonly homepage?: string;
   readonly repository?: string;
-  readonly serviceTypes: readonly AnyServiceTypeDefinition[];
+  readonly componentTypes: readonly AnyComponentTypeDefinition[];
   readonly panels: readonly PanelDefinition[];
   readonly actions: readonly AnyActionDefinition[];
-  readonly migrations: SettingsMigrationsByServiceType;
+  readonly migrations: SettingsMigrationsByComponentType;
   readonly permissions: readonly PluginPolicyRule[];
   readonly backend?: PluginBackendConfig;
 }
@@ -442,8 +442,8 @@ export interface PluginDefinition {
 export function definePlugin(args: DefinePluginArgs): PluginDefinition {
   const migrations: Record<string, readonly SettingsMigration[]> = {};
   if (args.migrations !== undefined) {
-    for (const [serviceType, steps] of Object.entries(args.migrations)) {
-      migrations[serviceType] = [...steps];
+    for (const [componentType, steps] of Object.entries(args.migrations)) {
+      migrations[componentType] = [...steps];
     }
   }
   return {
@@ -454,7 +454,7 @@ export function definePlugin(args: DefinePluginArgs): PluginDefinition {
     icon: args.icon,
     homepage: args.homepage,
     repository: args.repository,
-    serviceTypes: [...(args.serviceTypes ?? [])],
+    componentTypes: [...(args.componentTypes ?? [])],
     panels: [...(args.panels ?? [])],
     actions: [...(args.actions ?? [])],
     migrations,

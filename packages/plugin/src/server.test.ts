@@ -6,9 +6,9 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import { z } from "zod";
 import {
   defineAction,
+  defineComponentType,
   defineMigration,
   definePlugin,
-  defineServiceType,
 } from "../dist/index.js";
 import { PluginService } from "../dist/proto.js";
 import { createPluginServer, PLUGIN_TOKEN_HEADER } from "../dist/server.js";
@@ -17,7 +17,7 @@ function buildTestPlugin() {
   const queryAction = defineAction({
     id: "query",
     displayName: "Run Query",
-    serviceTypes: ["database"],
+    componentTypes: ["database"],
     role: "viewer",
     mutating: false,
     input: z.object({
@@ -30,8 +30,8 @@ function buildTestPlugin() {
       project: z.string(),
       environment: z.string(),
       namespace: z.string(),
-      service: z.string(),
-      serviceType: z.string(),
+      component: z.string(),
+      componentType: z.string(),
       actorUser: z.string(),
       actorGroups: z.array(z.string()),
       poolSize: z.unknown(),
@@ -44,8 +44,8 @@ function buildTestPlugin() {
       project: ctx.project,
       environment: ctx.environment,
       namespace: ctx.namespace,
-      service: ctx.service,
-      serviceType: ctx.serviceType,
+      component: ctx.component,
+      componentType: ctx.componentType,
       actorUser: ctx.actor.user,
       actorGroups: [...ctx.actor.groups],
       poolSize: ctx.settings.poolSize,
@@ -57,7 +57,7 @@ function buildTestPlugin() {
   const badOutputAction = defineAction({
     id: "bad-output",
     displayName: "Bad Output",
-    serviceTypes: ["database"],
+    componentTypes: ["database"],
     role: "viewer",
     mutating: false,
     input: z.object({}),
@@ -68,7 +68,7 @@ function buildTestPlugin() {
   const backupAction = defineAction({
     id: "backup",
     displayName: "Stream Backup",
-    serviceTypes: ["database"],
+    componentTypes: ["database"],
     role: "deployer",
     mutating: false,
     streaming: true,
@@ -76,7 +76,7 @@ function buildTestPlugin() {
     async *handler(ctx, input) {
       yield {
         event: "started",
-        data: { service: ctx.service, format: input.format },
+        data: { component: ctx.component, format: input.format },
       };
       yield {
         event: "chunk",
@@ -93,8 +93,8 @@ function buildTestPlugin() {
     name: "postgres",
     displayName: "PostgreSQL",
     version: "1.4.0",
-    serviceTypes: [
-      defineServiceType({
+    componentTypes: [
+      defineComponentType({
         id: "database",
         displayName: "Database",
         chart: "charts/postgres",
@@ -179,8 +179,8 @@ describe("createPluginServer ConnectRPC round-trip", () => {
             project: "demo",
             environment: "prod",
             namespace: "demo-prod",
-            service: "db",
-            serviceType: "database",
+            component: "db",
+            componentType: "database",
             actor: { user: "alice", groups: ["admins", "devs"] },
             settings: { poolSize: 16, tls: true },
             variables: { PGDATABASE: "app" },
@@ -198,8 +198,8 @@ describe("createPluginServer ConnectRPC round-trip", () => {
         project: "demo",
         environment: "prod",
         namespace: "demo-prod",
-        service: "db",
-        serviceType: "database",
+        component: "db",
+        componentType: "database",
         actorUser: "alice",
         actorGroups: ["admins", "devs"],
         poolSize: 16,
@@ -304,8 +304,8 @@ describe("createPluginServer ConnectRPC round-trip", () => {
             project: "demo",
             environment: "prod",
             namespace: "demo-prod",
-            service: "db",
-            serviceType: "database",
+            component: "db",
+            componentType: "database",
           },
           payloadJson: JSON.stringify({ format: "sql" }),
         },
@@ -321,7 +321,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
       assert.equal(received.length, 3);
       assert.equal(received[0]?.event, "started");
       assert.deepEqual(JSON.parse(received[0]?.dataJson ?? "{}"), {
-        service: "db",
+        component: "db",
         format: "sql",
       });
       assert.equal(received[1]?.event, "chunk");
@@ -447,7 +447,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
       await assert.rejects(
         () =>
           client.migrateSettings({
-            serviceType: "database",
+            componentType: "database",
             fromVersion: 1,
             toVersion: 3,
             settingsJson: JSON.stringify({ storage: "10Gi" }),
@@ -459,7 +459,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
       // Multi-step chain v1 -> v2 -> v3.
       const migrated = await client.migrateSettings(
         {
-          serviceType: "database",
+          componentType: "database",
           fromVersion: 1,
           toVersion: 3,
           settingsJson: JSON.stringify({ storage: "20Gi", poolSize: "50" }),
@@ -483,7 +483,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
             [PLUGIN_TOKEN_HEADER]: token,
           },
           body: JSON.stringify({
-            serviceType: "database",
+            componentType: "database",
             fromVersion: 1,
             toVersion: 2,
             settingsJson: JSON.stringify({ storage: "5Gi" }),
@@ -499,7 +499,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
       // Same version is a no-op.
       const noop = await client.migrateSettings(
         {
-          serviceType: "database",
+          componentType: "database",
           fromVersion: 3,
           toVersion: 3,
           settingsJson: JSON.stringify({ storageSize: "5Gi" }),
@@ -513,7 +513,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
         () =>
           client.migrateSettings(
             {
-              serviceType: "database",
+              componentType: "database",
               fromVersion: 3,
               toVersion: 2,
               settingsJson: "{}",
@@ -529,7 +529,7 @@ describe("createPluginServer ConnectRPC round-trip", () => {
         () =>
           client.migrateSettings(
             {
-              serviceType: "database",
+              componentType: "database",
               fromVersion: 1,
               toVersion: 4,
               settingsJson: "{}",

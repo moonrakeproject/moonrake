@@ -10,7 +10,10 @@
       "**",
       "!!.agents/settings.local.json",
       "!!**/dist",
+      "!!**/.moonrake/dist",
       "!!**/src/gen",
+      "!!**/chart/templates",
+      "!!**/charts/*/templates",
       "!!.nx",
       "!!apps/marketing/**/*.astro"
     ]
@@ -91,7 +94,7 @@
       }
     },
     {
-      "includes": ["apps/web/src/components/services/node/index.tsx"],
+      "includes": ["apps/web/src/components/component/node.tsx"],
       "linter": {
         "rules": {
           "a11y": {

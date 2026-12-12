@@ -116,15 +116,15 @@ function parseStreamErrorEvent(event: SseEvent): string | undefined {
   return `Error: ${event.data}`;
 }
 
-function extractServicePlugin(rawService: unknown): string | undefined {
-  if (!isRecord(rawService)) {
+function extractComponentPlugin(rawComponent: unknown): string | undefined {
+  if (!isRecord(rawComponent)) {
     return undefined;
   }
-  const topPlugin = readString(rawService, "plugin");
+  const topPlugin = readString(rawComponent, "plugin");
   if (topPlugin) {
     return topPlugin;
   }
-  const spec = rawService["spec"];
+  const spec = rawComponent["spec"];
   if (isRecord(spec)) {
     return readString(spec, "plugin");
   }
@@ -144,12 +144,12 @@ async function run(args: ActionCommandArgs): Promise<number> {
     },
   });
 
-  const serviceName = parsed.positionals[0]?.trim();
+  const componentName = parsed.positionals[0]?.trim();
   const targetArg = parsed.positionals[1]?.trim();
 
-  if (!serviceName || !targetArg || parsed.positionals.length > 2) {
+  if (!componentName || !targetArg || parsed.positionals.length > 2) {
     throw new CliError(
-      "Usage: moonrake action <service> [<plugin>/]<action> [--input '<json>' | --input-file <path>] [--env <e>] [--project <p>] [--json]",
+      "Usage: moonrake action <component> [<plugin>/]<action> [--input '<json>' | --input-file <path>] [--env <e>] [--project <p>] [--json]",
     );
   }
 
@@ -173,15 +173,15 @@ async function run(args: ActionCommandArgs): Promise<number> {
   let pluginName = target.plugin;
 
   if (!pluginName) {
-    const rawService = await ctx.client.requestJson({
+    const rawComponent = await ctx.client.requestJson({
       method: "GET",
-      path: `/api/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(serviceName)}`,
+      path: `/api/projects/${encodeURIComponent(project)}/components/${encodeURIComponent(componentName)}`,
       signal: args.runtime.signal,
     });
-    pluginName = extractServicePlugin(rawService);
+    pluginName = extractComponentPlugin(rawComponent);
     if (!pluginName) {
       throw new CliError(
-        `Could not infer plugin for service "${serviceName}". Specify "<plugin>/${target.action}" explicitly.`,
+        `Could not infer plugin for component "${componentName}". Specify "<plugin>/${target.action}" explicitly.`,
       );
     }
   }
@@ -208,7 +208,7 @@ async function run(args: ActionCommandArgs): Promise<number> {
   try {
     const result = await ctx.client.requestStream({
       method: "POST",
-      path: `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/services/${encodeURIComponent(serviceName)}/actions/${encodeURIComponent(pluginName)}/${encodeURIComponent(target.action)}`,
+      path: `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/components/${encodeURIComponent(componentName)}/actions/${encodeURIComponent(pluginName)}/${encodeURIComponent(target.action)}`,
       body: input,
       signal: controller.signal,
     });

@@ -61,7 +61,7 @@ export interface PluginScope {
   projects?: string[];
 }
 
-export interface PluginServiceTypeSummary {
+export interface PluginComponentTypeSummary {
   id: string;
   displayName?: string;
   description?: string;
@@ -72,7 +72,7 @@ export interface PluginActionSummary {
   id: string;
   displayName?: string;
   description?: string;
-  serviceTypes?: string[];
+  componentTypes?: string[];
   role?: string;
   mutating?: boolean;
   streaming?: boolean;
@@ -84,7 +84,7 @@ export interface PluginStatusResponse {
   resolvedDigest?: string;
   pluginApiVersion?: string;
   backendEndpoint?: string;
-  serviceTypes: PluginServiceTypeSummary[];
+  componentTypes: PluginComponentTypeSummary[];
   actions?: PluginActionSummary[];
   declaredPermissions?: PluginPolicyRule[];
 }
@@ -109,7 +109,7 @@ export interface PluginInspectResponse {
   pluginApiVersion: string;
   compatible: boolean;
   incompatibleReason?: string;
-  serviceTypes: PluginServiceTypeSummary[];
+  componentTypes: PluginComponentTypeSummary[];
   actions?: PluginActionSummary[];
   declaredPermissions: PluginPolicyRule[];
   addedPermissions?: PluginPolicyRule[];
@@ -118,7 +118,7 @@ export interface PluginInspectResponse {
 
 export interface PluginDependentEnvironment {
   environment: string;
-  services: string[];
+  components: string[];
 }
 
 export interface PluginDependentProject {
@@ -128,11 +128,11 @@ export interface PluginDependentProject {
 
 export interface PluginDependentsResponse {
   plugin: string;
-  totalServices: number;
+  totalComponents: number;
   projects: PluginDependentProject[];
 }
 
-export interface ServiceSpec {
+export interface ComponentSpec {
   displayName?: string;
   plugin?: string;
   type?: string;
@@ -149,22 +149,22 @@ export interface ServiceSpec {
   replicas?: number;
 }
 
-export interface ServiceStatus {
+export interface ComponentStatus {
   instances?: string[];
 }
 
-export interface ServiceResponse {
+export interface ComponentResponse {
   name: string;
   createdAt?: string;
   plugin?: string;
   type?: string;
   settings?: JsonObject;
-  spec?: ServiceSpec;
-  status?: ServiceStatus;
+  spec?: ComponentSpec;
+  status?: ComponentStatus;
 }
 
-export interface ServiceInstanceSpec {
-  service?: string;
+export interface InstanceSpec {
+  component?: string;
   plugin?: string;
   type?: string;
   settings?: JsonObject;
@@ -179,7 +179,7 @@ export interface ServiceInstanceSpec {
   domains?: string[];
 }
 
-export interface ServiceInstanceStatus {
+export interface InstanceStatus {
   phase?: string;
   digest?: string;
   image?: string;
@@ -187,12 +187,12 @@ export interface ServiceInstanceStatus {
   readyReplicas?: number;
 }
 
-export interface ServiceInstanceResponse {
+export interface InstanceResponse {
   name: string;
   namespace?: string;
   createdAt?: string;
-  spec?: ServiceInstanceSpec;
-  status?: ServiceInstanceStatus;
+  spec?: InstanceSpec;
+  status?: InstanceStatus;
 }
 
 export interface SseEvent {

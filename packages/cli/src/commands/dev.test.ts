@@ -264,12 +264,12 @@ describe("dev command tunnel bridge", () => {
       displayName: "Demo Plugin",
       version: "0.1.0",
       pluginApiVersion: "0.1",
-      serviceTypes: [],
+      componentTypes: [],
       panels: [
         {
           id: "overview",
           title: "Overview",
-          serviceTypes: ["*"],
+          componentTypes: ["*"],
           entrypoint: "panels/overview.js",
         },
       ],
@@ -277,7 +277,7 @@ describe("dev command tunnel bridge", () => {
         {
           id: "ping",
           displayName: "Ping",
-          serviceTypes: ["*"],
+          componentTypes: ["*"],
           role: "viewer",
           mutating: false,
           streaming: false,
@@ -337,7 +337,8 @@ describe("dev command tunnel bridge", () => {
         context: {
           project: "acme",
           environment: "dev",
-          service: "pg",
+          component: "pg",
+          componentType: "database",
           outputs: {
             HOST: "pg.acme-dev.svc.cluster.local",
             PORT: "5432",
@@ -359,7 +360,7 @@ describe("dev command tunnel bridge", () => {
         action: "tail",
         streaming: true,
         payloadJson: "{}",
-        context: { service: "pg" },
+        context: { component: "pg", componentType: "database" },
       });
       const ev1 = await tunnelMock.nextMessage();
       assert.equal(ev1["type"], "action_event");

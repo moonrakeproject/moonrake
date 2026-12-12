@@ -4,10 +4,10 @@ import { z } from "zod";
 import {
   ActionValidationError,
   defineAction,
+  defineComponentType,
   defineOutput,
   definePanel,
   definePlugin,
-  defineServiceType,
   defineSettings,
   JSON_SCHEMA_2020_12,
   PLUGIN_API_VERSION,
@@ -101,12 +101,12 @@ describe("defineSettings", () => {
 });
 
 describe("definePlugin and serializeManifest", () => {
-  it("supports a plugin with 0 service types attaching to * and <plugin>/<serviceType>", () => {
+  it("supports a plugin with 0 component types attaching to * and <plugin>/<componentType>", () => {
     const inspectAction = defineAction({
       id: "inspect-logs",
       displayName: "Inspect Logs",
       description: "Inspect recent diagnostics",
-      serviceTypes: ["*", "postgres/database"],
+      componentTypes: ["*", "postgres/database"],
       role: "viewer",
       mutating: false,
       input: z.object({ limit: z.number().int().min(1).default(50) }),
@@ -120,7 +120,7 @@ describe("definePlugin and serializeManifest", () => {
       id: "diagnostics",
       title: "Diagnostics",
       icon: "activity",
-      serviceTypes: ["*", "postgres/database"],
+      componentTypes: ["*", "postgres/database"],
       entrypoint: "panels/diagnostics.js",
       requiredAction: "inspect-logs",
     });
@@ -128,9 +128,9 @@ describe("definePlugin and serializeManifest", () => {
     const plugin = definePlugin({
       name: "diagnostics-kit",
       displayName: "Diagnostics Kit",
-      description: "Cross-service diagnostics",
+      description: "Cross-component diagnostics",
       version: "1.0.0",
-      serviceTypes: [],
+      componentTypes: [],
       actions: [inspectAction],
       panels: [panel],
       backend: { chart: "charts/backend", port: 8080 },
@@ -140,9 +140,9 @@ describe("definePlugin and serializeManifest", () => {
     assert.equal(manifest.schemaVersion, 1);
     assert.equal(manifest.name, "diagnostics-kit");
     assert.equal(manifest.pluginApiVersion, "0.1.0");
-    assert.equal(manifest.serviceTypes.length, 0);
+    assert.equal(manifest.componentTypes.length, 0);
     assert.equal(manifest.actions.length, 1);
-    assert.deepEqual(manifest.actions[0]?.serviceTypes, [
+    assert.deepEqual(manifest.actions[0]?.componentTypes, [
       "*",
       "postgres/database",
     ]);
@@ -157,7 +157,7 @@ describe("definePlugin and serializeManifest", () => {
     assert.deepEqual(manifest.backend, { chart: "charts/backend", port: 8080 });
   });
 
-  it("supports a plugin with 1 service type, outputs, permissions, and streaming actions", () => {
+  it("supports a plugin with 1 component type, outputs, permissions, and streaming actions", () => {
     const pgSettings = defineSettings(
       z.object({
         version: z.enum(["16", "17"]).default("16"),
@@ -169,7 +169,7 @@ describe("definePlugin and serializeManifest", () => {
       },
     );
 
-    const dbType = defineServiceType({
+    const dbType = defineComponentType({
       id: "database",
       displayName: "PostgreSQL Database",
       description: "Managed PostgreSQL instance",
@@ -194,7 +194,7 @@ describe("definePlugin and serializeManifest", () => {
     const queryAction = defineAction({
       id: "query",
       displayName: "Run SQL Query",
-      serviceTypes: ["database"],
+      componentTypes: ["database"],
       role: "editor",
       mutating: true,
       input: z.object({ sql: z.string().min(1) }),
@@ -205,7 +205,7 @@ describe("definePlugin and serializeManifest", () => {
     const backupAction = defineAction({
       id: "backup",
       displayName: "Stream Backup",
-      serviceTypes: ["database"],
+      componentTypes: ["database"],
       role: "admin",
       mutating: false,
       streaming: true,
@@ -225,13 +225,13 @@ describe("definePlugin and serializeManifest", () => {
       version: "1.2.3",
       homepage: "https://moonrake.io/plugins/postgres",
       repository: "https://github.com/moonrakeproject/plugin-postgres",
-      serviceTypes: [dbType],
+      componentTypes: [dbType],
       actions: [queryAction, backupAction],
       panels: [
         definePanel({
           id: "sql-studio",
           title: "SQL Studio",
-          serviceTypes: ["database"],
+          componentTypes: ["database"],
           entrypoint: "panels/sql-studio.js",
           requiredAction: "query",
         }),
@@ -248,22 +248,22 @@ describe("definePlugin and serializeManifest", () => {
 
     const manifest = serializeManifest(plugin);
     assert.equal(manifest.pluginApiVersion, PLUGIN_API_VERSION);
-    assert.equal(manifest.serviceTypes.length, 1);
-    assert.equal(manifest.serviceTypes[0]?.schemaVersion, 1);
-    assert.equal(manifest.serviceTypes[0]?.outputs.length, 2);
-    assert.equal(manifest.serviceTypes[0]?.outputs[0]?.sensitive, false);
-    assert.equal(manifest.serviceTypes[0]?.outputs[1]?.sensitive, true);
+    assert.equal(manifest.componentTypes.length, 1);
+    assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
+    assert.equal(manifest.componentTypes[0]?.outputs.length, 2);
+    assert.equal(manifest.componentTypes[0]?.outputs[0]?.sensitive, false);
+    assert.equal(manifest.componentTypes[0]?.outputs[1]?.sensitive, true);
     assert.equal(manifest.actions[1]?.streaming, true);
     assert.equal(manifest.declaredPermissions?.length, 1);
   });
 
-  it("supports a plugin with multiple service types", () => {
-    const primary = defineServiceType({
+  it("supports a plugin with multiple component types", () => {
+    const primary = defineComponentType({
       id: "primary",
       displayName: "Primary DB",
       chart: "charts/primary",
     });
-    const pooler = defineServiceType({
+    const pooler = defineComponentType({
       id: "pooler",
       displayName: "Connection Pooler",
       schemaVersion: 2,
@@ -274,12 +274,12 @@ describe("definePlugin and serializeManifest", () => {
       name: "pg-suite",
       displayName: "PostgreSQL Suite",
       version: "2.0.0-alpha.1",
-      serviceTypes: [primary, pooler],
+      componentTypes: [primary, pooler],
       panels: [
         definePanel({
           id: "metrics",
           title: "Metrics",
-          serviceTypes: ["primary", "pooler"],
+          componentTypes: ["primary", "pooler"],
           entrypoint: "panels/metrics.js",
         }),
       ],
@@ -287,11 +287,11 @@ describe("definePlugin and serializeManifest", () => {
 
     const manifest = serializeManifest(plugin, "0.1.0");
     assert.deepEqual(
-      manifest.serviceTypes.map((st) => st.id),
+      manifest.componentTypes.map((ct) => ct.id),
       ["primary", "pooler"],
     );
-    assert.equal(manifest.serviceTypes[1]?.schemaVersion, 2);
-    assert.deepEqual(manifest.panels[0]?.serviceTypes, ["primary", "pooler"]);
+    assert.equal(manifest.componentTypes[1]?.schemaVersion, 2);
+    assert.deepEqual(manifest.panels[0]?.componentTypes, ["primary", "pooler"]);
   });
 
   it("validates manifest constraints and rejects invalid definitions", () => {
@@ -323,16 +323,24 @@ describe("definePlugin and serializeManifest", () => {
       () =>
         serializeManifest(
           definePlugin({
-            name: "dup-st",
+            name: "dup-ct",
             displayName: "Dup",
             version: "1.0.0",
-            serviceTypes: [
-              defineServiceType({ id: "db", displayName: "A", chart: "c/a" }),
-              defineServiceType({ id: "db", displayName: "B", chart: "c/b" }),
+            componentTypes: [
+              defineComponentType({
+                id: "db",
+                displayName: "A",
+                chart: "c/a",
+              }),
+              defineComponentType({
+                id: "db",
+                displayName: "B",
+                chart: "c/b",
+              }),
             ],
           }),
         ),
-      /Duplicate serviceType id "db"/,
+      /Duplicate componentType id "db"/,
     );
 
     assert.throws(
@@ -346,13 +354,13 @@ describe("definePlugin and serializeManifest", () => {
               definePanel({
                 id: "overview",
                 title: "Overview",
-                serviceTypes: ["missing"],
+                componentTypes: ["missing"],
                 entrypoint: "panels/overview.js",
               }),
             ],
           }),
         ),
-      /Unknown local serviceType "missing"/,
+      /Unknown local componentType "missing"/,
     );
 
     assert.throws(
@@ -366,7 +374,7 @@ describe("definePlugin and serializeManifest", () => {
               definePanel({
                 id: "overview",
                 title: "Overview",
-                serviceTypes: ["*"],
+                componentTypes: ["*"],
                 entrypoint: "../escape.js",
               }),
             ],
@@ -418,7 +426,7 @@ describe("definePlugin and serializeManifest", () => {
     const action = defineAction({
       id: "echo",
       displayName: "Echo",
-      serviceTypes: ["*"],
+      componentTypes: ["*"],
       role: "viewer",
       mutating: false,
       input: z.object({ text: z.string().min(2) }),
@@ -430,8 +438,8 @@ describe("definePlugin and serializeManifest", () => {
       project: "demo",
       environment: "dev",
       namespace: "demo-dev",
-      service: "api",
-      serviceType: "app",
+      component: "api",
+      componentType: "app",
       actor: { user: "alice", groups: ["devs"] },
       settings: {},
       variables: {},

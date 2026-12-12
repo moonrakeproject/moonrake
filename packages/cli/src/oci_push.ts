@@ -11,11 +11,11 @@ export const MEDIA_TYPE_MANIFEST =
 export const MEDIA_TYPE_UI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip";
 export const MEDIA_TYPE_BACKEND_CHART =
   "application/vnd.moonrake.plugin.backend-chart.v1+tar+gzip";
-export const MEDIA_TYPE_SERVICE_CHART =
-  "application/vnd.moonrake.plugin.chart.v1+tar+gzip";
+export const MEDIA_TYPE_COMPONENT_CHART =
+  "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip";
 export const MEDIA_TYPE_MIGRATIONS =
   "application/vnd.moonrake.plugin.migrations.v1+tar+gzip";
-export const ANNOTATION_SERVICE_TYPE = "dev.moonrake.service-type";
+export const ANNOTATION_COMPONENT_TYPE = "dev.moonrake.component-type";
 
 export interface ParsedOciRef {
   raw: string;

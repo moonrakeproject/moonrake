@@ -59,11 +59,11 @@ function seedContext(configDir: string, serverUrl: string): void {
   });
 }
 
-describe("service commands", () => {
-  it("validates settings locally against plugin schema before service create and config", async () => {
+describe("component commands", () => {
+  it("validates settings locally against plugin schema before component create and config", async () => {
     const temp = createTempConfigDir();
-    const createdServices: unknown[] = [];
-    const servicePatches: unknown[] = [];
+    const createdComponents: unknown[] = [];
+    const componentPatches: unknown[] = [];
     const instancePatches: unknown[] = [];
 
     const server = await startMockServer((req, res) => {
@@ -77,7 +77,7 @@ describe("service commands", () => {
 
       if (
         req.method === "GET" &&
-        req.pathname === "/api/projects/acme/services"
+        req.pathname === "/api/projects/acme/components"
       ) {
         sendJson(res, 200, [
           {
@@ -113,16 +113,16 @@ describe("service commands", () => {
 
       if (
         req.method === "POST" &&
-        req.pathname === "/api/projects/acme/services"
+        req.pathname === "/api/projects/acme/components"
       ) {
-        createdServices.push(req.jsonBody);
+        createdComponents.push(req.jsonBody);
         sendJson(res, 201, req.jsonBody);
         return;
       }
 
       if (
         req.method === "GET" &&
-        req.pathname === "/api/projects/acme/services/orders-db"
+        req.pathname === "/api/projects/acme/components/orders-db"
       ) {
         sendJson(res, 200, {
           name: "orders-db",
@@ -153,9 +153,9 @@ describe("service commands", () => {
 
       if (
         req.method === "PATCH" &&
-        req.pathname === "/api/projects/acme/services/orders-db"
+        req.pathname === "/api/projects/acme/components/orders-db"
       ) {
-        servicePatches.push(req.jsonBody);
+        componentPatches.push(req.jsonBody);
         sendJson(res, 200, { name: "orders-db", spec: req.jsonBody });
         return;
       }
@@ -176,11 +176,11 @@ describe("service commands", () => {
     try {
       seedContext(temp.dir, server.url);
 
-      // 1. Invalid settings rejected locally BEFORE POST /api/projects/acme/services
+      // 1. Invalid settings rejected locally BEFORE POST /api/projects/acme/components
       const badCreate = createCapturedRuntime({ configDir: temp.dir });
       const badCreateCode = await runCli({
         argv: [
-          "service",
+          "component",
           "create",
           "orders-db",
           "--plugin",
@@ -197,9 +197,9 @@ describe("service commands", () => {
       assert.match(badErr, /version: must be one of/);
       assert.match(badErr, /storageGb: must be >= 10/);
       assert.match(badErr, /extraField: unknown property is not allowed/);
-      assert.equal(createdServices.length, 0);
+      assert.equal(createdComponents.length, 0);
 
-      // 2. Valid settings from --settings-file creates service
+      // 2. Valid settings from --settings-file creates component
       const settingsPath = join(temp.dir, "pg-settings.json");
       writeFileSync(
         settingsPath,
@@ -212,7 +212,7 @@ describe("service commands", () => {
       const okCreate = createCapturedRuntime({ configDir: temp.dir });
       const okCreateCode = await runCli({
         argv: [
-          "service",
+          "component",
           "create",
           "orders-db",
           "--plugin",
@@ -225,18 +225,21 @@ describe("service commands", () => {
         runtime: okCreate.runtime,
       });
       assert.equal(okCreateCode, 0, okCreate.getStderr());
-      assert.equal(createdServices.length, 1);
-      assert.deepEqual(createdServices[0], {
+      assert.equal(createdComponents.length, 1);
+      assert.deepEqual(createdComponents[0], {
         name: "orders-db",
         plugin: "postgres",
         type: "postgresql",
         settings: { version: "16", storageGb: 50, backup: { enabled: true } },
       });
 
-      // 3. `service list` (project & --env)
+      // 3. `component list` (project & --env)
       const listProj = createCapturedRuntime({ configDir: temp.dir });
       assert.equal(
-        await runCli({ argv: ["service", "list"], runtime: listProj.runtime }),
+        await runCli({
+          argv: ["component", "list"],
+          runtime: listProj.runtime,
+        }),
         0,
       );
       assert.match(listProj.getStdout(), /orders-db\s+postgres\/postgresql/);
@@ -244,28 +247,28 @@ describe("service commands", () => {
       const listEnv = createCapturedRuntime({ configDir: temp.dir });
       assert.equal(
         await runCli({
-          argv: ["service", "list", "--env", "production"],
+          argv: ["component", "list", "--env", "production"],
           runtime: listEnv.runtime,
         }),
         0,
       );
       assert.match(listEnv.getStdout(), /orders-db\s+Running/);
 
-      // 4. `service config` rejects invalid --set locally before PATCH
+      // 4. `component config` rejects invalid --set locally before PATCH
       const badConfig = createCapturedRuntime({ configDir: temp.dir });
       const badConfigCode = await runCli({
-        argv: ["service", "config", "orders-db", "--set", "replicas=99"],
+        argv: ["component", "config", "orders-db", "--set", "replicas=99"],
         runtime: badConfig.runtime,
       });
       assert.equal(badConfigCode, 1);
       assert.match(badConfig.getStderr(), /replicas: must be <= 5/);
-      assert.equal(servicePatches.length, 0);
+      assert.equal(componentPatches.length, 0);
 
-      // 5. `service config` patches Service without --env
-      const svcConfig = createCapturedRuntime({ configDir: temp.dir });
-      const svcConfigCode = await runCli({
+      // 5. `component config` patches Component without --env
+      const compConfig = createCapturedRuntime({ configDir: temp.dir });
+      const compConfigCode = await runCli({
         argv: [
-          "service",
+          "component",
           "config",
           "orders-db",
           "--set",
@@ -273,11 +276,11 @@ describe("service commands", () => {
           "--set",
           "backup.enabled=true",
         ],
-        runtime: svcConfig.runtime,
+        runtime: compConfig.runtime,
       });
-      assert.equal(svcConfigCode, 0, svcConfig.getStderr());
-      assert.equal(servicePatches.length, 1);
-      assert.deepEqual(servicePatches[0], {
+      assert.equal(compConfigCode, 0, compConfig.getStderr());
+      assert.equal(componentPatches.length, 1);
+      assert.deepEqual(componentPatches[0], {
         settings: {
           version: "16",
           storageGb: 100,
@@ -286,11 +289,11 @@ describe("service commands", () => {
         },
       });
 
-      // 6. `service config --env production` patches ServiceInstance
+      // 6. `component config --env production` patches Instance
       const envConfig = createCapturedRuntime({ configDir: temp.dir });
       const envConfigCode = await runCli({
         argv: [
-          "service",
+          "component",
           "config",
           "orders-db",
           "--env",
@@ -320,7 +323,7 @@ describe("action command", () => {
     const server = await startMockServer((req, res) => {
       if (
         req.method === "GET" &&
-        req.pathname === "/api/projects/acme/services/orders-db"
+        req.pathname === "/api/projects/acme/components/orders-db"
       ) {
         sendJson(res, 200, {
           name: "orders-db",
@@ -332,7 +335,7 @@ describe("action command", () => {
       if (
         req.method === "POST" &&
         req.pathname ===
-          "/api/projects/acme/environments/production/services/orders-db/actions/postgres/list-tables"
+          "/api/projects/acme/environments/production/components/orders-db/actions/postgres/list-tables"
       ) {
         actionRequests.push({ pathname: req.pathname, body: req.jsonBody });
         sendJson(res, 200, [
@@ -345,7 +348,7 @@ describe("action command", () => {
       if (
         req.method === "POST" &&
         req.pathname ===
-          "/api/projects/acme/environments/production/services/orders-db/actions/postgres/backup"
+          "/api/projects/acme/environments/production/components/orders-db/actions/postgres/backup"
       ) {
         actionRequests.push({ pathname: req.pathname, body: req.jsonBody });
         sendJson(res, 200, {
@@ -372,7 +375,7 @@ describe("action command", () => {
       assert.match(tableRun.getStdout(), /orders\s+1420/);
       assert.match(tableRun.getStdout(), /customers\s+310/);
 
-      // 2. Omitting <plugin>/ infers plugin from service + passes --input JSON
+      // 2. Omitting <plugin>/ infers plugin from component + passes --input JSON
       const inferredRun = createCapturedRuntime({ configDir: temp.dir });
       const inferredCode = await runCli({
         argv: [
@@ -401,7 +404,7 @@ describe("action command", () => {
       if (
         req.method === "POST" &&
         req.pathname ===
-          "/api/projects/acme/environments/production/services/orders-db/actions/postgres/tail-logs"
+          "/api/projects/acme/environments/production/components/orders-db/actions/postgres/tail-logs"
       ) {
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/event-stream");
@@ -421,7 +424,7 @@ describe("action command", () => {
       if (
         req.method === "POST" &&
         req.pathname ===
-          "/api/projects/acme/environments/production/services/orders-db/actions/postgres/fail-stream"
+          "/api/projects/acme/environments/production/components/orders-db/actions/postgres/fail-stream"
       ) {
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/event-stream");

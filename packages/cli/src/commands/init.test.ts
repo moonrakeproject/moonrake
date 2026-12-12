@@ -85,7 +85,7 @@ describe("init command", () => {
       assert.match(overviewTsx, /ActionButton/);
       assert.match(overviewTsx, /StatusBadge/);
       assert.match(overviewTsx, /Button/);
-      assert.match(overviewTsx, /useService/);
+      assert.match(overviewTsx, /useComponent/);
       assert.match(overviewTsx, /useAction/);
 
       // Verify backend chart mounts moonrake-plugin-token Secret

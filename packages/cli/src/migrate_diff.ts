@@ -54,7 +54,7 @@ export interface DiffSchemasArgs {
 }
 
 export interface PlanMigrationArgs {
-  serviceType: string;
+  componentType: string;
   fromVersion: number;
   toVersion: number;
   previousSchema: JsonObject;
@@ -74,7 +74,7 @@ export interface PlannedMigration {
 }
 
 export interface RenderMigrationCodeArgs {
-  serviceType: string;
+  componentType: string;
   from: number;
   to: number;
   operations: readonly MigrationOperation[];
@@ -82,7 +82,7 @@ export interface RenderMigrationCodeArgs {
 }
 
 export interface RenderMigrationsIndexArgs {
-  stepsByServiceType: ReadonlyMap<string, readonly MigrationStepFile[]>;
+  stepsByComponentType: ReadonlyMap<string, readonly MigrationStepFile[]>;
 }
 
 const COERCIBLE_TYPES: ReadonlySet<string> = new Set([
@@ -252,7 +252,7 @@ export function renderMigrationCode(args: RenderMigrationCodeArgs): string {
   const lines: string[] = [];
 
   lines.push(
-    `// Settings migration for "${args.serviceType}" (v${args.from} -> v${args.to}).`,
+    `// Settings migration for "${args.componentType}" (v${args.from} -> v${args.to}).`,
   );
 
   if (needsNestedHelpers) {
@@ -455,12 +455,12 @@ function toSafeIdentifier(value: string): string {
 }
 
 export function renderMigrationsIndex(args: RenderMigrationsIndexArgs): string {
-  const serviceTypes = [...args.stepsByServiceType.keys()].sort();
+  const componentTypes = [...args.stepsByComponentType.keys()].sort();
   const imports: string[] = [];
   const entries: string[] = [];
 
-  for (const st of serviceTypes) {
-    const steps = args.stepsByServiceType.get(st) ?? [];
+  for (const ct of componentTypes) {
+    const steps = args.stepsByComponentType.get(ct) ?? [];
     if (steps.length === 0) {
       continue;
     }
@@ -469,13 +469,13 @@ export function renderMigrationsIndex(args: RenderMigrationsIndexArgs): string {
     );
     const vars: string[] = [];
     for (const step of sorted) {
-      const varName = `${toSafeIdentifier(st)}_v${step.from}_to_v${step.to}`;
+      const varName = `${toSafeIdentifier(ct)}_v${step.from}_to_v${step.to}`;
       vars.push(varName);
       imports.push(
-        `import { migration as ${varName} } from "./${st}/${step.fileName}";`,
+        `import { migration as ${varName} } from "./${ct}/${step.fileName}";`,
       );
     }
-    entries.push(`  ${JSON.stringify(st)}: [${vars.join(", ")}],`);
+    entries.push(`  ${JSON.stringify(ct)}: [${vars.join(", ")}],`);
   }
 
   const lines: string[] = [];
@@ -531,7 +531,7 @@ export async function planMigration(
       const removedNames = diff.removed.map((f) => f.path).join(", ");
       const addedNames = diff.added.map((f) => f.path).join(", ");
       throw new CliError(
-        `Ambiguous schema change for "${args.serviceType}": removed [${removedNames}] and added [${addedNames}]. Re-run "moonrake migrate" interactively to confirm whether fields were renamed.`,
+        `Ambiguous schema change for "${args.componentType}": removed [${removedNames}] and added [${addedNames}]. Re-run "moonrake migrate" interactively to confirm whether fields were renamed.`,
       );
     }
     if (!args.prompt) {
@@ -624,7 +624,7 @@ export async function planMigration(
         `TODO: complex type change on ${change.path} (${change.previousType} -> ${change.currentType})`,
       );
       warnings.push(
-        `Field "${change.path}" changed from ${change.previousType} to ${change.currentType}. Edit src/migrations/${args.serviceType}/v${args.fromVersion}_to_v${args.toVersion}.ts to implement the custom transform.`,
+        `Field "${change.path}" changed from ${change.previousType} to ${change.currentType}. Edit src/migrations/${args.componentType}/v${args.fromVersion}_to_v${args.toVersion}.ts to implement the custom transform.`,
       );
     }
   }
@@ -668,7 +668,7 @@ export async function planMigration(
   }
 
   const code = renderMigrationCode({
-    serviceType: args.serviceType,
+    componentType: args.componentType,
     from: args.fromVersion,
     to: args.toVersion,
     operations,

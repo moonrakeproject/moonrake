@@ -36,7 +36,7 @@ function writePluginFixture(
   name: "cache",
   displayName: "Cache",
   version: "0.1.0",
-  serviceTypes: [
+  componentTypes: [
     {
       id: "cache",
       displayName: "Cache",
@@ -90,7 +90,7 @@ describe("migrate command", () => {
       writePluginFixture(pluginDir, 1, v2Schema);
       schemaSnapshot.writeSnapshot({
         pluginDir,
-        serviceType: "cache",
+        componentType: "cache",
         schemaVersion: 1,
         schema: v1Schema,
       });
@@ -170,7 +170,7 @@ describe("migrate command", () => {
       // Verify snapshot was updated to v2
       const updatedSnap = schemaSnapshot.readSnapshot({
         pluginDir,
-        serviceType: "cache",
+        componentType: "cache",
       });
       assert.ok(updatedSnap);
       assert.equal(updatedSnap.schemaVersion, 2);
@@ -209,7 +209,7 @@ describe("migrate command", () => {
       });
       schemaSnapshot.writeSnapshot({
         pluginDir,
-        serviceType: "cache",
+        componentType: "cache",
         schemaVersion: 1,
         schema: v1Schema,
       });
