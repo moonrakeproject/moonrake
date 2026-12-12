@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cpu": {
+      "default": "500m",
+      "description": "CPU allocation for the PostgreSQL container",
+      "examples": ["500m", "1000m"],
+      "title": "CPU",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage & Resources",
+        "order": 5,
+        "placeholder": "500m",
+        "widget": "text"
+      }
+    },
+    "database": {
+      "default": "app",
+      "description": "Default database created on initialization",
+      "examples": ["app"],
+      "maxLength": 63,
+      "minLength": 1,
+      "readOnly": true,
+      "title": "Database Name",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Database",
+        "immutable": true,
+        "order": 2,
+        "widget": "text"
+      }
+    },
+    "maxConnections": {
+      "default": 100,
+      "description": "Maximum concurrent client connections",
+      "maximum": 5000,
+      "minimum": 10,
+      "title": "Max Connections",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Tuning",
+        "order": 7,
+        "widget": "number"
+      }
+    },
+    "memory": {
+      "default": "512Mi",
+      "description": "Memory allocation for the PostgreSQL container",
+      "examples": ["512Mi", "2Gi"],
+      "title": "Memory",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage & Resources",
+        "order": 6,
+        "placeholder": "512Mi",
+        "widget": "text"
+      }
+    },
+    "sharedBuffers": {
+      "default": "256MB",
+      "description": "Memory allocated to PostgreSQL shared buffers",
+      "examples": ["256MB", "1GB"],
+      "title": "Shared Buffers",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Tuning",
+        "order": 8,
+        "placeholder": "256MB",
+        "widget": "text"
+      }
+    },
+    "storageSize": {
+      "default": "10Gi",
+      "description": "Persistent volume size (e.g. 10Gi, 50Gi)",
+      "examples": ["10Gi", "50Gi"],
+      "title": "Storage Size",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage & Resources",
+        "order": 4,
+        "placeholder": "10Gi",
+        "widget": "text"
+      }
+    },
+    "username": {
+      "default": "postgres",
+      "description": "Primary PostgreSQL superuser role",
+      "examples": ["postgres"],
+      "maxLength": 63,
+      "minLength": 1,
+      "readOnly": true,
+      "title": "Username",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Database",
+        "immutable": true,
+        "order": 3,
+        "widget": "text"
+      }
+    },
+    "version": {
+      "default": "17",
+      "description": "PostgreSQL major version",
+      "enum": ["15", "16", "17"],
+      "title": "PostgreSQL Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Engine",
+        "order": 1,
+        "widget": "select"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "database",
+    "username",
+    "storageSize",
+    "cpu",
+    "memory",
+    "maxConnections",
+    "sharedBuffers"
+  ],
+  "type": "object"
+}

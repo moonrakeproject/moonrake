@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "maxmemoryPolicy": {
+      "default": "allkeys-lru",
+      "description": "Eviction policy when maxmemory is reached",
+      "enum": [
+        "noeviction",
+        "allkeys-lru",
+        "volatile-lru",
+        "allkeys-lfu",
+        "volatile-lfu",
+        "allkeys-random",
+        "volatile-random",
+        "volatile-ttl"
+      ],
+      "title": "Maxmemory Policy",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 2,
+        "widget": "select"
+      }
+    },
+    "memoryMb": {
+      "default": 256,
+      "description": "Maximum memory limit in MiB",
+      "maximum": 65536,
+      "minimum": 32,
+      "title": "Memory Limit",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 1,
+        "unit": "MiB",
+        "widget": "number"
+      }
+    },
+    "passwordSecretRef": {
+      "default": "",
+      "description": "Optional existing Secret name (key: password) to use instead of auto-generating a password",
+      "examples": ["my-valkey-secret"],
+      "title": "Password Secret Reference",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Security",
+        "order": 5,
+        "placeholder": "my-valkey-secret",
+        "widget": "text"
+      }
+    },
+    "persistence": {
+      "default": "rdb",
+      "description": "Data persistence mode",
+      "enum": ["none", "rdb", "aof"],
+      "title": "Persistence",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage",
+        "order": 3,
+        "widget": "select"
+      }
+    },
+    "storageSize": {
+      "default": "1Gi",
+      "description": "PersistentVolumeClaim size when persistence is enabled",
+      "examples": ["1Gi", "5Gi", "10Gi"],
+      "title": "Storage Size",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage",
+        "order": 4,
+        "placeholder": "1Gi",
+        "widget": "text"
+      }
+    },
+    "version": {
+      "default": "8.1",
+      "description": "Valkey container image major.minor version",
+      "enum": ["8.1", "8.0", "7.2"],
+      "title": "Valkey Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Engine",
+        "order": 0,
+        "widget": "select"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "memoryMb",
+    "maxmemoryPolicy",
+    "persistence",
+    "storageSize",
+    "passwordSecretRef"
+  ],
+  "type": "object"
+}

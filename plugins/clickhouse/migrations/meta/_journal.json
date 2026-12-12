@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "clickhouse",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/clickhouse_v1.snapshot.json",
+      "when": 1797042607408
+    }
+  ]
+}

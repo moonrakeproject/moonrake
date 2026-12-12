@@ -668,11 +668,25 @@ async function createClient(args: CreateRespClientArgs): Promise<RespClient> {
   return client;
 }
 
+export type RespClientFactory = (
+  args: CreateRespClientArgs,
+) => Promise<RespClient>;
+
+let defaultClientFactory: RespClientFactory = createClient;
+
+function setClientFactory(factory: RespClientFactory): void {
+  defaultClientFactory = factory;
+}
+
+function getClientFactory(): RespClientFactory {
+  return defaultClientFactory;
+}
+
 async function withClient<T>(
   args: CreateRespClientArgs,
   fn: (client: RespClient) => Promise<T>,
 ): Promise<T> {
-  const client = await createClient(args);
+  const client = await defaultClientFactory(args);
   try {
     return await fn(client);
   } finally {
@@ -685,4 +699,6 @@ export const resp = {
   createParser,
   createClient,
   withClient,
+  setClientFactory,
+  getClientFactory,
 };

@@ -44,15 +44,25 @@ npm install
 npm run dev
 ```
 
+## Serving the Backend
+
+`moonrake serve` starts the ConnectRPC backend directly from `src/plugin.ts`:
+
+```bash
+npm run serve
+```
+
 ## Schema Migrations
 
-When you change settings in `src/plugin.ts`, generate a TypeScript migration and update the schema snapshot:
+When you change settings in `src/component.ts`, generate a `gojq` (`.jq`) migration and update the Drizzle-style journal under `migrations/`:
 
 ```bash
 npm run migrate
 ```
 
 ## Building & Publishing
+
+`moonrake build` bundles `src/panels.ts`, packages `migrations/`, and auto-generates the hardened default backend Helm chart:
 
 ```bash
 npm run build

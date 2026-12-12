@@ -1,35 +1,23 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import * as http from "node:http";
 import { describe, it } from "node:test";
-import { serializeManifest } from "@moonrake/plugin";
+import { ApiException } from "@kubernetes/client-node";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
-import { k8s } from "./k8s.ts";
-import { migrations } from "./migrations/index.ts";
+  compileSettingsSchema,
+  createCanProxy,
+  PluginError,
+  type PluginErrorCode,
+  serializeManifest,
+  toManifestPanels,
+} from "@moonrake/plugin";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
+import { appSettings } from "./component.ts";
+import { type AppK8sClient, k8s } from "./k8s.ts";
+import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalize(item));
-  }
-  if (isRecord(value)) {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const entry = value[key];
-      if (entry !== undefined) {
-        sorted[key] = canonicalize(entry);
-      }
-    }
-    return sorted;
-  }
-  return value;
 }
 
 interface MockK8sState {
@@ -38,6 +26,9 @@ interface MockK8sState {
   revision: number;
   lastInstancePatch: Record<string, unknown> | null;
   lastRestartedAt: string | null;
+  lastAuthHeader: string | undefined;
+  lastDeploymentPatchContentType: string | undefined;
+  lastInstancePatchContentType: string | undefined;
 }
 
 async function startMockK8sServer(): Promise<{
@@ -51,6 +42,9 @@ async function startMockK8sServer(): Promise<{
     revision: 3,
     lastInstancePatch: null,
     lastRestartedAt: null,
+    lastAuthHeader: undefined,
+    lastDeploymentPatchContentType: undefined,
+    lastInstancePatchContentType: undefined,
   };
 
   const replicaSets = [
@@ -128,6 +122,7 @@ async function startMockK8sServer(): Promise<{
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
     const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
+    state.lastAuthHeader = req.headers.authorization;
 
     const chunks: Buffer[] = [];
     for await (const chunk of req) {
@@ -154,6 +149,7 @@ async function startMockK8sServer(): Promise<{
       method === "PATCH" &&
       urlPath === "/apis/apps/v1/namespaces/acme-prod/deployments/web"
     ) {
+      state.lastDeploymentPatchContentType = req.headers["content-type"];
       if (isRecord(parsedBody) && isRecord(parsedBody["spec"])) {
         const spec = parsedBody["spec"];
         if (typeof spec["replicas"] === "number") {
@@ -218,6 +214,7 @@ async function startMockK8sServer(): Promise<{
       urlPath ===
         "/apis/moonrake.io/v1alpha1/namespaces/acme-prod/instances/web"
     ) {
+      state.lastInstancePatchContentType = req.headers["content-type"];
       state.lastInstancePatch = isRecord(parsedBody) ? parsedBody : {};
       sendJson(200, { ok: true });
       return;
@@ -245,10 +242,31 @@ async function startMockK8sServer(): Promise<{
 }
 
 describe("@moonrake/plugin-app", () => {
-  it("serializes a valid plugin manifest matching the committed schema snapshot", () => {
-    const manifest = serializeManifest(plugin);
+  it("compiles settings schema metadata and serializes a valid plugin manifest", () => {
+    const compiled = compileSettingsSchema(appSettings);
+    assert.equal(compiled.type, "object");
+    assert.equal(compiled.properties["sourceType"]?.title, "Source Type");
+    assert.equal(
+      compiled.properties["sourceType"]?.["x-moonrake"]?.widget,
+      "select",
+    );
+    assert.equal(
+      compiled.properties["sourceType"]?.["x-moonrake"]?.group,
+      "Source",
+    );
+    assert.equal(compiled.properties["port"]?.["x-moonrake"]?.group, "Runtime");
+    assert.equal(
+      compiled.properties["replicas"]?.["x-moonrake"]?.group,
+      "Scaling",
+    );
+
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
+    });
     assert.equal(manifest.name, "app");
     assert.equal(manifest.version, "0.1.0");
+    assert.equal(manifest.uiEntry, "entry.js");
     assert.equal(manifest.componentTypes.length, 1);
 
     const appType = manifest.componentTypes[0];
@@ -268,159 +286,222 @@ describe("@moonrake/plugin-app", () => {
       manifest.actions.map((a) => a.id),
       ["get-status", "list-deployments", "deploy", "scale", "rollback"],
     );
+  });
 
-    const snapshotRaw = readFileSync(
-      new URL("../.moonrake/snapshots/app.schema.json", import.meta.url),
-      "utf8",
+  it("evaluates panel visibility synchronously with createCanProxy", () => {
+    const overview = panels.find((p) => p.id === "overview");
+    const deployments = panels.find((p) => p.id === "deployments");
+    assert.ok(overview?.visible);
+    assert.ok(deployments?.visible);
+
+    const baseCtx = {
+      settings: appSettings.parse({}),
+      component: {
+        name: "web",
+        type: "app",
+        project: "acme",
+        environment: "prod",
+      },
+    };
+
+    const canStatusOnly = createCanProxy<typeof plugin.actions>(
+      new Set(["get-status"]),
     );
-    const snapshot: unknown = JSON.parse(snapshotRaw);
-    assert.ok(isRecord(snapshot));
-    assert.equal(snapshot["schemaVersion"], appType.schemaVersion);
-    assert.deepEqual(
-      canonicalize(snapshot["schema"]),
-      canonicalize(appType.settingsSchema),
+    assert.equal(overview.visible({ ...baseCtx, can: canStatusOnly }), true);
+    assert.equal(
+      deployments.visible({ ...baseCtx, can: canStatusOnly }),
+      false,
     );
+
+    const canAll = createCanProxy<typeof plugin.actions>(
+      new Set(["get-status", "list-deployments"]),
+    );
+    assert.equal(overview.visible({ ...baseCtx, can: canAll }), true);
+    assert.equal(deployments.visible({ ...baseCtx, can: canAll }), true);
+  });
+
+  it("maps ApiException status codes and missing rollback revisions to PluginError via createTestCaller", async () => {
+    const statusMappings: readonly (readonly [number, PluginErrorCode])[] = [
+      [400, "BAD_REQUEST"],
+      [401, "UNAUTHORIZED"],
+      [403, "FORBIDDEN"],
+      [404, "NOT_FOUND"],
+      [409, "CONFLICT"],
+      [503, "UNAVAILABLE"],
+    ];
+
+    try {
+      for (const [httpStatus, expectedCode] of statusMappings) {
+        const failingClient: AppK8sClient = {
+          async getDeployment() {
+            throw new ApiException(
+              httpStatus,
+              `HTTP ${httpStatus}`,
+              JSON.stringify({ message: `k8s error ${httpStatus}` }),
+              {},
+            );
+          },
+          async listPods() {
+            return [];
+          },
+          async listReplicaSets() {
+            return [];
+          },
+          async patchDeployment() {
+            throw new ApiException(
+              httpStatus,
+              `HTTP ${httpStatus}`,
+              JSON.stringify({ message: `k8s error ${httpStatus}` }),
+              {},
+            );
+          },
+          async patchInstance() {},
+        };
+        k8s.setClientFactory(() => failingClient);
+
+        const caller = createTestCaller(plugin, {
+          project: "acme",
+          environment: "prod",
+          namespace: "acme-prod",
+          component: "missing",
+          componentType: "app",
+        });
+
+        await assert.rejects(
+          () => caller.getStatus(),
+          (err: unknown) =>
+            err instanceof PluginError &&
+            err.code === expectedCode &&
+            err.message.includes(`k8s error ${httpStatus}`),
+        );
+      }
+    } finally {
+      k8s.resetClientFactory();
+    }
+
+    const mockK8s = await startMockK8sServer();
+    k8s.setClientFactory(() =>
+      k8s.createClient({ baseUrl: mockK8s.url, token: "test-sa-token" }),
+    );
+    try {
+      const caller = createTestCaller(plugin, {
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "web",
+        componentType: "app",
+      });
+
+      await assert.rejects(
+        () => caller.rollback({ revision: 99 }),
+        (err: unknown) =>
+          err instanceof PluginError &&
+          err.code === "NOT_FOUND" &&
+          err.message.includes("Revision 99 not found"),
+      );
+    } finally {
+      k8s.resetClientFactory();
+      await mockK8s.close();
+    }
   });
 
   it("executes K8s actions over ConnectRPC with token verification", async () => {
     const mockK8s = await startMockK8sServer();
-    const prevClient = k8s.getDefaultClient();
-    k8s.setDefaultClient(
+    k8s.setClientFactory(() =>
       k8s.createClient({ baseUrl: mockK8s.url, token: "test-sa-token" }),
     );
 
     const token = "app-plugin-secret-token";
-    const server = createPluginServer({ plugin, migrations, token });
-    const addr = await server.listen(0);
+    const server = await createTestServer(plugin, {
+      token,
+      context: {
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "web",
+        componentType: "app",
+        actor: { user: "deployer", groups: ["moonrake:deployers"] },
+      },
+    });
 
-    const rpc = async (
-      method: "Health" | "InvokeAction",
-      body: Record<string, unknown>,
-      headers: Record<string, string> = {},
-    ) => {
-      const res = await fetch(
-        `${addr.url}/moonrake.plugin.v1.PluginService/${method}`,
+    try {
+      // 1. Health endpoint succeeds without token
+      const healthRes = await fetch(
+        `${server.url}/moonrake.plugin.v1.PluginService/Health`,
         {
           method: "POST",
           headers: {
             "content-type": "application/json",
             "connect-protocol-version": "1",
-            ...headers,
           },
-          body: JSON.stringify(body),
+          body: "{}",
         },
       );
-      const parsed: unknown = await res.json();
-      return { status: res.status, body: parsed };
-    };
-
-    const actionContext = {
-      project: "acme",
-      environment: "prod",
-      namespace: "acme-prod",
-      component: "web",
-      componentType: "app",
-      actor: { user: "deployer", groups: ["moonrake:deployers"] },
-      settings: {},
-      variables: {},
-      outputs: {},
-    };
-    const authHeaders = { [PLUGIN_TOKEN_HEADER]: token };
-
-    try {
-      // 1. Health endpoint succeeds without token
-      const health = await rpc("Health", {});
-      assert.equal(health.status, 200);
-      assert.ok(isRecord(health.body));
-      assert.equal(health.body["status"], "ok");
-      assert.equal(health.body["pluginVersion"], "0.1.0");
+      assert.equal(healthRes.status, 200);
+      const healthBody: unknown = await healthRes.json();
+      assert.ok(isRecord(healthBody));
+      assert.equal(healthBody["status"], "ok");
+      assert.equal(healthBody["pluginVersion"], "0.1.0");
 
       // 2. Unauthenticated InvokeAction is rejected
-      const unauth = await rpc("InvokeAction", {
-        action: "get-status",
-        context: actionContext,
-        payloadJson: "{}",
-      });
-      assert.equal(unauth.status, 401);
-
-      // 3. get-status
-      const statusRes = await rpc(
-        "InvokeAction",
-        { action: "get-status", context: actionContext, payloadJson: "{}" },
-        authHeaders,
-      );
-      assert.equal(statusRes.status, 200);
-      assert.ok(isRecord(statusRes.body));
-      const statusData: unknown = JSON.parse(
-        String(statusRes.body["resultJson"]),
-      );
-      assert.ok(isRecord(statusData));
-      assert.equal(statusData["phase"], "running");
-      assert.equal(statusData["desiredReplicas"], 2);
-      assert.equal(statusData["image"], "ghcr.io/acme/web:v1.2.0");
-
-      // 4. list-deployments
-      const listRes = await rpc(
-        "InvokeAction",
+      const unauthRes = await fetch(
+        `${server.url}/moonrake.plugin.v1.PluginService/InvokeAction`,
         {
-          action: "list-deployments",
-          context: actionContext,
-          payloadJson: "{}",
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "connect-protocol-version": "1",
+          },
+          body: JSON.stringify({
+            action: "get-status",
+            payloadJson: "{}",
+          }),
         },
-        authHeaders,
       );
-      assert.equal(listRes.status, 200);
-      assert.ok(isRecord(listRes.body));
-      const listData: unknown = JSON.parse(String(listRes.body["resultJson"]));
-      assert.ok(isRecord(listData));
-      assert.equal(listData["currentRevision"], 3);
-      assert.ok(Array.isArray(listData["revisions"]));
-      assert.equal(listData["revisions"].length, 2);
+      assert.equal(unauthRes.status, 401);
+
+      // 3. getStatus
+      const status = await server.caller.getStatus();
+      assert.equal(status.phase, "running");
+      assert.equal(status.desiredReplicas, 2);
+      assert.equal(status.image, "ghcr.io/acme/web:v1.2.0");
+      assert.equal(status.pods.length, 1);
+
+      // 4. listDeployments
+      const listed = await server.caller.listDeployments();
+      assert.equal(listed.currentRevision, 3);
+      assert.equal(listed.revisions.length, 2);
 
       // 5. scale
-      const scaleRes = await rpc(
-        "InvokeAction",
-        {
-          action: "scale",
-          context: actionContext,
-          payloadJson: JSON.stringify({ replicas: 4 }),
-        },
-        authHeaders,
-      );
-      assert.equal(scaleRes.status, 200);
+      const scaled = await server.caller.scale({ replicas: 4 });
+      assert.equal(scaled.replicas, 4);
       assert.equal(mockK8s.state.replicas, 4);
+      assert.equal(mockK8s.state.lastAuthHeader, "Bearer test-sa-token");
+      assert.equal(
+        mockK8s.state.lastDeploymentPatchContentType,
+        "application/strategic-merge-patch+json",
+      );
+      assert.equal(
+        mockK8s.state.lastInstancePatchContentType,
+        "application/merge-patch+json",
+      );
       assert.deepEqual(mockK8s.state.lastInstancePatch, {
         spec: { settings: { replicas: 4 } },
       });
 
       // 6. deploy new tag
-      const deployRes = await rpc(
-        "InvokeAction",
-        {
-          action: "deploy",
-          context: actionContext,
-          payloadJson: JSON.stringify({ tag: "v1.3.0" }),
-        },
-        authHeaders,
-      );
-      assert.equal(deployRes.status, 200);
+      const deployed = await server.caller.deploy({ tag: "v1.3.0" });
+      assert.equal(deployed.image, "ghcr.io/acme/web:v1.3.0");
       assert.equal(mockK8s.state.image, "ghcr.io/acme/web:v1.3.0");
       assert.ok(mockK8s.state.lastRestartedAt !== null);
 
       // 7. rollback to revision 2
-      const rollbackRes = await rpc(
-        "InvokeAction",
-        {
-          action: "rollback",
-          context: actionContext,
-          payloadJson: JSON.stringify({ revision: 2 }),
-        },
-        authHeaders,
-      );
-      assert.equal(rollbackRes.status, 200);
+      const rolledBack = await server.caller.rollback({ revision: 2 });
+      assert.equal(rolledBack.targetRevision, 2);
+      assert.equal(rolledBack.image, "ghcr.io/acme/web:v1.1.0");
       assert.equal(mockK8s.state.image, "ghcr.io/acme/web:v1.1.0");
     } finally {
-      k8s.setDefaultClient(prevClient);
+      k8s.resetClientFactory();
       await server.close();
       await mockK8s.close();
     }

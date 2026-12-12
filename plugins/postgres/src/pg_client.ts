@@ -1,4 +1,4 @@
-import type { ActionHandlerContext } from "@moonrake/plugin";
+import { PluginError } from "@moonrake/plugin";
 
 export interface PgConnectionConfig {
   readonly connectionString?: string;
@@ -7,6 +7,16 @@ export interface PgConnectionConfig {
   readonly database?: string;
   readonly user?: string;
   readonly password?: string;
+}
+
+export interface ResolvePgConnectionArgs {
+  readonly component: string;
+  readonly namespace: string;
+  readonly settings: {
+    readonly database?: string;
+    readonly username?: string;
+  };
+  readonly outputs: Readonly<Record<string, string | undefined>>;
 }
 
 export interface PgQueryArgs {
@@ -62,41 +72,33 @@ function isPgClientConstructor(
 
 function quoteIdentifier(identifier: string): string {
   if (identifier.length === 0) {
-    throw new Error("SQL identifier must not be empty");
+    throw new PluginError("BAD_REQUEST", "SQL identifier must not be empty");
   }
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
 function resolveConnectionConfig(
-  ctx: ActionHandlerContext,
+  args: ResolvePgConnectionArgs,
 ): PgConnectionConfig {
-  const databaseUrl = ctx.outputs["DATABASE_URL"];
+  const databaseUrl = args.outputs["DATABASE_URL"];
   if (databaseUrl && databaseUrl.trim().length > 0) {
     return { connectionString: databaseUrl };
   }
 
   const host =
-    ctx.outputs["PGHOST"] ??
-    (ctx.component && ctx.namespace
-      ? `${ctx.component}.${ctx.namespace}.svc`
+    args.outputs["PGHOST"] ??
+    (args.component && args.namespace
+      ? `${args.component}.${args.namespace}.svc`
       : "127.0.0.1");
-  const portRaw = ctx.outputs["PGPORT"] ?? "5432";
+  const portRaw = args.outputs["PGPORT"] ?? "5432";
   const parsedPort = Number.parseInt(portRaw, 10);
   const port =
     Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 5432;
 
-  const settingsDb =
-    typeof ctx.settings["database"] === "string"
-      ? ctx.settings["database"]
-      : undefined;
-  const settingsUser =
-    typeof ctx.settings["username"] === "string"
-      ? ctx.settings["username"]
-      : undefined;
-
-  const database = ctx.outputs["PGDATABASE"] ?? settingsDb ?? "postgres";
-  const user = ctx.outputs["PGUSER"] ?? settingsUser ?? "postgres";
-  const password = ctx.outputs["PGPASSWORD"] ?? "";
+  const database =
+    args.outputs["PGDATABASE"] ?? args.settings.database ?? "postgres";
+  const user = args.outputs["PGUSER"] ?? args.settings.username ?? "postgres";
+  const password = args.outputs["PGPASSWORD"] ?? "";
 
   return { host, port, database, user, password };
 }
@@ -130,7 +132,10 @@ async function loadPgClientConstructor(): Promise<RawPgClientConstructor> {
       return defaultExport["Client"];
     }
   }
-  throw new Error("Unable to load pg.Client constructor from the 'pg' package");
+  throw new PluginError(
+    "INTERNAL",
+    "Unable to load pg.Client constructor from the 'pg' package",
+  );
 }
 
 function createDefaultRunner(): PgRunner {

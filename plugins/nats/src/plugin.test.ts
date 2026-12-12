@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
-  type ActionHandlerContext,
-  type AnyStreamingActionDefinition,
-  type AnyUnaryActionDefinition,
+  createCanProxy,
+  PluginError,
   serializeManifest,
+  toManifestPanels,
 } from "@moonrake/plugin";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
+  createTestCaller,
+  createTestServer,
+  type TestActionContextOverrides,
+} from "@moonrake/plugin/test";
+import { nats, natsSettings } from "./component.ts";
 import type {
   CreateNatsStreamArgs,
   NatsClient,
@@ -23,11 +22,12 @@ import type {
   NatsSubscriptionHandle,
   PublishNatsMessageArgs,
 } from "./nats_client.ts";
+import panels from "./panels.ts";
 import { natsPlugin, plugin } from "./plugin.ts";
 
-function createTestContext(
-  overrides?: Partial<ActionHandlerContext>,
-): ActionHandlerContext {
+function createTestContextOverrides(
+  overrides?: TestActionContextOverrides,
+): TestActionContextOverrides {
   return {
     project: "acme",
     environment: "prod",
@@ -52,80 +52,8 @@ function createTestContext(
       NATS_PASSWORD: "secret",
       NATS_URL: "nats://nats:secret@events-bus.acme-prod.svc:4222",
     },
-    signal: new AbortController().signal,
     ...overrides,
   };
-}
-
-function getUnaryAction(
-  target: typeof plugin,
-  actionId: string,
-): AnyUnaryActionDefinition {
-  const found = target.actions.find((a) => a.id === actionId);
-  assert.ok(found, `Expected action "${actionId}" to exist`);
-  assert.equal(found.streaming, false);
-  return found;
-}
-
-function getStreamingAction(
-  target: typeof plugin,
-  actionId: string,
-): AnyStreamingActionDefinition {
-  const found = target.actions.find((a) => a.id === actionId);
-  assert.ok(found, `Expected action "${actionId}" to exist`);
-  assert.equal(found.streaming, true);
-  return found;
-}
-
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalize);
-  }
-  if (typeof value === "object" && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const entry = Object.getOwnPropertyDescriptor(value, key)?.value;
-      if (entry !== undefined) {
-        out[key] = canonicalize(entry);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-function encodeConnectEnvelope(payload: unknown): Uint8Array {
-  const body = new TextEncoder().encode(JSON.stringify(payload));
-  const frame = new Uint8Array(5 + body.byteLength);
-  frame[0] = 0;
-  new DataView(frame.buffer).setUint32(1, body.byteLength, false);
-  frame.set(body, 5);
-  return frame;
-}
-
-function decodeConnectEnvelopes(
-  buf: Uint8Array,
-): { flags: number; body: unknown }[] {
-  const frames: { flags: number; body: unknown }[] = [];
-  const decoder = new TextDecoder();
-  let offset = 0;
-  while (offset + 5 <= buf.byteLength) {
-    const flags = buf[offset] ?? 0;
-    const len = new DataView(
-      buf.buffer,
-      buf.byteOffset + offset + 1,
-      4,
-    ).getUint32(0, false);
-    offset += 5;
-    if (offset + len > buf.byteLength) break;
-    const slice = buf.subarray(offset, offset + len);
-    offset += len;
-    frames.push({
-      flags,
-      body: JSON.parse(decoder.decode(slice)),
-    });
-  }
-  return frames;
 }
 
 function createFakeSubscription(
@@ -165,45 +93,58 @@ function createFakeSubscription(
 }
 
 describe("@moonrake/plugin-nats", () => {
-  it("serializes a valid manifest with zero Kubernetes RBAC permissions", () => {
-    const manifest = serializeManifest(plugin);
+  it("serializes a valid manifest with compiled settings schema and zero Kubernetes RBAC permissions", () => {
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+    });
 
     assert.equal(manifest.name, "nats");
     assert.equal(manifest.version, "0.1.0");
     assert.equal(manifest.declaredPermissions, undefined);
     assert.equal(manifest.componentTypes.length, 1);
 
-    const st = manifest.componentTypes[0];
-    assert.ok(st);
-    assert.equal(st.id, "nats");
-    assert.equal(st.schemaVersion, 1);
-    assert.equal(st.chart, "charts/nats");
+    const ct = manifest.componentTypes[0];
+    assert.ok(ct);
+    assert.equal(ct.id, "nats");
+    assert.equal(ct.schemaVersion, 1);
+    assert.equal(ct.chart, "charts/nats");
+
+    const maxMemProp = ct.settingsSchema.properties["maxMemoryMb"];
+    assert.ok(maxMemProp);
+    assert.equal(maxMemProp.title, "Max Memory");
+    assert.equal(maxMemProp["x-moonrake"]?.unit, "MB");
+    assert.equal(maxMemProp["x-moonrake"]?.group, "JetStream");
+
+    const storageProp = ct.settingsSchema.properties["storageSize"];
+    assert.ok(storageProp);
+    assert.deepEqual(storageProp.examples, ["10Gi", "50Gi"]);
+    assert.equal(storageProp["x-moonrake"]?.placeholder, "10Gi");
 
     assert.deepEqual(
-      st.outputs.map((o) => o.name),
+      ct.outputs.map((o) => o.name),
       ["NATS_HOST", "NATS_PORT", "NATS_USER", "NATS_PASSWORD", "NATS_URL"],
     );
     assert.equal(
-      st.outputs.find((o) => o.name === "NATS_PASSWORD")?.sensitive,
+      ct.outputs.find((o) => o.name === "NATS_PASSWORD")?.sensitive,
       true,
     );
     assert.equal(
-      st.outputs.find((o) => o.name === "NATS_URL")?.sensitive,
+      ct.outputs.find((o) => o.name === "NATS_URL")?.sensitive,
       true,
     );
 
     assert.deepEqual(
       manifest.actions.map((a) => a.id),
       [
-        "list-streams",
-        "list-consumers",
-        "create-stream",
-        "publish",
-        "watch-subject",
+        "streams-list",
+        "streams-consumers",
+        "streams-create",
+        "subjects-publish",
+        "subjects-watch",
       ],
     );
     assert.equal(
-      manifest.actions.find((a) => a.id === "watch-subject")?.streaming,
+      manifest.actions.find((a) => a.id === "subjects-watch")?.streaming,
       true,
     );
     assert.deepEqual(
@@ -212,28 +153,44 @@ describe("@moonrake/plugin-nats", () => {
     );
   });
 
-  it("keeps .moonrake/snapshots/nats.schema.json synchronized with settings", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const snapshotPath = join(
-      here,
-      "..",
-      ".moonrake",
-      "snapshots",
-      "nats.schema.json",
+  it("evaluates panel visibility via definePanels and createCanProxy", () => {
+    const streamsPanel = panels.find((p) => p.id === "streams");
+    assert.ok(streamsPanel?.visible);
+
+    const defaultSettings = natsSettings.parse({});
+    const componentSummary = {
+      name: "events-bus",
+      type: "nats",
+      project: "acme",
+      environment: "prod",
+    };
+
+    const allowedCan = createCanProxy<typeof plugin.actions>(
+      new Set(["streams-list"]),
     );
-    const snapshot: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
-    assert.ok(
-      typeof snapshot === "object" && snapshot !== null && "schema" in snapshot,
+    assert.equal(
+      streamsPanel.visible({
+        can: allowedCan,
+        settings: defaultSettings,
+        component: componentSummary,
+      }),
+      true,
     );
-    const st = plugin.componentTypes[0];
-    assert.ok(st);
-    assert.deepEqual(
-      canonicalize(Object.getOwnPropertyDescriptor(snapshot, "schema")?.value),
-      canonicalize(st.settings.jsonSchema),
+
+    const deniedCan = createCanProxy<typeof plugin.actions>(
+      new Set(["subjects-publish"]),
+    );
+    assert.equal(
+      streamsPanel.visible({
+        can: deniedCan,
+        settings: defaultSettings,
+        component: componentSummary,
+      }),
+      false,
     );
   });
 
-  it("executes list-streams, list-consumers, create-stream, and publish actions", async () => {
+  it("executes streams and subjects actions through connection middleware via createTestCaller", async () => {
     const streams: NatsStreamSummary[] = [
       {
         name: "ORDERS",
@@ -309,50 +266,29 @@ describe("@moonrake/plugin-nats", () => {
         },
       },
     });
-    const ctx = createTestContext();
+    const caller = createTestCaller(customPlugin, createTestContextOverrides());
 
-    const listRes = await getUnaryAction(customPlugin, "list-streams").execute(
-      ctx,
-      {},
-    );
+    const listRes = await caller.streams.list();
     assert.deepEqual(listRes, { streams: [streams[0]] });
 
-    const consumersRes = await getUnaryAction(
-      customPlugin,
-      "list-consumers",
-    ).execute(ctx, { stream: "ORDERS" });
+    const consumersRes = await caller.streams.consumers({ stream: "ORDERS" });
     assert.deepEqual(consumersRes, { stream: "ORDERS", consumers });
 
-    const createdRes = await getUnaryAction(
-      customPlugin,
-      "create-stream",
-    ).execute(ctx, {
+    const createdRes = await caller.streams.create({
       name: "AUDIT",
       subjects: ["audit.>"],
       retention: "limits",
       storage: "file",
     });
-    assert.equal(
-      Object.getOwnPropertyDescriptor(createdRes, "name")?.value,
-      "AUDIT",
-    );
+    assert.equal(createdRes.name, "AUDIT");
 
-    const publishRes = await getUnaryAction(customPlugin, "publish").execute(
-      ctx,
-      {
-        subject: "orders.created",
-        payload: '{"id":"ord_1"}',
-        headers: { "x-trace-id": "abc-123" },
-      },
-    );
-    assert.equal(
-      Object.getOwnPropertyDescriptor(publishRes, "subject")?.value,
-      "orders.created",
-    );
-    assert.equal(
-      Object.getOwnPropertyDescriptor(publishRes, "bytes")?.value,
-      14,
-    );
+    const publishRes = await caller.subjects.publish({
+      subject: "orders.created",
+      payload: '{"id":"ord_1"}',
+      headers: { "x-trace-id": "abc-123" },
+    });
+    assert.equal(publishRes.subject, "orders.created");
+    assert.equal(publishRes.bytes, 14);
     assert.deepEqual(published[0], {
       subject: "orders.created",
       payload: '{"id":"ord_1"}',
@@ -367,7 +303,76 @@ describe("@moonrake/plugin-nats", () => {
     });
   });
 
-  it("streams live messages via watch-subject and cleans up on abort signal", async () => {
+  it("throws typed PluginError when JetStream is disabled or input subjects are blank", async () => {
+    let connectCalls = 0;
+    const customPlugin = natsPlugin.create({
+      connector: {
+        async connect() {
+          connectCalls += 1;
+          return {
+            async listStreams() {
+              return [];
+            },
+            async listConsumers() {
+              return [];
+            },
+            async createStream() {
+              throw new Error("should not be reached");
+            },
+            async publish() {
+              return { bytes: 0 };
+            },
+            subscribe() {
+              return createFakeSubscription([]);
+            },
+            async close() {},
+          };
+        },
+      },
+    });
+
+    const jsDisabledCaller = createTestCaller(
+      customPlugin,
+      createTestContextOverrides({
+        settings: {
+          version: "2.11",
+          jetstreamEnabled: false,
+          maxMemoryMb: 256,
+          maxStorageGb: 10,
+          storageSize: "10Gi",
+          maxPayloadKb: 1024,
+          username: "nats",
+        },
+      }),
+    );
+
+    await assert.rejects(
+      () => jsDisabledCaller.streams.list(),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "PRECONDITION_FAILED",
+    );
+    assert.equal(connectCalls, 0);
+
+    const caller = createTestCaller(customPlugin, createTestContextOverrides());
+    await assert.rejects(
+      () => caller.subjects.publish({ subject: "   ", payload: "hello" }),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "BAD_REQUEST",
+    );
+    await assert.rejects(
+      () =>
+        caller.streams.create({
+          name: "EMPTY",
+          subjects: ["   "],
+        }),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "BAD_REQUEST",
+    );
+
+    assert.equal(nats.displayName, "NATS");
+  });
+
+  it("streams live messages via subjects.watch and cleans up subscription and connection on abort", async () => {
     let unsubscribed = false;
     let closed = false;
     let watchedPattern = "";
@@ -421,13 +426,13 @@ describe("@moonrake/plugin-nats", () => {
     });
 
     const controller = new AbortController();
-    const ctx = createTestContext({ signal: controller.signal });
+    const caller = createTestCaller(
+      customPlugin,
+      createTestContextOverrides({ signal: controller.signal }),
+    );
     const received: unknown[] = [];
 
-    for await (const event of getStreamingAction(
-      customPlugin,
-      "watch-subject",
-    ).executeStream(ctx, { subject: "orders.>" })) {
+    for await (const event of caller.subjects.watch({ subject: "orders.>" })) {
       received.push(event);
       if (received.length === 2) {
         controller.abort();
@@ -443,8 +448,7 @@ describe("@moonrake/plugin-nats", () => {
     ]);
   });
 
-  it("serves watch-subject over ConnectRPC StreamAction via createPluginServer", async () => {
-    const token = "nats-test-token";
+  it("serves subjects.watch over ConnectRPC StreamAction via createTestServer", async () => {
     const sampleMessage: NatsReceivedMessage = {
       subject: "orders.shipped",
       payload: '{"tracking":"1Z999"}',
@@ -480,59 +484,23 @@ describe("@moonrake/plugin-nats", () => {
       },
     });
 
-    const server = createPluginServer({ plugin: customPlugin, token });
-    const addr = await server.listen(0);
+    const testServer = await createTestServer(customPlugin, {
+      token: "nats-test-token",
+      context: createTestContextOverrides(),
+    });
 
     try {
-      const requestBytes = encodeConnectEnvelope({
-        action: "watch-subject",
-        payloadJson: JSON.stringify({ subject: "orders.>" }),
-        context: {
-          project: "acme",
-          environment: "prod",
-          namespace: "acme-prod",
-          component: "events-bus",
-          componentType: "nats",
-          outputs: {
-            NATS_URL: "nats://nats:secret@events-bus.acme-prod.svc:4222",
-          },
-        },
-      });
+      const events: unknown[] = [];
+      for await (const ev of testServer.caller.subjects.watch({
+        subject: "orders.>",
+      })) {
+        events.push(ev);
+      }
 
-      const response = await fetch(
-        `${addr.url}/moonrake.plugin.v1.PluginService/StreamAction`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/connect+json",
-            "Connect-Protocol-Version": "1",
-            [PLUGIN_TOKEN_HEADER]: token,
-          },
-          body: Buffer.from(requestBytes),
-        },
-      );
-
-      assert.equal(response.status, 200);
-      const rawBuf = new Uint8Array(await response.arrayBuffer());
-      const envelopes = decodeConnectEnvelopes(rawBuf);
-
-      const dataFrames = envelopes.filter((e) => e.flags === 0);
-      assert.equal(dataFrames.length, 1);
-      const firstBody = dataFrames[0]?.body;
-      assert.ok(typeof firstBody === "object" && firstBody !== null);
-      assert.equal(
-        Object.getOwnPropertyDescriptor(firstBody, "event")?.value,
-        "message",
-      );
-      const dataJson = Object.getOwnPropertyDescriptor(
-        firstBody,
-        "dataJson",
-      )?.value;
-      assert.equal(typeof dataJson, "string");
-      assert.deepEqual(JSON.parse(String(dataJson)), sampleMessage);
+      assert.deepEqual(events, [{ event: "message", data: sampleMessage }]);
       assert.equal(closed, true);
     } finally {
-      await server.close();
+      await testServer.close();
     }
   });
 });

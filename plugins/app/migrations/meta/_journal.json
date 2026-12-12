@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "app",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/app_v1.snapshot.json",
+      "when": 1797042521552
+    }
+  ]
+}

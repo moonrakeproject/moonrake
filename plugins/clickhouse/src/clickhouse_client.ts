@@ -1,3 +1,5 @@
+import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
+
 export interface ClickHouseConnection {
   readonly baseUrl: string;
   readonly database: string;
@@ -157,7 +159,8 @@ function resolveConnection(
   }
 
   if (baseUrl.length === 0) {
-    throw new Error(
+    throw new PluginError(
+      "PRECONDITION_FAILED",
       "ClickHouse connection not configured: missing CLICKHOUSE_URL or CLICKHOUSE_HOST output",
     );
   }
@@ -221,11 +224,18 @@ function parseJsonResult(
     parsed = JSON.parse(trimmed);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Invalid JSON response from ClickHouse: ${message}`);
+    throw new PluginError(
+      "INTERNAL",
+      `Invalid JSON response from ClickHouse: ${message}`,
+      { cause: err },
+    );
   }
 
   if (!isPlainRecord(parsed)) {
-    throw new Error("Unexpected ClickHouse JSON payload: expected an object");
+    throw new PluginError(
+      "INTERNAL",
+      "Unexpected ClickHouse JSON payload: expected an object",
+    );
   }
 
   const columns: ClickHouseColumn[] = [];
@@ -268,6 +278,16 @@ function parseJsonResult(
     rowCount,
     statistics,
   };
+}
+
+function mapHttpStatusToErrorCode(status: number): PluginErrorCode {
+  if (status === 400) return "BAD_REQUEST";
+  if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 409) return "CONFLICT";
+  if (status === 502 || status === 503 || status === 504) return "UNAVAILABLE";
+  return "INTERNAL";
 }
 
 function buildRequestHeaders(
@@ -325,7 +345,10 @@ async function sendRequest(args: {
   const text = await response.text();
   if (!response.ok) {
     const detail = text.trim() || response.statusText || "Request failed";
-    throw new Error(`ClickHouse HTTP ${response.status}: ${detail}`);
+    throw new PluginError(
+      mapHttpStatusToErrorCode(response.status),
+      `ClickHouse HTTP ${response.status}: ${detail}`,
+    );
   }
 
   return parseJsonResult(text, response.headers.get("X-ClickHouse-Summary"));

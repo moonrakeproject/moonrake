@@ -238,9 +238,9 @@ importers:
       '@connectrpc/connect-node':
         specifier: ^2.0.2
         version: 2.4.1(@bufbuild/protobuf@2.17.0)(@connectrpc/connect@2.4.1(@bufbuild/protobuf@2.17.0))
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
+      '@standard-schema/spec':
+        specifier: ^1.1.0
+        version: 1.1.0
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -260,6 +260,9 @@ importers:
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
+      zod:
+        specifier: ^4.0.0
+        version: 4.6.7
 
   packages/ui:
     dependencies:
@@ -330,6 +333,9 @@ importers:
 
   plugins/app:
     dependencies:
+      '@kubernetes/client-node':
+        specifier: ^2.0.2
+        version: 2.0.2(bare-buffer@3.7.4)
       '@moonrake/plugin':
         specifier: ^0.1.0
         version: link:../../packages/plugin
@@ -533,6 +539,9 @@ importers:
 
   plugins/postgres:
     dependencies:
+      '@kubernetes/client-node':
+        specifier: ^2.0.2
+        version: 2.0.2(bare-buffer@3.7.4)
       '@moonrake/plugin':
         specifier: ^0.1.0
         version: link:../../packages/plugin
@@ -2500,6 +2509,9 @@ packages:
   '@sindresorhus/merge-streams@4.0.0':
     resolution: {integrity: sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ==}
     engines: {node: '>=18'}
+
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
   '@swc/helpers@0.5.24':
     resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==}
@@ -7571,6 +7583,8 @@ snapshots:
   '@shikijs/vscode-textmate@10.1.0': {}
 
   '@sindresorhus/merge-streams@4.0.0': {}
+
+  '@standard-schema/spec@1.1.0': {}
 
   '@swc/helpers@0.5.24': {}
 

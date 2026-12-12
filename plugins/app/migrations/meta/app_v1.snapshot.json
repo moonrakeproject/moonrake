@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "args": {
+      "default": [],
+      "description": "Optional container command arguments",
+      "items": {
+        "type": "string"
+      },
+      "title": "Arguments",
+      "type": "array",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 8,
+        "widget": "tags"
+      }
+    },
+    "branch": {
+      "default": "main",
+      "description": "Git branch tracked for GitHub deployments",
+      "examples": ["main"],
+      "title": "Git Branch",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Source",
+        "order": 4,
+        "placeholder": "main",
+        "widget": "text"
+      }
+    },
+    "command": {
+      "default": [],
+      "description": "Optional container entrypoint command override",
+      "items": {
+        "type": "string"
+      },
+      "title": "Command",
+      "type": "array",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 7,
+        "widget": "tags"
+      }
+    },
+    "cpu": {
+      "default": "250m",
+      "description": "CPU resource request/limit (e.g. 250m, 1)",
+      "examples": ["250m", "500m", "1"],
+      "title": "CPU",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 10,
+        "placeholder": "250m",
+        "widget": "text"
+      }
+    },
+    "githubRepo": {
+      "default": "",
+      "description": "GitHub repository in owner/repo format",
+      "examples": ["owner/repo"],
+      "title": "GitHub Repository",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Source",
+        "order": 3,
+        "placeholder": "owner/repo",
+        "widget": "text"
+      }
+    },
+    "healthCheckPath": {
+      "default": "",
+      "description": "HTTP readiness and liveness probe path (e.g. /healthz)",
+      "examples": ["/healthz"],
+      "title": "Health Check Path",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 9,
+        "placeholder": "/healthz",
+        "widget": "text"
+      }
+    },
+    "image": {
+      "default": "nginx:alpine",
+      "description": "Container image repository (or repository:tag)",
+      "examples": ["ghcr.io/org/app", "nginx:alpine"],
+      "title": "Container Image",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Source",
+        "order": 1,
+        "placeholder": "ghcr.io/org/app",
+        "widget": "text"
+      }
+    },
+    "memory": {
+      "default": "256Mi",
+      "description": "Memory resource request/limit (e.g. 256Mi, 1Gi)",
+      "examples": ["256Mi", "512Mi", "1Gi"],
+      "title": "Memory",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 11,
+        "placeholder": "256Mi",
+        "widget": "text"
+      }
+    },
+    "port": {
+      "default": 8080,
+      "description": "Container HTTP port",
+      "examples": [8080, 3000],
+      "maximum": 65535,
+      "minimum": 1,
+      "title": "Port",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 5,
+        "widget": "number"
+      }
+    },
+    "replicas": {
+      "default": 1,
+      "description": "Desired number of running pod replicas",
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Replicas",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Scaling",
+        "order": 6,
+        "widget": "number"
+      }
+    },
+    "sourceType": {
+      "default": "image",
+      "description": "Deployment source: container registry image or GitHub repository",
+      "enum": ["image", "github"],
+      "title": "Source Type",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Source",
+        "order": 0,
+        "widget": "select"
+      }
+    },
+    "tag": {
+      "default": "latest",
+      "description": "Container image tag",
+      "examples": ["v1.0.0", "latest"],
+      "title": "Image Tag",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Source",
+        "order": 2,
+        "placeholder": "v1.0.0",
+        "widget": "text"
+      }
+    }
+  },
+  "required": [
+    "sourceType",
+    "image",
+    "tag",
+    "githubRepo",
+    "branch",
+    "port",
+    "replicas",
+    "command",
+    "args",
+    "healthCheckPath",
+    "cpu",
+    "memory"
+  ],
+  "type": "object"
+}

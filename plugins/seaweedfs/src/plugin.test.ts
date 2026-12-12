@@ -5,12 +5,14 @@ import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { serializeManifest } from "@moonrake/plugin";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
-import { migrations } from "./migrations/index.ts";
+  createCanProxy,
+  PluginError,
+  serializeManifest,
+  toManifestPanels,
+} from "@moonrake/plugin";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
+import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 import { S3ClientError, s3Client } from "./s3_client.ts";
 
@@ -345,79 +347,11 @@ async function closeHttp(server: http.Server): Promise<void> {
   });
 }
 
-async function connectInvoke(args: {
-  baseUrl: string;
-  token?: string;
-  action: string;
-  outputs: Record<string, string>;
-  payload: unknown;
-}): Promise<{ status: number; body: Record<string, unknown> }> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    "connect-protocol-version": "1",
-  };
-  if (args.token !== undefined) {
-    headers[PLUGIN_TOKEN_HEADER] = args.token;
-  }
-  const res = await fetch(
-    `${args.baseUrl}/moonrake.plugin.v1.PluginService/InvokeAction`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        action: args.action,
-        context: {
-          project: "demo",
-          environment: "prod",
-          namespace: "demo-prod",
-          component: "storage",
-          componentType: "seaweedfs",
-          actor: { user: "alice", groups: ["editors"] },
-          outputs: args.outputs,
-        },
-        payloadJson: JSON.stringify(args.payload),
-      }),
-    },
-  );
-  const raw: unknown = await res.json();
-  assert.ok(isPlainRecord(raw));
-  return { status: res.status, body: raw };
-}
-
-function encodeConnectStreamFrame(payload: unknown): Uint8Array<ArrayBuffer> {
-  const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
-  const buf = new ArrayBuffer(5 + jsonBytes.byteLength);
-  const view = new DataView(buf);
-  view.setUint8(0, 0x00);
-  view.setUint32(1, jsonBytes.byteLength, false);
-  const bytes = new Uint8Array(buf);
-  bytes.set(jsonBytes, 5);
-  return bytes;
-}
-
-function decodeConnectStreamFrames(
-  raw: Uint8Array,
-): Array<{ flags: number; body: Record<string, unknown> }> {
-  const frames: Array<{ flags: number; body: Record<string, unknown> }> = [];
-  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  let offset = 0;
-  while (offset + 5 <= raw.byteLength) {
-    const flags = view.getUint8(offset);
-    const length = view.getUint32(offset + 1, false);
-    offset += 5;
-    const slice = raw.subarray(offset, offset + length);
-    offset += length;
-    const text = new TextDecoder().decode(slice);
-    const parsed: unknown = JSON.parse(text);
-    assert.ok(isPlainRecord(parsed));
-    frames.push({ flags, body: parsed });
-  }
-  return frames;
-}
-
 describe("@moonrake/plugin-seaweedfs", () => {
-  it("serializes a valid manifest with matching schema snapshot and zero K8s permissions", () => {
-    const manifest = serializeManifest(plugin);
+  it("serializes a valid manifest with panels, migration snapshot, and zero K8s permissions", () => {
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+    });
     assert.equal(manifest.name, "seaweedfs");
     assert.equal(manifest.version, "0.1.0");
     assert.equal(manifest.declaredPermissions, undefined);
@@ -494,22 +428,59 @@ describe("@moonrake/plugin-seaweedfs", () => {
 
     assert.equal(manifest.panels.length, 1);
     assert.equal(manifest.panels[0]?.id, "buckets");
-    assert.equal(manifest.panels[0]?.entrypoint, "src/panels/buckets.tsx");
+    assert.deepEqual(manifest.panels[0]?.componentTypes, ["seaweedfs"]);
 
-    // Verify committed schema snapshot matches compiled Zod schema.
+    const bucketsPanel = panels[0];
+    assert.ok(bucketsPanel?.visible);
+    const panelComponent = {
+      name: "storage",
+      type: "seaweedfs",
+      project: "demo",
+      environment: "prod",
+    };
+    const panelSettings = {
+      version: "3.85",
+      storageSize: "20Gi",
+      region: "us-east-1",
+      s3Port: 8333,
+      publicDomain: "",
+      volumeSizeLimitMb: 1024,
+    };
+    assert.equal(
+      bucketsPanel.visible({
+        can: createCanProxy<typeof plugin.actions>(new Set(["list-buckets"])),
+        settings: panelSettings,
+        component: panelComponent,
+      }),
+      true,
+    );
+    assert.equal(
+      bucketsPanel.visible({
+        can: createCanProxy<typeof plugin.actions>(new Set()),
+        settings: panelSettings,
+        component: panelComponent,
+      }),
+      false,
+    );
+
+    // Verify Drizzle-style migration journal & v1 snapshot match compiled Zod schema.
     const here = dirname(fileURLToPath(import.meta.url));
+    const journalPath = join(here, "..", "migrations", "meta", "_journal.json");
     const snapshotPath = join(
       here,
       "..",
-      ".moonrake",
-      "snapshots",
-      "seaweedfs.schema.json",
+      "migrations",
+      "meta",
+      "seaweedfs_v1.snapshot.json",
     );
+    const journalRaw: unknown = JSON.parse(readFileSync(journalPath, "utf8"));
+    assert.ok(isPlainRecord(journalRaw));
+    assert.ok(Array.isArray(journalRaw["entries"]));
+    assert.equal(journalRaw["entries"].length, 1);
+
     const snapshotRaw: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
-    assert.ok(isPlainRecord(snapshotRaw));
-    assert.equal(snapshotRaw["schemaVersion"], st.schemaVersion);
     assert.deepEqual(
-      canonicalizeJson(snapshotRaw["schema"]),
+      canonicalizeJson(snapshotRaw),
       canonicalizeJson(st.settingsSchema),
     );
   });
@@ -632,7 +603,91 @@ describe("@moonrake/plugin-seaweedfs", () => {
     }
   });
 
-  it("round-trips unary CRUD and streaming download-object over ConnectRPC", async () => {
+  it("executes unary and streaming actions in-process via createTestCaller", async () => {
+    const creds = {
+      region: "us-west-2",
+      accessKeyId: "CALLERACCESSKEY12345",
+      secretAccessKey: "CallerSecretAccessKeyValue1234567890abcd",
+    };
+    const mockS3 = createMockS3Server(creds);
+    const endpoint = await listenHttp(mockS3);
+
+    try {
+      const caller = createTestCaller(plugin, {
+        component: "storage",
+        componentType: "seaweedfs",
+        outputs: {
+          S3_ENDPOINT: endpoint,
+          S3_REGION: creds.region,
+          S3_PUBLIC_URL: endpoint,
+          S3_ACCESS_KEY_ID: creds.accessKeyId,
+          S3_SECRET_ACCESS_KEY: creds.secretAccessKey,
+        },
+      });
+
+      await caller.createBucket({ bucket: "logs" });
+      const payload = "line-1\nline-2\nline-3\nline-4-streaming-chunk-test";
+      await caller.uploadObject({
+        bucket: "logs",
+        key: "app/today.log",
+        content: payload,
+        encoding: "utf8",
+        contentType: "text/plain",
+      });
+
+      const events = [];
+      const chunks: Buffer[] = [];
+      for await (const ev of caller.downloadObject({
+        bucket: "logs",
+        key: "app/today.log",
+      })) {
+        events.push(ev);
+        if (ev.event === "chunk" && ev.binaryChunk) {
+          chunks.push(Buffer.from(ev.binaryChunk));
+        }
+      }
+      assert.equal(events[0]?.event, "meta");
+      assert.equal(events[0]?.data?.contentType, "text/plain");
+      assert.equal(Buffer.concat(chunks).toString("utf8"), payload);
+      const last = events[events.length - 1];
+      assert.equal(last?.event, "done");
+      assert.equal(last?.data?.bytesSent, Buffer.byteLength(payload, "utf8"));
+
+      // Missing outputs -> PluginError(PRECONDITION_FAILED)
+      const missingCaller = createTestCaller(plugin, {
+        component: "storage",
+        componentType: "seaweedfs",
+        outputs: {},
+      });
+      await assert.rejects(
+        () => missingCaller.listBuckets(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "PRECONDITION_FAILED",
+      );
+
+      // Bad secret -> PluginError(FORBIDDEN)
+      const badCaller = createTestCaller(plugin, {
+        component: "storage",
+        componentType: "seaweedfs",
+        outputs: {
+          S3_ENDPOINT: endpoint,
+          S3_REGION: creds.region,
+          S3_PUBLIC_URL: endpoint,
+          S3_ACCESS_KEY_ID: creds.accessKeyId,
+          S3_SECRET_ACCESS_KEY: "wrong-secret",
+        },
+      });
+      await assert.rejects(
+        () => badCaller.listBuckets(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "FORBIDDEN",
+      );
+    } finally {
+      await closeHttp(mockS3);
+    }
+  });
+
+  it("round-trips unary CRUD and streaming download-object over ConnectRPC via createTestServer", async () => {
     const creds = {
       region: "eu-central-1",
       accessKeyId: "RPCACCESSKEY12345678",
@@ -642,163 +697,110 @@ describe("@moonrake/plugin-seaweedfs", () => {
     const mockS3 = createMockS3Server(creds);
     const endpoint = await listenHttp(mockS3);
 
-    const pluginServer = createPluginServer({
-      plugin,
-      migrations,
+    const outputs = {
+      S3_ENDPOINT: endpoint,
+      S3_REGION: creds.region,
+      S3_PUBLIC_URL: endpoint,
+      S3_ACCESS_KEY_ID: creds.accessKeyId,
+      S3_SECRET_ACCESS_KEY: creds.secretAccessKey,
+    };
+
+    const testServer = await createTestServer(plugin, {
       token: pluginToken,
+      context: {
+        project: "demo",
+        environment: "prod",
+        namespace: "demo-prod",
+        component: "storage",
+        componentType: "seaweedfs",
+        actor: { user: "alice", groups: ["editors"] },
+        outputs,
+      },
     });
-    const addr = await pluginServer.listen(0);
 
     try {
-      const outputs = {
-        S3_ENDPOINT: endpoint,
-        S3_REGION: creds.region,
-        S3_PUBLIC_URL: endpoint,
-        S3_ACCESS_KEY_ID: creds.accessKeyId,
-        S3_SECRET_ACCESS_KEY: creds.secretAccessKey,
-      };
-
       // 1. Auth enforcement
-      const unauth = await connectInvoke({
-        baseUrl: addr.url,
-        action: "list-buckets",
-        outputs,
-        payload: {},
-      });
-      assert.equal(unauth.status, 401);
+      const unauthRes = await fetch(
+        `${testServer.url}/moonrake.plugin.v1.PluginService/InvokeAction`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "connect-protocol-version": "1",
+          },
+          body: JSON.stringify({
+            action: "list-buckets",
+            context: { componentType: "seaweedfs", outputs },
+            payloadJson: "{}",
+          }),
+        },
+      );
+      assert.equal(unauthRes.status, 401);
 
-      // 2. create-bucket
-      const created = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "create-bucket",
-        outputs,
-        payload: { bucket: "media" },
-      });
-      assert.equal(created.status, 200);
+      // 2. createBucket
+      const created = await testServer.caller.createBucket({ bucket: "media" });
+      assert.deepEqual(created, { bucket: "media", created: true });
 
-      // 3. upload-object (binary payload as base64)
+      // 3. uploadObject (binary payload as base64)
       const binaryPayload = Buffer.from(
         "PNG-binary-test-payload-0123456789-abcdefghijklmnopqrstuvwxyz-stream!",
         "utf8",
       );
-      const uploaded = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "upload-object",
-        outputs,
-        payload: {
-          bucket: "media",
-          key: "images/banner.bin",
-          content: binaryPayload.toString("base64"),
-          encoding: "base64",
-          contentType: "application/octet-stream",
-        },
+      const uploaded = await testServer.caller.uploadObject({
+        bucket: "media",
+        key: "images/banner.bin",
+        content: binaryPayload.toString("base64"),
+        encoding: "base64",
+        contentType: "application/octet-stream",
       });
-      assert.equal(uploaded.status, 200);
+      assert.equal(uploaded.size, binaryPayload.byteLength);
 
-      // 4. list-objects with folder prefix
-      const listed = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "list-objects",
-        outputs,
-        payload: { bucket: "media", prefix: "", delimiter: "/" },
+      // 4. listObjects with folder prefix
+      const listed = await testServer.caller.listObjects({
+        bucket: "media",
+        prefix: "",
+        delimiter: "/",
       });
-      assert.equal(listed.status, 200);
-      const listedData: unknown = JSON.parse(String(listed.body["resultJson"]));
-      assert.ok(isPlainRecord(listedData));
-      assert.deepEqual(listedData["prefixes"], ["images/"]);
+      assert.deepEqual(listed.prefixes, ["images/"]);
 
-      // 5. StreamAction download-object (Connect streaming protocol)
-      const streamReqBody = encodeConnectStreamFrame({
-        action: "download-object",
-        context: {
-          project: "demo",
-          environment: "prod",
-          namespace: "demo-prod",
-          component: "storage",
-          componentType: "seaweedfs",
-          actor: { user: "alice", groups: ["viewers"] },
-          outputs,
-        },
-        payloadJson: JSON.stringify({
-          bucket: "media",
-          key: "images/banner.bin",
-        }),
-      });
-
-      const streamRes = await fetch(
-        `${addr.url}/moonrake.plugin.v1.PluginService/StreamAction`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/connect+json",
-            "connect-protocol-version": "1",
-            [PLUGIN_TOKEN_HEADER]: pluginToken,
-          },
-          body: streamReqBody,
-        },
-      );
-      assert.equal(streamRes.status, 200);
-
-      const rawFrames = new Uint8Array(await streamRes.arrayBuffer());
-      const frames = decodeConnectStreamFrames(rawFrames);
-      const messageFrames = frames.filter((f) => f.flags === 0x00);
-
-      assert.ok(messageFrames.length >= 3);
-      assert.equal(messageFrames[0]?.body["event"], "meta");
-
+      // 5. StreamAction downloadObject over ConnectRPC
+      const streamEvents = [];
       const chunkBuffers: Buffer[] = [];
-      for (const frame of messageFrames) {
-        if (frame.body["event"] === "chunk") {
-          const b64 = frame.body["binaryChunk"];
-          assert.equal(typeof b64, "string");
-          chunkBuffers.push(Buffer.from(String(b64), "base64"));
+      for await (const ev of testServer.caller.downloadObject({
+        bucket: "media",
+        key: "images/banner.bin",
+      })) {
+        streamEvents.push(ev);
+        if (ev.event === "chunk" && ev.binaryChunk) {
+          chunkBuffers.push(Buffer.from(ev.binaryChunk));
         }
       }
+
+      assert.ok(streamEvents.length >= 3);
+      assert.equal(streamEvents[0]?.event, "meta");
       assert.ok(chunkBuffers.length > 0);
       assert.deepEqual(Buffer.concat(chunkBuffers), binaryPayload);
 
-      const lastMsg = messageFrames[messageFrames.length - 1];
-      assert.equal(lastMsg?.body["event"], "done");
-      const doneData: unknown = JSON.parse(String(lastMsg?.body["dataJson"]));
-      assert.ok(isPlainRecord(doneData));
-      assert.equal(doneData["bytesSent"], binaryPayload.byteLength);
+      const lastMsg = streamEvents[streamEvents.length - 1];
+      assert.equal(lastMsg?.event, "done");
+      assert.equal(lastMsg?.data?.bytesSent, binaryPayload.byteLength);
 
-      // 6. delete-object & delete-bucket
-      const delObj = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "delete-object",
-        outputs,
-        payload: { bucket: "media", key: "images/banner.bin" },
+      // 6. deleteObject & deleteBucket
+      const delObj = await testServer.caller.deleteObject({
+        bucket: "media",
+        key: "images/banner.bin",
       });
-      assert.equal(delObj.status, 200);
+      assert.equal(delObj.deleted, true);
 
-      const delBucket = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "delete-bucket",
-        outputs,
-        payload: { bucket: "media" },
+      const delBucket = await testServer.caller.deleteBucket({
+        bucket: "media",
       });
-      assert.equal(delBucket.status, 200);
+      assert.equal(delBucket.deleted, true);
 
-      const emptyBuckets = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "list-buckets",
-        outputs,
-        payload: {},
-      });
-      const emptyParsed: unknown = JSON.parse(
-        String(emptyBuckets.body["resultJson"]),
-      );
-      assert.ok(isPlainRecord(emptyParsed));
-      assert.deepEqual(emptyParsed["buckets"], []);
+      const emptyBuckets = await testServer.caller.listBuckets();
+      assert.deepEqual(emptyBuckets.buckets, []);
     } finally {
-      await pluginServer.close();
+      await testServer.close();
       await closeHttp(mockS3);
     }
   });

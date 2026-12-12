@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -15,53 +14,19 @@ import {
   type StatusTone,
 } from "@moonrake/ui";
 import { useEffect, useState } from "react";
+import { api } from "../api.ts";
 
-interface ScannedKeyRow {
-  readonly key: string;
-  readonly type: string;
-  readonly ttl: number;
-}
+type ScannedKeyRow = NonNullable<
+  ReturnType<typeof api.scanKeys.useQuery>["data"]
+>["keys"][number];
 
-interface ScanKeysResult {
-  readonly cursor: string;
-  readonly keys: readonly ScannedKeyRow[];
-}
+type KeyDetail = NonNullable<ReturnType<typeof api.getKey.useQuery>["data"]>;
 
-interface KeyDetailResult {
-  readonly key: string;
-  readonly exists: boolean;
-  readonly type: string;
-  readonly ttl: number;
-  readonly value: unknown;
-}
-
-interface ValkeyStatsResult {
-  readonly pong: string;
-  readonly dbSize: number;
-  readonly version: string;
-  readonly uptimeSeconds: number;
-  readonly connectedClients: number;
-  readonly usedMemoryHuman: string;
-  readonly maxmemoryHuman: string;
-  readonly keyspaceHits: number;
-  readonly keyspaceMisses: number;
-}
-
-type EditableKeyType = "string" | "hash" | "list" | "set" | "zset";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function readNumber(obj: Record<string, unknown>, key: string): number {
-  const val = obj[key];
-  return typeof val === "number" && Number.isFinite(val) ? val : 0;
-}
+type EditableKeyType = NonNullable<
+  Parameters<
+    ReturnType<typeof api.setKey.useMutation>["mutateAsync"]
+  >[0]["type"]
+>;
 
 function isEditableKeyType(value: string): value is EditableKeyType {
   return (
@@ -71,69 +36,6 @@ function isEditableKeyType(value: string): value is EditableKeyType {
     value === "set" ||
     value === "zset"
   );
-}
-
-function parseScanResult(raw: unknown): ScanKeysResult {
-  if (!isRecord(raw)) {
-    return { cursor: "0", keys: [] };
-  }
-  const keys: ScannedKeyRow[] = [];
-  if (Array.isArray(raw["keys"])) {
-    for (const item of raw["keys"]) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      keys.push({
-        key: readString(item, "key"),
-        type: readString(item, "type") || "string",
-        ttl: readNumber(item, "ttl"),
-      });
-    }
-  }
-  return {
-    cursor: readString(raw, "cursor") || "0",
-    keys,
-  };
-}
-
-function parseKeyDetail(raw: unknown): KeyDetailResult {
-  if (!isRecord(raw)) {
-    return { key: "", exists: false, type: "none", ttl: -2, value: null };
-  }
-  return {
-    key: readString(raw, "key"),
-    exists: raw["exists"] === true,
-    type: readString(raw, "type") || "none",
-    ttl: readNumber(raw, "ttl"),
-    value: raw["value"],
-  };
-}
-
-function parseStats(raw: unknown): ValkeyStatsResult {
-  if (!isRecord(raw)) {
-    return {
-      pong: "",
-      dbSize: 0,
-      version: "unknown",
-      uptimeSeconds: 0,
-      connectedClients: 0,
-      usedMemoryHuman: "0B",
-      maxmemoryHuman: "unlimited",
-      keyspaceHits: 0,
-      keyspaceMisses: 0,
-    };
-  }
-  return {
-    pong: readString(raw, "pong"),
-    dbSize: readNumber(raw, "dbSize"),
-    version: readString(raw, "version") || "unknown",
-    uptimeSeconds: readNumber(raw, "uptimeSeconds"),
-    connectedClients: readNumber(raw, "connectedClients"),
-    usedMemoryHuman: readString(raw, "usedMemoryHuman") || "0B",
-    maxmemoryHuman: readString(raw, "maxmemoryHuman") || "unlimited",
-    keyspaceHits: readNumber(raw, "keyspaceHits"),
-    keyspaceMisses: readNumber(raw, "keyspaceMisses"),
-  };
 }
 
 function formatTtl(ttl: number): string {
@@ -176,7 +78,7 @@ function tryParseJson(
   }
 }
 
-function serializeForEditor(detail: KeyDetailResult): string {
+function serializeForEditor(detail: KeyDetail): string {
   if (detail.type === "string" && typeof detail.value === "string") {
     return detail.value;
   }
@@ -229,30 +131,17 @@ const keyColumns: readonly DataTableColumn<ScannedKeyRow>[] = [
 ];
 
 export default function KeysPanel() {
-  const { component } = useComponent();
-  const canSet = useCanAction("set-key");
-  const canDelete = useCanAction("delete-key");
+  const { component } = api.useComponent();
+  const canSet = api.setKey.useCan();
+  const canDelete = api.deleteKey.useCan();
+  const utils = api.useUtils();
 
-  const statsAction = useAction<Record<string, never>, ValkeyStatsResult>(
-    "stats",
-    { parse: parseStats },
-  );
-  const scanAction = useAction<
-    { pattern?: string; cursor?: string; count?: number },
-    ScanKeysResult
-  >("scan-keys", { parse: parseScanResult });
-  const getKeyAction = useAction<{ key: string }, KeyDetailResult>("get-key", {
-    parse: parseKeyDetail,
+  const [patternInput, setPatternInput] = useState("*");
+  const [scanParams, setScanParams] = useState({
+    pattern: "*",
+    cursor: "0",
+    count: 50,
   });
-  const setKeyAction = useAction<{
-    key: string;
-    type: EditableKeyType;
-    value: unknown;
-    ttlSeconds?: number;
-  }>("set-key");
-  const deleteKeyAction = useAction<{ keys: string[] }>("delete-key");
-
-  const [pattern, setPattern] = useState("*");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [editorValue, setEditorValue] = useState("");
   const [editorTtl, setEditorTtl] = useState("");
@@ -264,32 +153,44 @@ export default function KeysPanel() {
   const [newKeyValue, setNewKeyValue] = useState("");
   const [newKeyTtl, setNewKeyTtl] = useState("");
 
-  const runStats = statsAction.run;
-  const runScan = scanAction.run;
+  const statsQuery = api.stats.useQuery();
+  const scanQuery = api.scanKeys.useQuery(scanParams);
+  const getKeyQuery = api.getKey.useQuery(
+    { key: selectedKey ?? "" },
+    { enabled: selectedKey !== null },
+  );
+
+  const setKeyMutation = api.setKey.useMutation({
+    onSuccess: () => {
+      utils.scanKeys.invalidate();
+      utils.getKey.invalidate();
+      utils.stats.invalidate();
+    },
+  });
+  const deleteKeyMutation = api.deleteKey.useMutation({
+    onSuccess: () => {
+      utils.scanKeys.invalidate();
+      utils.stats.invalidate();
+    },
+  });
 
   useEffect(() => {
-    void runStats({}).catch(() => {});
-    void runScan({ pattern: "*", cursor: "0", count: 50 }).catch(() => {});
-  }, [runStats, runScan]);
-
-  useEffect(() => {
-    if (getKeyAction.data) {
-      setEditorValue(serializeForEditor(getKeyAction.data));
+    if (getKeyQuery.data && getKeyQuery.data.key === selectedKey) {
+      setEditorValue(serializeForEditor(getKeyQuery.data));
       setEditorTtl(
-        getKeyAction.data.ttl > 0 ? String(getKeyAction.data.ttl) : "",
+        getKeyQuery.data.ttl > 0 ? String(getKeyQuery.data.ttl) : "",
       );
       setEditorError(null);
     }
-  }, [getKeyAction.data]);
+  }, [getKeyQuery.data, selectedKey]);
 
   const handleSelectKey = (row: ScannedKeyRow) => {
     setCreating(false);
     setSelectedKey(row.key);
-    void getKeyAction.run({ key: row.key }).catch(() => {});
   };
 
   const handleSaveExisting = async () => {
-    const detail = getKeyAction.data;
+    const detail = getKeyQuery.data;
     if (!detail || !isEditableKeyType(detail.type)) {
       return;
     }
@@ -311,16 +212,12 @@ export default function KeysPanel() {
         ? parsedTtl
         : undefined;
 
-    await setKeyAction.run({
+    await setKeyMutation.mutateAsync({
       key: detail.key,
       type: detail.type,
       value: payloadValue,
       ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     });
-    await Promise.all([
-      getKeyAction.run({ key: detail.key }),
-      scanAction.run({ pattern, cursor: "0", count: 50 }),
-    ]);
   };
 
   const handleCreateKey = async () => {
@@ -347,7 +244,7 @@ export default function KeysPanel() {
         ? parsedTtl
         : undefined;
 
-    await setKeyAction.run({
+    await setKeyMutation.mutateAsync({
       key: trimmedName,
       type: newKeyType,
       value: payloadValue,
@@ -358,15 +255,13 @@ export default function KeysPanel() {
     setNewKeyName("");
     setNewKeyValue("");
     setNewKeyTtl("");
-    await Promise.all([
-      scanAction.run({ pattern, cursor: "0", count: 50 }),
-      getKeyAction.run({ key: trimmedName }),
-      statsAction.run({}),
-    ]);
   };
 
-  const detail = getKeyAction.data;
-  const stats = statsAction.data;
+  const detail =
+    selectedKey !== null && getKeyQuery.data?.key === selectedKey
+      ? getKeyQuery.data
+      : undefined;
+  const stats = statsQuery.data;
   const parsedJsonForString: { ok: true; value: unknown } | { ok: false } =
     detail?.type === "string" && typeof detail.value === "string"
       ? tryParseJson(detail.value)
@@ -376,8 +271,8 @@ export default function KeysPanel() {
     <div className="flex h-full flex-col gap-2 pr-2">
       <div className="flex items-center gap-2">
         <Input
-          value={pattern}
-          onChange={(e) => setPattern(e.target.value)}
+          value={patternInput}
+          onChange={(e) => setPatternInput(e.target.value)}
           placeholder="Key glob pattern (e.g. session:*)"
           aria-label="Key pattern"
           className="flex-1"
@@ -385,36 +280,40 @@ export default function KeysPanel() {
         <Button
           size="sm"
           variant="outline"
-          isDisabled={scanAction.isLoading}
+          isDisabled={scanQuery.isFetching}
           onPress={() => {
-            void scanAction
-              .run({ pattern: pattern || "*", cursor: "0", count: 50 })
-              .catch(() => {});
+            const nextPattern = patternInput || "*";
+            if (
+              scanParams.pattern === nextPattern &&
+              scanParams.cursor === "0"
+            ) {
+              void scanQuery.refetch();
+            } else {
+              setScanParams({ pattern: nextPattern, cursor: "0", count: 50 });
+            }
           }}
         >
           Scan
         </Button>
       </div>
 
-      {scanAction.error && (
+      {scanQuery.error && (
         <ErrorState
           compact
           title="Scan failed"
-          error={scanAction.error}
+          error={scanQuery.error}
           onRetry={() => {
-            void scanAction
-              .run({ pattern: pattern || "*", cursor: "0", count: 50 })
-              .catch(() => {});
+            void scanQuery.refetch();
           }}
         />
       )}
 
       <DataTable
-        data={scanAction.data?.keys ?? []}
+        data={scanQuery.data?.keys ?? []}
         columns={keyColumns}
         getRowId={(row) => row.key}
         onRowClick={handleSelectKey}
-        isLoading={scanAction.isLoading && !scanAction.data}
+        isLoading={scanQuery.isLoading && !scanQuery.data}
         compact
         stickyHeader
         className="min-h-0 flex-1"
@@ -426,21 +325,19 @@ export default function KeysPanel() {
           />
         }
         toolbar={
-          scanAction.data && scanAction.data.cursor !== "0" ? (
+          scanQuery.data && scanQuery.data.cursor !== "0" ? (
             <Button
               size="sm"
               variant="outline"
               onPress={() => {
-                void scanAction
-                  .run({
-                    pattern: pattern || "*",
-                    cursor: scanAction.data?.cursor ?? "0",
-                    count: 50,
-                  })
-                  .catch(() => {});
+                setScanParams({
+                  pattern: patternInput || "*",
+                  cursor: scanQuery.data?.cursor ?? "0",
+                  count: 50,
+                });
               }}
             >
-              Next Cursor ({scanAction.data.cursor})
+              Next Cursor ({scanQuery.data.cursor})
             </Button>
           ) : undefined
         }
@@ -515,7 +412,7 @@ export default function KeysPanel() {
           <div className="flex justify-end">
             <ActionButton
               size="sm"
-              isLoading={setKeyAction.isLoading}
+              isLoading={setKeyMutation.isPending}
               loadingLabel="Saving..."
               onAction={handleCreateKey}
             >
@@ -528,18 +425,22 @@ export default function KeysPanel() {
           title="Select a key"
           description="Click any key in the table to inspect its value, TTL, and structure."
         />
-      ) : getKeyAction.error ? (
+      ) : getKeyQuery.error ? (
         <ErrorState
           title="Failed to load key"
-          error={getKeyAction.error}
+          error={getKeyQuery.error}
           onRetry={() => {
-            void getKeyAction.run({ key: selectedKey }).catch(() => {});
+            void getKeyQuery.refetch();
           }}
         />
-      ) : !detail || !detail.exists ? (
+      ) : !detail?.exists ? (
         <EmptyState
-          title="Key not found"
-          description={`"${selectedKey}" may have expired or been deleted.`}
+          title={getKeyQuery.isFetching ? "Loading key..." : "Key not found"}
+          description={
+            getKeyQuery.isFetching
+              ? `Fetching "${selectedKey}"...`
+              : `"${selectedKey}" may have expired or been deleted.`
+          }
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -561,8 +462,9 @@ export default function KeysPanel() {
               <Button
                 size="sm"
                 variant="outline"
+                isDisabled={getKeyQuery.isFetching}
                 onPress={() => {
-                  void getKeyAction.run({ key: detail.key }).catch(() => {});
+                  void getKeyQuery.refetch();
                 }}
               >
                 Reload
@@ -571,7 +473,7 @@ export default function KeysPanel() {
                 <ActionButton
                   size="sm"
                   variant="destructive"
-                  isLoading={deleteKeyAction.isLoading}
+                  isLoading={deleteKeyMutation.isPending}
                   loadingLabel="Deleting..."
                   confirm={{
                     title: `Delete "${detail.key}"?`,
@@ -579,17 +481,8 @@ export default function KeysPanel() {
                     confirmLabel: "Delete Key",
                   }}
                   onAction={async () => {
-                    await deleteKeyAction.run({ keys: [detail.key] });
+                    await deleteKeyMutation.mutateAsync({ keys: [detail.key] });
                     setSelectedKey(null);
-                    getKeyAction.reset();
-                    await Promise.all([
-                      scanAction.run({
-                        pattern: pattern || "*",
-                        cursor: "0",
-                        count: 50,
-                      }),
-                      statsAction.run({}),
-                    ]);
                   }}
                 >
                   Delete
@@ -622,12 +515,14 @@ export default function KeysPanel() {
               className="flex-1"
             />
 
-            {(editorError || setKeyAction.error || deleteKeyAction.error) && (
+            {(editorError ||
+              setKeyMutation.error ||
+              deleteKeyMutation.error) && (
               <ErrorState
                 compact
                 title="Operation failed"
                 message={editorError ?? undefined}
-                error={setKeyAction.error ?? deleteKeyAction.error}
+                error={setKeyMutation.error ?? deleteKeyMutation.error}
               />
             )}
 
@@ -644,7 +539,7 @@ export default function KeysPanel() {
                 />
                 <ActionButton
                   size="sm"
-                  isLoading={setKeyAction.isLoading}
+                  isLoading={setKeyMutation.isPending}
                   loadingLabel="Saving..."
                   onAction={handleSaveExisting}
                 >
@@ -663,7 +558,7 @@ export default function KeysPanel() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-semibold text-foreground">
-            {component.name}
+            {component}
           </h2>
           <StatusBadge
             tone={stats?.pong === "PONG" ? "success" : "neutral"}
@@ -677,11 +572,10 @@ export default function KeysPanel() {
           <Button
             size="sm"
             variant="outline"
+            isDisabled={statsQuery.isFetching || scanQuery.isFetching}
             onPress={() => {
-              void statsAction.run({}).catch(() => {});
-              void scanAction
-                .run({ pattern: pattern || "*", cursor: "0", count: 50 })
-                .catch(() => {});
+              void statsQuery.refetch();
+              void scanQuery.refetch();
             }}
           >
             Refresh

@@ -1,9 +1,18 @@
-import type { ActionHandlerContext } from "@moonrake/plugin";
+import { PluginError } from "@moonrake/plugin";
 
 export interface NatsConnectionConfig {
   readonly server: string;
   readonly user?: string;
   readonly password?: string;
+}
+
+export interface ResolveNatsConnectionArgs {
+  readonly component: string;
+  readonly namespace: string;
+  readonly settings: {
+    readonly username?: string;
+  };
+  readonly outputs: Readonly<Record<string, string | undefined>>;
 }
 
 export interface NatsStreamSummary {
@@ -115,18 +124,18 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
 }
 
 function resolveConnectionConfig(
-  ctx: ActionHandlerContext,
+  args: ResolveNatsConnectionArgs,
 ): NatsConnectionConfig {
-  const natsUrl = ctx.outputs["NATS_URL"];
+  const natsUrl = args.outputs["NATS_URL"];
   if (natsUrl && natsUrl.trim().length > 0) {
     try {
       const parsed = new URL(natsUrl);
       const user = parsed.username
         ? decodeURIComponent(parsed.username)
-        : ctx.outputs["NATS_USER"];
+        : args.outputs["NATS_USER"];
       const password = parsed.password
         ? decodeURIComponent(parsed.password)
-        : ctx.outputs["NATS_PASSWORD"];
+        : args.outputs["NATS_PASSWORD"];
       const port = parsed.port || "4222";
       return {
         server: `nats://${parsed.hostname}:${port}`,
@@ -139,17 +148,13 @@ function resolveConnectionConfig(
   }
 
   const host =
-    ctx.outputs["NATS_HOST"] ??
-    (ctx.component && ctx.namespace
-      ? `${ctx.component}.${ctx.namespace}.svc`
+    args.outputs["NATS_HOST"] ??
+    (args.component && args.namespace
+      ? `${args.component}.${args.namespace}.svc`
       : "127.0.0.1");
-  const port = ctx.outputs["NATS_PORT"] ?? "4222";
-  const settingsUser =
-    typeof ctx.settings["username"] === "string"
-      ? ctx.settings["username"]
-      : undefined;
-  const user = ctx.outputs["NATS_USER"] ?? settingsUser;
-  const password = ctx.outputs["NATS_PASSWORD"];
+  const port = args.outputs["NATS_PORT"] ?? "4222";
+  const user = args.outputs["NATS_USER"] ?? args.settings.username;
+  const password = args.outputs["NATS_PASSWORD"];
 
   return {
     server: `nats://${host}:${port}`,
@@ -264,7 +269,10 @@ function createDefaultConnector(): NatsConnector {
   const connect = async (config: NatsConnectionConfig): Promise<NatsClient> => {
     const mod: unknown = await import("nats");
     if (!isPlainRecord(mod) || typeof mod["connect"] !== "function") {
-      throw new Error("Unable to load connect() from the 'nats' package");
+      throw new PluginError(
+        "INTERNAL",
+        "Unable to load connect() from the 'nats' package",
+      );
     }
 
     const connectFn = mod["connect"];

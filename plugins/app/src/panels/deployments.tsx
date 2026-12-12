@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -9,84 +8,34 @@ import {
   Input,
   StatusBadge,
 } from "@moonrake/ui";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { api } from "../api.ts";
 
-interface RevisionRow {
-  readonly revision: number;
-  readonly name: string;
-  readonly image: string;
-  readonly desiredReplicas: number;
-  readonly readyReplicas: number;
-  readonly createdAt: string;
-  readonly active: boolean;
-}
-
-interface ListDeploymentsResult {
-  readonly currentRevision: number;
-  readonly revisions: readonly RevisionRow[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function readNumber(obj: Record<string, unknown>, key: string): number {
-  const val = obj[key];
-  return typeof val === "number" && Number.isFinite(val) ? val : 0;
-}
-
-function parseDeployments(raw: unknown): ListDeploymentsResult {
-  if (!isRecord(raw)) {
-    return { currentRevision: 0, revisions: [] };
-  }
-  const revisions: RevisionRow[] = [];
-  if (Array.isArray(raw["revisions"])) {
-    for (const item of raw["revisions"]) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      revisions.push({
-        revision: readNumber(item, "revision"),
-        name: readString(item, "name"),
-        image: readString(item, "image"),
-        desiredReplicas: readNumber(item, "desiredReplicas"),
-        readyReplicas: readNumber(item, "readyReplicas"),
-        createdAt: readString(item, "createdAt"),
-        active: item["active"] === true,
-      });
-    }
-  }
-  return {
-    currentRevision: readNumber(raw, "currentRevision"),
-    revisions,
-  };
-}
+type RevisionRow = NonNullable<
+  ReturnType<typeof api.listDeployments.useQuery>["data"]
+>["revisions"][number];
 
 export default function DeploymentsPanel() {
-  const { component } = useComponent();
-  const canDeploy = useCanAction("deploy");
-  const canRollback = useCanAction("rollback");
+  const { component } = api.useComponent();
+  const canDeploy = api.deploy.useCan();
+  const canRollback = api.rollback.useCan();
+  const utils = api.useUtils();
 
-  const listAction = useAction<Record<string, never>, ListDeploymentsResult>(
-    "list-deployments",
-    { parse: parseDeployments },
-  );
-  const deployAction = useAction<{ tag?: string; image?: string }>("deploy");
-  const rollbackAction = useAction<{ revision?: number }>("rollback");
+  const listQuery = api.listDeployments.useQuery();
+  const deployMutation = api.deploy.useMutation({
+    onSuccess: () => {
+      utils.listDeployments.invalidate();
+      utils.getStatus.invalidate();
+    },
+  });
+  const rollbackMutation = api.rollback.useMutation({
+    onSuccess: () => {
+      utils.listDeployments.invalidate();
+      utils.getStatus.invalidate();
+    },
+  });
 
   const [tagInput, setTagInput] = useState("");
-
-  const runList = listAction.run;
-  useEffect(() => {
-    void runList({}).catch(() => {
-      // Surfaced via listAction.error.
-    });
-  }, [runList]);
 
   const columns: readonly DataTableColumn<RevisionRow>[] = [
     {
@@ -137,16 +86,15 @@ export default function DeploymentsPanel() {
           <ActionButton
             size="sm"
             variant="outline"
-            isLoading={rollbackAction.isLoading}
+            isLoading={rollbackMutation.isPending}
             loadingLabel="Rolling back..."
             confirm={{
               title: `Roll back to revision #${row.revision}?`,
-              description: `Deployment "${component.name}" will switch back to ${row.image || "this revision"}.`,
+              description: `Deployment "${component}" will switch back to ${row.image || "this revision"}.`,
               confirmLabel: "Roll back",
             }}
             onAction={async () => {
-              await rollbackAction.run({ revision: row.revision });
-              await listAction.run({});
+              await rollbackMutation.mutateAsync({ revision: row.revision });
             }}
           >
             Rollback
@@ -163,16 +111,16 @@ export default function DeploymentsPanel() {
             Deployments
           </h2>
           <p className="text-xs text-muted-foreground">
-            ReplicaSet revision history and image rollouts for {component.name}.
+            ReplicaSet revision history and image rollouts for {component}.
           </p>
         </div>
 
         <Button
           variant="outline"
           size="sm"
-          isDisabled={listAction.isLoading}
+          isDisabled={listQuery.isFetching}
           onPress={() => {
-            void listAction.run({}).catch(() => {});
+            void listQuery.refetch();
           }}
         >
           Refresh
@@ -191,17 +139,16 @@ export default function DeploymentsPanel() {
           <ActionButton
             size="sm"
             isDisabled={tagInput.trim().length === 0}
-            isLoading={deployAction.isLoading}
+            isLoading={deployMutation.isPending}
             loadingLabel="Deploying..."
             onAction={async () => {
               const trimmed = tagInput.trim();
               if (trimmed.includes("/") || trimmed.includes(":")) {
-                await deployAction.run({ image: trimmed });
+                await deployMutation.mutateAsync({ image: trimmed });
               } else {
-                await deployAction.run({ tag: trimmed });
+                await deployMutation.mutateAsync({ tag: trimmed });
               }
               setTagInput("");
-              await listAction.run({});
             }}
           >
             Deploy Tag
@@ -209,15 +156,17 @@ export default function DeploymentsPanel() {
         </div>
       )}
 
-      {(listAction.error || deployAction.error || rollbackAction.error) && (
+      {(listQuery.error || deployMutation.error || rollbackMutation.error) && (
         <ErrorState
           compact
           title="Deployment operation failed"
-          error={listAction.error ?? deployAction.error ?? rollbackAction.error}
+          error={
+            listQuery.error ?? deployMutation.error ?? rollbackMutation.error
+          }
           onRetry={
-            listAction.error
+            listQuery.error
               ? () => {
-                  void listAction.run({}).catch(() => {});
+                  void listQuery.refetch();
                 }
               : undefined
           }
@@ -225,10 +174,10 @@ export default function DeploymentsPanel() {
       )}
 
       <DataTable
-        data={listAction.data?.revisions ?? []}
+        data={listQuery.data?.revisions ?? []}
         columns={columns}
         getRowId={(row) => row.name}
-        isLoading={listAction.isLoading && !listAction.data}
+        isLoading={listQuery.isLoading && !listQuery.data}
         searchable
         searchPlaceholder="Filter revisions or images..."
         emptyState={

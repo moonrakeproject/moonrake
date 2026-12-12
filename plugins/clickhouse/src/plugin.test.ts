@@ -4,12 +4,14 @@ import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { serializeManifest } from "@moonrake/plugin";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
-import { migrations } from "./migrations/index.ts";
+  createCanProxy,
+  serializeManifest,
+  toManifestPanels,
+} from "@moonrake/plugin";
+import { PLUGIN_TOKEN_HEADER } from "@moonrake/plugin/server";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
+import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 
 interface CapturedRequest {
@@ -210,9 +212,15 @@ async function callConnectRpc(args: {
 }
 
 describe("clickhouse plugin", () => {
-  it("serializes a valid manifest with zero K8s permissions and matching schema snapshot", () => {
-    const manifest = serializeManifest(plugin, "0.1.0");
+  it("serializes a valid manifest with zero K8s permissions, lazy panels, and matching schema snapshot", () => {
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
+      pluginApiVersion: "0.1.0",
+    });
+
     assert.equal(manifest.name, "clickhouse");
+    assert.equal(manifest.uiEntry, "entry.js");
     assert.equal(manifest.componentTypes.length, 1);
     assert.equal(manifest.componentTypes[0]?.id, "clickhouse");
     assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
@@ -255,94 +263,70 @@ describe("clickhouse plugin", () => {
       ["sql-console", "tables"],
     );
 
+    const canQueryOnly = createCanProxy<typeof plugin.actions>(
+      new Set(["query"]),
+    );
+    const defaultVersion: "25.3" = "25.3";
+    const panelVisibilityCtx = {
+      can: canQueryOnly,
+      settings: {
+        version: defaultVersion,
+        database: "default",
+        username: "default",
+        storageSize: "20Gi",
+        maxMemoryUsageGb: 4,
+        cpu: "1000m",
+        memory: "2Gi",
+      },
+      component: {
+        name: "analytics-ch",
+        type: "clickhouse",
+        project: "demo",
+        environment: "prod",
+      },
+    };
+    assert.equal(panels[0]?.visible?.(panelVisibilityCtx), true);
+    assert.equal(panels[1]?.visible?.(panelVisibilityCtx), false);
+
     const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
     const snapshotPath = join(
       pluginDir,
-      ".moonrake",
-      "snapshots",
-      "clickhouse.schema.json",
+      "migrations",
+      "meta",
+      "clickhouse_v1.snapshot.json",
     );
     const snapshotRaw: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
     assert.ok(isPlainRecord(snapshotRaw));
-    assert.equal(snapshotRaw["schemaVersion"], 1);
     assert.deepEqual(
-      canonicalize(snapshotRaw["schema"]),
+      canonicalize(snapshotRaw),
       canonicalize(manifest.componentTypes[0]?.settingsSchema),
     );
   });
 
-  it("handles query, execute, and table-sizes over ConnectRPC against a mock ClickHouse server", async () => {
+  it("invokes query, execute, and tableSizes in-process via createTestCaller", async () => {
     const mockCh = await startMockClickHouse();
-    const token = "clickhouse-test-token";
-    const pluginServer = createPluginServer({
-      plugin,
-      migrations,
-      token,
-      pluginApiVersion: "0.1.0",
-    });
-
-    const addr = await pluginServer.listen(0);
-    const baseContext = {
-      project: "demo",
-      environment: "prod",
-      namespace: "demo-prod",
-      component: "analytics-ch",
-      componentType: "clickhouse",
-      actor: { user: "alice", groups: ["editors"] },
-      settings: { database: "analytics", username: "analytics" },
-      variables: {},
-      outputs: {
-        CLICKHOUSE_URL: `${mockCh.baseUrl}/analytics`,
-        CLICKHOUSE_DATABASE: "analytics",
-        CLICKHOUSE_USER: "analytics",
-        CLICKHOUSE_PASSWORD: "ch-secret-pass",
-      },
-    };
 
     try {
-      // 1. Health RPC
-      const health = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "Health",
-        body: {},
-      });
-      assert.equal(health.status, 200);
-      assert.equal(health.json["status"], "ok");
-      assert.equal(health.json["pluginVersion"], "0.1.0");
-
-      // 2. Unauthorized InvokeAction rejected
-      const unauth = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        body: {
-          action: "query",
-          context: baseContext,
-          payloadJson: JSON.stringify({ sql: "SELECT 1" }),
+      const caller = createTestCaller(plugin, {
+        project: "demo",
+        environment: "prod",
+        component: "analytics-ch",
+        componentType: "clickhouse",
+        settings: { database: "analytics", username: "analytics" },
+        outputs: {
+          CLICKHOUSE_URL: `${mockCh.baseUrl}/analytics`,
+          CLICKHOUSE_DATABASE: "analytics",
+          CLICKHOUSE_USER: "analytics",
+          CLICKHOUSE_PASSWORD: "ch-secret-pass",
         },
       });
-      assert.equal(unauth.status, 401);
 
-      // 3. Read-only query enforces readonly=1 and returns telemetry
-      const queryRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "query",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            sql: "SELECT id, event FROM events;",
-            limit: 100,
-          }),
-        },
+      const queryData = await caller.query({
+        sql: "SELECT id, event FROM events;",
+        limit: 100,
       });
-      assert.equal(queryRes.status, 200);
-      const queryJson = queryRes.json["resultJson"];
-      assert.equal(typeof queryJson, "string");
-      const queryData: unknown = JSON.parse(String(queryJson));
-      assert.ok(isPlainRecord(queryData));
-      assert.equal(queryData["rowCount"], 2);
-      assert.deepEqual(queryData["statistics"], {
+      assert.equal(queryData.rowCount, 2);
+      assert.deepEqual(queryData.statistics, {
         elapsed: 0.0124,
         rows_read: 2,
         bytes_read: 512,
@@ -358,51 +342,88 @@ describe("clickhouse plugin", () => {
       assert.equal(lastQueryReq.headers["x-clickhouse-key"], "ch-secret-pass");
       assert.match(lastQueryReq.body, /FORMAT JSON$/);
 
-      // 4. Execute DDL does NOT pass readonly=1
-      const execRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "execute",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            sql: "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id",
-          }),
-        },
+      const execData = await caller.execute({
+        sql: "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id",
       });
-      assert.equal(execRes.status, 200);
-      const execData: unknown = JSON.parse(String(execRes.json["resultJson"]));
-      assert.ok(isPlainRecord(execData));
-      assert.equal(execData["rowCount"], 0);
+      assert.equal(execData.rowCount, 0);
       const execReq = mockCh.requests[1];
       assert.ok(execReq !== undefined);
       const execReqUrl = new URL(execReq.url, mockCh.baseUrl);
       assert.equal(execReqUrl.searchParams.get("readonly"), null);
 
-      // 5. table-sizes queries system.parts with readonly=1
-      const sizesRes = await callConnectRpc({
-        baseUrl: addr.url,
+      const sizesData = await caller.tableSizes();
+      assert.equal(sizesData.totalRows, 1750000);
+      assert.equal(sizesData.totalBytesOnDisk, 5242880);
+      assert.equal(sizesData.totalUncompressedBytes, 24117248);
+      assert.equal(sizesData.tables.length, 2);
+    } finally {
+      await mockCh.close();
+    }
+  });
+
+  it("handles query, execute, and tableSizes over ConnectRPC via createTestServer", async () => {
+    const mockCh = await startMockClickHouse();
+    const token = "clickhouse-test-token";
+    const testServer = await createTestServer(plugin, {
+      token,
+      pluginApiVersion: "0.1.0",
+      context: {
+        project: "demo",
+        environment: "prod",
+        namespace: "demo-prod",
+        component: "analytics-ch",
+        componentType: "clickhouse",
+        actor: { user: "alice", groups: ["editors"] },
+        settings: { database: "analytics", username: "analytics" },
+        outputs: {
+          CLICKHOUSE_URL: `${mockCh.baseUrl}/analytics`,
+          CLICKHOUSE_DATABASE: "analytics",
+          CLICKHOUSE_USER: "analytics",
+          CLICKHOUSE_PASSWORD: "ch-secret-pass",
+        },
+      },
+    });
+
+    try {
+      // 1. Health RPC
+      const health = await callConnectRpc({
+        baseUrl: testServer.url,
+        method: "Health",
+        body: {},
+      });
+      assert.equal(health.status, 200);
+      assert.equal(health.json["status"], "ok");
+      assert.equal(health.json["pluginVersion"], "0.1.0");
+
+      // 2. Unauthorized InvokeAction rejected
+      const unauth = await callConnectRpc({
+        baseUrl: testServer.url,
         method: "InvokeAction",
-        token,
         body: {
-          action: "table-sizes",
-          context: baseContext,
-          payloadJson: JSON.stringify({}),
+          action: "query",
+          payloadJson: JSON.stringify({ sql: "SELECT 1" }),
         },
       });
-      assert.equal(sizesRes.status, 200);
-      const sizesData: unknown = JSON.parse(
-        String(sizesRes.json["resultJson"]),
-      );
-      assert.ok(isPlainRecord(sizesData));
-      assert.equal(sizesData["totalRows"], 1750000);
-      assert.equal(sizesData["totalBytesOnDisk"], 5242880);
-      assert.equal(sizesData["totalUncompressedBytes"], 24117248);
-      assert.ok(Array.isArray(sizesData["tables"]));
-      assert.equal(sizesData["tables"].length, 2);
+      assert.equal(unauth.status, 401);
+
+      // 3. Typed ConnectRPC calls via testServer.caller
+      const queryData = await testServer.caller.query({
+        sql: "SELECT id, event FROM events;",
+        limit: 50,
+      });
+      assert.equal(queryData.rowCount, 2);
+      assert.equal(queryData.columns.length, 2);
+
+      const execData = await testServer.caller.execute({
+        sql: "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id",
+      });
+      assert.equal(execData.rowCount, 0);
+
+      const sizesData = await testServer.caller.tableSizes({});
+      assert.equal(sizesData.tables.length, 2);
+      assert.equal(sizesData.totalRows, 1750000);
     } finally {
-      await pluginServer.close();
+      await testServer.close();
       await mockCh.close();
     }
   });

@@ -1,4 +1,3 @@
-import { useAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   BarChart,
@@ -10,77 +9,8 @@ import {
   MetricCard,
   StatusBadge,
 } from "@moonrake/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
-
-interface TableSizeRow {
-  readonly database: string;
-  readonly table: string;
-  readonly rows: number;
-  readonly bytes_on_disk: number;
-  readonly data_uncompressed_bytes: number;
-  readonly compression_ratio: number;
-  readonly parts_count: number;
-}
-
-interface TableSizesResult {
-  readonly tables: readonly TableSizeRow[];
-  readonly totalBytesOnDisk: number;
-  readonly totalUncompressedBytes: number;
-  readonly totalRows: number;
-}
-
-interface TableSizesInput {
-  readonly includeSystem: boolean;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function toNumber(value: unknown): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return 0;
-}
-
-function parseTableSizesResult(raw: unknown): TableSizesResult {
-  if (!isPlainRecord(raw)) {
-    return {
-      tables: [],
-      totalBytesOnDisk: 0,
-      totalUncompressedBytes: 0,
-      totalRows: 0,
-    };
-  }
-
-  const tables: TableSizeRow[] = [];
-  if (Array.isArray(raw["tables"])) {
-    for (const item of raw["tables"]) {
-      if (isPlainRecord(item)) {
-        tables.push({
-          database:
-            typeof item["database"] === "string" ? item["database"] : "",
-          table: typeof item["table"] === "string" ? item["table"] : "",
-          rows: toNumber(item["rows"]),
-          bytes_on_disk: toNumber(item["bytes_on_disk"]),
-          data_uncompressed_bytes: toNumber(item["data_uncompressed_bytes"]),
-          compression_ratio: toNumber(item["compression_ratio"]),
-          parts_count: toNumber(item["parts_count"]),
-        });
-      }
-    }
-  }
-
-  return {
-    tables,
-    totalBytesOnDisk: toNumber(raw["totalBytesOnDisk"]),
-    totalUncompressedBytes: toNumber(raw["totalUncompressedBytes"]),
-    totalRows: toNumber(raw["totalRows"]),
-  };
-}
+import { useMemo, useState } from "react";
+import { api } from "../api.ts";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -96,28 +26,14 @@ function formatBytes(bytes: number): string {
 }
 
 export default function TablesPanel() {
-  const { component } = useComponent();
+  const { component } = api.useComponent();
   const [includeSystem, setIncludeSystem] = useState(false);
 
-  const tableSizesAction = useAction<TableSizesInput, TableSizesResult>(
-    "table-sizes",
-    { parse: parseTableSizesResult },
-  );
+  const tableSizesQuery = api.tableSizes.useQuery({ includeSystem });
 
-  const runAction = tableSizesAction.run;
-  const loadTables = useCallback(
-    async (withSystem: boolean) => {
-      await runAction({ includeSystem: withSystem });
-    },
-    [runAction],
-  );
-
-  useEffect(() => {
-    void loadTables(includeSystem);
-  }, [includeSystem, loadTables]);
-
-  const data = tableSizesAction.data;
+  const data = tableSizesQuery.data;
   const tables = data?.tables ?? [];
+  type TableSizeRow = (typeof tables)[number];
 
   const overallRatio = useMemo(() => {
     if (!data || data.totalBytesOnDisk <= 0) return 0;
@@ -238,7 +154,7 @@ export default function TablesPanel() {
         <div>
           <h2 className="text-base font-semibold">Tables &amp; Sizes</h2>
           <p className="text-xs text-muted-foreground">
-            Active storage parts and compression breakdown for {component.name}
+            Active storage parts and compression breakdown for {component}
           </p>
         </div>
 
@@ -255,21 +171,23 @@ export default function TablesPanel() {
           <ActionButton
             variant="outline"
             size="sm"
-            isLoading={tableSizesAction.isLoading}
+            isLoading={tableSizesQuery.isFetching}
             loadingLabel="Refreshing..."
-            onAction={() => loadTables(includeSystem)}
+            onAction={async () => {
+              await tableSizesQuery.refetch();
+            }}
           >
             Refresh
           </ActionButton>
         </div>
       </div>
 
-      {tableSizesAction.error && (
+      {tableSizesQuery.error && (
         <ErrorState
           title="Failed to load table sizes"
-          error={tableSizesAction.error}
+          error={tableSizesQuery.error}
           onRetry={() => {
-            void loadTables(includeSystem);
+            void tableSizesQuery.refetch();
           }}
           compact
         />
@@ -310,8 +228,8 @@ export default function TablesPanel() {
         </div>
       )}
 
-      {!tableSizesAction.error &&
-      !tableSizesAction.isLoading &&
+      {!tableSizesQuery.error &&
+      !tableSizesQuery.isLoading &&
       tables.length === 0 ? (
         <EmptyState
           title="No active table parts found"
@@ -326,7 +244,7 @@ export default function TablesPanel() {
           searchable
           searchPlaceholder="Filter tables..."
           defaultSort={{ columnId: "bytes_on_disk", direction: "desc" }}
-          isLoading={tableSizesAction.isLoading && tables.length === 0}
+          isLoading={tableSizesQuery.isLoading && tables.length === 0}
           pageSize={25}
           compact
         />

@@ -1,6 +1,0 @@
-apiVersion: v2
-name: seaweedfs-backend
-description: ConnectRPC backend chart for the SeaweedFS Moonrake plugin
-type: application
-version: 0.1.0
-appVersion: "0.1.0"

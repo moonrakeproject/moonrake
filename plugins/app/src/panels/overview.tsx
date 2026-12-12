@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -12,82 +11,11 @@ import {
   type StatusTone,
 } from "@moonrake/ui";
 import { useEffect, useState } from "react";
+import { api } from "../api.ts";
 
-interface PodRow {
-  readonly name: string;
-  readonly phase: string;
-  readonly ready: boolean;
-  readonly restarts: number;
-  readonly image: string;
-  readonly startedAt?: string;
-}
-
-interface AppStatusResult {
-  readonly phase: string;
-  readonly image: string;
-  readonly revision: number;
-  readonly desiredReplicas: number;
-  readonly readyReplicas: number;
-  readonly availableReplicas: number;
-  readonly updatedReplicas: number;
-  readonly pods: readonly PodRow[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function readNumber(obj: Record<string, unknown>, key: string): number {
-  const val = obj[key];
-  return typeof val === "number" && Number.isFinite(val) ? val : 0;
-}
-
-function parseAppStatus(raw: unknown): AppStatusResult {
-  if (!isRecord(raw)) {
-    return {
-      phase: "unknown",
-      image: "",
-      revision: 0,
-      desiredReplicas: 0,
-      readyReplicas: 0,
-      availableReplicas: 0,
-      updatedReplicas: 0,
-      pods: [],
-    };
-  }
-  const pods: PodRow[] = [];
-  if (Array.isArray(raw["pods"])) {
-    for (const item of raw["pods"]) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      const startedAt = readString(item, "startedAt");
-      pods.push({
-        name: readString(item, "name"),
-        phase: readString(item, "phase"),
-        ready: item["ready"] === true,
-        restarts: readNumber(item, "restarts"),
-        image: readString(item, "image"),
-        ...(startedAt.length > 0 ? { startedAt } : {}),
-      });
-    }
-  }
-  return {
-    phase: readString(raw, "phase") || "unknown",
-    image: readString(raw, "image"),
-    revision: readNumber(raw, "revision"),
-    desiredReplicas: readNumber(raw, "desiredReplicas"),
-    readyReplicas: readNumber(raw, "readyReplicas"),
-    availableReplicas: readNumber(raw, "availableReplicas"),
-    updatedReplicas: readNumber(raw, "updatedReplicas"),
-    pods,
-  };
-}
+type PodRow = NonNullable<
+  ReturnType<typeof api.getStatus.useQuery>["data"]
+>["pods"][number];
 
 function phaseTone(phase: string): StatusTone {
   switch (phase.toLowerCase()) {
@@ -149,38 +77,36 @@ const podColumns: readonly DataTableColumn<PodRow>[] = [
 ];
 
 export default function OverviewPanel() {
-  const { component, outputs } = useComponent();
-  const canDeploy = useCanAction("deploy");
-  const canScale = useCanAction("scale");
+  const { component, outputs } = api.useComponent();
+  const canDeploy = api.deploy.useCan();
+  const canScale = api.scale.useCan();
+  const utils = api.useUtils();
 
-  const statusAction = useAction<Record<string, never>, AppStatusResult>(
-    "get-status",
-    { parse: parseAppStatus },
-  );
-  const deployAction = useAction<{ restart?: boolean }>("deploy");
-  const scaleAction = useAction<{ replicas: number }>("scale");
+  const statusQuery = api.getStatus.useQuery();
+  const deployMutation = api.deploy.useMutation({
+    onSuccess: () => {
+      utils.getStatus.invalidate();
+      utils.listDeployments.invalidate();
+    },
+  });
+  const scaleMutation = api.scale.useMutation({
+    onSuccess: () => {
+      utils.getStatus.invalidate();
+    },
+  });
 
   const [replicaInput, setReplicaInput] = useState("1");
 
-  const runStatus = statusAction.run;
   useEffect(() => {
-    void runStatus({}).catch(() => {
-      // Error state is surfaced via statusAction.error.
-    });
-  }, [runStatus]);
-
-  useEffect(() => {
-    if (statusAction.data !== undefined) {
-      setReplicaInput(String(statusAction.data.desiredReplicas));
+    if (statusQuery.data !== undefined) {
+      setReplicaInput(String(statusQuery.data.desiredReplicas));
     }
-  }, [statusAction.data]);
+  }, [statusQuery.data]);
 
-  const urlOutput = outputs.find((o) => o.name === "URL")?.value;
-  const internalUrlOutput = outputs.find(
-    (o) => o.name === "INTERNAL_URL",
-  )?.value;
+  const urlOutput = outputs.URL || undefined;
+  const internalUrlOutput = outputs.INTERNAL_URL || undefined;
 
-  const status = statusAction.data;
+  const status = statusQuery.data;
   const parsedReplicas = Number.parseInt(replicaInput, 10);
   const validReplicas =
     Number.isInteger(parsedReplicas) &&
@@ -193,14 +119,14 @@ export default function OverviewPanel() {
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold text-foreground">
-              {component.name}
+              {component}
             </h2>
             <StatusBadge
               tone={status ? phaseTone(status.phase) : "neutral"}
               dot
               pulse={status?.phase === "deploying"}
             >
-              {status ? status.phase : (component.status ?? "Loading")}
+              {status ? status.phase : "Loading"}
             </StatusBadge>
           </div>
           {status?.image && (
@@ -214,9 +140,9 @@ export default function OverviewPanel() {
           <Button
             variant="outline"
             size="sm"
-            isDisabled={statusAction.isLoading}
+            isDisabled={statusQuery.isFetching}
             onPress={() => {
-              void statusAction.run({}).catch(() => {});
+              void statusQuery.refetch();
             }}
           >
             Refresh
@@ -224,17 +150,16 @@ export default function OverviewPanel() {
           {canDeploy && (
             <ActionButton
               size="sm"
-              isLoading={deployAction.isLoading}
+              isLoading={deployMutation.isPending}
               loadingLabel="Restarting..."
               confirm={{
-                title: `Restart ${component.name}?`,
+                title: `Restart ${component}?`,
                 description:
                   "This triggers a rolling restart across all app pods.",
                 confirmLabel: "Restart",
               }}
               onAction={async () => {
-                await deployAction.run({ restart: true });
-                await statusAction.run({});
+                await deployMutation.mutateAsync({ restart: true });
               }}
             >
               Rolling Restart
@@ -243,13 +168,13 @@ export default function OverviewPanel() {
         </div>
       </div>
 
-      {statusAction.error && (
+      {statusQuery.error && (
         <ErrorState
           compact
           title="Unable to load app status"
-          error={statusAction.error}
+          error={statusQuery.error}
           onRetry={() => {
-            void statusAction.run({}).catch(() => {});
+            void statusQuery.refetch();
           }}
         />
       )}
@@ -300,11 +225,10 @@ export default function OverviewPanel() {
               size="sm"
               variant="outline"
               isDisabled={!validReplicas}
-              isLoading={scaleAction.isLoading}
+              isLoading={scaleMutation.isPending}
               loadingLabel="Scaling..."
               onAction={async () => {
-                await scaleAction.run({ replicas: parsedReplicas });
-                await statusAction.run({});
+                await scaleMutation.mutateAsync({ replicas: parsedReplicas });
               }}
             >
               Apply Replicas
@@ -313,11 +237,11 @@ export default function OverviewPanel() {
         </div>
       )}
 
-      {(deployAction.error || scaleAction.error) && (
+      {(deployMutation.error || scaleMutation.error) && (
         <ErrorState
           compact
           title="Action failed"
-          error={deployAction.error ?? scaleAction.error}
+          error={deployMutation.error ?? scaleMutation.error}
         />
       )}
 
@@ -325,7 +249,7 @@ export default function OverviewPanel() {
         data={status?.pods ?? []}
         columns={podColumns}
         getRowId={(row) => row.name}
-        isLoading={statusAction.isLoading && !status}
+        isLoading={statusQuery.isLoading && !status}
         compact
         searchable
         searchPlaceholder="Filter pods..."

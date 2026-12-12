@@ -4,13 +4,15 @@ import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { serializeManifest } from "@moonrake/plugin";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
+  createCanProxy,
+  PluginError,
+  serializeManifest,
+  toManifestPanels,
+} from "@moonrake/plugin";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
 import { MeiliClientError, meiliClient } from "./meili_client.ts";
-import { migrations } from "./migrations/index.ts";
+import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 
 interface MockIndexState {
@@ -375,48 +377,11 @@ async function closeHttp(server: http.Server): Promise<void> {
   });
 }
 
-async function connectInvoke(args: {
-  baseUrl: string;
-  token?: string;
-  action: string;
-  outputs: Record<string, string>;
-  payload: unknown;
-}): Promise<{ status: number; body: Record<string, unknown> }> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    "connect-protocol-version": "1",
-  };
-  if (args.token !== undefined) {
-    headers[PLUGIN_TOKEN_HEADER] = args.token;
-  }
-  const res = await fetch(
-    `${args.baseUrl}/moonrake.plugin.v1.PluginService/InvokeAction`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        action: args.action,
-        context: {
-          project: "demo",
-          environment: "prod",
-          namespace: "demo-prod",
-          component: "search",
-          componentType: "meilisearch",
-          actor: { user: "alice", groups: ["editors"] },
-          outputs: args.outputs,
-        },
-        payloadJson: JSON.stringify(args.payload),
-      }),
-    },
-  );
-  const raw: unknown = await res.json();
-  assert.ok(isPlainRecord(raw));
-  return { status: res.status, body: raw };
-}
-
 describe("@moonrake/plugin-meilisearch", () => {
-  it("serializes a valid manifest with matching schema snapshot and zero K8s permissions", () => {
-    const manifest = serializeManifest(plugin);
+  it("serializes a valid manifest with panels, migration snapshot, and zero K8s permissions", () => {
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+    });
     assert.equal(manifest.name, "meilisearch");
     assert.equal(manifest.version, "0.1.0");
     assert.equal(manifest.declaredPermissions, undefined);
@@ -454,22 +419,64 @@ describe("@moonrake/plugin-meilisearch", () => {
 
     assert.equal(manifest.panels.length, 1);
     assert.equal(manifest.panels[0]?.id, "playground");
-    assert.equal(manifest.panels[0]?.entrypoint, "src/panels/playground.tsx");
+    assert.deepEqual(manifest.panels[0]?.componentTypes, ["meilisearch"]);
 
-    // Verify committed schema snapshot matches compiled Zod schema.
+    const playgroundPanel = panels[0];
+    assert.ok(playgroundPanel?.visible);
+    const panelComponent = {
+      name: "search",
+      type: "meilisearch",
+      project: "demo",
+      environment: "prod",
+    };
+    const panelSettings: {
+      readonly version: string;
+      readonly env: "production" | "development";
+      readonly storageSize: string;
+      readonly maxIndexingMemoryMb: number;
+      readonly noAnalytics: boolean;
+    } = {
+      version: "1.13",
+      env: "production",
+      storageSize: "10Gi",
+      maxIndexingMemoryMb: 1024,
+      noAnalytics: true,
+    };
+    assert.equal(
+      playgroundPanel.visible({
+        can: createCanProxy<typeof plugin.actions>(new Set(["list-indexes"])),
+        settings: panelSettings,
+        component: panelComponent,
+      }),
+      true,
+    );
+    assert.equal(
+      playgroundPanel.visible({
+        can: createCanProxy<typeof plugin.actions>(new Set()),
+        settings: panelSettings,
+        component: panelComponent,
+      }),
+      false,
+    );
+
+    // Verify Drizzle-style migration journal & v1 snapshot match compiled Zod schema.
     const here = dirname(fileURLToPath(import.meta.url));
+    const journalPath = join(here, "..", "migrations", "meta", "_journal.json");
     const snapshotPath = join(
       here,
       "..",
-      ".moonrake",
-      "snapshots",
-      "meilisearch.schema.json",
+      "migrations",
+      "meta",
+      "meilisearch_v1.snapshot.json",
     );
+    const journalRaw: unknown = JSON.parse(readFileSync(journalPath, "utf8"));
+    assert.ok(isPlainRecord(journalRaw));
+    assert.ok(Array.isArray(journalRaw["entries"]));
+    assert.equal(journalRaw["entries"].length, 1);
+
     const snapshotRaw: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
-    assert.ok(isPlainRecord(snapshotRaw));
-    assert.equal(snapshotRaw["schemaVersion"], st.schemaVersion);
     assert.deepEqual(
-      canonicalizeJson(snapshotRaw["schema"]),
+      canonicalizeJson(snapshotRaw),
       canonicalizeJson(st.settingsSchema),
     );
   });
@@ -561,23 +568,100 @@ describe("@moonrake/plugin-meilisearch", () => {
     }
   });
 
-  it("round-trips all actions over createPluginServer ConnectRPC", async () => {
+  it("executes actions in-process via createTestCaller and maps PluginErrors", async () => {
+    const masterKey = "meili-caller-secret";
+    const mockMeili = createMockMeiliServer(masterKey);
+    const meiliUrl = await listenHttp(mockMeili);
+
+    try {
+      const caller = createTestCaller(plugin, {
+        component: "search",
+        componentType: "meilisearch",
+        outputs: {
+          MEILI_URL: meiliUrl,
+          MEILI_MASTER_KEY: masterKey,
+        },
+      });
+
+      const created = await caller.createIndex({
+        uid: "articles",
+        primaryKey: "id",
+      });
+      assert.equal(created.indexUid, "articles");
+
+      await caller.addDocuments({
+        indexUid: "articles",
+        documents: [{ id: "a1", title: "Hello Meilisearch", tag: "intro" }],
+      });
+
+      const listed = await caller.listIndexes();
+      assert.equal(listed.total, 1);
+
+      const searched = await caller.search({
+        indexUid: "articles",
+        query: "meilisearch",
+      });
+      assert.equal(searched.estimatedTotalHits, 1);
+
+      // Missing outputs -> PluginError(PRECONDITION_FAILED)
+      const unconfiguredCaller = createTestCaller(plugin, {
+        component: "search",
+        componentType: "meilisearch",
+        outputs: {},
+      });
+      await assert.rejects(
+        () => unconfiguredCaller.listIndexes(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "PRECONDITION_FAILED",
+      );
+
+      // Invalid API key -> PluginError(UNAUTHORIZED)
+      const badAuthCaller = createTestCaller(plugin, {
+        component: "search",
+        componentType: "meilisearch",
+        outputs: {
+          MEILI_URL: meiliUrl,
+          MEILI_MASTER_KEY: "bad-key",
+        },
+      });
+      await assert.rejects(
+        () => badAuthCaller.listIndexes(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "UNAUTHORIZED",
+      );
+    } finally {
+      await closeHttp(mockMeili);
+    }
+  });
+
+  it("round-trips all actions over ConnectRPC via createTestServer", async () => {
     const masterKey = "meili-rpc-secret-key";
     const pluginToken = "moonrake-plugin-rpc-token";
     const mockMeili = createMockMeiliServer(masterKey);
     const meiliUrl = await listenHttp(mockMeili);
 
-    const pluginServer = createPluginServer({
-      plugin,
-      migrations,
+    const outputs = {
+      MEILI_URL: meiliUrl,
+      MEILI_MASTER_KEY: masterKey,
+    };
+
+    const testServer = await createTestServer(plugin, {
       token: pluginToken,
+      context: {
+        project: "demo",
+        environment: "prod",
+        namespace: "demo-prod",
+        component: "search",
+        componentType: "meilisearch",
+        actor: { user: "alice", groups: ["editors"] },
+        outputs,
+      },
     });
-    const addr = await pluginServer.listen(0);
 
     try {
       // 1. Health RPC
       const healthRes = await fetch(
-        `${addr.url}/moonrake.plugin.v1.PluginService/Health`,
+        `${testServer.url}/moonrake.plugin.v1.PluginService/Health`,
         {
           method: "POST",
           headers: {
@@ -593,135 +677,77 @@ describe("@moonrake/plugin-meilisearch", () => {
       assert.equal(healthBody["status"], "ok");
       assert.equal(healthBody["pluginVersion"], "0.1.0");
 
-      const outputs = {
-        MEILI_URL: meiliUrl,
-        MEILI_MASTER_KEY: masterKey,
-      };
-
       // 2. Auth enforcement
-      const unauth = await connectInvoke({
-        baseUrl: addr.url,
-        action: "list-indexes",
-        outputs,
-        payload: {},
-      });
-      assert.equal(unauth.status, 401);
-
-      // 3. create-index
-      const created = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "create-index",
-        outputs,
-        payload: { uid: "movies", primaryKey: "id" },
-      });
-      assert.equal(created.status, 200);
-      assert.equal(typeof created.body["resultJson"], "string");
-      const createdParsed: unknown = JSON.parse(
-        String(created.body["resultJson"]),
-      );
-      assert.ok(isPlainRecord(createdParsed));
-      assert.equal(createdParsed["indexUid"], "movies");
-
-      // 4. add-documents
-      const added = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "add-documents",
-        outputs,
-        payload: {
-          indexUid: "movies",
-          documents: [
-            { id: "m1", title: "Blade Runner", genre: "Sci-Fi" },
-            { id: "m2", title: "Arrival", genre: "Sci-Fi" },
-          ],
+      const unauthRes = await fetch(
+        `${testServer.url}/moonrake.plugin.v1.PluginService/InvokeAction`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "connect-protocol-version": "1",
+          },
+          body: JSON.stringify({
+            action: "list-indexes",
+            context: { componentType: "meilisearch", outputs },
+            payloadJson: "{}",
+          }),
         },
-      });
-      assert.equal(added.status, 200);
-
-      // 5. list-indexes
-      const listed = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "list-indexes",
-        outputs,
-        payload: {},
-      });
-      assert.equal(listed.status, 200);
-      const listedParsed: unknown = JSON.parse(
-        String(listed.body["resultJson"]),
       );
-      assert.ok(isPlainRecord(listedParsed));
-      assert.equal(listedParsed["total"], 1);
+      assert.equal(unauthRes.status, 401);
+
+      // 3. createIndex
+      const created = await testServer.caller.createIndex({
+        uid: "movies",
+        primaryKey: "id",
+      });
+      assert.equal(created.indexUid, "movies");
+
+      // 4. addDocuments
+      await testServer.caller.addDocuments({
+        indexUid: "movies",
+        documents: [
+          { id: "m1", title: "Blade Runner", genre: "Sci-Fi" },
+          { id: "m2", title: "Arrival", genre: "Sci-Fi" },
+        ],
+      });
+
+      // 5. listIndexes
+      const listed = await testServer.caller.listIndexes();
+      assert.equal(listed.total, 1);
 
       // 6. search
-      const searched = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "search",
-        outputs,
-        payload: {
-          indexUid: "movies",
-          query: "runner",
-          facets: ["genre"],
-        },
+      const searched = await testServer.caller.search({
+        indexUid: "movies",
+        query: "runner",
+        facets: ["genre"],
       });
-      assert.equal(searched.status, 200);
-      const searchedParsed: unknown = JSON.parse(
-        String(searched.body["resultJson"]),
+      assert.equal(searched.estimatedTotalHits, 1);
+      assert.deepEqual(searched.facetDistribution, { genre: { "Sci-Fi": 1 } });
+
+      // 7. getSettings
+      const settingsRes = await testServer.caller.getSettings({
+        indexUid: "movies",
+      });
+      assert.equal(settingsRes.indexUid, "movies");
+
+      // 8. deleteDocument
+      await testServer.caller.deleteDocument({
+        indexUid: "movies",
+        documentId: "m1",
+      });
+
+      const afterDelete = await testServer.caller.search({
+        indexUid: "movies",
+        query: "",
+      });
+      assert.equal(afterDelete.estimatedTotalHits, 1);
+
+      // 9. Input validation error rejected by ConnectRPC
+      await assert.rejects(() =>
+        testServer.caller.createIndex({ uid: "bad uid with spaces!" }),
       );
-      assert.ok(isPlainRecord(searchedParsed));
-      assert.equal(searchedParsed["estimatedTotalHits"], 1);
-
-      // 7. get-settings
-      const settingsRes = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "get-settings",
-        outputs,
-        payload: { indexUid: "movies" },
-      });
-      assert.equal(settingsRes.status, 200);
-      const settingsParsed: unknown = JSON.parse(
-        String(settingsRes.body["resultJson"]),
-      );
-      assert.ok(isPlainRecord(settingsParsed));
-      assert.equal(settingsParsed["indexUid"], "movies");
-
-      // 8. delete-document
-      const deleted = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "delete-document",
-        outputs,
-        payload: { indexUid: "movies", documentId: "m1" },
-      });
-      assert.equal(deleted.status, 200);
-
-      const afterDelete = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "search",
-        outputs,
-        payload: { indexUid: "movies", query: "" },
-      });
-      const afterParsed: unknown = JSON.parse(
-        String(afterDelete.body["resultJson"]),
-      );
-      assert.ok(isPlainRecord(afterParsed));
-      assert.equal(afterParsed["estimatedTotalHits"], 1);
-
-      // 9. Input validation error -> HTTP 400
-      const invalid = await connectInvoke({
-        baseUrl: addr.url,
-        token: pluginToken,
-        action: "create-index",
-        outputs,
-        payload: { uid: "bad uid with spaces!" },
-      });
-      assert.equal(invalid.status, 400);
     } finally {
-      await pluginServer.close();
+      await testServer.close();
       await closeHttp(mockMeili);
     }
   });

@@ -17,6 +17,12 @@ npm install
 npm run dev
 ```
 
+## Serving the Backend
+
+```bash
+npm run serve
+```
+
 ## Verification
 
 ```bash
@@ -27,7 +33,7 @@ npm run build
 
 ## Schema Migrations
 
-When updating settings in `src/plugin.ts`, generate a migration and refresh the schema snapshot:
+When updating settings in `src/component.ts`, generate a `gojq` (`.jq`) migration and update `migrations/meta/_journal.json`:
 
 ```bash
 npm run migrate

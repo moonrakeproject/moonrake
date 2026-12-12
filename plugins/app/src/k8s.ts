@@ -1,7 +1,19 @@
-import { existsSync, readFileSync } from "node:fs";
-
-const SERVICE_ACCOUNT_TOKEN_PATH =
-  "/var/run/secrets/kubernetes.io/serviceaccount/token";
+import {
+  ApiException,
+  AppsV1Api,
+  type ConfigurationOptions,
+  CoreV1Api,
+  CustomObjectsApi,
+  KubeConfig,
+  Observable,
+  type ObservableMiddleware,
+  PatchStrategy,
+  setHeaderOptions,
+  type V1Deployment,
+  type V1PodList,
+  type V1ReplicaSetList,
+} from "@kubernetes/client-node";
+import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
 
 export interface K8sContainerSpec {
   readonly name: string;
@@ -50,9 +62,20 @@ export interface K8sReplicaSetSummary {
 }
 
 export interface CreateK8sClientArgs {
+  readonly kubeConfig?: KubeConfig;
   readonly baseUrl?: string;
   readonly token?: string;
-  readonly fetchFn?: typeof fetch;
+  readonly appsApi?: Pick<
+    AppsV1Api,
+    | "readNamespacedDeployment"
+    | "listNamespacedReplicaSet"
+    | "patchNamespacedDeployment"
+  >;
+  readonly coreApi?: Pick<CoreV1Api, "listNamespacedPod">;
+  readonly customObjectsApi?: Pick<
+    CustomObjectsApi,
+    "patchNamespacedCustomObject"
+  >;
 }
 
 export interface GetDeploymentArgs {
@@ -78,8 +101,8 @@ export interface PatchDeploymentArgs {
   readonly name: string;
   readonly patch: Record<string, unknown>;
   readonly contentType?:
-    | "application/strategic-merge-patch+json"
-    | "application/merge-patch+json";
+    | typeof PatchStrategy.StrategicMergePatch
+    | typeof PatchStrategy.MergePatch;
   readonly signal?: AbortSignal;
 }
 
@@ -90,7 +113,7 @@ export interface PatchInstanceArgs {
   readonly signal?: AbortSignal;
 }
 
-export interface K8sClient {
+export interface AppK8sClient {
   readonly getDeployment: (args: GetDeploymentArgs) => Promise<K8sDeployment>;
   readonly listPods: (args: ListPodsArgs) => Promise<readonly K8sPodSummary[]>;
   readonly listReplicaSets: (
@@ -102,59 +125,25 @@ export interface K8sClient {
   readonly patchInstance: (args: PatchInstanceArgs) => Promise<void>;
 }
 
-export class K8sApiError extends Error {
-  readonly status: number;
-  readonly path: string;
+export type AppK8sClientFactory = () => AppK8sClient;
 
-  constructor(status: number, path: string, message: string) {
-    super(`Kubernetes API ${status} (${path}): ${message}`);
-    this.name = "K8sApiError";
-    this.status = status;
-    this.path = path;
-  }
+interface BuildRequestOptionsArgs {
+  readonly contentType?: string;
+  readonly signal?: AbortSignal;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readString(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function readOptionalString(
-  obj: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const val = obj[key];
-  return typeof val === "string" && val.length > 0 ? val : undefined;
-}
-
-function readNumber(
-  obj: Record<string, unknown>,
-  key: string,
-  fallback = 0,
-): number {
-  const val = obj[key];
-  return typeof val === "number" && Number.isFinite(val) ? val : fallback;
-}
-
-function readStringMap(
-  obj: Record<string, unknown>,
-  key: string,
-): Record<string, string> {
-  const raw = obj[key];
-  if (!isRecord(raw)) {
-    return {};
+function formatTimestamp(value: Date | string | undefined): string | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
   }
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === "string") {
-      out[k] = v;
-    }
+  if (typeof value === "string" && value.length > 0) {
+    return value;
   }
-  return out;
+  return undefined;
 }
 
 function parseRevision(annotations: Readonly<Record<string, string>>): number {
@@ -166,327 +155,347 @@ function parseRevision(annotations: Readonly<Record<string, string>>): number {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
-function parseContainers(rawTemplate: unknown): K8sContainerSpec[] {
-  if (!isRecord(rawTemplate)) {
-    return [];
-  }
-  const spec = rawTemplate["spec"];
-  if (!isRecord(spec)) {
-    return [];
-  }
-  const containers = spec["containers"];
-  if (!Array.isArray(containers)) {
-    return [];
-  }
-  const out: K8sContainerSpec[] = [];
-  for (const item of containers) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const name = readString(item, "name");
-    const image = readString(item, "image");
-    if (name.length > 0 || image.length > 0) {
-      out.push({ name, image });
-    }
-  }
-  return out;
-}
-
-function parseDeployment(raw: unknown): K8sDeployment {
-  if (!isRecord(raw)) {
-    throw new Error("Invalid Deployment response from Kubernetes API");
-  }
-  const metadata = isRecord(raw["metadata"]) ? raw["metadata"] : {};
-  const spec = isRecord(raw["spec"]) ? raw["spec"] : {};
-  const status = isRecord(raw["status"]) ? raw["status"] : {};
-  const selector = isRecord(spec["selector"]) ? spec["selector"] : {};
-  const annotations = readStringMap(metadata, "annotations");
-  const containers = parseContainers(spec["template"]);
+function mapDeployment(dep: V1Deployment): K8sDeployment {
+  const metadata = dep.metadata;
+  const spec = dep.spec;
+  const status = dep.status;
+  const annotations = metadata?.annotations ?? {};
+  const containers: K8sContainerSpec[] = (
+    spec?.template?.spec?.containers ?? []
+  )
+    .filter((c) => c.name.length > 0 || (c.image ?? "").length > 0)
+    .map((c) => ({ name: c.name, image: c.image ?? "" }));
   const primary = containers[0];
 
-  const conditions: {
-    type: string;
-    status: string;
-    reason?: string;
-    message?: string;
-  }[] = [];
-  if (Array.isArray(status["conditions"])) {
-    for (const item of status["conditions"]) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      const type = readString(item, "type");
-      const condStatus = readString(item, "status");
-      if (type.length > 0) {
-        conditions.push({
-          type,
-          status: condStatus,
-          reason: readOptionalString(item, "reason"),
-          message: readOptionalString(item, "message"),
-        });
-      }
-    }
-  }
+  const conditions = (status?.conditions ?? [])
+    .filter((c) => c.type.length > 0)
+    .map((c) => ({
+      type: c.type,
+      status: c.status,
+      reason: c.reason && c.reason.length > 0 ? c.reason : undefined,
+      message: c.message && c.message.length > 0 ? c.message : undefined,
+    }));
 
   return {
-    name: readString(metadata, "name"),
-    namespace: readString(metadata, "namespace"),
-    uid: readOptionalString(metadata, "uid"),
+    name: metadata?.name ?? "",
+    namespace: metadata?.namespace ?? "",
+    uid: metadata?.uid && metadata.uid.length > 0 ? metadata.uid : undefined,
     revision: parseRevision(annotations),
-    desiredReplicas: readNumber(spec, "replicas", 1),
-    readyReplicas: readNumber(status, "readyReplicas", 0),
-    availableReplicas: readNumber(status, "availableReplicas", 0),
-    updatedReplicas: readNumber(status, "updatedReplicas", 0),
+    desiredReplicas: spec?.replicas ?? 1,
+    readyReplicas: status?.readyReplicas ?? 0,
+    availableReplicas: status?.availableReplicas ?? 0,
+    updatedReplicas: status?.updatedReplicas ?? 0,
     image: primary?.image ?? "",
     containerName: primary?.name ?? "app",
     containers,
-    matchLabels: readStringMap(selector, "matchLabels"),
+    matchLabels: spec?.selector?.matchLabels ?? {},
     annotations,
     conditions,
   };
 }
 
-function parsePodList(raw: unknown): K8sPodSummary[] {
-  if (!isRecord(raw) || !Array.isArray(raw["items"])) {
-    return [];
-  }
-  const out: K8sPodSummary[] = [];
-  for (const item of raw["items"]) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const metadata = isRecord(item["metadata"]) ? item["metadata"] : {};
-    const spec = isRecord(item["spec"]) ? item["spec"] : {};
-    const status = isRecord(item["status"]) ? item["status"] : {};
-    const containerStatuses = Array.isArray(status["containerStatuses"])
-      ? status["containerStatuses"]
-      : [];
+function mapPodList(list: V1PodList): K8sPodSummary[] {
+  return list.items.map((pod) => {
+    const containerStatuses = pod.status?.containerStatuses ?? [];
+    const ready =
+      containerStatuses.length > 0 &&
+      containerStatuses.every((cs) => cs.ready === true);
+    const restarts = containerStatuses.reduce(
+      (sum, cs) =>
+        sum + (Number.isFinite(cs.restartCount) ? cs.restartCount : 0),
+      0,
+    );
+    const phase =
+      pod.status?.phase && pod.status.phase.length > 0
+        ? pod.status.phase
+        : "Unknown";
 
-    let ready = false;
-    let restarts = 0;
-    if (containerStatuses.length > 0) {
-      ready = true;
-      for (const cs of containerStatuses) {
-        if (!isRecord(cs)) {
-          continue;
-        }
-        if (cs["ready"] !== true) {
-          ready = false;
-        }
-        restarts += readNumber(cs, "restartCount", 0);
-      }
-    }
-
-    let image = "";
-    if (Array.isArray(spec["containers"])) {
-      const first = spec["containers"][0];
-      if (isRecord(first)) {
-        image = readString(first, "image");
-      }
-    }
-
-    out.push({
-      name: readString(metadata, "name"),
-      phase: readString(status, "phase") || "Unknown",
+    return {
+      name: pod.metadata?.name ?? "",
+      phase,
       ready,
       restarts,
-      image,
-      startedAt: readOptionalString(status, "startTime"),
-    });
-  }
-  return out;
+      image: pod.spec?.containers?.[0]?.image ?? "",
+      startedAt: formatTimestamp(pod.status?.startTime),
+    };
+  });
 }
 
-function parseReplicaSetList(raw: unknown): K8sReplicaSetSummary[] {
-  if (!isRecord(raw) || !Array.isArray(raw["items"])) {
-    return [];
-  }
-  const out: K8sReplicaSetSummary[] = [];
-  for (const item of raw["items"]) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const metadata = isRecord(item["metadata"]) ? item["metadata"] : {};
-    const spec = isRecord(item["spec"]) ? item["spec"] : {};
-    const status = isRecord(item["status"]) ? item["status"] : {};
-    const annotations = readStringMap(metadata, "annotations");
-    const containers = parseContainers(spec["template"]);
+function mapReplicaSetList(list: V1ReplicaSetList): K8sReplicaSetSummary[] {
+  const mapped = list.items.map((rs) => {
+    const annotations = rs.metadata?.annotations ?? {};
+    const containers: K8sContainerSpec[] = (
+      rs.spec?.template?.spec?.containers ?? []
+    )
+      .filter((c) => c.name.length > 0 || (c.image ?? "").length > 0)
+      .map((c) => ({ name: c.name, image: c.image ?? "" }));
 
-    out.push({
-      name: readString(metadata, "name"),
+    return {
+      name: rs.metadata?.name ?? "",
       revision: parseRevision(annotations),
       image: containers[0]?.image ?? "",
       containers,
-      desiredReplicas: readNumber(spec, "replicas", 0),
-      readyReplicas: readNumber(status, "readyReplicas", 0),
-      createdAt: readString(metadata, "creationTimestamp"),
-    });
-  }
-  return out.sort((a, b) => b.revision - a.revision);
+      desiredReplicas: rs.spec?.replicas ?? 0,
+      readyReplicas: rs.status?.readyReplicas ?? 0,
+      createdAt: formatTimestamp(rs.metadata?.creationTimestamp) ?? "",
+    };
+  });
+
+  return mapped.sort((a, b) => b.revision - a.revision);
 }
 
-function resolveBaseUrl(explicit?: string): string {
-  if (explicit && explicit.trim().length > 0) {
-    return explicit.replace(/\/+$/, "");
-  }
-  const envUrl = process.env["K8S_API_URL"];
-  if (envUrl && envUrl.trim().length > 0) {
-    return envUrl.replace(/\/+$/, "");
-  }
-  const host = process.env["KUBERNETES_SERVICE_HOST"];
-  const port = process.env["KUBERNETES_SERVICE_PORT"] ?? "443";
-  if (host && host.trim().length > 0) {
-    const formattedHost = host.includes(":") ? `[${host}]` : host;
-    return `https://${formattedHost}:${port}`;
-  }
-  return "http://127.0.0.1:8001";
+function httpStatusToPluginErrorCode(status: number): PluginErrorCode {
+  if (status === 400 || status === 422) return "BAD_REQUEST";
+  if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 409) return "CONFLICT";
+  if (status >= 500) return "UNAVAILABLE";
+  return "INTERNAL";
 }
 
-function resolveToken(explicit?: string): string | undefined {
-  if (explicit !== undefined) {
-    return explicit.length > 0 ? explicit : undefined;
-  }
-  const envToken = process.env["K8S_BEARER_TOKEN"];
-  if (envToken && envToken.length > 0) {
-    return envToken;
-  }
-  if (existsSync(SERVICE_ACCOUNT_TOKEN_PATH)) {
-    const fileToken = readFileSync(SERVICE_ACCOUNT_TOKEN_PATH, "utf8").trim();
-    if (fileToken.length > 0) {
-      return fileToken;
+function extractBodyMessage(body: unknown): string | undefined {
+  if (typeof body === "string" && body.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (isRecord(parsed) && typeof parsed["message"] === "string") {
+        return parsed["message"];
+      }
+    } catch {
+      return body;
     }
+    return body;
+  }
+  if (Buffer.isBuffer(body) && body.length > 0) {
+    return extractBodyMessage(body.toString("utf8"));
+  }
+  if (isRecord(body) && typeof body["message"] === "string") {
+    return body["message"];
   }
   return undefined;
 }
 
-function createClient(args: CreateK8sClientArgs = {}): K8sClient {
-  const fetchFn = args.fetchFn ?? fetch;
+function toPluginError(err: unknown): unknown {
+  if (err instanceof PluginError) {
+    return err;
+  }
+  if (err instanceof ApiException) {
+    const detail = extractBodyMessage(err.body) ?? err.message;
+    return new PluginError(
+      httpStatusToPluginErrorCode(err.code),
+      `Kubernetes API ${err.code}: ${detail}`,
+      { cause: err },
+    );
+  }
+  return err;
+}
 
-  const requestJson = async (req: {
-    method: "GET" | "PATCH";
-    path: string;
-    body?: Record<string, unknown>;
-    contentType?: string;
-    signal?: AbortSignal;
-  }): Promise<unknown> => {
-    const baseUrl = resolveBaseUrl(args.baseUrl);
-    const token = resolveToken(args.token);
-    const headers: Record<string, string> = {
-      accept: "application/json",
+function isNotFoundError(err: unknown): boolean {
+  if (err instanceof PluginError && err.code === "NOT_FOUND") {
+    return true;
+  }
+  if (err instanceof ApiException && err.code === 404) {
+    return true;
+  }
+  return false;
+}
+
+function buildRequestOptions(
+  args: BuildRequestOptionsArgs,
+): ConfigurationOptions | undefined {
+  let options: ConfigurationOptions | undefined;
+  if (args.contentType) {
+    options = setHeaderOptions("Content-Type", args.contentType, options);
+  }
+  if (args.signal) {
+    const signal = args.signal;
+    const signalMiddleware: ObservableMiddleware = {
+      pre(request) {
+        request.setSignal(signal);
+        return new Observable(Promise.resolve(request));
+      },
+      post(response) {
+        return new Observable(Promise.resolve(response));
+      },
     };
-    if (token) {
-      headers["authorization"] = `Bearer ${token}`;
-    }
-    if (req.body !== undefined) {
-      headers["content-type"] =
-        req.contentType ?? "application/merge-patch+json";
-    }
+    options = {
+      ...options,
+      middleware: [...(options?.middleware ?? []), signalMiddleware],
+      middlewareMergeStrategy: "append",
+    };
+  }
+  return options;
+}
 
-    const response = await fetchFn(`${baseUrl}${req.path}`, {
-      method: req.method,
-      headers,
-      body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
-      signal: req.signal,
-    });
+function buildKubeConfig(args: CreateK8sClientArgs): KubeConfig {
+  if (args.kubeConfig) {
+    return args.kubeConfig;
+  }
+  const kc = new KubeConfig();
+  if (args.baseUrl) {
+    const server = args.baseUrl.replace(/\/+$/, "");
+    kc.loadFromClusterAndUser(
+      {
+        name: "custom",
+        server,
+        skipTLSVerify: server.startsWith("http://"),
+      },
+      {
+        name: "custom-user",
+        token: args.token,
+      },
+    );
+    return kc;
+  }
+  kc.loadFromDefault();
+  return kc;
+}
 
-    const text = await response.text();
-    if (!response.ok) {
-      let message = response.statusText;
-      if (text.length > 0) {
-        try {
-          const parsed: unknown = JSON.parse(text);
-          if (isRecord(parsed) && typeof parsed["message"] === "string") {
-            message = parsed["message"];
-          } else {
-            message = text;
-          }
-        } catch {
-          message = text;
-        }
-      }
-      throw new K8sApiError(response.status, req.path, message);
-    }
+function createClient(args: CreateK8sClientArgs = {}): AppK8sClient {
+  let cachedAppsApi = args.appsApi;
+  let cachedCoreApi = args.coreApi;
+  let cachedCustomObjectsApi = args.customObjectsApi;
+  let cachedKubeConfig: KubeConfig | null = null;
 
-    if (text.trim().length === 0) {
-      return {};
+  const getKubeConfig = (): KubeConfig => {
+    if (cachedKubeConfig === null) {
+      cachedKubeConfig = buildKubeConfig(args);
     }
-    return JSON.parse(text);
+    return cachedKubeConfig;
+  };
+
+  const getAppsApi = () => {
+    if (!cachedAppsApi) {
+      cachedAppsApi = getKubeConfig().makeApiClient(AppsV1Api);
+    }
+    return cachedAppsApi;
+  };
+
+  const getCoreApi = () => {
+    if (!cachedCoreApi) {
+      cachedCoreApi = getKubeConfig().makeApiClient(CoreV1Api);
+    }
+    return cachedCoreApi;
+  };
+
+  const getCustomObjectsApi = () => {
+    if (!cachedCustomObjectsApi) {
+      cachedCustomObjectsApi = getKubeConfig().makeApiClient(CustomObjectsApi);
+    }
+    return cachedCustomObjectsApi;
   };
 
   return {
     async getDeployment(callArgs) {
-      const ns = encodeURIComponent(callArgs.namespace);
-      const name = encodeURIComponent(callArgs.name);
-      const raw = await requestJson({
-        method: "GET",
-        path: `/apis/apps/v1/namespaces/${ns}/deployments/${name}`,
-        signal: callArgs.signal,
-      });
-      return parseDeployment(raw);
+      try {
+        const dep = await getAppsApi().readNamespacedDeployment(
+          {
+            name: callArgs.name,
+            namespace: callArgs.namespace,
+          },
+          buildRequestOptions({ signal: callArgs.signal }),
+        );
+        return mapDeployment(dep);
+      } catch (err) {
+        throw toPluginError(err);
+      }
     },
 
     async listPods(callArgs) {
-      const ns = encodeURIComponent(callArgs.namespace);
-      const query = callArgs.labelSelector
-        ? `?labelSelector=${encodeURIComponent(callArgs.labelSelector)}`
-        : "";
-      const raw = await requestJson({
-        method: "GET",
-        path: `/api/v1/namespaces/${ns}/pods${query}`,
-        signal: callArgs.signal,
-      });
-      return parsePodList(raw);
+      try {
+        const list = await getCoreApi().listNamespacedPod(
+          {
+            namespace: callArgs.namespace,
+            labelSelector: callArgs.labelSelector,
+          },
+          buildRequestOptions({ signal: callArgs.signal }),
+        );
+        return mapPodList(list);
+      } catch (err) {
+        throw toPluginError(err);
+      }
     },
 
     async listReplicaSets(callArgs) {
-      const ns = encodeURIComponent(callArgs.namespace);
-      const query = callArgs.labelSelector
-        ? `?labelSelector=${encodeURIComponent(callArgs.labelSelector)}`
-        : "";
-      const raw = await requestJson({
-        method: "GET",
-        path: `/apis/apps/v1/namespaces/${ns}/replicasets${query}`,
-        signal: callArgs.signal,
-      });
-      return parseReplicaSetList(raw);
+      try {
+        const list = await getAppsApi().listNamespacedReplicaSet(
+          {
+            namespace: callArgs.namespace,
+            labelSelector: callArgs.labelSelector,
+          },
+          buildRequestOptions({ signal: callArgs.signal }),
+        );
+        return mapReplicaSetList(list);
+      } catch (err) {
+        throw toPluginError(err);
+      }
     },
 
     async patchDeployment(callArgs) {
-      const ns = encodeURIComponent(callArgs.namespace);
-      const name = encodeURIComponent(callArgs.name);
-      const raw = await requestJson({
-        method: "PATCH",
-        path: `/apis/apps/v1/namespaces/${ns}/deployments/${name}`,
-        body: callArgs.patch,
-        contentType:
-          callArgs.contentType ?? "application/strategic-merge-patch+json",
-        signal: callArgs.signal,
-      });
-      return parseDeployment(raw);
+      try {
+        const dep = await getAppsApi().patchNamespacedDeployment(
+          {
+            name: callArgs.name,
+            namespace: callArgs.namespace,
+            body: callArgs.patch,
+          },
+          buildRequestOptions({
+            contentType:
+              callArgs.contentType ?? PatchStrategy.StrategicMergePatch,
+            signal: callArgs.signal,
+          }),
+        );
+        return mapDeployment(dep);
+      } catch (err) {
+        throw toPluginError(err);
+      }
     },
 
     async patchInstance(callArgs) {
-      const ns = encodeURIComponent(callArgs.namespace);
-      const name = encodeURIComponent(callArgs.name);
-      await requestJson({
-        method: "PATCH",
-        path: `/apis/moonrake.io/v1alpha1/namespaces/${ns}/instances/${name}`,
-        body: callArgs.patch,
-        contentType: "application/merge-patch+json",
-        signal: callArgs.signal,
-      });
+      try {
+        await getCustomObjectsApi().patchNamespacedCustomObject(
+          {
+            group: "moonrake.io",
+            version: "v1alpha1",
+            namespace: callArgs.namespace,
+            plural: "instances",
+            name: callArgs.name,
+            body: callArgs.patch,
+          },
+          buildRequestOptions({
+            contentType: PatchStrategy.MergePatch,
+            signal: callArgs.signal,
+          }),
+        );
+      } catch (err) {
+        throw toPluginError(err);
+      }
     },
   };
 }
 
-let defaultClient: K8sClient = createClient();
+let cachedDefaultClient: AppK8sClient | null = null;
 
-function setDefaultClient(client: K8sClient): void {
-  defaultClient = client;
+const defaultClientFactory: AppK8sClientFactory = () => {
+  if (cachedDefaultClient === null) {
+    cachedDefaultClient = createClient();
+  }
+  return cachedDefaultClient;
+};
+
+let clientFactory: AppK8sClientFactory = defaultClientFactory;
+
+function setClientFactory(factory: AppK8sClientFactory): void {
+  clientFactory = factory;
 }
 
-function getDefaultClient(): K8sClient {
-  return defaultClient;
+function resetClientFactory(): void {
+  clientFactory = defaultClientFactory;
+  cachedDefaultClient = null;
+}
+
+function getClient(): AppK8sClient {
+  return clientFactory();
 }
 
 function toLabelSelector(labels: Readonly<Record<string, string>>): string {
@@ -497,7 +506,10 @@ function toLabelSelector(labels: Readonly<Record<string, string>>): string {
 
 export const k8s = {
   createClient,
-  setDefaultClient,
-  getDefaultClient,
+  getClient,
+  setClientFactory,
+  resetClientFactory,
+  toPluginError,
+  isNotFoundError,
   toLabelSelector,
 };

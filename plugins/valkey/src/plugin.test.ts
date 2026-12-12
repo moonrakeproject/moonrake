@@ -1,36 +1,18 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import { describe, it } from "node:test";
-import { serializeManifest } from "@moonrake/plugin";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
-import { migrations } from "./migrations/index.ts";
+  compileSettingsSchema,
+  createCanProxy,
+  PluginError,
+  serializeManifest,
+  toManifestPanels,
+} from "@moonrake/plugin";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
+import { valkeySettings } from "./component.ts";
+import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
-import { resp } from "./resp.ts";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalize(item));
-  }
-  if (isRecord(value)) {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const entry = value[key];
-      if (entry !== undefined) {
-        sorted[key] = canonicalize(entry);
-      }
-    }
-    return sorted;
-  }
-  return value;
-}
+import { type RespClient, RespError, resp } from "./resp.ts";
 
 function encodeSimpleString(str: string): string {
   return `+${str}\r\n`;
@@ -375,11 +357,102 @@ async function startMockRespServer(password: string): Promise<{
   };
 }
 
+function createStubRespClient(overrides?: Partial<RespClient>): {
+  client: RespClient;
+  getCloseCount: () => number;
+} {
+  let closeCount = 0;
+  const client: RespClient = {
+    async send() {
+      return "OK";
+    },
+    async auth() {},
+    async ping() {
+      return "PONG";
+    },
+    async scan() {
+      return { cursor: "0", keys: [] };
+    },
+    async type() {
+      return "none";
+    },
+    async ttl() {
+      return -2;
+    },
+    async get() {
+      return null;
+    },
+    async set() {},
+    async del() {
+      return 0;
+    },
+    async hgetall() {
+      return {};
+    },
+    async hset() {
+      return 0;
+    },
+    async lrange() {
+      return [];
+    },
+    async rpush() {
+      return 0;
+    },
+    async smembers() {
+      return [];
+    },
+    async sadd() {
+      return 0;
+    },
+    async zrangeWithScores() {
+      return [];
+    },
+    async zadd() {
+      return 0;
+    },
+    async xrange() {
+      return [];
+    },
+    async dbsize() {
+      return 0;
+    },
+    async info() {
+      return "valkey_version:8.1.0\r\n";
+    },
+    async close() {
+      closeCount += 1;
+    },
+    ...overrides,
+  };
+  return { client, getCloseCount: () => closeCount };
+}
+
 describe("@moonrake/plugin-valkey", () => {
-  it("serializes a valid plugin manifest with zero K8s permissions and matching snapshot", () => {
-    const manifest = serializeManifest(plugin);
+  it("compiles settings schema metadata and serializes a valid plugin manifest", () => {
+    const compiled = compileSettingsSchema(valkeySettings);
+    assert.equal(compiled.type, "object");
+    assert.equal(compiled.properties["version"]?.title, "Valkey Version");
+    assert.equal(
+      compiled.properties["version"]?.["x-moonrake"]?.group,
+      "Engine",
+    );
+    assert.equal(compiled.properties["memoryMb"]?.["x-moonrake"]?.unit, "MiB");
+    assert.equal(
+      compiled.properties["storageSize"]?.["x-moonrake"]?.group,
+      "Storage",
+    );
+    assert.equal(
+      compiled.properties["passwordSecretRef"]?.["x-moonrake"]?.group,
+      "Security",
+    );
+
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
+    });
     assert.equal(manifest.name, "valkey");
     assert.equal(manifest.version, "0.1.0");
+    assert.equal(manifest.uiEntry, "entry.js");
     assert.equal(manifest.declaredPermissions, undefined);
     assert.equal(manifest.componentTypes.length, 1);
 
@@ -405,96 +478,147 @@ describe("@moonrake/plugin-valkey", () => {
       manifest.actions.map((a) => a.id),
       ["scan-keys", "get-key", "set-key", "delete-key", "stats"],
     );
-
-    const snapshotRaw = readFileSync(
-      new URL("../.moonrake/snapshots/valkey.schema.json", import.meta.url),
-      "utf8",
-    );
-    const snapshot: unknown = JSON.parse(snapshotRaw);
-    assert.ok(isRecord(snapshot));
-    assert.equal(snapshot["schemaVersion"], valkeyType.schemaVersion);
-    assert.deepEqual(
-      canonicalize(snapshot["schema"]),
-      canonicalize(valkeyType.settingsSchema),
-    );
   });
 
-  it("runs scan-keys, get-key across all RESP types, set-key, delete-key, and stats over ConnectRPC", async () => {
+  it("evaluates panel visibility synchronously with createCanProxy", () => {
+    const keysPanel = panels.find((p) => p.id === "keys");
+    assert.ok(keysPanel?.visible);
+
+    const baseCtx = {
+      settings: valkeySettings.parse({}),
+      component: {
+        name: "cache",
+        type: "valkey",
+        project: "acme",
+        environment: "prod",
+      },
+    };
+
+    const canScan = createCanProxy<typeof plugin.actions>(
+      new Set(["scan-keys"]),
+    );
+    const canNone = createCanProxy<typeof plugin.actions>(new Set(["stats"]));
+
+    assert.equal(keysPanel.visible({ ...baseCtx, can: canScan }), true);
+    assert.equal(keysPanel.visible({ ...baseCtx, can: canNone }), false);
+  });
+
+  it("connects and closes client via component middleware and maps PluginError via createTestCaller", async () => {
+    const prevFactory = resp.getClientFactory();
+    const stub = createStubRespClient({
+      async dbsize() {
+        return 7;
+      },
+    });
+    let receivedHost = "";
+    let receivedPort = 0;
+
+    resp.setClientFactory(async (args) => {
+      receivedHost = args.host;
+      receivedPort = args.port;
+      return stub.client;
+    });
+
+    try {
+      const caller = createTestCaller(plugin, {
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "cache",
+        componentType: "valkey",
+        outputs: {
+          VALKEY_HOST: "cache.acme-prod.svc",
+          VALKEY_PORT: "6379",
+        },
+      });
+
+      const statsResult = await caller.stats();
+      assert.equal(statsResult.dbSize, 7);
+      assert.equal(receivedHost, "cache.acme-prod.svc");
+      assert.equal(receivedPort, 6379);
+      assert.equal(stub.getCloseCount(), 1);
+
+      // Invalid hash payload raises PluginError("BAD_REQUEST") and still closes client
+      await assert.rejects(
+        () =>
+          caller.setKey({
+            key: "bad:hash",
+            type: "hash",
+            value: ["not-an-object"],
+          }),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "BAD_REQUEST",
+      );
+      assert.equal(stub.getCloseCount(), 2);
+
+      // Auth failure from factory maps to PluginError("UNAUTHORIZED")
+      resp.setClientFactory(async () => {
+        throw new RespError("WRONGPASS invalid password");
+      });
+      await assert.rejects(
+        () => caller.stats(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "UNAUTHORIZED",
+      );
+    } finally {
+      resp.setClientFactory(prevFactory);
+    }
+  });
+
+  it("runs scanKeys, getKey across all RESP types, setKey, deleteKey, and stats over ConnectRPC", async () => {
     const password = "valkey-test-password";
     const mockResp = await startMockRespServer(password);
     const token = "valkey-plugin-secret-token";
-    const server = createPluginServer({ plugin, migrations, token });
-    const addr = await server.listen(0);
+    const server = await createTestServer(plugin, {
+      token,
+      context: {
+        project: "acme",
+        environment: "prod",
+        namespace: "acme-prod",
+        component: "cache",
+        componentType: "valkey",
+        actor: { user: "editor", groups: ["moonrake:editors"] },
+        outputs: {
+          VALKEY_HOST: mockResp.host,
+          VALKEY_PORT: String(mockResp.port),
+          VALKEY_PASSWORD: password,
+        },
+      },
+    });
 
-    const invoke = async (
-      action: string,
-      payload: Record<string, unknown>,
-      overrideHeaders?: Record<string, string>,
-    ) => {
-      const res = await fetch(
-        `${addr.url}/moonrake.plugin.v1.PluginService/InvokeAction`,
+    try {
+      // 1. Unauthenticated request rejected
+      const unauthRes = await fetch(
+        `${server.url}/moonrake.plugin.v1.PluginService/InvokeAction`,
         {
           method: "POST",
           headers: {
             "content-type": "application/json",
             "connect-protocol-version": "1",
-            ...(overrideHeaders ?? { [PLUGIN_TOKEN_HEADER]: token }),
           },
           body: JSON.stringify({
-            action,
-            context: {
-              project: "acme",
-              environment: "prod",
-              namespace: "acme-prod",
-              component: "cache",
-              componentType: "valkey",
-              actor: { user: "editor", groups: ["moonrake:editors"] },
-              settings: {},
-              variables: {},
-              outputs: {
-                VALKEY_HOST: mockResp.host,
-                VALKEY_PORT: String(mockResp.port),
-                VALKEY_PASSWORD: password,
-              },
-            },
-            payloadJson: JSON.stringify(payload),
+            action: "stats",
+            payloadJson: "{}",
           }),
         },
       );
-      const body: unknown = await res.json();
-      if (res.status !== 200) {
-        return { status: res.status, result: body };
-      }
-      assert.ok(isRecord(body));
-      const result: unknown = JSON.parse(String(body["resultJson"]));
-      return { status: res.status, result };
-    };
-
-    try {
-      // 1. Unauthenticated request rejected
-      const unauth = await invoke("stats", {}, {});
-      assert.equal(unauth.status, 401);
+      assert.equal(unauthRes.status, 401);
 
       // 2. stats
-      const statsRes = await invoke("stats", {});
-      assert.equal(statsRes.status, 200);
-      assert.ok(isRecord(statsRes.result));
-      assert.equal(statsRes.result["pong"], "PONG");
-      assert.equal(statsRes.result["dbSize"], 6);
-      assert.equal(statsRes.result["version"], "8.1.0");
-      assert.equal(statsRes.result["connectedClients"], 3);
+      const statsRes = await server.caller.stats();
+      assert.equal(statsRes.pong, "PONG");
+      assert.equal(statsRes.dbSize, 6);
+      assert.equal(statsRes.version, "8.1.0");
+      assert.equal(statsRes.connectedClients, 3);
 
-      // 3. scan-keys
-      const scanRes = await invoke("scan-keys", { pattern: "*" });
-      assert.equal(scanRes.status, 200);
-      assert.ok(isRecord(scanRes.result));
-      assert.equal(scanRes.result["cursor"], "0");
-      assert.ok(Array.isArray(scanRes.result["keys"]));
-      assert.equal(scanRes.result["keys"].length, 6);
+      // 3. scanKeys
+      const scanRes = await server.caller.scanKeys({ pattern: "*" });
+      assert.equal(scanRes.cursor, "0");
+      assert.equal(scanRes.keys.length, 6);
 
-      // 4. get-key across string, hash, list, set, zset, stream
-      const strKey = await invoke("get-key", { key: "greeting" });
-      assert.deepEqual(strKey.result, {
+      // 4. getKey across string, hash, list, set, zset, stream
+      const strKey = await server.caller.getKey({ key: "greeting" });
+      assert.deepEqual(strKey, {
         key: "greeting",
         exists: true,
         type: "string",
@@ -502,8 +626,8 @@ describe("@moonrake/plugin-valkey", () => {
         value: "hello world",
       });
 
-      const hashKey = await invoke("get-key", { key: "user:1" });
-      assert.deepEqual(hashKey.result, {
+      const hashKey = await server.caller.getKey({ key: "user:1" });
+      assert.deepEqual(hashKey, {
         key: "user:1",
         exists: true,
         type: "hash",
@@ -511,8 +635,8 @@ describe("@moonrake/plugin-valkey", () => {
         value: { name: "Ada", role: "admin" },
       });
 
-      const listKey = await invoke("get-key", { key: "queue:jobs" });
-      assert.deepEqual(listKey.result, {
+      const listKey = await server.caller.getKey({ key: "queue:jobs" });
+      assert.deepEqual(listKey, {
         key: "queue:jobs",
         exists: true,
         type: "list",
@@ -520,14 +644,13 @@ describe("@moonrake/plugin-valkey", () => {
         value: ["job-1", "job-2"],
       });
 
-      const setKey = await invoke("get-key", { key: "tags:featured" });
-      assert.ok(isRecord(setKey.result));
-      assert.equal(setKey.result["type"], "set");
-      assert.ok(Array.isArray(setKey.result["value"]));
-      assert.deepEqual([...setKey.result["value"]].sort(), ["k8s", "ts"]);
+      const setKey = await server.caller.getKey({ key: "tags:featured" });
+      assert.equal(setKey.type, "set");
+      assert.ok(Array.isArray(setKey.value));
+      assert.deepEqual([...setKey.value].sort(), ["k8s", "ts"]);
 
-      const zsetKey = await invoke("get-key", { key: "leaderboard" });
-      assert.deepEqual(zsetKey.result, {
+      const zsetKey = await server.caller.getKey({ key: "leaderboard" });
+      assert.deepEqual(zsetKey, {
         key: "leaderboard",
         exists: true,
         type: "zset",
@@ -538,8 +661,8 @@ describe("@moonrake/plugin-valkey", () => {
         ],
       });
 
-      const streamKey = await invoke("get-key", { key: "events:audit" });
-      assert.deepEqual(streamKey.result, {
+      const streamKey = await server.caller.getKey({ key: "events:audit" });
+      assert.deepEqual(streamKey, {
         key: "events:audit",
         exists: true,
         type: "stream",
@@ -549,17 +672,21 @@ describe("@moonrake/plugin-valkey", () => {
         ],
       });
 
-      // 5. set-key (string with TTL) and read back
-      const setRes = await invoke("set-key", {
+      // 5. setKey (string with TTL) and read back
+      const setRes = await server.caller.setKey({
         key: "session:abc",
         type: "string",
         value: "active",
         ttlSeconds: 120,
       });
-      assert.equal(setRes.status, 200);
+      assert.deepEqual(setRes, {
+        key: "session:abc",
+        type: "string",
+        ok: true,
+      });
 
-      const readBack = await invoke("get-key", { key: "session:abc" });
-      assert.deepEqual(readBack.result, {
+      const readBack = await server.caller.getKey({ key: "session:abc" });
+      assert.deepEqual(readBack, {
         key: "session:abc",
         exists: true,
         type: "string",
@@ -567,12 +694,12 @@ describe("@moonrake/plugin-valkey", () => {
         value: "active",
       });
 
-      // 6. delete-key and confirm missing
-      const delRes = await invoke("delete-key", { keys: ["session:abc"] });
-      assert.deepEqual(delRes.result, { deleted: 1 });
+      // 6. deleteKey and confirm missing
+      const delRes = await server.caller.deleteKey({ keys: ["session:abc"] });
+      assert.deepEqual(delRes, { deleted: 1 });
 
-      const missing = await invoke("get-key", { key: "session:abc" });
-      assert.deepEqual(missing.result, {
+      const missing = await server.caller.getKey({ key: "session:abc" });
+      assert.deepEqual(missing, {
         key: "session:abc",
         exists: false,
         type: "none",

@@ -1,3 +1,5 @@
+import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
+
 export interface KeycloakConnection {
   readonly baseUrl: string;
   readonly adminUser: string;
@@ -194,7 +196,8 @@ function resolveConnection(
     args.outputs["KEYCLOAK_URL"]?.trim() ||
     "";
   if (rawUrl.length === 0) {
-    throw new Error(
+    throw new PluginError(
+      "PRECONDITION_FAILED",
       "Keycloak connection not configured: missing KEYCLOAK_INTERNAL_URL or KEYCLOAK_URL output",
     );
   }
@@ -207,7 +210,8 @@ function resolveConnection(
     args.outputs["KEYCLOAK_ADMIN_USER"]?.trim() || settingAdmin || "admin";
   const adminPassword = args.outputs["KEYCLOAK_ADMIN_PASSWORD"] ?? "";
   if (adminPassword.length === 0) {
-    throw new Error(
+    throw new PluginError(
+      "PRECONDITION_FAILED",
       "Keycloak credentials not configured: missing KEYCLOAK_ADMIN_PASSWORD output",
     );
   }
@@ -248,6 +252,16 @@ async function readErrorBody(response: Response): Promise<string> {
   return text;
 }
 
+function mapHttpStatusToErrorCode(status: number): PluginErrorCode {
+  if (status === 400) return "BAD_REQUEST";
+  if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 409) return "CONFLICT";
+  if (status === 502 || status === 503 || status === 504) return "UNAVAILABLE";
+  return "INTERNAL";
+}
+
 async function getAdminToken(args: GetAdminTokenArgs): Promise<string> {
   const fetchImpl = args.fetchFn ?? fetch;
   const tokenUrl = `${args.connection.baseUrl}/realms/master/protocol/openid-connect/token`;
@@ -269,18 +283,25 @@ async function getAdminToken(args: GetAdminTokenArgs): Promise<string> {
 
   if (!response.ok) {
     const detail = await readErrorBody(response);
-    throw new Error(
+    throw new PluginError(
+      mapHttpStatusToErrorCode(response.status),
       `Keycloak token exchange failed (${response.status}): ${detail}`,
     );
   }
 
   const parsed: unknown = await response.json();
   if (!isPlainRecord(parsed)) {
-    throw new Error("Keycloak token response was not a JSON object");
+    throw new PluginError(
+      "INTERNAL",
+      "Keycloak token response was not a JSON object",
+    );
   }
   const token = readString(parsed, "access_token");
   if (token.length === 0) {
-    throw new Error("Keycloak token response did not include access_token");
+    throw new PluginError(
+      "INTERNAL",
+      "Keycloak token response did not include access_token",
+    );
   }
   return token;
 }
@@ -319,7 +340,8 @@ async function adminRequest(args: {
 
   if (!response.ok) {
     const detail = await readErrorBody(response);
-    throw new Error(
+    throw new PluginError(
+      mapHttpStatusToErrorCode(response.status),
       `Keycloak Admin API ${args.method} ${args.path} failed (${response.status}): ${detail}`,
     );
   }
@@ -590,7 +612,10 @@ async function getClientSecret(
   });
   const parsed: unknown = await response.json();
   if (!isPlainRecord(parsed)) {
-    throw new Error("Keycloak client-secret response was not a JSON object");
+    throw new PluginError(
+      "INTERNAL",
+      "Keycloak client-secret response was not a JSON object",
+    );
   }
   return {
     type: readString(parsed, "type", "secret"),

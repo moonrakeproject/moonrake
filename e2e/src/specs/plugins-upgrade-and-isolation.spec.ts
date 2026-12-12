@@ -147,7 +147,7 @@ test.describe("plugins: fault isolation", () => {
 });
 
 test.describe("plugins: schema migration & permission re-approval on upgrade", () => {
-  test("upgrading plugin schema version triggers MigrateSettings and records pre-migration backup annotation", async ({
+  test("upgrading plugin schema version runs gojq migration and records pre-migration backup annotation", async ({
     request,
     slug,
   }) => {
@@ -212,7 +212,7 @@ test.describe("plugins: schema migration & permission re-approval on upgrade", (
         phase: "Ready",
       });
 
-      // Wait for automatic MigrateSettings ConnectRPC migration to bump schemaVersion & write backup annotation.
+      // Wait for automatic gojq migration to bump schemaVersion & write backup annotation.
       await expect
         .poll(
           async () => {

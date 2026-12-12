@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -15,157 +14,23 @@ import {
 import {
   type ChangeEvent,
   type KeyboardEvent,
-  useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
-
-interface IndexItem {
-  readonly uid: string;
-  readonly primaryKey: string | null;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-interface ListIndexesResponse {
-  readonly results: readonly IndexItem[];
-  readonly total: number;
-}
-
-interface SearchResponse {
-  readonly hits: readonly Record<string, unknown>[];
-  readonly query: string;
-  readonly processingTimeMs: number;
-  readonly estimatedTotalHits: number;
-  readonly facetDistribution?: Readonly<
-    Record<string, Readonly<Record<string, number>>>
-  >;
-}
-
-interface SettingsResponse {
-  readonly indexUid: string;
-  readonly settings: Record<string, unknown>;
-}
-
-interface TaskResponse {
-  readonly taskUid: number;
-  readonly indexUid: string | null;
-  readonly status: string;
-  readonly type: string;
-}
+import { api } from "../api.ts";
 
 type InspectorTab = "document" | "settings" | "add";
 
+interface SubmittedSearch {
+  readonly query: string;
+  readonly filter?: string;
+  readonly facets?: readonly string[];
+  readonly sort?: readonly string[];
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(
-  obj: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = obj[key];
-  return typeof value === "string" ? value : undefined;
-}
-
-function readNumber(
-  obj: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = obj[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
-function parseListIndexes(raw: unknown): ListIndexesResponse {
-  if (!isPlainRecord(raw)) {
-    return { results: [], total: 0 };
-  }
-  const rawResults = raw["results"];
-  const results: IndexItem[] = [];
-  if (Array.isArray(rawResults)) {
-    for (const item of rawResults) {
-      if (!isPlainRecord(item)) continue;
-      const uid = readString(item, "uid");
-      if (!uid) continue;
-      const pk = item["primaryKey"];
-      results.push({
-        uid,
-        primaryKey: typeof pk === "string" ? pk : null,
-        createdAt: readString(item, "createdAt") ?? "",
-        updatedAt: readString(item, "updatedAt") ?? "",
-      });
-    }
-  }
-  return {
-    results,
-    total: readNumber(raw, "total") ?? results.length,
-  };
-}
-
-function parseSearchResponse(raw: unknown): SearchResponse {
-  if (!isPlainRecord(raw)) {
-    return { hits: [], query: "", processingTimeMs: 0, estimatedTotalHits: 0 };
-  }
-  const rawHits = raw["hits"];
-  const hits: Record<string, unknown>[] = [];
-  if (Array.isArray(rawHits)) {
-    for (const item of rawHits) {
-      if (isPlainRecord(item)) {
-        hits.push(item);
-      }
-    }
-  }
-  const rawFacets = raw["facetDistribution"];
-  let facetDistribution: Record<string, Record<string, number>> | undefined;
-  if (isPlainRecord(rawFacets)) {
-    const parsedFacets: Record<string, Record<string, number>> = {};
-    for (const [facet, counts] of Object.entries(rawFacets)) {
-      if (!isPlainRecord(counts)) continue;
-      const bucketCounts: Record<string, number> = {};
-      for (const [label, count] of Object.entries(counts)) {
-        if (typeof count === "number") {
-          bucketCounts[label] = count;
-        }
-      }
-      parsedFacets[facet] = bucketCounts;
-    }
-    facetDistribution = parsedFacets;
-  }
-  return {
-    hits,
-    query: readString(raw, "query") ?? "",
-    processingTimeMs: readNumber(raw, "processingTimeMs") ?? 0,
-    estimatedTotalHits: readNumber(raw, "estimatedTotalHits") ?? hits.length,
-    facetDistribution,
-  };
-}
-
-function parseSettingsResponse(raw: unknown): SettingsResponse {
-  if (!isPlainRecord(raw)) {
-    return { indexUid: "", settings: {} };
-  }
-  const rawSettings = raw["settings"];
-  return {
-    indexUid: readString(raw, "indexUid") ?? "",
-    settings: isPlainRecord(rawSettings) ? rawSettings : {},
-  };
-}
-
-function parseTaskResponse(raw: unknown): TaskResponse {
-  if (!isPlainRecord(raw)) {
-    return { taskUid: 0, indexUid: null, status: "enqueued", type: "unknown" };
-  }
-  const idx = raw["indexUid"];
-  return {
-    taskUid: readNumber(raw, "taskUid") ?? 0,
-    indexUid: typeof idx === "string" ? idx : null,
-    status: readString(raw, "status") ?? "enqueued",
-    type: readString(raw, "type") ?? "unknown",
-  };
 }
 
 function splitCsv(value: string): string[] {
@@ -223,53 +88,20 @@ const DEFAULT_DOCUMENTS_JSON = JSON.stringify(
 );
 
 export default function SearchPlaygroundPanel() {
-  const { component, outputs } = useComponent();
-  const canCreateIndex = useCanAction("create-index");
-  const canAddDocuments = useCanAction("add-documents");
-  const canDeleteDocument = useCanAction("delete-document");
-
-  const listIndexes = useAction<
-    { limit?: number; offset?: number },
-    ListIndexesResponse
-  >("list-indexes", { parse: parseListIndexes });
-  const searchAction = useAction<
-    {
-      indexUid: string;
-      query: string;
-      filter?: string;
-      facets?: string[];
-      sort?: string[];
-      limit?: number;
-      offset?: number;
-    },
-    SearchResponse
-  >("search", { parse: parseSearchResponse });
-  const getSettings = useAction<{ indexUid: string }, SettingsResponse>(
-    "get-settings",
-    { parse: parseSettingsResponse },
-  );
-  const addDocuments = useAction<
-    {
-      indexUid: string;
-      documents: Record<string, unknown>[];
-      primaryKey?: string;
-    },
-    TaskResponse
-  >("add-documents", { parse: parseTaskResponse });
-  const deleteDocument = useAction<
-    { indexUid: string; documentId: string },
-    TaskResponse
-  >("delete-document", { parse: parseTaskResponse });
-  const createIndex = useAction<
-    { uid: string; primaryKey?: string },
-    TaskResponse
-  >("create-index", { parse: parseTaskResponse });
+  const { component, outputs } = api.useComponent();
+  const utils = api.useUtils();
+  const canCreateIndex = api.createIndex.useCan();
+  const canAddDocuments = api.addDocuments.useCan();
+  const canDeleteDocument = api.deleteDocument.useCan();
 
   const [selectedIndex, setSelectedIndex] = useState<string>("");
   const [query, setQuery] = useState("");
   const [filterExpr, setFilterExpr] = useState("");
   const [facetsInput, setFacetsInput] = useState("");
   const [sortInput, setSortInput] = useState("");
+  const [submittedSearch, setSubmittedSearch] = useState<SubmittedSearch>({
+    query: "",
+  });
   const [selectedDoc, setSelectedDoc] = useState<Record<
     string,
     unknown
@@ -285,68 +117,119 @@ export default function SearchPlaygroundPanel() {
   const [mutationNotice, setMutationNotice] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
 
-  const indexes = listIndexes.data?.results ?? [];
-  const activeIndexMeta = useMemo(
-    () => indexes.find((idx) => idx.uid === selectedIndex) ?? null,
-    [indexes, selectedIndex],
-  );
-
-  const meiliUrl = useMemo(
-    () => outputs.find((out) => out.name === "MEILI_URL")?.value ?? "",
-    [outputs],
-  );
-
-  const refreshIndexes = useCallback(async () => {
-    const res = await listIndexes.run({ limit: 100 });
-    setSelectedIndex((prev) => {
-      if (prev && res.results.some((item) => item.uid === prev)) {
-        return prev;
-      }
-      return res.results[0]?.uid ?? "";
-    });
-  }, [listIndexes.run]);
+  const listIndexesQuery = api.listIndexes.useQuery({ limit: 100 });
+  const indexes = listIndexesQuery.data?.results ?? [];
 
   useEffect(() => {
-    void refreshIndexes().catch(() => {
-      // Error state is managed by useAction.
-    });
-  }, [refreshIndexes]);
+    if (indexes.length === 0) {
+      setSelectedIndex("");
+      return;
+    }
+    setSelectedIndex((prev) =>
+      prev && indexes.some((item) => item.uid === prev)
+        ? prev
+        : (indexes[0]?.uid ?? ""),
+    );
+  }, [indexes]);
 
-  const runSearch = useCallback(
-    async (indexUid: string) => {
-      if (!indexUid) return;
-      const facets = splitCsv(facetsInput);
-      const sort = splitCsv(sortInput);
-      const res = await searchAction.run({
-        indexUid,
-        query,
-        filter: filterExpr.trim() || undefined,
-        facets: facets.length > 0 ? facets : undefined,
-        sort: sort.length > 0 ? sort : undefined,
-        limit: 50,
-        offset: 0,
-      });
-      setSelectedDoc(res.hits[0] ?? null);
-    },
-    [facetsInput, filterExpr, query, searchAction.run, sortInput],
+  const searchInput = useMemo(
+    () => ({
+      indexUid: selectedIndex,
+      query: submittedSearch.query,
+      filter: submittedSearch.filter,
+      facets:
+        submittedSearch.facets !== undefined
+          ? [...submittedSearch.facets]
+          : undefined,
+      sort:
+        submittedSearch.sort !== undefined
+          ? [...submittedSearch.sort]
+          : undefined,
+      limit: 50,
+      offset: 0,
+    }),
+    [selectedIndex, submittedSearch],
   );
 
-  const runSearchRef = useRef(runSearch);
-  runSearchRef.current = runSearch;
-  const getSettingsRun = getSettings.run;
+  const searchQuery = api.search.useQuery(searchInput, {
+    enabled: selectedIndex.length > 0,
+  });
+
+  const settingsQuery = api.getSettings.useQuery(
+    { indexUid: selectedIndex },
+    { enabled: selectedIndex.length > 0 },
+  );
 
   useEffect(() => {
     if (!selectedIndex) {
       setSelectedDoc(null);
       return;
     }
-    void runSearchRef.current(selectedIndex).catch(() => {
-      // Error state is managed by useAction.
-    });
-    void getSettingsRun({ indexUid: selectedIndex }).catch(() => {
-      // Error state is managed by useAction.
-    });
-  }, [selectedIndex, getSettingsRun]);
+    setSelectedDoc(searchQuery.data?.hits[0] ?? null);
+  }, [searchQuery.data, selectedIndex]);
+
+  const createIndexMutation = api.createIndex.useMutation({
+    onSuccess: (task, input) => {
+      setMutationNotice(`Index "${input.uid}" queued (task #${task.taskUid}).`);
+      setNewIndexUid("");
+      setNewIndexPk("");
+      setShowCreateForm(false);
+      setSelectedIndex(input.uid);
+      utils.listIndexes.invalidate();
+    },
+    onError: (err) => {
+      setMutationError(err.message);
+    },
+  });
+
+  const addDocumentsMutation = api.addDocuments.useMutation({
+    onSuccess: (task, input) => {
+      setMutationNotice(
+        `Queued ${input.documents.length} document(s) for "${input.indexUid}" (task #${task.taskUid}).`,
+      );
+      utils.search.invalidate();
+    },
+    onError: (err) => {
+      setMutationError(err.message);
+    },
+  });
+
+  const deleteDocumentMutation = api.deleteDocument.useMutation({
+    onSuccess: (task, input) => {
+      setMutationNotice(
+        `Deleted document "${input.documentId}" (task #${task.taskUid}).`,
+      );
+      setSelectedDoc(null);
+      utils.search.invalidate();
+    },
+    onError: (err) => {
+      setMutationError(err.message);
+    },
+  });
+
+  const activeIndexMeta = useMemo(
+    () => indexes.find((idx) => idx.uid === selectedIndex) ?? null,
+    [indexes, selectedIndex],
+  );
+
+  const meiliUrl = outputs.MEILI_URL ?? "";
+
+  const handleSearch = async () => {
+    if (!selectedIndex) return;
+    const facets = splitCsv(facetsInput);
+    const sort = splitCsv(sortInput);
+    const next: SubmittedSearch = {
+      query,
+      filter: filterExpr.trim() || undefined,
+      facets: facets.length > 0 ? facets : undefined,
+      sort: sort.length > 0 ? sort : undefined,
+    };
+    const unchanged = JSON.stringify(next) === JSON.stringify(submittedSearch);
+    setSubmittedSearch(next);
+    if (unchanged) {
+      await searchQuery.refetch();
+    }
+  };
 
   const handleCreateIndex = async () => {
     const uid = newIndexUid.trim();
@@ -357,20 +240,12 @@ export default function SearchPlaygroundPanel() {
     setMutationError(null);
     setMutationNotice(null);
     try {
-      const task = await createIndex.run({
+      await createIndexMutation.mutateAsync({
         uid,
         primaryKey: newIndexPk.trim() || undefined,
       });
-      setMutationNotice(`Index "${uid}" queued (task #${task.taskUid}).`);
-      setNewIndexUid("");
-      setNewIndexPk("");
-      setShowCreateForm(false);
-      await refreshIndexes();
-      setSelectedIndex(uid);
-    } catch (err) {
-      setMutationError(
-        err instanceof Error ? err.message : "Failed to create index",
-      );
+    } catch {
+      // Error state is handled by onError.
     }
   };
 
@@ -412,19 +287,13 @@ export default function SearchPlaygroundPanel() {
     }
 
     try {
-      const task = await addDocuments.run({
+      await addDocumentsMutation.mutateAsync({
         indexUid: selectedIndex,
         documents: docs,
         primaryKey: addPrimaryKey.trim() || undefined,
       });
-      setMutationNotice(
-        `Queued ${docs.length} document(s) for "${selectedIndex}" (task #${task.taskUid}).`,
-      );
-      await runSearch(selectedIndex);
-    } catch (err) {
-      setMutationError(
-        err instanceof Error ? err.message : "Failed to add documents",
-      );
+    } catch {
+      // Error state is handled by onError.
     }
   };
 
@@ -441,23 +310,16 @@ export default function SearchPlaygroundPanel() {
     setMutationError(null);
     setMutationNotice(null);
     try {
-      const task = await deleteDocument.run({
+      await deleteDocumentMutation.mutateAsync({
         indexUid: selectedIndex,
         documentId: selectedDocId,
       });
-      setMutationNotice(
-        `Deleted document "${selectedDocId}" (task #${task.taskUid}).`,
-      );
-      setSelectedDoc(null);
-      await runSearch(selectedIndex);
-    } catch (err) {
-      setMutationError(
-        err instanceof Error ? err.message : "Failed to delete document",
-      );
+    } catch {
+      // Error state is handled by onError.
     }
   };
 
-  const hits = searchAction.data?.hits ?? [];
+  const hits = searchQuery.data?.hits ?? [];
 
   const columns = useMemo<
     readonly DataTableColumn<Record<string, unknown>>[]
@@ -504,17 +366,17 @@ export default function SearchPlaygroundPanel() {
               Search Playground
             </h2>
             <StatusBadge
-              tone={listIndexes.error ? "critical" : "success"}
+              tone={listIndexesQuery.error ? "critical" : "success"}
               size="sm"
               dot
             >
-              {listIndexes.error
+              {listIndexesQuery.error
                 ? "Unreachable"
                 : `${indexes.length} ${indexes.length === 1 ? "index" : "indexes"}`}
             </StatusBadge>
           </div>
           <p className="text-xs text-muted-foreground">
-            {component.name}
+            {component}
             {meiliUrl ? ` · ${meiliUrl}` : ""}
           </p>
         </div>
@@ -532,9 +394,11 @@ export default function SearchPlaygroundPanel() {
           <ActionButton
             variant="outline"
             size="sm"
-            isLoading={listIndexes.isLoading}
+            isLoading={listIndexesQuery.isFetching}
             loadingLabel="Refreshing..."
-            onAction={refreshIndexes}
+            onAction={async () => {
+              await listIndexesQuery.refetch();
+            }}
           >
             Refresh
           </ActionButton>
@@ -577,7 +441,7 @@ export default function SearchPlaygroundPanel() {
           </div>
           <ActionButton
             size="sm"
-            isLoading={createIndex.isLoading}
+            isLoading={createIndexMutation.isPending}
             loadingLabel="Creating..."
             onAction={handleCreateIndex}
           >
@@ -597,15 +461,15 @@ export default function SearchPlaygroundPanel() {
         </div>
       )}
 
-      {listIndexes.error ? (
+      {listIndexesQuery.error ? (
         <ErrorState
           title="Unable to load Meilisearch indexes"
-          error={listIndexes.error}
+          error={listIndexesQuery.error}
           onRetry={() => {
-            void refreshIndexes();
+            void listIndexesQuery.refetch();
           }}
         />
-      ) : indexes.length === 0 && !listIndexes.isLoading ? (
+      ) : indexes.length === 0 && !listIndexesQuery.isLoading ? (
         <EmptyState
           title="No indexes yet"
           description="Create your first Meilisearch index to start indexing and querying documents."
@@ -658,7 +522,7 @@ export default function SearchPlaygroundPanel() {
                 onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    void runSearch(selectedIndex);
+                    void handleSearch();
                   }
                 }}
                 placeholder="Search documents..."
@@ -686,11 +550,9 @@ export default function SearchPlaygroundPanel() {
               <ActionButton
                 size="sm"
                 className="w-full"
-                isLoading={searchAction.isLoading}
+                isLoading={searchQuery.isFetching}
                 loadingLabel="Searching..."
-                onAction={async () => {
-                  await runSearch(selectedIndex);
-                }}
+                onAction={handleSearch}
               >
                 Search
               </ActionButton>
@@ -731,13 +593,13 @@ export default function SearchPlaygroundPanel() {
             </div>
           </div>
 
-          {searchAction.error ? (
+          {searchQuery.error ? (
             <ErrorState
               compact
               title="Search query failed"
-              error={searchAction.error}
+              error={searchQuery.error}
               onRetry={() => {
-                void runSearch(selectedIndex);
+                void searchQuery.refetch();
               }}
             />
           ) : (
@@ -754,8 +616,8 @@ export default function SearchPlaygroundPanel() {
                   <div className="flex h-full flex-col gap-2">
                     <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
                       <span className="tabular-nums">
-                        {searchAction.data
-                          ? `${searchAction.data.estimatedTotalHits} estimated hits · ${searchAction.data.processingTimeMs} ms`
+                        {searchQuery.data
+                          ? `${searchQuery.data.estimatedTotalHits} estimated hits · ${searchQuery.data.processingTimeMs} ms`
                           : "Ready"}
                       </span>
                       {activeIndexMeta?.primaryKey && (
@@ -771,7 +633,7 @@ export default function SearchPlaygroundPanel() {
                       compact
                       stickyHeader
                       pageSize={20}
-                      isLoading={searchAction.isLoading}
+                      isLoading={searchQuery.isFetching}
                       emptyTitle="No matching documents"
                       emptyDescription="Try a different query or add documents to this index."
                       getRowId={(row: Record<string, unknown>, idx: number) =>
@@ -787,8 +649,8 @@ export default function SearchPlaygroundPanel() {
                       className="min-h-0 flex-1"
                     />
 
-                    {searchAction.data?.facetDistribution &&
-                      Object.keys(searchAction.data.facetDistribution).length >
+                    {searchQuery.data?.facetDistribution &&
+                      Object.keys(searchQuery.data.facetDistribution).length >
                         0 && (
                         <div className="rounded-md border border-border bg-surface/60 p-2 text-xs">
                           <div className="mb-1 font-medium text-muted-foreground">
@@ -796,7 +658,7 @@ export default function SearchPlaygroundPanel() {
                           </div>
                           <div className="flex flex-wrap gap-2">
                             {Object.entries(
-                              searchAction.data.facetDistribution,
+                              searchQuery.data.facetDistribution,
                             ).map(([facet, buckets]) => (
                               <div
                                 key={facet}
@@ -860,7 +722,7 @@ export default function SearchPlaygroundPanel() {
                           <ActionButton
                             variant="destructive"
                             size="xs"
-                            isLoading={deleteDocument.isLoading}
+                            isLoading={deleteDocumentMutation.isPending}
                             loadingLabel="Deleting..."
                             confirm={{
                               title: "Delete document",
@@ -898,18 +760,18 @@ export default function SearchPlaygroundPanel() {
                       ))}
 
                     {activeTab === "settings" &&
-                      (getSettings.error ? (
+                      (settingsQuery.error ? (
                         <ErrorState
                           compact
                           title="Failed to load index settings"
-                          error={getSettings.error}
+                          error={settingsQuery.error}
                           onRetry={() => {
-                            void getSettings.run({ indexUid: selectedIndex });
+                            void settingsQuery.refetch();
                           }}
                         />
                       ) : (
                         <JsonViewer
-                          value={getSettings.data?.settings ?? {}}
+                          value={settingsQuery.data?.settings ?? {}}
                           rootName={`${selectedIndex}:settings`}
                           searchable
                           copyable
@@ -931,7 +793,7 @@ export default function SearchPlaygroundPanel() {
                           />
                           <ActionButton
                             size="sm"
-                            isLoading={addDocuments.isLoading}
+                            isLoading={addDocumentsMutation.isPending}
                             loadingLabel="Indexing..."
                             onAction={handleAddDocuments}
                           >

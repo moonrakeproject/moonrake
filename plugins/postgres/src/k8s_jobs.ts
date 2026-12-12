@@ -1,7 +1,23 @@
-import { existsSync, readFileSync } from "node:fs";
+import {
+  ApiException,
+  BatchV1Api,
+  type ConfigurationOptions,
+  KubeConfig,
+  Observable,
+  type ObservableMiddleware,
+  type V1Job,
+} from "@kubernetes/client-node";
+import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
 
-const DEFAULT_SA_TOKEN_PATH =
-  "/var/run/secrets/kubernetes.io/serviceaccount/token";
+function httpStatusToPluginErrorCode(status: number): PluginErrorCode {
+  if (status === 400 || status === 422) return "BAD_REQUEST";
+  if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 409) return "CONFLICT";
+  if (status >= 500) return "UNAVAILABLE";
+  return "INTERNAL";
+}
 
 export type BackupFormat = "custom" | "plain";
 
@@ -35,6 +51,14 @@ export interface ListBackupJobsArgs {
   readonly signal?: AbortSignal;
 }
 
+export interface BuildBackupJobManifestArgs {
+  readonly jobName: string;
+  readonly namespace: string;
+  readonly component: string;
+  readonly pgVersion: string;
+  readonly format: BackupFormat;
+}
+
 export interface K8sJobsClient {
   readonly createBackupJob: (
     args: CreateBackupJobArgs,
@@ -44,11 +68,16 @@ export interface K8sJobsClient {
   ) => Promise<readonly BackupJobInfo[]>;
 }
 
+export type K8sJobsClientFactory = () => K8sJobsClient;
+
 export interface CreateK8sJobsClientArgs {
+  readonly kubeConfig?: KubeConfig;
   readonly apiServerUrl?: string;
   readonly token?: string;
-  readonly tokenPath?: string;
-  readonly fetchFn?: typeof fetch;
+  readonly batchApi?: Pick<
+    BatchV1Api,
+    "createNamespacedJob" | "listNamespacedJob"
+  >;
   readonly now?: () => Date;
 }
 
@@ -56,22 +85,71 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readString(
-  obj: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = obj[key];
-  return typeof value === "string" ? value : undefined;
+function formatTimestamp(value: Date | string | undefined): string | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+  }
+  if (typeof value === "string" && value.length > 0) {
+    return value;
+  }
+  return undefined;
 }
 
-function readNumber(
-  obj: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = obj[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
+function extractBodyMessage(body: unknown): string | undefined {
+  if (typeof body === "string" && body.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (isPlainRecord(parsed) && typeof parsed["message"] === "string") {
+        return parsed["message"];
+      }
+    } catch {
+      return body;
+    }
+    return body;
+  }
+  if (Buffer.isBuffer(body) && body.length > 0) {
+    return extractBodyMessage(body.toString("utf8"));
+  }
+  if (isPlainRecord(body) && typeof body["message"] === "string") {
+    return body["message"];
+  }
+  return undefined;
+}
+
+function mapK8sError(err: unknown, context: string): never {
+  if (err instanceof PluginError) {
+    throw err;
+  }
+  if (err instanceof ApiException) {
+    const detail = extractBodyMessage(err.body) ?? err.message;
+    throw new PluginError(
+      httpStatusToPluginErrorCode(err.code),
+      `${context} (HTTP ${err.code}): ${detail}`,
+      { cause: err },
+    );
+  }
+  throw err;
+}
+
+function buildRequestOptions(
+  signal?: AbortSignal,
+): ConfigurationOptions | undefined {
+  if (!signal) {
+    return undefined;
+  }
+  const signalMiddleware: ObservableMiddleware = {
+    pre(request) {
+      request.setSignal(signal);
+      return new Observable(Promise.resolve(request));
+    },
+    post(response) {
+      return new Observable(Promise.resolve(response));
+    },
+  };
+  return {
+    middleware: [signalMiddleware],
+    middlewareMergeStrategy: "append",
+  };
 }
 
 function sanitizeLabelSegment(value: string, maxLength: number): string {
@@ -105,50 +183,17 @@ function buildBackupJobName(
   return `${cleanComponent}-${suffix}`;
 }
 
-function resolveApiServerUrl(explicitUrl?: string): string {
-  if (explicitUrl && explicitUrl.trim().length > 0) {
-    return explicitUrl.replace(/\/+$/g, "");
-  }
-  const host = process.env["KUBERNETES_SERVICE_HOST"];
-  const port = process.env["KUBERNETES_SERVICE_PORT"] ?? "443";
-  if (!host) {
-    throw new Error(
-      "Kubernetes API server endpoint is unavailable: KUBERNETES_SERVICE_HOST is not set",
-    );
-  }
-  const formattedHost = host.includes(":") ? `[${host}]` : host;
-  return `https://${formattedHost}:${port}`;
-}
-
-function resolveToken(explicitToken?: string, tokenPath?: string): string {
-  if (explicitToken !== undefined && explicitToken.length > 0) {
-    return explicitToken;
-  }
-  const path = tokenPath ?? DEFAULT_SA_TOKEN_PATH;
-  if (existsSync(path)) {
-    const token = readFileSync(path, "utf8").trim();
-    if (token.length > 0) {
-      return token;
-    }
-  }
-  throw new Error(
-    `Kubernetes ServiceAccount token not found at "${path}". Ensure the plugin backend runs with its provisioned ServiceAccount.`,
-  );
-}
-
 function parseJobFormat(
-  labels: Record<string, unknown> | undefined,
+  labels: Readonly<Record<string, string>> | undefined,
 ): BackupFormat {
-  const raw = labels
-    ? readString(labels, "moonrake.io/backup-format")
-    : undefined;
+  const raw = labels?.["moonrake.io/backup-format"];
   return raw === "plain" ? "plain" : "custom";
 }
 
 function deriveJobStatus(args: {
-  active: number;
-  succeeded: number;
-  failed: number;
+  readonly active: number;
+  readonly succeeded: number;
+  readonly failed: number;
 }): BackupJobStatus {
   if (args.succeeded > 0) return "succeeded";
   if (args.failed > 0 && args.active === 0) return "failed";
@@ -156,42 +201,29 @@ function deriveJobStatus(args: {
   return "pending";
 }
 
-function parseJobInfo(
-  raw: unknown,
+function mapJobInfo(
+  job: V1Job,
   fallbackNamespace: string,
+  nowFn: () => Date,
 ): BackupJobInfo | null {
-  if (!isPlainRecord(raw)) {
-    return null;
-  }
-  const metadata = isPlainRecord(raw["metadata"]) ? raw["metadata"] : undefined;
-  if (!metadata) {
-    return null;
-  }
-  const jobName = readString(metadata, "name");
+  const jobName = job.metadata?.name;
   if (!jobName) {
     return null;
   }
-  const namespace = readString(metadata, "namespace") ?? fallbackNamespace;
+  const namespace = job.metadata?.namespace ?? fallbackNamespace;
   const createdAt =
-    readString(metadata, "creationTimestamp") ?? new Date().toISOString();
-  const labels = isPlainRecord(metadata["labels"])
-    ? metadata["labels"]
-    : undefined;
-  const statusObj = isPlainRecord(raw["status"]) ? raw["status"] : undefined;
-
-  const active = statusObj ? (readNumber(statusObj, "active") ?? 0) : 0;
-  const succeeded = statusObj ? (readNumber(statusObj, "succeeded") ?? 0) : 0;
-  const failed = statusObj ? (readNumber(statusObj, "failed") ?? 0) : 0;
-  const startedAt = statusObj ? readString(statusObj, "startTime") : undefined;
-  const completedAt = statusObj
-    ? readString(statusObj, "completionTime")
-    : undefined;
+    formatTimestamp(job.metadata?.creationTimestamp) ?? nowFn().toISOString();
+  const active = job.status?.active ?? 0;
+  const succeeded = job.status?.succeeded ?? 0;
+  const failed = job.status?.failed ?? 0;
+  const startedAt = formatTimestamp(job.status?.startTime);
+  const completedAt = formatTimestamp(job.status?.completionTime);
 
   return {
     jobName,
     namespace,
     status: deriveJobStatus({ active, succeeded, failed }),
-    format: parseJobFormat(labels),
+    format: parseJobFormat(job.metadata?.labels),
     createdAt,
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(completedAt !== undefined ? { completedAt } : {}),
@@ -201,13 +233,7 @@ function parseJobInfo(
   };
 }
 
-function buildBackupJobManifest(args: {
-  jobName: string;
-  namespace: string;
-  component: string;
-  pgVersion: string;
-  format: BackupFormat;
-}): Record<string, unknown> {
+function buildBackupJobManifest(args: BuildBackupJobManifestArgs): V1Job {
   const credentialsSecret = `${args.component}-credentials`;
   const dumpFlag = args.format === "plain" ? "-Fp" : "-Fc";
   const ext = args.format === "plain" ? "sql" : "dump";
@@ -293,15 +319,44 @@ function buildBackupJobManifest(args: {
   };
 }
 
+function buildKubeConfig(config: CreateK8sJobsClientArgs): KubeConfig {
+  if (config.kubeConfig) {
+    return config.kubeConfig;
+  }
+  const kc = new KubeConfig();
+  if (config.apiServerUrl) {
+    const server = config.apiServerUrl.replace(/\/+$/g, "");
+    kc.loadFromClusterAndUser(
+      {
+        name: "custom",
+        server,
+        skipTLSVerify: server.startsWith("http://"),
+      },
+      {
+        name: "custom-user",
+        token: config.token,
+      },
+    );
+    return kc;
+  }
+  kc.loadFromDefault();
+  return kc;
+}
+
 function createClient(config: CreateK8sJobsClientArgs = {}): K8sJobsClient {
-  const fetchImpl = config.fetchFn ?? fetch;
   const nowFn = config.now ?? (() => new Date());
+  let cachedBatchApi = config.batchApi;
+
+  const getBatchApi = () => {
+    if (!cachedBatchApi) {
+      cachedBatchApi = buildKubeConfig(config).makeApiClient(BatchV1Api);
+    }
+    return cachedBatchApi;
+  };
 
   const createBackupJob = async (
     args: CreateBackupJobArgs,
   ): Promise<BackupJobInfo> => {
-    const apiServer = resolveApiServerUrl(config.apiServerUrl);
-    const token = resolveToken(config.token, config.tokenPath);
     const jobName = buildBackupJobName(args.component, nowFn(), args.label);
     const manifest = buildBackupJobManifest({
       jobName,
@@ -311,83 +366,68 @@ function createClient(config: CreateK8sJobsClientArgs = {}): K8sJobsClient {
       format: args.format,
     });
 
-    const url = `${apiServer}/apis/batch/v1/namespaces/${encodeURIComponent(args.namespace)}/jobs`;
-    const response = await fetchImpl(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(manifest),
-      signal: args.signal,
-    });
-
-    if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      throw new Error(
-        `Failed to create backup Job in namespace "${args.namespace}" (HTTP ${response.status}): ${errBody || response.statusText}`,
+    try {
+      const created = await getBatchApi().createNamespacedJob(
+        {
+          namespace: args.namespace,
+          body: manifest,
+        },
+        buildRequestOptions(args.signal),
+      );
+      const parsed = mapJobInfo(created, args.namespace, nowFn);
+      if (!parsed) {
+        return {
+          jobName,
+          namespace: args.namespace,
+          status: "pending",
+          format: args.format,
+          createdAt: nowFn().toISOString(),
+          active: 0,
+          succeeded: 0,
+          failed: 0,
+        };
+      }
+      return parsed;
+    } catch (err) {
+      mapK8sError(
+        err,
+        `Failed to create backup Job in namespace "${args.namespace}"`,
       );
     }
-
-    const body: unknown = await response.json();
-    const parsed = parseJobInfo(body, args.namespace);
-    if (!parsed) {
-      return {
-        jobName,
-        namespace: args.namespace,
-        status: "pending",
-        format: args.format,
-        createdAt: nowFn().toISOString(),
-        active: 0,
-        succeeded: 0,
-        failed: 0,
-      };
-    }
-    return parsed;
   };
 
   const listBackupJobs = async (
     args: ListBackupJobsArgs,
   ): Promise<readonly BackupJobInfo[]> => {
-    const apiServer = resolveApiServerUrl(config.apiServerUrl);
-    const token = resolveToken(config.token, config.tokenPath);
     const labelSelector = `moonrake.io/component=${args.component},moonrake.io/backup-type=pg-dump`;
-    const url = `${apiServer}/apis/batch/v1/namespaces/${encodeURIComponent(args.namespace)}/jobs?labelSelector=${encodeURIComponent(labelSelector)}`;
 
-    const response = await fetchImpl(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-      signal: args.signal,
-    });
+    try {
+      const list = await getBatchApi().listNamespacedJob(
+        {
+          namespace: args.namespace,
+          labelSelector,
+        },
+        buildRequestOptions(args.signal),
+      );
 
-    if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      throw new Error(
-        `Failed to list backup Jobs in namespace "${args.namespace}" (HTTP ${response.status}): ${errBody || response.statusText}`,
+      const jobs: BackupJobInfo[] = [];
+      for (const item of list.items) {
+        const parsed = mapJobInfo(item, args.namespace, nowFn);
+        if (parsed) {
+          jobs.push(parsed);
+        }
+      }
+
+      jobs.sort((a, b) =>
+        a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0,
+      );
+      return jobs;
+    } catch (err) {
+      mapK8sError(
+        err,
+        `Failed to list backup Jobs in namespace "${args.namespace}"`,
       );
     }
-
-    const body: unknown = await response.json();
-    if (!isPlainRecord(body) || !Array.isArray(body["items"])) {
-      return [];
-    }
-
-    const jobs: BackupJobInfo[] = [];
-    for (const item of body["items"]) {
-      const parsed = parseJobInfo(item, args.namespace);
-      if (parsed) {
-        jobs.push(parsed);
-      }
-    }
-
-    jobs.sort((a, b) =>
-      a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0,
-    );
-    return jobs;
   };
 
   return {
@@ -396,8 +436,35 @@ function createClient(config: CreateK8sJobsClientArgs = {}): K8sJobsClient {
   };
 }
 
+let cachedDefaultClient: K8sJobsClient | null = null;
+
+const defaultClientFactory: K8sJobsClientFactory = () => {
+  if (cachedDefaultClient === null) {
+    cachedDefaultClient = createClient();
+  }
+  return cachedDefaultClient;
+};
+
+let clientFactory: K8sJobsClientFactory = defaultClientFactory;
+
+function setClientFactory(factory: K8sJobsClientFactory): void {
+  clientFactory = factory;
+}
+
+function resetClientFactory(): void {
+  clientFactory = defaultClientFactory;
+  cachedDefaultClient = null;
+}
+
+function getClient(): K8sJobsClient {
+  return clientFactory();
+}
+
 export const k8sJobs = {
   buildBackupJobName,
   buildBackupJobManifest,
   createClient,
+  getClient,
+  setClientFactory,
+  resetClientFactory,
 };

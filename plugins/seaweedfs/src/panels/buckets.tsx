@@ -1,10 +1,4 @@
 import {
-  useAction,
-  useCanAction,
-  useComponent,
-  useStreamAction,
-} from "@moonrake/plugin/react";
-import {
   ActionButton,
   Button,
   EmptyState,
@@ -19,140 +13,12 @@ import {
 import {
   type ChangeEvent,
   type KeyboardEvent,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-
-interface BucketItem {
-  readonly name: string;
-  readonly creationDate: string;
-}
-
-interface ListBucketsResponse {
-  readonly buckets: readonly BucketItem[];
-}
-
-interface ObjectItem {
-  readonly key: string;
-  readonly size: number;
-  readonly lastModified: string;
-  readonly etag: string;
-}
-
-interface ListObjectsResponse {
-  readonly bucket: string;
-  readonly prefix: string;
-  readonly objects: readonly ObjectItem[];
-  readonly prefixes: readonly string[];
-  readonly isTruncated: boolean;
-}
-
-interface DownloadEventData {
-  readonly bucket?: string;
-  readonly key?: string;
-  readonly contentType?: string;
-  readonly bytesSent?: number;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(
-  obj: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = obj[key];
-  return typeof value === "string" ? value : undefined;
-}
-
-function readNumber(
-  obj: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = obj[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
-function parseListBuckets(raw: unknown): ListBucketsResponse {
-  if (!isPlainRecord(raw)) {
-    return { buckets: [] };
-  }
-  const rawBuckets = raw["buckets"];
-  const buckets: BucketItem[] = [];
-  if (Array.isArray(rawBuckets)) {
-    for (const item of rawBuckets) {
-      if (!isPlainRecord(item)) continue;
-      const name = readString(item, "name");
-      if (!name) continue;
-      buckets.push({
-        name,
-        creationDate: readString(item, "creationDate") ?? "",
-      });
-    }
-  }
-  return { buckets };
-}
-
-function parseListObjects(raw: unknown): ListObjectsResponse {
-  if (!isPlainRecord(raw)) {
-    return {
-      bucket: "",
-      prefix: "",
-      objects: [],
-      prefixes: [],
-      isTruncated: false,
-    };
-  }
-  const rawObjects = raw["objects"];
-  const objects: ObjectItem[] = [];
-  if (Array.isArray(rawObjects)) {
-    for (const item of rawObjects) {
-      if (!isPlainRecord(item)) continue;
-      const key = readString(item, "key");
-      if (!key) continue;
-      objects.push({
-        key,
-        size: readNumber(item, "size") ?? 0,
-        lastModified: readString(item, "lastModified") ?? "",
-        etag: readString(item, "etag") ?? "",
-      });
-    }
-  }
-  const rawPrefixes = raw["prefixes"];
-  const prefixes: string[] = [];
-  if (Array.isArray(rawPrefixes)) {
-    for (const item of rawPrefixes) {
-      if (typeof item === "string") {
-        prefixes.push(item);
-      }
-    }
-  }
-  return {
-    bucket: readString(raw, "bucket") ?? "",
-    prefix: readString(raw, "prefix") ?? "",
-    objects,
-    prefixes,
-    isTruncated: Boolean(raw["isTruncated"]),
-  };
-}
-
-function parseDownloadEventData(raw: unknown): DownloadEventData {
-  if (!isPlainRecord(raw)) {
-    return {};
-  }
-  return {
-    bucket: readString(raw, "bucket"),
-    key: readString(raw, "key"),
-    contentType: readString(raw, "contentType"),
-    bytesSent: readNumber(raw, "bytesSent"),
-  };
-}
+import { api } from "../api.ts";
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -177,36 +43,12 @@ function entryNameFromKey(key: string, prefix: string): string {
 }
 
 export default function BucketBrowserPanel() {
-  const { component, outputs } = useComponent();
-  const canCreateBucket = useCanAction("create-bucket");
-  const canDeleteBucket = useCanAction("delete-bucket");
-  const canUploadObject = useCanAction("upload-object");
-  const canDeleteObject = useCanAction("delete-object");
-
-  const listBuckets = useAction<Record<string, never>, ListBucketsResponse>(
-    "list-buckets",
-    { parse: parseListBuckets },
-  );
-  const createBucket = useAction<{ bucket: string }>("create-bucket");
-  const deleteBucket = useAction<{ bucket: string }>("delete-bucket");
-  const listObjects = useAction<
-    { bucket: string; prefix: string; delimiter: string },
-    ListObjectsResponse
-  >("list-objects", { parse: parseListObjects });
-  const uploadObject = useAction<{
-    bucket: string;
-    key: string;
-    content: string;
-    encoding: "base64" | "utf8";
-    contentType: string;
-  }>("upload-object");
-  const deleteObject = useAction<{ bucket: string; key: string }>(
-    "delete-object",
-  );
-  const downloadStream = useStreamAction<
-    { bucket: string; key: string },
-    DownloadEventData
-  >("download-object", { parse: parseDownloadEventData });
+  const { component, outputs } = api.useComponent();
+  const utils = api.useUtils();
+  const canCreateBucket = api.createBucket.useCan();
+  const canDeleteBucket = api.deleteBucket.useCan();
+  const canUploadObject = api.uploadObject.useCan();
+  const canDeleteObject = api.deleteObject.useCan();
 
   const [selectedBucket, setSelectedBucket] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -222,51 +64,70 @@ export default function BucketBrowserPanel() {
     completed: boolean;
   } | null>(null);
 
-  const buckets = listBuckets.data?.buckets ?? [];
+  const listBucketsQuery = api.listBuckets.useQuery();
+  const buckets = listBucketsQuery.data?.buckets ?? [];
 
-  const endpoint = useMemo(
-    () => outputs.find((out) => out.name === "S3_ENDPOINT")?.value ?? "",
-    [outputs],
-  );
-  const region = useMemo(
-    () => outputs.find((out) => out.name === "S3_REGION")?.value ?? "us-east-1",
-    [outputs],
-  );
+  useEffect(() => {
+    if (buckets.length === 0) {
+      setSelectedBucket("");
+      return;
+    }
+    setSelectedBucket((prev) =>
+      prev && buckets.some((b) => b.name === prev)
+        ? prev
+        : (buckets[0]?.name ?? ""),
+    );
+  }, [buckets]);
 
-  const refreshBuckets = useCallback(async () => {
-    const res = await listBuckets.run({});
-    setSelectedBucket((prev) => {
-      if (prev && res.buckets.some((b) => b.name === prev)) {
-        return prev;
-      }
-      return res.buckets[0]?.name ?? "";
-    });
-  }, [listBuckets.run]);
-
-  const refreshObjects = useCallback(
-    async (bucket: string, nextPrefix: string) => {
-      if (!bucket) return;
-      await listObjects.run({
-        bucket,
-        prefix: nextPrefix,
-        delimiter: "/",
-      });
+  const listObjectsQuery = api.listObjects.useQuery(
+    {
+      bucket: selectedBucket,
+      prefix,
+      delimiter: "/",
     },
-    [listObjects.run],
+    { enabled: selectedBucket.length > 0 },
   );
 
-  useEffect(() => {
-    void refreshBuckets().catch(() => {
-      // Error state is managed by useAction.
-    });
-  }, [refreshBuckets]);
+  const createBucketMutation = api.createBucket.useMutation({
+    onSuccess: (_data, input) => {
+      setNewBucketName("");
+      setStatusNotice(`Created bucket "${input.bucket}".`);
+      setSelectedBucket(input.bucket);
+      setPrefix("");
+      utils.listBuckets.invalidate();
+    },
+    onError: (err) => {
+      setStatusError(err.message);
+    },
+  });
 
-  useEffect(() => {
-    if (!selectedBucket) return;
-    void refreshObjects(selectedBucket, prefix).catch(() => {
-      // Error state is managed by useAction.
-    });
-  }, [selectedBucket, prefix, refreshObjects]);
+  const deleteBucketMutation = api.deleteBucket.useMutation({
+    onSuccess: (_data, input) => {
+      setStatusNotice(`Deleted bucket "${input.bucket}".`);
+      setPrefix("");
+      utils.listBuckets.invalidate();
+    },
+    onError: (err) => {
+      setStatusError(err.message);
+    },
+  });
+
+  const uploadObjectMutation = api.uploadObject.useMutation();
+
+  const deleteObjectMutation = api.deleteObject.useMutation({
+    onSuccess: (_data, input) => {
+      setStatusNotice(`Deleted "${input.key}".`);
+      utils.listObjects.invalidate();
+    },
+    onError: (err) => {
+      setStatusError(err.message);
+    },
+  });
+
+  const downloadStream = api.downloadObject.useStream();
+
+  const endpoint = outputs.S3_ENDPOINT ?? "";
+  const region = outputs.S3_REGION || "us-east-1";
 
   // Trigger browser file save when download stream yields its "done" event.
   useEffect(() => {
@@ -311,16 +172,9 @@ export default function BucketBrowserPanel() {
     setStatusError(null);
     setStatusNotice(null);
     try {
-      await createBucket.run({ bucket: name });
-      setNewBucketName("");
-      setStatusNotice(`Created bucket "${name}".`);
-      await refreshBuckets();
-      setSelectedBucket(name);
-      setPrefix("");
-    } catch (err) {
-      setStatusError(
-        err instanceof Error ? err.message : "Failed to create bucket",
-      );
+      await createBucketMutation.mutateAsync({ bucket: name });
+    } catch {
+      // Error state is handled by onError.
     }
   };
 
@@ -328,14 +182,9 @@ export default function BucketBrowserPanel() {
     setStatusError(null);
     setStatusNotice(null);
     try {
-      await deleteBucket.run({ bucket: bucketName });
-      setStatusNotice(`Deleted bucket "${bucketName}".`);
-      setPrefix("");
-      await refreshBuckets();
-    } catch (err) {
-      setStatusError(
-        err instanceof Error ? err.message : "Failed to delete bucket",
-      );
+      await deleteBucketMutation.mutateAsync({ bucket: bucketName });
+    } catch {
+      // Error state is handled by onError.
     }
   };
 
@@ -351,7 +200,7 @@ export default function BucketBrowserPanel() {
       for (const file of files) {
         const buffer = await file.arrayBuffer();
         const key = `${prefix}${file.name}`;
-        await uploadObject.run({
+        await uploadObjectMutation.mutateAsync({
           bucket: selectedBucket,
           key,
           content: arrayBufferToBase64(buffer),
@@ -364,7 +213,7 @@ export default function BucketBrowserPanel() {
       setStatusNotice(
         `Uploaded ${files.length} ${files.length === 1 ? "file" : "files"} to "${selectedBucket}/${prefix}".`,
       );
-      await refreshObjects(selectedBucket, prefix);
+      utils.listObjects.invalidate();
     } catch (err) {
       setStatusError(
         err instanceof Error ? err.message : "Failed to upload object",
@@ -394,21 +243,11 @@ export default function BucketBrowserPanel() {
     if (!selectedBucket || entry.isDirectory) return;
     setStatusError(null);
     setStatusNotice(null);
-    void deleteObject
-      .run({ bucket: selectedBucket, key: entry.key })
-      .then(async () => {
-        setStatusNotice(`Deleted "${entry.key}".`);
-        await refreshObjects(selectedBucket, prefix);
-      })
-      .catch((err: unknown) => {
-        setStatusError(
-          err instanceof Error ? err.message : "Failed to delete object",
-        );
-      });
+    deleteObjectMutation.mutate({ bucket: selectedBucket, key: entry.key });
   };
 
   const fileEntries = useMemo<readonly FileEntry[]>(() => {
-    const data = listObjects.data;
+    const data = listObjectsQuery.data;
     if (!data || data.bucket !== selectedBucket) {
       return [];
     }
@@ -431,7 +270,7 @@ export default function BucketBrowserPanel() {
       });
     }
     return entries;
-  }, [listObjects.data, prefix, selectedBucket]);
+  }, [listObjectsQuery.data, prefix, selectedBucket]);
 
   return (
     <div className="flex h-full min-h-[540px] flex-col gap-3 p-4">
@@ -442,11 +281,11 @@ export default function BucketBrowserPanel() {
               Bucket Browser
             </h2>
             <StatusBadge
-              tone={listBuckets.error ? "critical" : "success"}
+              tone={listBucketsQuery.error ? "critical" : "success"}
               size="sm"
               dot
             >
-              {listBuckets.error
+              {listBucketsQuery.error
                 ? "Unreachable"
                 : `${buckets.length} ${buckets.length === 1 ? "bucket" : "buckets"}`}
             </StatusBadge>
@@ -457,7 +296,7 @@ export default function BucketBrowserPanel() {
             )}
           </div>
           <p className="text-xs text-muted-foreground">
-            {component.name}
+            {component}
             {endpoint ? ` · ${endpoint}` : ""} · {region}
           </p>
         </div>
@@ -465,9 +304,11 @@ export default function BucketBrowserPanel() {
         <ActionButton
           variant="outline"
           size="sm"
-          isLoading={listBuckets.isLoading}
+          isLoading={listBucketsQuery.isFetching}
           loadingLabel="Refreshing..."
-          onAction={refreshBuckets}
+          onAction={async () => {
+            await listBucketsQuery.refetch();
+          }}
         >
           Refresh
         </ActionButton>
@@ -484,12 +325,12 @@ export default function BucketBrowserPanel() {
         </div>
       )}
 
-      {listBuckets.error ? (
+      {listBucketsQuery.error ? (
         <ErrorState
           title="Unable to reach SeaweedFS S3 endpoint"
-          error={listBuckets.error}
+          error={listBucketsQuery.error}
           onRetry={() => {
-            void refreshBuckets();
+            void listBucketsQuery.refetch();
           }}
         />
       ) : (
@@ -526,7 +367,7 @@ export default function BucketBrowserPanel() {
                     />
                     <ActionButton
                       size="sm"
-                      isLoading={createBucket.isLoading}
+                      isLoading={createBucketMutation.isPending}
                       loadingLabel="..."
                       onAction={handleCreateBucket}
                     >
@@ -535,7 +376,7 @@ export default function BucketBrowserPanel() {
                   </div>
                 )}
 
-                {buckets.length === 0 && !listBuckets.isLoading ? (
+                {buckets.length === 0 && !listBucketsQuery.isLoading ? (
                   <EmptyState
                     compact
                     title="No buckets"
@@ -569,7 +410,7 @@ export default function BucketBrowserPanel() {
                             <ActionButton
                               variant="destructive"
                               size="xs"
-                              isLoading={deleteBucket.isLoading}
+                              isLoading={deleteBucketMutation.isPending}
                               confirm={{
                                 title: "Delete bucket",
                                 description: `Delete empty bucket "${bucket.name}"?`,
@@ -599,13 +440,13 @@ export default function BucketBrowserPanel() {
                 />
               ) : (
                 <div className="flex h-full flex-col gap-3">
-                  {listObjects.error ? (
+                  {listObjectsQuery.error ? (
                     <ErrorState
                       compact
                       title={`Failed to list objects in "${selectedBucket}"`}
-                      error={listObjects.error}
+                      error={listObjectsQuery.error}
                       onRetry={() => {
-                        void refreshObjects(selectedBucket, prefix);
+                        void listObjectsQuery.refetch();
                       }}
                     />
                   ) : (
@@ -616,7 +457,7 @@ export default function BucketBrowserPanel() {
                       onNavigate={(nextPrefix: string) => setPrefix(nextPrefix)}
                       onDownload={handleDownloadEntry}
                       onDelete={canDeleteObject ? handleDeleteEntry : undefined}
-                      isLoading={listObjects.isLoading}
+                      isLoading={listObjectsQuery.isFetching}
                       emptyTitle="Empty folder"
                       emptyDescription="Drop files below to upload objects into this prefix."
                       toolbar={
@@ -624,7 +465,7 @@ export default function BucketBrowserPanel() {
                           variant="outline"
                           size="xs"
                           onPress={() => {
-                            void refreshObjects(selectedBucket, prefix);
+                            void listObjectsQuery.refetch();
                           }}
                         >
                           Reload

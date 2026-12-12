@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "nats",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/nats_v1.snapshot.json",
+      "when": 1797042691625
+    }
+  ]
+}

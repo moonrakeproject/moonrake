@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -11,131 +10,17 @@ import {
   SplitPane,
   StatusBadge,
 } from "@moonrake/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
-
-interface RealmItem {
-  readonly id: string;
-  readonly realm: string;
-  readonly displayName: string;
-  readonly enabled: boolean;
-  readonly registrationAllowed: boolean;
-  readonly loginWithEmailAllowed: boolean;
-}
-
-interface UserItem {
-  readonly id: string;
-  readonly username: string;
-  readonly email: string;
-  readonly firstName: string;
-  readonly lastName: string;
-  readonly enabled: boolean;
-  readonly emailVerified: boolean;
-  readonly createdTimestamp?: number;
-}
-
-interface ClientItem {
-  readonly id: string;
-  readonly clientId: string;
-  readonly name: string;
-  readonly enabled: boolean;
-  readonly protocol: string;
-  readonly publicClient: boolean;
-  readonly serviceAccountsEnabled: boolean;
-  readonly redirectUris: readonly string[];
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function str(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function bool(
-  obj: Record<string, unknown>,
-  key: string,
-  fallback = false,
-): boolean {
-  const val = obj[key];
-  return typeof val === "boolean" ? val : fallback;
-}
-
-function strArray(
-  obj: Record<string, unknown>,
-  key: string,
-): readonly string[] {
-  const val = obj[key];
-  if (!Array.isArray(val)) return [];
-  return val.filter((item): item is string => typeof item === "string");
-}
-
-function parseRealmsResponse(raw: unknown): readonly RealmItem[] {
-  if (!isPlainRecord(raw) || !Array.isArray(raw["realms"])) return [];
-  const out: RealmItem[] = [];
-  for (const item of raw["realms"]) {
-    if (!isPlainRecord(item)) continue;
-    const realm = str(item, "realm");
-    if (!realm) continue;
-    out.push({
-      id: str(item, "id") || realm,
-      realm,
-      displayName: str(item, "displayName"),
-      enabled: bool(item, "enabled", true),
-      registrationAllowed: bool(item, "registrationAllowed"),
-      loginWithEmailAllowed: bool(item, "loginWithEmailAllowed", true),
-    });
-  }
-  return out;
-}
-
-function parseUsersResponse(raw: unknown): readonly UserItem[] {
-  if (!isPlainRecord(raw) || !Array.isArray(raw["users"])) return [];
-  const out: UserItem[] = [];
-  for (const item of raw["users"]) {
-    if (!isPlainRecord(item)) continue;
-    const ts = item["createdTimestamp"];
-    out.push({
-      id: str(item, "id"),
-      username: str(item, "username"),
-      email: str(item, "email"),
-      firstName: str(item, "firstName"),
-      lastName: str(item, "lastName"),
-      enabled: bool(item, "enabled", true),
-      emailVerified: bool(item, "emailVerified"),
-      createdTimestamp: typeof ts === "number" ? ts : undefined,
-    });
-  }
-  return out;
-}
-
-function parseClientsResponse(raw: unknown): readonly ClientItem[] {
-  if (!isPlainRecord(raw) || !Array.isArray(raw["clients"])) return [];
-  const out: ClientItem[] = [];
-  for (const item of raw["clients"]) {
-    if (!isPlainRecord(item)) continue;
-    out.push({
-      id: str(item, "id"),
-      clientId: str(item, "clientId"),
-      name: str(item, "name"),
-      enabled: bool(item, "enabled", true),
-      protocol: str(item, "protocol") || "openid-connect",
-      publicClient: bool(item, "publicClient"),
-      serviceAccountsEnabled: bool(item, "serviceAccountsEnabled"),
-      redirectUris: strArray(item, "redirectUris"),
-    });
-  }
-  return out;
-}
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api.ts";
 
 export default function KeycloakAdminPanel() {
-  const { component } = useComponent();
-  const canCreateRealm = useCanAction("create-realm");
-  const canCreateUser = useCanAction("create-user");
-  const canDeleteUser = useCanAction("delete-user");
-  const canCreateClient = useCanAction("create-client");
-  const canDeleteClient = useCanAction("delete-client");
+  const { component } = api.useComponent();
+  const utils = api.useUtils();
+  const canCreateRealm = api.createRealm.useCan();
+  const canCreateUser = api.createUser.useCan();
+  const canDeleteUser = api.deleteUser.useCan();
+  const canCreateClient = api.createClient.useCan();
+  const canDeleteClient = api.deleteClient.useCan();
 
   const [selectedRealm, setSelectedRealm] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"users" | "clients">("users");
@@ -158,89 +43,73 @@ export default function KeycloakAdminPanel() {
   const [newRedirectUri, setNewRedirectUri] = useState("");
   const [newPublicClient, setNewPublicClient] = useState(true);
 
-  const listRealms = useAction<Record<string, never>, readonly RealmItem[]>(
-    "list-realms",
-    { parse: parseRealmsResponse },
+  const realmsQuery = api.listRealms.useQuery();
+  const realms = realmsQuery.data?.realms ?? [];
+
+  useEffect(() => {
+    if (realms.length === 0) return;
+    setSelectedRealm((prev) =>
+      prev && realms.some((r) => r.realm === prev)
+        ? prev
+        : (realms[0]?.realm ?? ""),
+    );
+  }, [realms]);
+
+  const usersQuery = api.listUsers.useQuery(
+    { realm: selectedRealm },
+    { enabled: selectedRealm.length > 0 },
   );
-  const createRealm = useAction<{
-    readonly realm: string;
-    readonly displayName?: string;
-    readonly enabled?: boolean;
-  }>("create-realm");
-  const listUsers = useAction<{ readonly realm: string }, readonly UserItem[]>(
-    "list-users",
-    { parse: parseUsersResponse },
+  const clientsQuery = api.listClients.useQuery(
+    { realm: selectedRealm },
+    { enabled: selectedRealm.length > 0 },
   );
-  const createUser = useAction<{
-    readonly realm: string;
-    readonly username: string;
-    readonly email?: string;
-    readonly password?: string;
-  }>("create-user");
-  const deleteUser = useAction<{
-    readonly realm: string;
-    readonly userId: string;
-  }>("delete-user");
-  const listClients = useAction<
-    { readonly realm: string },
-    readonly ClientItem[]
-  >("list-clients", { parse: parseClientsResponse });
-  const createClient = useAction<{
-    readonly realm: string;
-    readonly clientId: string;
-    readonly publicClient?: boolean;
-    readonly redirectUris?: readonly string[];
-  }>("create-client");
-  const deleteClient = useAction<{
-    readonly realm: string;
-    readonly id: string;
-  }>("delete-client");
 
-  const runListRealms = listRealms.run;
-  const runListUsers = listUsers.run;
-  const runListClients = listClients.run;
-
-  const refreshRealms = useCallback(async () => {
-    const realms = await runListRealms({});
-    setSelectedRealm((prev) => {
-      if (prev && realms.some((r) => r.realm === prev)) {
-        return prev;
-      }
-      return realms[0]?.realm ?? "";
-    });
-  }, [runListRealms]);
-
-  const refreshRealmEntities = useCallback(
-    async (realmName: string) => {
-      if (!realmName) return;
-      await Promise.all([
-        runListUsers({ realm: realmName }),
-        runListClients({ realm: realmName }),
-      ]);
+  const createRealm = api.createRealm.useMutation({
+    onSuccess: (created) => {
+      setNewRealmName("");
+      setNewRealmDisplayName("");
+      utils.listRealms.invalidate();
+      setSelectedRealm(created.realm);
     },
-    [runListClients, runListUsers],
-  );
+  });
+  const createUser = api.createUser.useMutation({
+    onSuccess: () => {
+      setNewUsername("");
+      setNewEmail("");
+      setNewPassword("");
+      utils.listUsers.invalidate();
+    },
+  });
+  const deleteUser = api.deleteUser.useMutation({
+    onSuccess: () => {
+      utils.listUsers.invalidate();
+    },
+  });
+  const createClient = api.createClient.useMutation({
+    onSuccess: () => {
+      setNewClientId("");
+      setNewRedirectUri("");
+      utils.listClients.invalidate();
+    },
+  });
+  const deleteClient = api.deleteClient.useMutation({
+    onSuccess: () => {
+      utils.listClients.invalidate();
+    },
+  });
 
-  useEffect(() => {
-    void refreshRealms();
-  }, [refreshRealms]);
+  const users = usersQuery.data?.users ?? [];
+  const clients = clientsQuery.data?.clients ?? [];
+  type UserRow = (typeof users)[number];
+  type ClientRow = (typeof clients)[number];
 
-  useEffect(() => {
-    if (selectedRealm) {
-      void refreshRealmEntities(selectedRealm);
-    }
-  }, [refreshRealmEntities, selectedRealm]);
-
-  const realms = listRealms.data ?? [];
-  const users = listUsers.data ?? [];
-  const clients = listClients.data ?? [];
   const activeRealmObj = useMemo(
     () => realms.find((r) => r.realm === selectedRealm),
     [realms, selectedRealm],
   );
 
-  const userColumns = useMemo<readonly DataTableColumn<UserItem>[]>(() => {
-    const cols: DataTableColumn<UserItem>[] = [
+  const userColumns = useMemo<readonly DataTableColumn<UserRow>[]>(() => {
+    const cols: DataTableColumn<UserRow>[] = [
       {
         id: "username",
         header: "Username",
@@ -283,11 +152,14 @@ export default function KeycloakAdminPanel() {
               confirmLabel: "Delete",
             }}
             onAction={async () => {
-              await deleteUser.run({
-                realm: selectedRealm,
-                userId: row.id,
-              });
-              await runListUsers({ realm: selectedRealm });
+              try {
+                await deleteUser.mutateAsync({
+                  realm: selectedRealm,
+                  userId: row.id,
+                });
+              } catch {
+                // Error surfaced via mutationError.
+              }
             }}
           >
             Delete
@@ -296,10 +168,10 @@ export default function KeycloakAdminPanel() {
       });
     }
     return cols;
-  }, [canDeleteUser, deleteUser, runListUsers, selectedRealm]);
+  }, [canDeleteUser, deleteUser, selectedRealm]);
 
-  const clientColumns = useMemo<readonly DataTableColumn<ClientItem>[]>(() => {
-    const cols: DataTableColumn<ClientItem>[] = [
+  const clientColumns = useMemo<readonly DataTableColumn<ClientRow>[]>(() => {
+    const cols: DataTableColumn<ClientRow>[] = [
       {
         id: "clientId",
         header: "Client ID",
@@ -356,11 +228,14 @@ export default function KeycloakAdminPanel() {
               confirmLabel: "Delete",
             }}
             onAction={async () => {
-              await deleteClient.run({
-                realm: selectedRealm,
-                id: row.id,
-              });
-              await runListClients({ realm: selectedRealm });
+              try {
+                await deleteClient.mutateAsync({
+                  realm: selectedRealm,
+                  id: row.id,
+                });
+              } catch {
+                // Error surfaced via mutationError.
+              }
             }}
           >
             Delete
@@ -369,7 +244,7 @@ export default function KeycloakAdminPanel() {
       });
     }
     return cols;
-  }, [canDeleteClient, deleteClient, runListClients, selectedRealm]);
+  }, [canDeleteClient, deleteClient, selectedRealm]);
 
   const mutationError =
     createRealm.error ??
@@ -385,32 +260,34 @@ export default function KeycloakAdminPanel() {
           <h3 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
             Realms
           </h3>
-          <p className="text-[11px] text-muted-foreground">{component.name}</p>
+          <p className="text-[11px] text-muted-foreground">{component}</p>
         </div>
         <ActionButton
           variant="outline"
           size="xs"
-          isLoading={listRealms.isLoading}
+          isLoading={realmsQuery.isFetching}
           loadingLabel="..."
-          onAction={refreshRealms}
+          onAction={async () => {
+            await realmsQuery.refetch();
+          }}
         >
           Refresh
         </ActionButton>
       </div>
 
-      {listRealms.error && (
+      {realmsQuery.error && (
         <ErrorState
           title="Failed to load realms"
-          error={listRealms.error}
+          error={realmsQuery.error}
           onRetry={() => {
-            void refreshRealms();
+            void realmsQuery.refetch();
           }}
           compact
         />
       )}
 
       <div className="flex flex-1 flex-col gap-1 overflow-auto">
-        {realms.length === 0 && !listRealms.isLoading && !listRealms.error ? (
+        {realms.length === 0 && !realmsQuery.isLoading && !realmsQuery.error ? (
           <EmptyState title="No realms found" compact />
         ) : (
           realms.map((realm) => {
@@ -475,21 +352,21 @@ export default function KeycloakAdminPanel() {
           <ActionButton
             size="sm"
             className="w-full"
-            isLoading={createRealm.isLoading}
+            isLoading={createRealm.isPending}
             isDisabled={newRealmName.trim().length === 0}
             loadingLabel="Creating..."
             onAction={async () => {
               const realmId = newRealmName.trim();
               if (!realmId) return;
-              await createRealm.run({
-                realm: realmId,
-                displayName: newRealmDisplayName.trim() || undefined,
-                enabled: true,
-              });
-              setNewRealmName("");
-              setNewRealmDisplayName("");
-              await refreshRealms();
-              setSelectedRealm(realmId);
+              try {
+                await createRealm.mutateAsync({
+                  realm: realmId,
+                  displayName: newRealmDisplayName.trim() || undefined,
+                  enabled: true,
+                });
+              } catch {
+                // Error surfaced via mutationError.
+              }
             }}
           >
             Create Realm
@@ -547,8 +424,13 @@ export default function KeycloakAdminPanel() {
               <ActionButton
                 variant="outline"
                 size="sm"
-                isLoading={listUsers.isLoading || listClients.isLoading}
-                onAction={() => refreshRealmEntities(selectedRealm)}
+                isLoading={usersQuery.isFetching || clientsQuery.isFetching}
+                onAction={async () => {
+                  await Promise.all([
+                    usersQuery.refetch(),
+                    clientsQuery.refetch(),
+                  ]);
+                }}
               >
                 Refresh
               </ActionButton>
@@ -561,12 +443,12 @@ export default function KeycloakAdminPanel() {
 
           {activeTab === "users" ? (
             <div className="flex flex-col gap-3">
-              {listUsers.error && (
+              {usersQuery.error && (
                 <ErrorState
                   title="Failed to load users"
-                  error={listUsers.error}
+                  error={usersQuery.error}
                   onRetry={() => {
-                    void runListUsers({ realm: selectedRealm });
+                    void usersQuery.refetch();
                   }}
                   compact
                 />
@@ -595,22 +477,22 @@ export default function KeycloakAdminPanel() {
                   />
                   <ActionButton
                     size="sm"
-                    isLoading={createUser.isLoading}
+                    isLoading={createUser.isPending}
                     isDisabled={newUsername.trim().length === 0}
                     loadingLabel="Adding..."
                     onAction={async () => {
                       const username = newUsername.trim();
                       if (!username) return;
-                      await createUser.run({
-                        realm: selectedRealm,
-                        username,
-                        email: newEmail.trim() || undefined,
-                        password: newPassword || undefined,
-                      });
-                      setNewUsername("");
-                      setNewEmail("");
-                      setNewPassword("");
-                      await runListUsers({ realm: selectedRealm });
+                      try {
+                        await createUser.mutateAsync({
+                          realm: selectedRealm,
+                          username,
+                          email: newEmail.trim() || undefined,
+                          password: newPassword || undefined,
+                        });
+                      } catch {
+                        // Error surfaced via mutationError.
+                      }
                     }}
                   >
                     Add User
@@ -624,7 +506,7 @@ export default function KeycloakAdminPanel() {
                 getRowId={(row) => row.id || row.username}
                 searchable
                 searchPlaceholder="Filter users..."
-                isLoading={listUsers.isLoading && users.length === 0}
+                isLoading={usersQuery.isLoading && users.length === 0}
                 onRowClick={(row) =>
                   setInspectedRecord({
                     label: `user:${row.username}`,
@@ -638,12 +520,12 @@ export default function KeycloakAdminPanel() {
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {listClients.error && (
+              {clientsQuery.error && (
                 <ErrorState
                   title="Failed to load clients"
-                  error={listClients.error}
+                  error={clientsQuery.error}
                   onRetry={() => {
-                    void runListClients({ realm: selectedRealm });
+                    void clientsQuery.refetch();
                   }}
                   compact
                 />
@@ -674,7 +556,7 @@ export default function KeycloakAdminPanel() {
                   </label>
                   <ActionButton
                     size="sm"
-                    isLoading={createClient.isLoading}
+                    isLoading={createClient.isPending}
                     isDisabled={newClientId.trim().length === 0}
                     loadingLabel="Adding..."
                     onAction={async () => {
@@ -683,15 +565,16 @@ export default function KeycloakAdminPanel() {
                       const redirectUris = newRedirectUri.trim()
                         ? [newRedirectUri.trim()]
                         : [];
-                      await createClient.run({
-                        realm: selectedRealm,
-                        clientId,
-                        publicClient: newPublicClient,
-                        redirectUris,
-                      });
-                      setNewClientId("");
-                      setNewRedirectUri("");
-                      await runListClients({ realm: selectedRealm });
+                      try {
+                        await createClient.mutateAsync({
+                          realm: selectedRealm,
+                          clientId,
+                          publicClient: newPublicClient,
+                          redirectUris,
+                        });
+                      } catch {
+                        // Error surfaced via mutationError.
+                      }
                     }}
                   >
                     Add Client
@@ -705,7 +588,7 @@ export default function KeycloakAdminPanel() {
                 getRowId={(row) => row.id || row.clientId}
                 searchable
                 searchPlaceholder="Filter clients..."
-                isLoading={listClients.isLoading && clients.length === 0}
+                isLoading={clientsQuery.isLoading && clients.length === 0}
                 onRowClick={(row) =>
                   setInspectedRecord({
                     label: `client:${row.clientId}`,

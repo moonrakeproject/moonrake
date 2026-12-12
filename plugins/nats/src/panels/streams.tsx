@@ -1,10 +1,4 @@
 import {
-  useAction,
-  useCanAction,
-  useComponent,
-  useStreamAction,
-} from "@moonrake/plugin/react";
-import {
   ActionButton,
   Button,
   CodeEditor,
@@ -21,155 +15,18 @@ import {
   TabsList,
   TabsTrigger,
 } from "@moonrake/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { api } from "../api.ts";
 
-interface StreamSummary {
-  readonly name: string;
-  readonly subjects: readonly string[];
-  readonly messages: number;
-  readonly bytes: number;
-  readonly consumers: number;
-  readonly retention: string;
-  readonly storage: string;
-  readonly firstSeq: number;
-  readonly lastSeq: number;
-  readonly created: string;
-}
-
-interface ConsumerSummary {
-  readonly name: string;
-  readonly stream: string;
-  readonly durableName: string;
-  readonly filterSubject: string;
-  readonly ackPolicy: string;
-  readonly deliverPolicy: string;
-  readonly numPending: number;
-  readonly numAckPending: number;
-  readonly numRedelivered: number;
-  readonly created: string;
-}
-
-interface WatchedMessage {
-  readonly subject: string;
-  readonly payload: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly timestamp: string;
-}
-
-interface PublishResult {
-  readonly subject: string;
-  readonly bytes: number;
-  readonly publishedAt: string;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readStr(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function readNum(obj: Record<string, unknown>, key: string): number {
-  const val = obj[key];
-  return typeof val === "number" && Number.isFinite(val) ? val : 0;
-}
-
-function parseStream(raw: unknown): StreamSummary | null {
-  if (!isPlainRecord(raw)) return null;
-  const name = readStr(raw, "name");
-  if (!name) return null;
-  const subjects: string[] = [];
-  if (Array.isArray(raw["subjects"])) {
-    for (const s of raw["subjects"]) {
-      if (typeof s === "string") subjects.push(s);
-    }
-  }
-  return {
-    name,
-    subjects,
-    messages: readNum(raw, "messages"),
-    bytes: readNum(raw, "bytes"),
-    consumers: readNum(raw, "consumers"),
-    retention: readStr(raw, "retention"),
-    storage: readStr(raw, "storage"),
-    firstSeq: readNum(raw, "firstSeq"),
-    lastSeq: readNum(raw, "lastSeq"),
-    created: readStr(raw, "created"),
-  };
-}
-
-function parseListStreams(raw: unknown): {
-  readonly streams: readonly StreamSummary[];
-} {
-  if (!isPlainRecord(raw) || !Array.isArray(raw["streams"])) {
-    return { streams: [] };
-  }
-  const streams: StreamSummary[] = [];
-  for (const item of raw["streams"]) {
-    const parsed = parseStream(item);
-    if (parsed) streams.push(parsed);
-  }
-  return { streams };
-}
-
-function parseListConsumers(raw: unknown): {
-  readonly stream: string;
-  readonly consumers: readonly ConsumerSummary[];
-} {
-  if (!isPlainRecord(raw)) {
-    return { stream: "", consumers: [] };
-  }
-  const consumers: ConsumerSummary[] = [];
-  if (Array.isArray(raw["consumers"])) {
-    for (const item of raw["consumers"]) {
-      if (!isPlainRecord(item)) continue;
-      consumers.push({
-        name: readStr(item, "name"),
-        stream: readStr(item, "stream"),
-        durableName: readStr(item, "durableName"),
-        filterSubject: readStr(item, "filterSubject"),
-        ackPolicy: readStr(item, "ackPolicy"),
-        deliverPolicy: readStr(item, "deliverPolicy"),
-        numPending: readNum(item, "numPending"),
-        numAckPending: readNum(item, "numAckPending"),
-        numRedelivered: readNum(item, "numRedelivered"),
-        created: readStr(item, "created"),
-      });
-    }
-  }
-  return { stream: readStr(raw, "stream"), consumers };
-}
-
-function parsePublishResult(raw: unknown): PublishResult {
-  if (!isPlainRecord(raw)) {
-    return { subject: "", bytes: 0, publishedAt: "" };
-  }
-  return {
-    subject: readStr(raw, "subject"),
-    bytes: readNum(raw, "bytes"),
-    publishedAt: readStr(raw, "publishedAt"),
-  };
-}
-
-function parseWatchedMessage(raw: unknown): WatchedMessage {
-  if (!isPlainRecord(raw)) {
-    return { subject: "", payload: "", headers: {}, timestamp: "" };
-  }
-  const headers: Record<string, string> = {};
-  if (isPlainRecord(raw["headers"])) {
-    for (const [k, v] of Object.entries(raw["headers"])) {
-      if (typeof v === "string") headers[k] = v;
-    }
-  }
-  return {
-    subject: readStr(raw, "subject"),
-    payload: readStr(raw, "payload"),
-    headers,
-    timestamp: readStr(raw, "timestamp"),
-  };
-}
+type StreamItem = NonNullable<
+  ReturnType<typeof api.streams.list.useQuery>["data"]
+>["streams"][number];
+type ConsumerItem = NonNullable<
+  ReturnType<typeof api.streams.consumers.useQuery>["data"]
+>["consumers"][number];
+type WatchedMessageItem = NonNullable<
+  ReturnType<typeof api.subjects.watch.useStream>["data"]
+>;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -188,7 +45,7 @@ function tryParseJson(text: string): unknown {
   }
 }
 
-const STREAM_COLUMNS: readonly DataTableColumn<StreamSummary>[] = [
+const STREAM_COLUMNS: readonly DataTableColumn<StreamItem>[] = [
   {
     id: "name",
     header: "Stream",
@@ -240,7 +97,7 @@ const STREAM_COLUMNS: readonly DataTableColumn<StreamSummary>[] = [
   },
 ];
 
-const CONSUMER_COLUMNS: readonly DataTableColumn<ConsumerSummary>[] = [
+const CONSUMER_COLUMNS: readonly DataTableColumn<ConsumerItem>[] = [
   {
     id: "name",
     header: "Consumer",
@@ -280,39 +137,10 @@ const CONSUMER_COLUMNS: readonly DataTableColumn<ConsumerSummary>[] = [
 ];
 
 export default function StreamsPanel() {
-  const { component } = useComponent();
-  const canCreateStream = useCanAction("create-stream");
-  const canPublish = useCanAction("publish");
-
-  const listStreamsAction = useAction<
-    Record<string, never>,
-    { readonly streams: readonly StreamSummary[] }
-  >("list-streams", { parse: parseListStreams });
-
-  const listConsumersAction = useAction<
-    { stream: string },
-    { readonly stream: string; readonly consumers: readonly ConsumerSummary[] }
-  >("list-consumers", { parse: parseListConsumers });
-
-  const createStreamAction = useAction<
-    {
-      name: string;
-      subjects: string[];
-      retention: "limits" | "interest" | "workqueue";
-      storage: "file" | "memory";
-    },
-    StreamSummary | null
-  >("create-stream", { parse: parseStream });
-
-  const publishAction = useAction<
-    { subject: string; payload: string; headers?: Record<string, string> },
-    PublishResult
-  >("publish", { parse: parsePublishResult });
-
-  const watchStream = useStreamAction<{ subject: string }, WatchedMessage>(
-    "watch-subject",
-    { parse: parseWatchedMessage },
-  );
+  const { component } = api.useComponent();
+  const utils = api.useUtils();
+  const canCreateStream = api.streams.create.useCan();
+  const canPublish = api.subjects.publish.useCan();
 
   const [selectedStreamName, setSelectedStreamName] = useState<string | null>(
     null,
@@ -328,27 +156,30 @@ export default function StreamsPanel() {
   const [watchPattern, setWatchPattern] = useState("orders.>");
   const [selectedMsgIdx, setSelectedMsgIdx] = useState<number | null>(null);
 
-  const runListStreams = listStreamsAction.run;
-  const runListConsumers = listConsumersAction.run;
+  const streamsQuery = api.streams.list.useQuery();
+  const consumersQuery = api.streams.consumers.useQuery(
+    { stream: selectedStreamName ?? "" },
+    { enabled: selectedStreamName !== null },
+  );
 
-  const refreshStreams = useCallback(() => {
-    void runListStreams({});
-  }, [runListStreams]);
+  const createStreamMutation = api.streams.create.useMutation({
+    onSuccess: () => {
+      setNewStreamName("");
+      setNewStreamSubjects("");
+      utils.streams.list.invalidate();
+    },
+  });
 
-  useEffect(() => {
-    refreshStreams();
-  }, [refreshStreams]);
+  const publishMutation = api.subjects.publish.useMutation();
+  const watchStream = api.subjects.watch.useStream();
 
-  useEffect(() => {
-    if (!selectedStreamName) return;
-    void runListConsumers({ stream: selectedStreamName });
-  }, [runListConsumers, selectedStreamName]);
-
-  const streams = listStreamsAction.data?.streams ?? [];
+  const streams = streamsQuery.data?.streams ?? [];
 
   const watchedMessages = useMemo(() => {
-    const list: { readonly id: string; readonly message: WatchedMessage }[] =
-      [];
+    const list: {
+      readonly id: string;
+      readonly message: WatchedMessageItem;
+    }[] = [];
     let seq = 0;
     for (const ev of watchStream.events) {
       if (ev.data) {
@@ -375,21 +206,18 @@ export default function StreamsPanel() {
       .filter((s) => s.length > 0);
     if (!name || subjects.length === 0) return;
 
-    await createStreamAction.run({
+    await createStreamMutation.mutateAsync({
       name,
       subjects,
       retention: "limits",
       storage: "file",
     });
-    setNewStreamName("");
-    setNewStreamSubjects("");
-    await listStreamsAction.run({});
   };
 
   const handlePublish = async () => {
     const subject = publishSubject.trim();
     if (!subject) return;
-    await publishAction.run({
+    await publishMutation.mutateAsync({
       subject,
       payload: publishPayload,
     });
@@ -403,7 +231,7 @@ export default function StreamsPanel() {
             Streams &amp; Subjects
           </h2>
           <StatusBadge tone="neutral" size="sm">
-            {component.name}
+            {component}
           </StatusBadge>
           {watchStream.isStreaming && (
             <StatusBadge tone="success" size="sm" dot pulse>
@@ -415,19 +243,23 @@ export default function StreamsPanel() {
         <Button
           size="sm"
           variant="outline"
-          isDisabled={listStreamsAction.isLoading}
-          onPress={refreshStreams}
+          isDisabled={streamsQuery.isFetching}
+          onPress={() => {
+            utils.streams.list.invalidate();
+          }}
         >
           Refresh Streams
         </Button>
       </div>
 
-      {listStreamsAction.error && (
+      {streamsQuery.error && (
         <ErrorState
           compact
           title="Failed to list JetStream streams"
-          error={listStreamsAction.error}
-          onRetry={refreshStreams}
+          error={streamsQuery.error}
+          onRetry={() => {
+            void streamsQuery.refetch();
+          }}
         />
       )}
 
@@ -442,7 +274,7 @@ export default function StreamsPanel() {
             <DataTable
               data={streams}
               columns={STREAM_COLUMNS}
-              isLoading={listStreamsAction.isLoading}
+              isLoading={streamsQuery.isFetching}
               searchable
               searchPlaceholder="Filter streams..."
               compact
@@ -485,7 +317,7 @@ export default function StreamsPanel() {
                 </div>
                 <ActionButton
                   size="sm"
-                  isLoading={createStreamAction.isLoading}
+                  isLoading={createStreamMutation.isPending}
                   isDisabled={
                     newStreamName.trim().length === 0 ||
                     newStreamSubjects.trim().length === 0
@@ -498,11 +330,11 @@ export default function StreamsPanel() {
               </div>
             )}
 
-            {createStreamAction.error && (
+            {createStreamMutation.error && (
               <ErrorState
                 compact
                 title="Stream creation failed"
-                error={createStreamAction.error}
+                error={createStreamMutation.error}
               />
             )}
 
@@ -520,22 +352,20 @@ export default function StreamsPanel() {
                   title="Select a stream"
                   description="Click any stream above to view its JetStream consumers."
                 />
-              ) : listConsumersAction.error ? (
+              ) : consumersQuery.error ? (
                 <ErrorState
                   compact
                   title="Failed to list consumers"
-                  error={listConsumersAction.error}
+                  error={consumersQuery.error}
                   onRetry={() => {
-                    void listConsumersAction.run({
-                      stream: selectedStreamName,
-                    });
+                    void consumersQuery.refetch();
                   }}
                 />
               ) : (
                 <DataTable
-                  data={listConsumersAction.data?.consumers ?? []}
+                  data={consumersQuery.data?.consumers ?? []}
                   columns={CONSUMER_COLUMNS}
-                  isLoading={listConsumersAction.isLoading}
+                  isLoading={consumersQuery.isFetching}
                   compact
                   pageSize={10}
                   emptyTitle="No consumers"
@@ -696,16 +526,16 @@ export default function StreamsPanel() {
 
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    {publishAction.data && (
+                    {publishMutation.data && (
                       <StatusBadge tone="success" size="sm" dot>
-                        Published {publishAction.data.bytes} B to{" "}
-                        {publishAction.data.subject}
+                        Published {publishMutation.data.bytes} B to{" "}
+                        {publishMutation.data.subject}
                       </StatusBadge>
                     )}
                   </div>
                   <ActionButton
                     size="sm"
-                    isLoading={publishAction.isLoading}
+                    isLoading={publishMutation.isPending}
                     isDisabled={
                       !canPublish || publishSubject.trim().length === 0
                     }
@@ -716,11 +546,11 @@ export default function StreamsPanel() {
                   </ActionButton>
                 </div>
 
-                {publishAction.error && (
+                {publishMutation.error && (
                   <ErrorState
                     compact
                     title="Publish failed"
-                    error={publishAction.error}
+                    error={publishMutation.error}
                   />
                 )}
               </TabsContent>

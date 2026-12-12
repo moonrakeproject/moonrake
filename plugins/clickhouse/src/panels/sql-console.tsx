@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -10,94 +9,7 @@ import {
   StatusBadge,
 } from "@moonrake/ui";
 import { useMemo, useState } from "react";
-
-interface QueryColumn {
-  readonly name: string;
-  readonly type: string;
-}
-
-interface QueryStatistics {
-  readonly elapsed: number;
-  readonly rows_read: number;
-  readonly bytes_read: number;
-}
-
-interface QueryResult {
-  readonly columns: readonly QueryColumn[];
-  readonly rows: readonly Record<string, unknown>[];
-  readonly rowCount: number;
-  readonly statistics: QueryStatistics;
-}
-
-interface QueryInput {
-  readonly sql: string;
-  readonly limit?: number;
-}
-
-interface ExecuteInput {
-  readonly sql: string;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function toNumber(value: unknown): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return 0;
-}
-
-function parseQueryResult(raw: unknown): QueryResult {
-  if (!isPlainRecord(raw)) {
-    return {
-      columns: [],
-      rows: [],
-      rowCount: 0,
-      statistics: { elapsed: 0, rows_read: 0, bytes_read: 0 },
-    };
-  }
-
-  const columns: QueryColumn[] = [];
-  if (Array.isArray(raw["columns"])) {
-    for (const item of raw["columns"]) {
-      if (isPlainRecord(item)) {
-        columns.push({
-          name: typeof item["name"] === "string" ? item["name"] : "",
-          type: typeof item["type"] === "string" ? item["type"] : "",
-        });
-      }
-    }
-  }
-
-  const rows: Record<string, unknown>[] = [];
-  if (Array.isArray(raw["rows"])) {
-    for (const item of raw["rows"]) {
-      if (isPlainRecord(item)) {
-        rows.push(item);
-      }
-    }
-  }
-
-  const rawStats = raw["statistics"];
-  const statistics: QueryStatistics = isPlainRecord(rawStats)
-    ? {
-        elapsed: toNumber(rawStats["elapsed"]),
-        rows_read: toNumber(rawStats["rows_read"]),
-        bytes_read: toNumber(rawStats["bytes_read"]),
-      }
-    : { elapsed: 0, rows_read: 0, bytes_read: 0 };
-
-  return {
-    columns,
-    rows,
-    rowCount: toNumber(raw["rowCount"]) || rows.length,
-    statistics,
-  };
-}
+import { api } from "../api.ts";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -142,24 +54,39 @@ ORDER BY total_bytes DESC
 LIMIT 50`;
 
 export default function SqlConsolePanel() {
-  const { component } = useComponent();
-  const canExecute = useCanAction("execute");
+  const { component } = api.useComponent();
+  const utils = api.useUtils();
+  const canExecute = api.execute.useCan();
 
   const [sql, setSql] = useState(DEFAULT_SQL);
   const [lastMode, setLastMode] = useState<"query" | "execute">("query");
+  const [submittedQuery, setSubmittedQuery] = useState<{
+    readonly sql: string;
+    readonly limit: number;
+  } | null>(null);
+  const [cleared, setCleared] = useState(false);
 
-  const queryAction = useAction<QueryInput, QueryResult>("query", {
-    parse: parseQueryResult,
-  });
-  const executeAction = useAction<ExecuteInput, QueryResult>("execute", {
-    parse: parseQueryResult,
+  const queryResult = api.query.useQuery(
+    submittedQuery ?? { sql: "", limit: 1000 },
+    { enabled: submittedQuery !== null },
+  );
+  const executeMutation = api.execute.useMutation({
+    onSuccess: () => {
+      utils.tableSizes.invalidate();
+    },
   });
 
-  const activeResult =
-    lastMode === "execute" ? executeAction.data : queryAction.data;
-  const activeError =
-    lastMode === "execute" ? executeAction.error : queryAction.error;
-  const isBusy = queryAction.isLoading || executeAction.isLoading;
+  const activeResult = cleared
+    ? undefined
+    : lastMode === "execute"
+      ? executeMutation.data
+      : queryResult.data;
+  const activeError = cleared
+    ? null
+    : lastMode === "execute"
+      ? executeMutation.error
+      : queryResult.error;
+  const isBusy = queryResult.isFetching || executeMutation.isPending;
 
   const columns = useMemo<readonly DataTableColumn<Record<string, unknown>>[]>(
     () =>
@@ -189,15 +116,30 @@ export default function SqlConsolePanel() {
   const runReadOnly = async (sqlText: string) => {
     const trimmed = sqlText.trim();
     if (!trimmed) return;
+    setCleared(false);
     setLastMode("query");
-    await queryAction.run({ sql: trimmed, limit: 1000 });
+    const nextInput = { sql: trimmed, limit: 1000 };
+    if (
+      submittedQuery !== null &&
+      submittedQuery.sql === nextInput.sql &&
+      submittedQuery.limit === nextInput.limit
+    ) {
+      await queryResult.refetch();
+    } else {
+      setSubmittedQuery(nextInput);
+    }
   };
 
   const runMutating = async (sqlText: string) => {
     const trimmed = sqlText.trim();
     if (!trimmed) return;
+    setCleared(false);
     setLastMode("execute");
-    await executeAction.run({ sql: trimmed });
+    try {
+      await executeMutation.mutateAsync({ sql: trimmed });
+    } catch {
+      // Error state is surfaced via executeMutation.error.
+    }
   };
 
   return (
@@ -206,8 +148,8 @@ export default function SqlConsolePanel() {
         <div>
           <h2 className="text-base font-semibold">ClickHouse SQL Console</h2>
           <p className="text-xs text-muted-foreground">
-            Run analytical queries against {component.name} (Cmd/Ctrl+Enter to
-            run read-only)
+            Run analytical queries against {component} (Cmd/Ctrl+Enter to run
+            read-only)
           </p>
         </div>
 
@@ -244,7 +186,7 @@ export default function SqlConsolePanel() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ActionButton
-            isLoading={queryAction.isLoading}
+            isLoading={queryResult.isFetching}
             isDisabled={isBusy || sql.trim().length === 0}
             loadingLabel="Running..."
             onAction={() => runReadOnly(sql)}
@@ -255,7 +197,7 @@ export default function SqlConsolePanel() {
           {canExecute && (
             <ActionButton
               variant="outline"
-              isLoading={executeAction.isLoading}
+              isLoading={executeMutation.isPending}
               isDisabled={isBusy || sql.trim().length === 0}
               loadingLabel="Executing..."
               confirm={{
@@ -276,8 +218,9 @@ export default function SqlConsolePanel() {
             variant="ghost"
             size="sm"
             onPress={() => {
-              queryAction.reset();
-              executeAction.reset();
+              setCleared(true);
+              setSubmittedQuery(null);
+              executeMutation.reset();
             }}
           >
             Clear Results

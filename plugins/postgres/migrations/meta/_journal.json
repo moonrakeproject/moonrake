@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "postgres",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/postgres_v1.snapshot.json",
+      "when": 1797042691430
+    }
+  ]
+}

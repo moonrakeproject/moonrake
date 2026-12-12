@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -10,60 +9,7 @@ import {
   StatusBadge,
 } from "@moonrake/ui";
 import { useMemo, useState } from "react";
-
-interface SqlResult {
-  readonly columns: readonly string[];
-  readonly rows: readonly Record<string, unknown>[];
-  readonly rowCount: number;
-  readonly durationMs: number;
-  readonly command: string;
-  readonly truncated: boolean;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseSqlResult(raw: unknown): SqlResult {
-  if (!isPlainRecord(raw)) {
-    return {
-      columns: [],
-      rows: [],
-      rowCount: 0,
-      durationMs: 0,
-      command: "",
-      truncated: false,
-    };
-  }
-
-  const columns: string[] = [];
-  if (Array.isArray(raw["columns"])) {
-    for (const col of raw["columns"]) {
-      if (typeof col === "string") {
-        columns.push(col);
-      }
-    }
-  }
-
-  const rows: Record<string, unknown>[] = [];
-  if (Array.isArray(raw["rows"])) {
-    for (const item of raw["rows"]) {
-      if (isPlainRecord(item)) {
-        rows.push(item);
-      }
-    }
-  }
-
-  return {
-    columns,
-    rows,
-    rowCount:
-      typeof raw["rowCount"] === "number" ? raw["rowCount"] : rows.length,
-    durationMs: typeof raw["durationMs"] === "number" ? raw["durationMs"] : 0,
-    command: typeof raw["command"] === "string" ? raw["command"] : "",
-    truncated: Boolean(raw["truncated"]),
-  };
-}
+import { api } from "../api.ts";
 
 function formatCellValue(value: unknown): string {
   if (value === null) return "NULL";
@@ -115,41 +61,45 @@ function downloadBlob(
 }
 
 export default function SqlConsolePanel() {
-  const { component } = useComponent();
-  const canExecuteWrite = useCanAction("execute");
+  const { component } = api.useComponent();
+  const canExecuteWrite = api.sql.execute.useCan();
 
   const [sql, setSql] = useState(
     "SELECT table_schema, table_name\nFROM information_schema.tables\nWHERE table_schema NOT IN ('pg_catalog', 'information_schema')\nORDER BY table_schema, table_name\nLIMIT 50;",
   );
+  const [submittedSql, setSubmittedSql] = useState<string | null>(null);
   const [lastMode, setLastMode] = useState<"read" | "write" | null>(null);
 
-  const queryAction = useAction<
-    { sql: string; readOnly: boolean; maxRows: number },
-    SqlResult
-  >("query", { parse: parseSqlResult });
+  const readQuery = api.sql.query.useQuery(
+    { sql: submittedSql ?? "", readOnly: true, maxRows: 500 },
+    { enabled: submittedSql !== null },
+  );
 
-  const executeAction = useAction<{ sql: string }, SqlResult>("execute", {
-    parse: parseSqlResult,
-  });
+  const executeMutation = api.sql.execute.useMutation();
 
   const activeResult =
-    lastMode === "write" ? executeAction.data : queryAction.data;
+    lastMode === "write" ? executeMutation.data : readQuery.data;
   const activeError =
-    lastMode === "write" ? executeAction.error : queryAction.error;
-  const isBusy = queryAction.isLoading || executeAction.isLoading;
+    lastMode === "write" ? executeMutation.error : readQuery.error;
+  const isTruncated = lastMode === "read" && Boolean(readQuery.data?.truncated);
+  const isBusy = readQuery.isFetching || executeMutation.isPending;
 
   const runReadOnly = async (sqlText: string) => {
     const trimmed = sqlText.trim();
     if (!trimmed) return;
     setLastMode("read");
-    await queryAction.run({ sql: trimmed, readOnly: true, maxRows: 500 });
+    if (submittedSql === trimmed) {
+      await readQuery.refetch();
+    } else {
+      setSubmittedSql(trimmed);
+    }
   };
 
   const runWriteSql = async () => {
     const trimmed = sql.trim();
     if (!trimmed || !canExecuteWrite) return;
     setLastMode("write");
-    await executeAction.run({ sql: trimmed });
+    await executeMutation.mutateAsync({ sql: trimmed });
   };
 
   const tableColumns = useMemo<
@@ -178,7 +128,7 @@ export default function SqlConsolePanel() {
   const handleExportCsv = () => {
     if (!activeResult || activeResult.columns.length === 0) return;
     const csv = buildCsvContent(activeResult.columns, activeResult.rows);
-    downloadBlob(csv, "text/csv;charset=utf-8", `${component.name}-query.csv`);
+    downloadBlob(csv, "text/csv;charset=utf-8", `${component}-query.csv`);
   };
 
   const handleExportJson = () => {
@@ -187,7 +137,7 @@ export default function SqlConsolePanel() {
     downloadBlob(
       json,
       "application/json;charset=utf-8",
-      `${component.name}-query.json`,
+      `${component}-query.json`,
     );
   };
 
@@ -197,7 +147,7 @@ export default function SqlConsolePanel() {
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">SQL Console</h2>
           <StatusBadge tone="neutral" size="sm">
-            {component.name}
+            {component}
           </StatusBadge>
           {lastMode === "read" && activeResult && (
             <StatusBadge tone="info" size="sm">
@@ -214,7 +164,7 @@ export default function SqlConsolePanel() {
         <div className="flex items-center gap-2">
           <ActionButton
             size="sm"
-            isLoading={queryAction.isLoading}
+            isLoading={readQuery.isFetching}
             isDisabled={isBusy || sql.trim().length === 0}
             loadingLabel="Running..."
             onAction={() => runReadOnly(sql)}
@@ -225,7 +175,7 @@ export default function SqlConsolePanel() {
           <ActionButton
             size="sm"
             variant="destructive"
-            isLoading={executeAction.isLoading}
+            isLoading={executeMutation.isPending}
             isDisabled={!canExecuteWrite || isBusy || sql.trim().length === 0}
             loadingLabel="Executing..."
             confirm={{
@@ -265,7 +215,7 @@ export default function SqlConsolePanel() {
               {activeResult.rowCount === 1 ? "row" : "rows"}
             </span>
             <span>{activeResult.durationMs.toFixed(1)} ms</span>
-            {activeResult.truncated && (
+            {isTruncated && (
               <StatusBadge tone="warning" size="sm">
                 Truncated to {activeResult.rows.length} rows
               </StatusBadge>

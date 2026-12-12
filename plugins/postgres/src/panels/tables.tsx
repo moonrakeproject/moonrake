@@ -1,4 +1,3 @@
-import { useAction, useCanAction, useComponent } from "@moonrake/plugin/react";
 import {
   ActionButton,
   Button,
@@ -16,210 +15,19 @@ import {
   type TreeNode,
   TreeView,
 } from "@moonrake/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { api } from "../api.ts";
 
-interface ColumnInfo {
-  readonly name: string;
-  readonly dataType: string;
-  readonly nullable: boolean;
-  readonly defaultValue: string | null;
-  readonly ordinalPosition: number;
-}
+type TableItem = NonNullable<
+  ReturnType<typeof api.tables.list.useQuery>["data"]
+>["schemas"][number]["tables"][number];
+type ColumnItem = TableItem["columns"][number];
+type IndexItem = TableItem["indexes"][number];
+type BackupItem = NonNullable<
+  ReturnType<typeof api.backups.list.useQuery>["data"]
+>["backups"][number];
 
-interface IndexInfo {
-  readonly name: string;
-  readonly unique: boolean;
-  readonly definition: string;
-}
-
-interface TableInfo {
-  readonly schema: string;
-  readonly name: string;
-  readonly type: string;
-  readonly estimatedRows: number;
-  readonly columns: readonly ColumnInfo[];
-  readonly indexes: readonly IndexInfo[];
-}
-
-interface SchemaGroup {
-  readonly name: string;
-  readonly tables: readonly TableInfo[];
-}
-
-interface BrowseResult {
-  readonly schema: string;
-  readonly table: string;
-  readonly columns: readonly string[];
-  readonly rows: readonly Record<string, unknown>[];
-  readonly totalRows: number;
-  readonly limit: number;
-  readonly offset: number;
-  readonly durationMs: number;
-}
-
-interface BackupJobSummary {
-  readonly jobName: string;
-  readonly namespace: string;
-  readonly status: "pending" | "running" | "succeeded" | "failed";
-  readonly format: "custom" | "plain";
-  readonly createdAt: string;
-  readonly startedAt?: string;
-  readonly completedAt?: string;
-  readonly active: number;
-  readonly succeeded: number;
-  readonly failed: number;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readStr(obj: Record<string, unknown>, key: string): string {
-  const val = obj[key];
-  return typeof val === "string" ? val : "";
-}
-
-function readNum(obj: Record<string, unknown>, key: string): number {
-  const val = obj[key];
-  return typeof val === "number" && Number.isFinite(val) ? val : 0;
-}
-
-function parseListTablesResult(raw: unknown): {
-  readonly schemas: readonly SchemaGroup[];
-} {
-  if (!isPlainRecord(raw) || !Array.isArray(raw["schemas"])) {
-    return { schemas: [] };
-  }
-  const schemas: SchemaGroup[] = [];
-  for (const rawSchema of raw["schemas"]) {
-    if (!isPlainRecord(rawSchema)) continue;
-    const tables: TableInfo[] = [];
-    if (Array.isArray(rawSchema["tables"])) {
-      for (const rawTable of rawSchema["tables"]) {
-        if (!isPlainRecord(rawTable)) continue;
-        const columns: ColumnInfo[] = [];
-        if (Array.isArray(rawTable["columns"])) {
-          for (const rawCol of rawTable["columns"]) {
-            if (!isPlainRecord(rawCol)) continue;
-            const rawDef = rawCol["defaultValue"];
-            columns.push({
-              name: readStr(rawCol, "name"),
-              dataType: readStr(rawCol, "dataType"),
-              nullable: Boolean(rawCol["nullable"]),
-              defaultValue: typeof rawDef === "string" ? rawDef : null,
-              ordinalPosition: readNum(rawCol, "ordinalPosition"),
-            });
-          }
-        }
-        const indexes: IndexInfo[] = [];
-        if (Array.isArray(rawTable["indexes"])) {
-          for (const rawIdx of rawTable["indexes"]) {
-            if (!isPlainRecord(rawIdx)) continue;
-            indexes.push({
-              name: readStr(rawIdx, "name"),
-              unique: Boolean(rawIdx["unique"]),
-              definition: readStr(rawIdx, "definition"),
-            });
-          }
-        }
-        tables.push({
-          schema: readStr(rawTable, "schema"),
-          name: readStr(rawTable, "name"),
-          type: readStr(rawTable, "type") || "BASE TABLE",
-          estimatedRows: readNum(rawTable, "estimatedRows"),
-          columns,
-          indexes,
-        });
-      }
-    }
-    schemas.push({ name: readStr(rawSchema, "name"), tables });
-  }
-  return { schemas };
-}
-
-function parseBrowseResult(raw: unknown): BrowseResult {
-  if (!isPlainRecord(raw)) {
-    return {
-      schema: "",
-      table: "",
-      columns: [],
-      rows: [],
-      totalRows: 0,
-      limit: 50,
-      offset: 0,
-      durationMs: 0,
-    };
-  }
-  const columns: string[] = [];
-  if (Array.isArray(raw["columns"])) {
-    for (const col of raw["columns"]) {
-      if (typeof col === "string") columns.push(col);
-    }
-  }
-  const rows: Record<string, unknown>[] = [];
-  if (Array.isArray(raw["rows"])) {
-    for (const row of raw["rows"]) {
-      if (isPlainRecord(row)) rows.push(row);
-    }
-  }
-  return {
-    schema: readStr(raw, "schema"),
-    table: readStr(raw, "table"),
-    columns,
-    rows,
-    totalRows: readNum(raw, "totalRows"),
-    limit: readNum(raw, "limit") || 50,
-    offset: readNum(raw, "offset"),
-    durationMs: readNum(raw, "durationMs"),
-  };
-}
-
-function parseBackupStatus(
-  value: string,
-): "pending" | "running" | "succeeded" | "failed" {
-  if (value === "running" || value === "succeeded" || value === "failed") {
-    return value;
-  }
-  return "pending";
-}
-
-function parseBackupItem(raw: unknown): BackupJobSummary | null {
-  if (!isPlainRecord(raw)) return null;
-  const jobName = readStr(raw, "jobName");
-  if (!jobName) return null;
-  const startedAt =
-    typeof raw["startedAt"] === "string" ? raw["startedAt"] : undefined;
-  const completedAt =
-    typeof raw["completedAt"] === "string" ? raw["completedAt"] : undefined;
-  return {
-    jobName,
-    namespace: readStr(raw, "namespace"),
-    status: parseBackupStatus(readStr(raw, "status")),
-    format: readStr(raw, "format") === "plain" ? "plain" : "custom",
-    createdAt: readStr(raw, "createdAt"),
-    ...(startedAt !== undefined ? { startedAt } : {}),
-    ...(completedAt !== undefined ? { completedAt } : {}),
-    active: readNum(raw, "active"),
-    succeeded: readNum(raw, "succeeded"),
-    failed: readNum(raw, "failed"),
-  };
-}
-
-function parseListBackupsResult(raw: unknown): {
-  readonly backups: readonly BackupJobSummary[];
-} {
-  if (!isPlainRecord(raw) || !Array.isArray(raw["backups"])) {
-    return { backups: [] };
-  }
-  const backups: BackupJobSummary[] = [];
-  for (const item of raw["backups"]) {
-    const parsed = parseBackupItem(item);
-    if (parsed) backups.push(parsed);
-  }
-  return { backups };
-}
-
-function backupStatusTone(status: BackupJobSummary["status"]): StatusTone {
+function backupStatusTone(status: BackupItem["status"]): StatusTone {
   switch (status) {
     case "succeeded":
       return "success";
@@ -234,7 +42,7 @@ function backupStatusTone(status: BackupJobSummary["status"]): StatusTone {
 
 const PAGE_SIZE = 50;
 
-const COLUMN_DEFS: readonly DataTableColumn<ColumnInfo>[] = [
+const COLUMN_DEFS: readonly DataTableColumn<ColumnItem>[] = [
   {
     id: "name",
     header: "Column",
@@ -273,7 +81,7 @@ const COLUMN_DEFS: readonly DataTableColumn<ColumnInfo>[] = [
   },
 ];
 
-const INDEX_DEFS: readonly DataTableColumn<IndexInfo>[] = [
+const INDEX_DEFS: readonly DataTableColumn<IndexItem>[] = [
   {
     id: "name",
     header: "Index",
@@ -303,7 +111,7 @@ const INDEX_DEFS: readonly DataTableColumn<IndexInfo>[] = [
   },
 ];
 
-const BACKUP_DEFS: readonly DataTableColumn<BackupJobSummary>[] = [
+const BACKUP_DEFS: readonly DataTableColumn<BackupItem>[] = [
   {
     id: "jobName",
     header: "Job Name",
@@ -342,49 +150,20 @@ const BACKUP_DEFS: readonly DataTableColumn<BackupJobSummary>[] = [
 ];
 
 export default function TableBrowserPanel() {
-  const { component } = useComponent();
-  const canBackup = useCanAction("backup");
+  const { component } = api.useComponent();
+  const utils = api.useUtils();
+  const canBackup = api.backups.create.useCan();
 
-  const listTablesAction = useAction<
-    Record<string, never>,
-    { readonly schemas: readonly SchemaGroup[] }
-  >("list-tables", { parse: parseListTablesResult });
-
-  const browseTableAction = useAction<
-    { schema: string; table: string; limit: number; offset: number },
-    BrowseResult
-  >("browse-table", { parse: parseBrowseResult });
-
-  const listBackupsAction = useAction<
-    Record<string, never>,
-    { readonly backups: readonly BackupJobSummary[] }
-  >("list-backups", { parse: parseListBackupsResult });
-
-  const backupAction = useAction<
-    { format: "custom" | "plain" },
-    BackupJobSummary | null
-  >("backup", { parse: parseBackupItem });
+  const tablesQuery = api.tables.list.useQuery();
+  const backupsQuery = api.backups.list.useQuery();
 
   const [selectedTableKey, setSelectedTableKey] = useState<string | null>(null);
   const [page, setPage] = useState(1);
 
-  const runListTables = listTablesAction.run;
-  const runListBackups = listBackupsAction.run;
-  const runBrowseTable = browseTableAction.run;
-
-  const loadMetadata = useCallback(() => {
-    void runListTables({});
-    void runListBackups({});
-  }, [runListBackups, runListTables]);
-
-  useEffect(() => {
-    loadMetadata();
-  }, [loadMetadata]);
-
-  const schemas = listTablesAction.data?.schemas ?? [];
+  const schemas = tablesQuery.data?.schemas ?? [];
 
   const tableIndex = useMemo(() => {
-    const map = new Map<string, TableInfo>();
+    const map = new Map<string, TableItem>();
     for (const schema of schemas) {
       for (const table of schema.tables) {
         map.set(`${schema.name}.${table.name}`, table);
@@ -397,17 +176,23 @@ export default function TableBrowserPanel() {
     ? (tableIndex.get(selectedTableKey) ?? null)
     : null;
 
-  useEffect(() => {
-    if (!selectedTable) return;
-    void runBrowseTable({
-      schema: selectedTable.schema,
-      table: selectedTable.name,
+  const browseQuery = api.tables.browse.useQuery(
+    {
+      schema: selectedTable?.schema ?? "public",
+      table: selectedTable?.name ?? "",
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
-    });
-  }, [page, runBrowseTable, selectedTable]);
+    },
+    { enabled: selectedTable !== null },
+  );
 
-  const treeNodes = useMemo<TreeNode<TableInfo | undefined>[]>(() => {
+  const createBackup = api.backups.create.useMutation({
+    onSuccess: () => {
+      utils.backups.list.invalidate();
+    },
+  });
+
+  const treeNodes = useMemo<TreeNode<TableItem | undefined>[]>(() => {
     return schemas.map((schema) => ({
       id: `schema:${schema.name}`,
       label: schema.name,
@@ -433,7 +218,7 @@ export default function TableBrowserPanel() {
   const dataColumns = useMemo<
     DataTableColumn<Record<string, unknown>>[]
   >(() => {
-    const cols = browseTableAction.data?.columns ?? [];
+    const cols = browseQuery.data?.columns ?? [];
     return cols.map((col) => ({
       id: col,
       header: col,
@@ -454,11 +239,11 @@ export default function TableBrowserPanel() {
         );
       },
     }));
-  }, [browseTableAction.data]);
+  }, [browseQuery.data]);
 
-  const triggerBackup = async () => {
-    await backupAction.run({ format: "custom" });
-    await listBackupsAction.run({});
+  const refreshMetadata = () => {
+    utils.tables.list.invalidate();
+    utils.backups.list.invalidate();
   };
 
   return (
@@ -469,7 +254,7 @@ export default function TableBrowserPanel() {
             Table Browser
           </h2>
           <StatusBadge tone="neutral" size="sm">
-            {component.name}
+            {component}
           </StatusBadge>
         </div>
 
@@ -477,14 +262,14 @@ export default function TableBrowserPanel() {
           <Button
             size="sm"
             variant="outline"
-            isDisabled={listTablesAction.isLoading}
-            onPress={loadMetadata}
+            isDisabled={tablesQuery.isFetching}
+            onPress={refreshMetadata}
           >
             Refresh
           </Button>
           <ActionButton
             size="sm"
-            isLoading={backupAction.isLoading}
+            isLoading={createBackup.isPending}
             isDisabled={!canBackup}
             loadingLabel="Starting backup..."
             confirm={{
@@ -493,19 +278,21 @@ export default function TableBrowserPanel() {
                 "Creates a Kubernetes Job running pg_dump against this PostgreSQL database.",
               confirmLabel: "Run Backup",
             }}
-            onAction={triggerBackup}
+            onAction={async () => {
+              await createBackup.mutateAsync({ format: "custom" });
+            }}
           >
             Backup Now
           </ActionButton>
         </div>
       </div>
 
-      {listTablesAction.error && (
+      {tablesQuery.error && (
         <ErrorState
           compact
           title="Failed to load database tables"
-          error={listTablesAction.error}
-          onRetry={loadMetadata}
+          error={tablesQuery.error}
+          onRetry={refreshMetadata}
         />
       )}
 
@@ -522,9 +309,7 @@ export default function TableBrowserPanel() {
               defaultExpandAll
               selectedId={selectedTableKey}
               emptyMessage={
-                listTablesAction.isLoading
-                  ? "Loading schemas..."
-                  : "No tables found"
+                tablesQuery.isLoading ? "Loading schemas..." : "No tables found"
               }
               ariaLabel="Database schemas and tables"
               className="border-0 bg-transparent p-0"
@@ -559,7 +344,7 @@ export default function TableBrowserPanel() {
                   <TabsTrigger id="columns">Columns</TabsTrigger>
                   <TabsTrigger id="indexes">Indexes</TabsTrigger>
                   <TabsTrigger id="backups">
-                    Backups ({listBackupsAction.data?.backups.length ?? 0})
+                    Backups ({backupsQuery.data?.backups.length ?? 0})
                   </TabsTrigger>
                 </TabsList>
               </div>
@@ -571,30 +356,25 @@ export default function TableBrowserPanel() {
                     title="No table selected"
                     description="Choose a table from the schema tree on the left to browse rows."
                   />
-                ) : browseTableAction.error ? (
+                ) : browseQuery.error ? (
                   <ErrorState
                     compact
                     title="Failed to load rows"
-                    error={browseTableAction.error}
+                    error={browseQuery.error}
                     onRetry={() => {
-                      void browseTableAction.run({
-                        schema: selectedTable.schema,
-                        table: selectedTable.name,
-                        limit: PAGE_SIZE,
-                        offset: (page - 1) * PAGE_SIZE,
-                      });
+                      void browseQuery.refetch();
                     }}
                   />
                 ) : (
                   <DataTable
-                    data={browseTableAction.data?.rows ?? []}
+                    data={browseQuery.data?.rows ?? []}
                     columns={dataColumns}
-                    isLoading={browseTableAction.isLoading}
+                    isLoading={browseQuery.isFetching}
                     compact
                     stickyHeader
                     pageSize={PAGE_SIZE}
                     page={page}
-                    totalRows={browseTableAction.data?.totalRows ?? 0}
+                    totalRows={browseQuery.data?.totalRows ?? 0}
                     onPageChange={setPage}
                     className="h-full"
                     emptyTitle="Table is empty"
@@ -643,20 +423,20 @@ export default function TableBrowserPanel() {
               </TabsContent>
 
               <TabsContent id="backups" className="min-h-0 flex-1">
-                {listBackupsAction.error ? (
+                {backupsQuery.error ? (
                   <ErrorState
                     compact
                     title="Failed to list backup jobs"
-                    error={listBackupsAction.error}
+                    error={backupsQuery.error}
                     onRetry={() => {
-                      void listBackupsAction.run({});
+                      void backupsQuery.refetch();
                     }}
                   />
                 ) : (
                   <DataTable
-                    data={listBackupsAction.data?.backups ?? []}
+                    data={backupsQuery.data?.backups ?? []}
                     columns={BACKUP_DEFS}
-                    isLoading={listBackupsAction.isLoading}
+                    isLoading={backupsQuery.isFetching}
                     compact
                     stickyHeader
                     pageSize={25}

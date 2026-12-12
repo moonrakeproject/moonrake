@@ -7,12 +7,14 @@
   "repository": "https://github.com/moonrakeproject/plugin-app",
   "scripts": {
     "dev": "moonrake dev",
+    "serve": "moonrake serve",
     "build": "moonrake build",
     "migrate": "moonrake migrate",
     "typecheck": "tsc --noEmit",
     "test": "node --test src/**/*.test.ts"
   },
   "dependencies": {
+    "@kubernetes/client-node": "^2.0.2",
     "@moonrake/plugin": "^0.1.0",
     "@moonrake/ui": "^0.1.0",
     "react": "^19.0.0",

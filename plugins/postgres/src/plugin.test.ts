@@ -1,21 +1,28 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import * as http from "node:http";
-import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { ApiException } from "@kubernetes/client-node";
 import {
-  type ActionHandlerContext,
-  type AnyUnaryActionDefinition,
+  createCanProxy,
+  PluginError,
+  type PluginErrorCode,
   serializeManifest,
+  toManifestPanels,
 } from "@moonrake/plugin";
+import {
+  createTestCaller,
+  createTestServer,
+  type TestActionContextOverrides,
+} from "@moonrake/plugin/test";
+import { postgres, postgresSettings } from "./component.ts";
 import { k8sJobs } from "./k8s_jobs.ts";
+import panels from "./panels.ts";
 import { type PgQueryArgs, type PgQueryResult, pgClient } from "./pg_client.ts";
 import { plugin, postgresPlugin } from "./plugin.ts";
 
-function createTestContext(
-  overrides?: Partial<ActionHandlerContext>,
-): ActionHandlerContext {
+function createTestContextOverrides(
+  overrides?: TestActionContextOverrides,
+): TestActionContextOverrides {
   return {
     project: "acme",
     environment: "prod",
@@ -43,67 +50,56 @@ function createTestContext(
       DATABASE_URL:
         "postgresql://postgres:secret@orders-db.acme-prod.svc:5432/orders",
     },
-    signal: new AbortController().signal,
     ...overrides,
   };
 }
 
-function getUnaryAction(
-  target: typeof plugin,
-  actionId: string,
-): AnyUnaryActionDefinition {
-  const found = target.actions.find((a) => a.id === actionId);
-  assert.ok(found, `Expected action "${actionId}" to exist`);
-  assert.equal(found.streaming, false);
-  return found;
-}
-
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalize);
-  }
-  if (typeof value === "object" && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const entry = Object.getOwnPropertyDescriptor(value, key)?.value;
-      if (entry !== undefined) {
-        out[key] = canonicalize(entry);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
 describe("@moonrake/plugin-postgres", () => {
-  it("serializes a valid manifest with declared batch/jobs RBAC permissions", () => {
-    const manifest = serializeManifest(plugin);
+  it("serializes a valid manifest with compiled settings schema and declared batch/jobs RBAC permissions", () => {
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+    });
 
     assert.equal(manifest.name, "postgres");
     assert.equal(manifest.version, "0.1.0");
     assert.equal(manifest.componentTypes.length, 1);
 
-    const st = manifest.componentTypes[0];
-    assert.ok(st);
-    assert.equal(st.id, "postgres");
-    assert.equal(st.schemaVersion, 1);
-    assert.equal(st.chart, "charts/postgres");
+    const ct = manifest.componentTypes[0];
+    assert.ok(ct);
+    assert.equal(ct.id, "postgres");
+    assert.equal(ct.schemaVersion, 1);
+    assert.equal(ct.chart, "charts/postgres");
 
-    const outputNames = st.outputs.map((o) => o.name);
-    assert.deepEqual(outputNames, [
-      "PGHOST",
-      "PGPORT",
-      "PGDATABASE",
-      "PGUSER",
-      "PGPASSWORD",
-      "DATABASE_URL",
-    ]);
+    const dbProp = ct.settingsSchema.properties["database"];
+    assert.ok(dbProp);
+    assert.equal(dbProp.title, "Database Name");
+    assert.equal(dbProp.readOnly, true);
+    assert.deepEqual(dbProp.examples, ["app"]);
+    assert.equal(dbProp["x-moonrake"]?.group, "Database");
+    assert.equal(dbProp["x-moonrake"]?.immutable, true);
+
+    const versionProp = ct.settingsSchema.properties["version"];
+    assert.ok(versionProp);
+    assert.equal(versionProp["x-moonrake"]?.widget, "select");
+    assert.equal(versionProp["x-moonrake"]?.group, "Engine");
+
+    assert.deepEqual(
+      ct.outputs.map((o) => o.name),
+      [
+        "PGHOST",
+        "PGPORT",
+        "PGDATABASE",
+        "PGUSER",
+        "PGPASSWORD",
+        "DATABASE_URL",
+      ],
+    );
     assert.equal(
-      st.outputs.find((o) => o.name === "PGPASSWORD")?.sensitive,
+      ct.outputs.find((o) => o.name === "PGPASSWORD")?.sensitive,
       true,
     );
     assert.equal(
-      st.outputs.find((o) => o.name === "DATABASE_URL")?.sensitive,
+      ct.outputs.find((o) => o.name === "DATABASE_URL")?.sensitive,
       true,
     );
 
@@ -118,12 +114,12 @@ describe("@moonrake/plugin-postgres", () => {
     assert.deepEqual(
       manifest.actions.map((a) => a.id),
       [
-        "query",
-        "execute",
-        "list-tables",
-        "browse-table",
-        "backup",
-        "list-backups",
+        "sql-query",
+        "sql-execute",
+        "tables-list",
+        "tables-browse",
+        "backups-create",
+        "backups-list",
       ],
     );
     assert.deepEqual(
@@ -132,28 +128,62 @@ describe("@moonrake/plugin-postgres", () => {
     );
   });
 
-  it("keeps .moonrake/snapshots/postgres.schema.json synchronized with settings", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const snapshotPath = join(
-      here,
-      "..",
-      ".moonrake",
-      "snapshots",
-      "postgres.schema.json",
+  it("evaluates panel visibility via definePanels and createCanProxy", () => {
+    const sqlPanel = panels.find((p) => p.id === "sql-console");
+    const tablesPanel = panels.find((p) => p.id === "tables");
+    assert.ok(sqlPanel?.visible);
+    assert.ok(tablesPanel?.visible);
+
+    const baseComponent = {
+      name: "orders-db",
+      type: "postgres",
+      project: "acme",
+      environment: "prod",
+    };
+    const defaultSettings = postgresSettings.parse({});
+
+    const viewerCan = createCanProxy<typeof plugin.actions>(
+      new Set(["sql-query", "tables-list"]),
     );
-    const snapshot: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
-    assert.ok(
-      typeof snapshot === "object" && snapshot !== null && "schema" in snapshot,
+    assert.equal(
+      sqlPanel.visible({
+        can: viewerCan,
+        settings: defaultSettings,
+        component: baseComponent,
+      }),
+      true,
     );
-    const st = plugin.componentTypes[0];
-    assert.ok(st);
-    assert.deepEqual(
-      canonicalize(Object.getOwnPropertyDescriptor(snapshot, "schema")?.value),
-      canonicalize(st.settings.jsonSchema),
+    assert.equal(
+      tablesPanel.visible({
+        can: viewerCan,
+        settings: defaultSettings,
+        component: baseComponent,
+      }),
+      true,
+    );
+
+    const restrictedCan = createCanProxy<typeof plugin.actions>(
+      new Set(["backups-list"]),
+    );
+    assert.equal(
+      sqlPanel.visible({
+        can: restrictedCan,
+        settings: defaultSettings,
+        component: baseComponent,
+      }),
+      false,
+    );
+    assert.equal(
+      tablesPanel.visible({
+        can: restrictedCan,
+        settings: defaultSettings,
+        component: baseComponent,
+      }),
+      false,
     );
   });
 
-  it("executes query, execute, list-tables, and browse-table with injectable PgRunner", async () => {
+  it("executes sql and tables actions through middleware via createTestCaller", async () => {
     const recorded: PgQueryArgs[] = [];
     const customPlugin = postgresPlugin.create({
       pgRunner: {
@@ -253,13 +283,13 @@ describe("@moonrake/plugin-postgres", () => {
       },
     });
 
-    const ctx = createTestContext();
+    const caller = createTestCaller(customPlugin, createTestContextOverrides());
 
-    // 1. query (readOnly + truncation)
-    const queryResult = await getUnaryAction(customPlugin, "query").execute(
-      ctx,
-      { sql: "SELECT id, total FROM orders", maxRows: 2 },
-    );
+    // 1. sql.query (readOnly + truncation + connection middleware)
+    const queryResult = await caller.sql.query({
+      sql: "SELECT id, total FROM orders",
+      maxRows: 2,
+    });
     assert.deepEqual(queryResult, {
       columns: ["id", "total"],
       rows: [
@@ -272,12 +302,15 @@ describe("@moonrake/plugin-postgres", () => {
       truncated: true,
     });
     assert.equal(recorded[0]?.readOnly, true);
+    assert.deepEqual(recorded[0]?.connection, {
+      connectionString:
+        "postgresql://postgres:secret@orders-db.acme-prod.svc:5432/orders",
+    });
 
-    // 2. execute (mutating, readOnly: false)
-    const execResult = await getUnaryAction(customPlugin, "execute").execute(
-      ctx,
-      { sql: "UPDATE orders SET total = total + 1" },
-    );
+    // 2. sql.execute (mutating, readOnly: false)
+    const execResult = await caller.sql.execute({
+      sql: "UPDATE orders SET total = total + 1",
+    });
     assert.equal(recorded[1]?.readOnly, false);
     assert.deepEqual(execResult, {
       columns: ["id", "total"],
@@ -291,11 +324,8 @@ describe("@moonrake/plugin-postgres", () => {
       command: "UPDATE",
     });
 
-    // 3. list-tables
-    const tablesResult = await getUnaryAction(
-      customPlugin,
-      "list-tables",
-    ).execute(ctx, {});
+    // 3. tables.list
+    const tablesResult = await caller.tables.list();
     assert.deepEqual(tablesResult, {
       schemas: [
         {
@@ -329,11 +359,8 @@ describe("@moonrake/plugin-postgres", () => {
       ],
     });
 
-    // 4. browse-table (verifies safe identifier quoting)
-    const browseResult = await getUnaryAction(
-      customPlugin,
-      "browse-table",
-    ).execute(ctx, {
+    // 4. tables.browse (verifies safe identifier quoting)
+    const browseResult = await caller.tables.browse({
       schema: "public",
       table: 'weird"table',
       limit: 10,
@@ -345,19 +372,107 @@ describe("@moonrake/plugin-postgres", () => {
     assert.ok(lastSql.includes('"public"."weird""table"'));
     assert.ok(lastSql.includes('ORDER BY "created_at" DESC'));
     assert.deepEqual(recorded[recorded.length - 1]?.params, [10, 20]);
-    assert.equal(
-      Object.getOwnPropertyDescriptor(browseResult, "totalRows")?.value,
-      2,
-    );
+    assert.equal(browseResult.totalRows, 2);
     assert.equal(pgClient.quoteIdentifier('a"b'), '"a""b"');
   });
 
-  it("creates and lists Kubernetes pg_dump backup Jobs against a mock K8s API server", async () => {
+  it("throws typed PluginError on invalid input and failed K8s API calls", async () => {
+    const statusMappings: readonly (readonly [number, PluginErrorCode])[] = [
+      [400, "BAD_REQUEST"],
+      [401, "UNAUTHORIZED"],
+      [403, "FORBIDDEN"],
+      [404, "NOT_FOUND"],
+      [409, "CONFLICT"],
+      [503, "UNAVAILABLE"],
+    ];
+
+    for (const [httpStatus, expectedCode] of statusMappings) {
+      const customPlugin = postgresPlugin.create({
+        pgRunner: {
+          async query() {
+            throw new Error("should not be reached");
+          },
+        },
+        jobsClient: k8sJobs.createClient({
+          batchApi: {
+            async createNamespacedJob() {
+              throw new ApiException(
+                httpStatus,
+                `HTTP ${httpStatus}`,
+                JSON.stringify({ message: `k8s error ${httpStatus}` }),
+                {},
+              );
+            },
+            async listNamespacedJob() {
+              throw new ApiException(
+                httpStatus,
+                `HTTP ${httpStatus}`,
+                JSON.stringify({ message: `k8s error ${httpStatus}` }),
+                {},
+              );
+            },
+          },
+        }),
+      });
+
+      const caller = createTestCaller(
+        customPlugin,
+        createTestContextOverrides(),
+      );
+
+      await assert.rejects(
+        () => caller.backups.list(),
+        (err: unknown) =>
+          err instanceof PluginError &&
+          err.code === expectedCode &&
+          err.message.includes(`k8s error ${httpStatus}`),
+      );
+      await assert.rejects(
+        () => caller.backups.create({ format: "custom" }),
+        (err: unknown) =>
+          err instanceof PluginError &&
+          err.code === expectedCode &&
+          err.message.includes(`k8s error ${httpStatus}`),
+      );
+    }
+
+    const customPlugin = postgresPlugin.create({
+      pgRunner: {
+        async query() {
+          throw new Error("should not be reached");
+        },
+      },
+    });
+
+    const caller = createTestCaller(customPlugin, createTestContextOverrides());
+
+    await assert.rejects(
+      () => caller.sql.query({ sql: "   " }),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "BAD_REQUEST",
+    );
+
+    await assert.rejects(
+      () => caller.sql.execute({ sql: "\n\t" }),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "BAD_REQUEST",
+    );
+
+    assert.throws(
+      () => pgClient.quoteIdentifier(""),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "BAD_REQUEST",
+    );
+
+    assert.equal(postgres.displayName, "PostgreSQL");
+  });
+
+  it("creates and lists Kubernetes pg_dump backup Jobs over ConnectRPC via createTestServer", async () => {
     const createdJobs: Record<string, unknown>[] = [];
     const seenAuthHeaders: (string | undefined)[] = [];
     const seenUrls: string[] = [];
 
-    const server = http.createServer((req, res) => {
+    const k8sServer = http.createServer((req, res) => {
       seenAuthHeaders.push(req.headers.authorization);
       seenUrls.push(`${req.method ?? "GET"} ${req.url ?? ""}`);
 
@@ -414,11 +529,11 @@ describe("@moonrake/plugin-postgres", () => {
     });
 
     await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", () => resolve());
+      k8sServer.listen(0, "127.0.0.1", () => resolve());
     });
 
     try {
-      const addr = server.address();
+      const addr = k8sServer.address();
       assert.ok(addr !== null && typeof addr !== "string");
 
       const mockJobsClient = k8sJobs.createClient({
@@ -430,48 +545,53 @@ describe("@moonrake/plugin-postgres", () => {
       const customPlugin = postgresPlugin.create({
         jobsClient: mockJobsClient,
       });
-      const ctx = createTestContext();
 
-      const created = await getUnaryAction(customPlugin, "backup").execute(
-        ctx,
-        { format: "plain", label: "pre-release" },
-      );
-
-      assert.deepEqual(created, {
-        jobName: "orders-db-backup-pre-release-20260401120000",
-        namespace: "acme-prod",
-        status: "running",
-        format: "plain",
-        createdAt: "2026-04-01T12:00:00Z",
-        active: 1,
-        succeeded: 0,
-        failed: 0,
+      const testServer = await createTestServer(customPlugin, {
+        token: "pg-test-token",
+        context: createTestContextOverrides(),
       });
 
-      const listed = await getUnaryAction(customPlugin, "list-backups").execute(
-        ctx,
-        {},
-      );
-      assert.deepEqual(listed, { backups: [created] });
+      try {
+        const created = await testServer.caller.backups.create({
+          format: "plain",
+          label: "pre-release",
+        });
 
-      assert.deepEqual(seenAuthHeaders, [
-        "Bearer test-sa-token",
-        "Bearer test-sa-token",
-      ]);
-      assert.equal(
-        seenUrls[0],
-        "POST /apis/batch/v1/namespaces/acme-prod/jobs",
-      );
-      assert.ok(
-        seenUrls[1]?.includes(
-          encodeURIComponent(
-            "moonrake.io/component=orders-db,moonrake.io/backup-type=pg-dump",
+        assert.deepEqual(created, {
+          jobName: "orders-db-backup-pre-release-20260401120000",
+          namespace: "acme-prod",
+          status: "running",
+          format: "plain",
+          createdAt: "2026-04-01T12:00:00.000Z",
+          active: 1,
+          succeeded: 0,
+          failed: 0,
+        });
+
+        const listed = await testServer.caller.backups.list();
+        assert.deepEqual(listed, { backups: [created] });
+
+        assert.deepEqual(seenAuthHeaders, [
+          "Bearer test-sa-token",
+          "Bearer test-sa-token",
+        ]);
+        assert.equal(
+          seenUrls[0],
+          "POST /apis/batch/v1/namespaces/acme-prod/jobs",
+        );
+        assert.ok(
+          seenUrls[1]?.includes(
+            encodeURIComponent(
+              "moonrake.io/component=orders-db,moonrake.io/backup-type=pg-dump",
+            ),
           ),
-        ),
-      );
+        );
+      } finally {
+        await testServer.close();
+      }
     } finally {
       await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
+        k8sServer.close((err) => (err ? reject(err) : resolve()));
       });
     }
   });

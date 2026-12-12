@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "keycloak",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/keycloak_v1.snapshot.json",
+      "when": 1797042607600
+    }
+  ]
+}

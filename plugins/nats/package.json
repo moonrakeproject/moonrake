@@ -6,6 +6,7 @@
   "repository": "https://github.com/moonrakeproject/plugin-nats",
   "scripts": {
     "dev": "moonrake dev",
+    "serve": "moonrake serve",
     "build": "moonrake build",
     "migrate": "moonrake migrate",
     "typecheck": "tsc --noEmit",

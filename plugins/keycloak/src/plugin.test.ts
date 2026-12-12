@@ -4,13 +4,15 @@ import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { serializeManifest } from "@moonrake/plugin";
 import {
-  createPluginServer,
-  PLUGIN_TOKEN_HEADER,
-} from "@moonrake/plugin/server";
+  createCanProxy,
+  serializeManifest,
+  toManifestPanels,
+} from "@moonrake/plugin";
+import { PLUGIN_TOKEN_HEADER } from "@moonrake/plugin/server";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
 import { keycloakClient } from "./keycloak_client.ts";
-import { migrations } from "./migrations/index.ts";
+import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 
 interface MockRealm {
@@ -47,7 +49,6 @@ interface MockClient {
 
 interface MockKeycloakServer {
   readonly baseUrl: string;
-  readonly tokenRequests: number;
   readonly getTokenRequestCount: () => number;
   readonly close: () => Promise<void>;
 }
@@ -354,7 +355,6 @@ async function startMockKeycloak(): Promise<MockKeycloakServer> {
 
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
-    tokenRequests: tokenRequestCount,
     getTokenRequestCount: () => tokenRequestCount,
     close: () =>
       new Promise<void>((resolve, reject) => {
@@ -394,9 +394,15 @@ async function callConnectRpc(args: {
 }
 
 describe("keycloak plugin", () => {
-  it("compiles databaseUrl with varRef metadata, zero K8s permissions, and matching snapshot", () => {
-    const manifest = serializeManifest(plugin, "0.1.0");
+  it("compiles databaseUrl with varRef/password metadata, zero K8s permissions, lazy panel, and matching snapshot", () => {
+    const manifest = serializeManifest(plugin, {
+      panels: toManifestPanels(panels),
+      uiEntry: "entry.js",
+      pluginApiVersion: "0.1.0",
+    });
+
     assert.equal(manifest.name, "keycloak");
+    assert.equal(manifest.uiEntry, "entry.js");
     assert.equal(manifest.componentTypes.length, 1);
     assert.equal(manifest.componentTypes[0]?.id, "keycloak");
     assert.equal(manifest.componentTypes[0]?.schemaVersion, 1);
@@ -405,6 +411,8 @@ describe("keycloak plugin", () => {
     const dbProp =
       manifest.componentTypes[0]?.settingsSchema.properties["databaseUrl"];
     assert.ok(dbProp !== undefined);
+    assert.equal(dbProp.format, "password");
+    assert.equal(dbProp.writeOnly, true);
     assert.equal(dbProp["x-moonrake"]?.varRef, true);
     assert.equal(dbProp["x-moonrake"]?.secret, true);
     assert.equal(
@@ -448,199 +456,113 @@ describe("keycloak plugin", () => {
       ["admin"],
     );
 
+    const defaultVersion: "26.1" = "26.1";
+    const defaultProxyHeaders: "xforwarded" = "xforwarded";
+    const baseSettings = {
+      databaseUrl: "",
+      version: defaultVersion,
+      adminUser: "admin",
+      hostname: "",
+      proxyHeaders: defaultProxyHeaders,
+      replicas: 1,
+      cpu: "500m",
+      memory: "1Gi",
+    };
+    const panelComponent = {
+      name: "sso",
+      type: "keycloak",
+      project: "demo",
+      environment: "prod",
+    };
+    assert.equal(
+      panels[0]?.visible?.({
+        can: createCanProxy<typeof plugin.actions>(new Set(["list-realms"])),
+        settings: baseSettings,
+        component: panelComponent,
+      }),
+      true,
+    );
+    assert.equal(
+      panels[0]?.visible?.({
+        can: createCanProxy<typeof plugin.actions>(new Set()),
+        settings: baseSettings,
+        component: panelComponent,
+      }),
+      false,
+    );
+
     const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
     const snapshotPath = join(
       pluginDir,
-      ".moonrake",
-      "snapshots",
-      "keycloak.schema.json",
+      "migrations",
+      "meta",
+      "keycloak_v1.snapshot.json",
     );
     const snapshotRaw: unknown = JSON.parse(readFileSync(snapshotPath, "utf8"));
     assert.ok(isPlainRecord(snapshotRaw));
-    assert.equal(snapshotRaw["schemaVersion"], 1);
     assert.deepEqual(
-      canonicalize(snapshotRaw["schema"]),
+      canonicalize(snapshotRaw),
       canonicalize(manifest.componentTypes[0]?.settingsSchema),
     );
   });
 
-  it("performs token exchange and realm/user/client CRUD over ConnectRPC against mock Keycloak", async () => {
+  it("performs realm/user/client CRUD in-process via createTestCaller", async () => {
     const mockKc = await startMockKeycloak();
-    const token = "keycloak-test-token";
-    const pluginServer = createPluginServer({
-      plugin,
-      migrations,
-      token,
-      pluginApiVersion: "0.1.0",
-    });
-
-    const addr = await pluginServer.listen(0);
-    const baseContext = {
-      project: "demo",
-      environment: "prod",
-      namespace: "demo-prod",
-      component: "sso",
-      componentType: "keycloak",
-      actor: { user: "bob", groups: ["editors"] },
-      settings: {
-        databaseUrl: "${{ postgres.DATABASE_URL }}",
-        adminUser: "kc-admin",
-      },
-      variables: {},
-      outputs: {
-        KEYCLOAK_INTERNAL_URL: mockKc.baseUrl,
-        KEYCLOAK_URL: mockKc.baseUrl,
-        KEYCLOAK_ADMIN_USER: "kc-admin",
-        KEYCLOAK_ADMIN_PASSWORD: "kc-super-secret",
-      },
-    };
 
     try {
-      // 1. Health RPC
-      const health = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "Health",
-        body: {},
-      });
-      assert.equal(health.status, 200);
-      assert.equal(health.json["status"], "ok");
-
-      // 2. Unauthenticated request rejected
-      const unauth = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        body: {
-          action: "list-realms",
-          context: baseContext,
-          payloadJson: "{}",
+      const caller = createTestCaller(plugin, {
+        project: "demo",
+        environment: "prod",
+        component: "sso",
+        componentType: "keycloak",
+        settings: {
+          databaseUrl: "${{ postgres.DATABASE_URL }}",
+          adminUser: "kc-admin",
+        },
+        outputs: {
+          KEYCLOAK_INTERNAL_URL: mockKc.baseUrl,
+          KEYCLOAK_URL: mockKc.baseUrl,
+          KEYCLOAK_ADMIN_USER: "kc-admin",
+          KEYCLOAK_ADMIN_PASSWORD: "kc-super-secret",
         },
       });
-      assert.equal(unauth.status, 401);
 
-      // 3. List realms (initial master realm)
-      const listRealmsRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "list-realms",
-          context: baseContext,
-          payloadJson: "{}",
-        },
-      });
-      assert.equal(listRealmsRes.status, 200);
-      const initialRealms: unknown = JSON.parse(
-        String(listRealmsRes.json["resultJson"]),
-      );
-      assert.ok(isPlainRecord(initialRealms));
-      assert.ok(Array.isArray(initialRealms["realms"]));
-      assert.equal(initialRealms["realms"].length, 1);
+      const initialRealms = await caller.listRealms();
+      assert.equal(initialRealms.realms.length, 1);
+      assert.equal(initialRealms.realms[0]?.realm, "master");
 
-      // 4. Create realm "acme"
-      const createRealmRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "create-realm",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            realm: "acme",
-            displayName: "Acme Corp",
-          }),
-        },
-      });
-      assert.equal(createRealmRes.status, 200);
-      assert.deepEqual(JSON.parse(String(createRealmRes.json["resultJson"])), {
+      const createdRealm = await caller.createRealm({
         realm: "acme",
-        enabled: true,
+        displayName: "Acme Corp",
       });
+      assert.deepEqual(createdRealm, { realm: "acme", enabled: true });
 
-      // 5. Create user in "acme", list users, then delete user
-      const createUserRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "create-user",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            realm: "acme",
-            username: "jdoe",
-            email: "jdoe@acme.test",
-            password: "initial-password-123",
-          }),
-        },
+      const createdUser = await caller.createUser({
+        realm: "acme",
+        username: "jdoe",
+        email: "jdoe@acme.test",
+        password: "initial-password-123",
       });
-      assert.equal(createUserRes.status, 200);
-      const createdUser: unknown = JSON.parse(
-        String(createUserRes.json["resultJson"]),
-      );
-      assert.ok(isPlainRecord(createdUser));
-      const createdUserId = str(createdUser, "id");
-      assert.ok(createdUserId.startsWith("usr-"));
+      assert.ok(createdUser.id.startsWith("usr-"));
+      assert.equal(createdUser.username, "jdoe");
 
-      const listUsersRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "list-users",
-          context: baseContext,
-          payloadJson: JSON.stringify({ realm: "acme" }),
-        },
-      });
-      assert.equal(listUsersRes.status, 200);
-      const usersPayload: unknown = JSON.parse(
-        String(listUsersRes.json["resultJson"]),
-      );
-      assert.ok(isPlainRecord(usersPayload));
-      assert.ok(Array.isArray(usersPayload["users"]));
-      assert.equal(usersPayload["users"].length, 1);
+      const usersList = await caller.listUsers({ realm: "acme" });
+      assert.equal(usersList.users.length, 1);
 
-      const deleteUserRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "delete-user",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            realm: "acme",
-            userId: createdUserId,
-          }),
-        },
+      const deletedUser = await caller.deleteUser({
+        realm: "acme",
+        userId: createdUser.id,
       });
-      assert.equal(deleteUserRes.status, 200);
-      assert.deepEqual(JSON.parse(String(deleteUserRes.json["resultJson"])), {
-        deleted: true,
-        userId: createdUserId,
-      });
+      assert.deepEqual(deletedUser, { deleted: true, userId: createdUser.id });
 
-      // 6. Create client in "acme", fetch client secret via keycloakClient, list clients, then delete client
-      const createClientRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "create-client",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            realm: "acme",
-            clientId: "web-app",
-            publicClient: false,
-            serviceAccountsEnabled: true,
-            redirectUris: ["https://app.acme.test/callback"],
-          }),
-        },
+      const createdClient = await caller.createClient({
+        realm: "acme",
+        clientId: "web-app",
+        publicClient: false,
+        serviceAccountsEnabled: true,
+        redirectUris: ["https://app.acme.test/callback"],
       });
-      assert.equal(createClientRes.status, 200);
-      const createdClient: unknown = JSON.parse(
-        String(createClientRes.json["resultJson"]),
-      );
-      assert.ok(isPlainRecord(createdClient));
-      const createdClientUuid = str(createdClient, "id");
-      assert.ok(createdClientUuid.startsWith("cli-"));
+      assert.ok(createdClient.id.startsWith("cli-"));
 
       const secret = await keycloakClient.getClientSecret({
         connection: {
@@ -649,51 +571,107 @@ describe("keycloak plugin", () => {
           adminPassword: "kc-super-secret",
         },
         realm: "acme",
-        id: createdClientUuid,
+        id: createdClient.id,
       });
       assert.equal(secret.type, "secret");
-      assert.equal(secret.value, `secret-for-${createdClientUuid}`);
+      assert.equal(secret.value, `secret-for-${createdClient.id}`);
 
-      const listClientsRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "list-clients",
-          context: baseContext,
-          payloadJson: JSON.stringify({ realm: "acme" }),
-        },
-      });
-      assert.equal(listClientsRes.status, 200);
-      const clientsPayload: unknown = JSON.parse(
-        String(listClientsRes.json["resultJson"]),
-      );
-      assert.ok(isPlainRecord(clientsPayload));
-      assert.ok(Array.isArray(clientsPayload["clients"]));
-      assert.equal(clientsPayload["clients"].length, 1);
+      const clientsList = await caller.listClients({ realm: "acme" });
+      assert.equal(clientsList.clients.length, 1);
 
-      const deleteClientRes = await callConnectRpc({
-        baseUrl: addr.url,
-        method: "InvokeAction",
-        token,
-        body: {
-          action: "delete-client",
-          context: baseContext,
-          payloadJson: JSON.stringify({
-            realm: "acme",
-            id: createdClientUuid,
-          }),
-        },
+      const deletedClient = await caller.deleteClient({
+        realm: "acme",
+        id: createdClient.id,
       });
-      assert.equal(deleteClientRes.status, 200);
-      assert.deepEqual(JSON.parse(String(deleteClientRes.json["resultJson"])), {
-        deleted: true,
-        id: createdClientUuid,
-      });
+      assert.deepEqual(deletedClient, { deleted: true, id: createdClient.id });
 
       assert.ok(mockKc.getTokenRequestCount() >= 8);
     } finally {
-      await pluginServer.close();
+      await mockKc.close();
+    }
+  });
+
+  it("handles realm/user/client actions and auth over ConnectRPC via createTestServer", async () => {
+    const mockKc = await startMockKeycloak();
+    const token = "keycloak-test-token";
+    const testServer = await createTestServer(plugin, {
+      token,
+      pluginApiVersion: "0.1.0",
+      context: {
+        project: "demo",
+        environment: "prod",
+        namespace: "demo-prod",
+        component: "sso",
+        componentType: "keycloak",
+        actor: { user: "bob", groups: ["editors"] },
+        settings: {
+          databaseUrl: "${{ postgres.DATABASE_URL }}",
+          adminUser: "kc-admin",
+        },
+        outputs: {
+          KEYCLOAK_INTERNAL_URL: mockKc.baseUrl,
+          KEYCLOAK_URL: mockKc.baseUrl,
+          KEYCLOAK_ADMIN_USER: "kc-admin",
+          KEYCLOAK_ADMIN_PASSWORD: "kc-super-secret",
+        },
+      },
+    });
+
+    try {
+      // 1. Health RPC
+      const health = await callConnectRpc({
+        baseUrl: testServer.url,
+        method: "Health",
+        body: {},
+      });
+      assert.equal(health.status, 200);
+      assert.equal(health.json["status"], "ok");
+
+      // 2. Unauthenticated request rejected
+      const unauth = await callConnectRpc({
+        baseUrl: testServer.url,
+        method: "InvokeAction",
+        body: {
+          action: "list-realms",
+          payloadJson: "{}",
+        },
+      });
+      assert.equal(unauth.status, 401);
+
+      // 3. Typed ConnectRPC calls via testServer.caller
+      const realms = await testServer.caller.listRealms();
+      assert.equal(realms.realms.length, 1);
+
+      const createdRealm = await testServer.caller.createRealm({
+        realm: "demo-realm",
+        displayName: "Demo Realm",
+      });
+      assert.deepEqual(createdRealm, { realm: "demo-realm", enabled: true });
+
+      const createdUser = await testServer.caller.createUser({
+        realm: "demo-realm",
+        username: "alice",
+        email: "alice@demo.test",
+      });
+      assert.ok(createdUser.id.startsWith("usr-"));
+
+      const users = await testServer.caller.listUsers({ realm: "demo-realm" });
+      assert.equal(users.users.length, 1);
+
+      const createdClient = await testServer.caller.createClient({
+        realm: "demo-realm",
+        clientId: "spa-client",
+        publicClient: true,
+        redirectUris: ["https://spa.demo.test/*"],
+      });
+      assert.ok(createdClient.id.startsWith("cli-"));
+
+      const clients = await testServer.caller.listClients({
+        realm: "demo-realm",
+      });
+      assert.equal(clients.clients.length, 1);
+    } finally {
+      await testServer.close();
       await mockKc.close();
     }
   });
