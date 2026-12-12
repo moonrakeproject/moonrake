@@ -1,6 +1,6 @@
-import { expect, k8s, project, service, test } from "../lib/index.ts";
+import { component, expect, k8s, project, test } from "../lib/index.ts";
 
-test("service lifecycle: create, observe, configure, deploy, promote, delete", async ({
+test("component lifecycle: create, observe, configure, deploy, promote, delete", async ({
   page,
   slug,
 }) => {
@@ -11,9 +11,11 @@ test("service lifecycle: create, observe, configure, deploy, promote, delete", a
   await page.getByTestId("env-create-open").click();
   await page.getByTestId("env-name-input").fill("staging");
   await page.getByTestId("env-create-submit").click();
-  await expect(page).toHaveURL(`/projects/${slug}/environments/staging/services`);
+  await expect(page).toHaveURL(
+    `/projects/${slug}/environments/staging/components`,
+  );
 
-  const svc = await service.create(page, proj, {
+  const comp = await component.create(page, proj, {
     name: "web",
     repo: "stefanprodan/podinfo",
     image: "ghcr.io/stefanprodan/podinfo",
@@ -22,10 +24,12 @@ test("service lifecycle: create, observe, configure, deploy, promote, delete", a
   });
   await page.keyboard.press("Escape");
 
-  const drawer = page.getByTestId("service.drawer");
+  const drawer = page.getByTestId("component.drawer");
 
   await test.step("drawer shows live status without a reload", async () => {
-    await page.locator(`[data-testid="service.node"][data-name="${svc}"]`).click();
+    await page
+      .locator(`[data-testid="component.node"][data-name="${comp}"]`)
+      .click();
     await expect(page.getByTestId("instance-phase")).toHaveText(/Running/, {
       timeout: 120_000,
     });
@@ -41,14 +45,14 @@ test("service lifecycle: create, observe, configure, deploy, promote, delete", a
     );
   });
 
-  await test.step("service settings save", async () => {
+  await test.step("component settings save", async () => {
     await drawer.getByRole("tab", { name: "Settings" }).click();
     const saved = page.waitForResponse(
       (r) =>
-        r.url().endsWith(`/api/projects/${slug}/services/${svc}`) &&
+        r.url().endsWith(`/api/projects/${slug}/components/${comp}`) &&
         r.request().method() === "PATCH",
     );
-    await page.getByTestId("service-settings-save").click();
+    await page.getByTestId("component-settings-save").click();
     expect((await saved).status()).toBe(200);
     await page.keyboard.press("Escape");
   });
@@ -57,34 +61,42 @@ test("service lifecycle: create, observe, configure, deploy, promote, delete", a
     const redeployed = page.waitForResponse(
       (r) => r.url().includes("/redeploy") && r.request().method() === "POST",
     );
-    await page.getByTestId("service.canvas.deploy").click();
+    await page.getByTestId("component.canvas.deploy").click();
     expect((await redeployed).ok()).toBe(true);
   });
 
   await test.step("project variable", async () => {
     await page.getByRole("link", { name: "Variables" }).first().click();
-    await expect(page).toHaveURL(`/projects/${slug}/environments/staging/variables`);
+    await expect(page).toHaveURL(
+      `/projects/${slug}/environments/staging/variables`,
+    );
     await page.getByTestId("project-var-key").fill("PODINFO_UI_MESSAGE");
     await page.getByTestId("project-var-value").fill(message);
     await page.getByTestId("project-var-add").click();
     await expect(
-      page.getByTestId("project-var-row").filter({ hasText: "PODINFO_UI_MESSAGE" }),
+      page
+        .getByTestId("project-var-row")
+        .filter({ hasText: "PODINFO_UI_MESSAGE" }),
     ).toBeVisible();
   });
 
   await test.step("promote staging to production", async () => {
     await page.getByTestId("env-switcher").click();
     await page.getByTestId("env-option-production").click();
-    await expect(page).toHaveURL(`/projects/${slug}/environments/production/variables`);
-    await page.getByRole("link", { name: "Services" }).first().click();
+    await expect(page).toHaveURL(
+      `/projects/${slug}/environments/production/variables`,
+    );
+    await page.getByRole("link", { name: "Components" }).first().click();
 
     const promoted = page.waitForResponse(
       (r) => r.url().includes("/promote") && r.request().method() === "POST",
     );
-    await page.getByTestId("service.canvas.promote").click();
+    await page.getByTestId("component.canvas.promote").click();
     expect((await promoted).ok()).toBe(true);
 
-    await page.locator(`[data-testid="service.node"][data-name="${svc}"]`).click();
+    await page
+      .locator(`[data-testid="component.node"][data-name="${comp}"]`)
+      .click();
     await expect(page.getByTestId("instance-phase")).toHaveText(/Running/, {
       timeout: 120_000,
     });
@@ -97,12 +109,21 @@ test("service lifecycle: create, observe, configure, deploy, promote, delete", a
         async () => {
           const fwd = await k8s.forward({
             namespace: k8s.namespaceFor(slug, "production"),
-            service: svc,
+            service: comp,
             port: 9898,
           });
           try {
             const res = await fetch(`${fwd.url}/`);
-            return ((await res.json()) as { message?: string }).message;
+            const body: unknown = await res.json();
+            if (
+              typeof body === "object" &&
+              body !== null &&
+              "message" in body &&
+              typeof body.message === "string"
+            ) {
+              return body.message;
+            }
+            return null;
           } catch {
             return null;
           } finally {

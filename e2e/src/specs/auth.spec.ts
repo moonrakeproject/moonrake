@@ -5,7 +5,9 @@ import { adminPassword, loginWithDex } from "../lib/login.ts";
 // These tests start logged out.
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test("logged-out visitors are sent to the login page and back", async ({ page }) => {
+test("logged-out visitors are sent to the login page and back", async ({
+  page,
+}) => {
   await page.goto("/registries");
   await expect(page).toHaveURL(/\/login\?redirect=%2Fregistries$/);
 
@@ -18,17 +20,24 @@ test("a wrong password is refused", async ({ page }) => {
   await page.goto("/login");
   await page.getByTestId("login-password").fill("admin");
   await page.getByTestId("login-submit").click();
-  await expect(page.getByTestId("login-error")).toContainText("wrong username or password");
+  await expect(page.getByTestId("login-error")).toContainText(
+    "wrong username or password",
+  );
   await expect(page).toHaveURL(/\/login/);
 });
 
-test("the session cookie is HttpOnly and SameSite=Lax, and logout ends it", async ({ page, context }) => {
+test("the session cookie is HttpOnly and SameSite=Lax, and logout ends it", async ({
+  page,
+  context,
+}) => {
   await page.goto("/login");
   await page.getByTestId("login-password").fill(await adminPassword());
   await page.getByTestId("login-submit").click();
   await expect(page).toHaveURL(/\/(projects)?$/);
 
-  const cookie = (await context.cookies()).find((c) => c.name.includes("moonrake_session"));
+  const cookie = (await context.cookies()).find((c) =>
+    c.name.includes("moonrake_session"),
+  );
   expect(cookie, "session cookie").toBeDefined();
   expect(cookie?.httpOnly).toBe(true);
   expect(cookie?.sameSite).toBe("Lax");
@@ -36,7 +45,9 @@ test("the session cookie is HttpOnly and SameSite=Lax, and logout ends it", asyn
   expect(cookie?.secure).toBe(false);
 
   await page.getByTestId("user-menu").click();
-  await expect(page.getByTestId("user-menu-identity")).toHaveText("moonrake:admin");
+  await expect(page.getByTestId("user-menu-identity")).toHaveText(
+    "moonrake:admin",
+  );
   await page.getByTestId("user-menu-logout").click();
   await expect(page).toHaveURL(/\/login/);
   expect((await page.request.get("/api/auth/me")).status()).toBe(401);
@@ -45,8 +56,15 @@ test("the session cookie is HttpOnly and SameSite=Lax, and logout ends it", asyn
 test("cross-site requests that change state are rejected", async () => {
   const res = await fetch(`${BASE_URL}/api/auth/login`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Origin: "http://evil.example", "Sec-Fetch-Site": "cross-site" },
-    body: JSON.stringify({ username: "admin", password: await adminPassword() }),
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "http://evil.example",
+      "Sec-Fetch-Site": "cross-site",
+    },
+    body: JSON.stringify({
+      username: "admin",
+      password: await adminPassword(),
+    }),
   });
   expect(res.status).toBe(403);
 });

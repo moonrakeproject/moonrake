@@ -39,15 +39,16 @@ test("the header Get started link opens the install docs", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("link", { name: "Get started" }).first().click();
   await expect(page).toHaveURL(/\/docs\/getting-started\/installation\/$/);
-  await expect(page.getByRole("heading", { name: "Installation" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Installation" }),
+  ).toBeVisible();
 });
 
 test("the docs Docs nav link points at the docs root", async ({ page }) => {
   await page.goto("/docs/getting-started/introduction/");
-  await expect(page.getByRole("link", { name: "Docs", exact: true }).first()).toHaveAttribute(
-    "href",
-    "/docs/",
-  );
+  await expect(
+    page.getByRole("link", { name: "Docs", exact: true }).first(),
+  ).toHaveAttribute("href", "/docs/");
 });
 
 test("install.yaml installs the moonrake namespace, operator and UI", async ({
@@ -62,7 +63,9 @@ test("install.yaml installs the moonrake namespace, operator and UI", async ({
   expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/backend:/);
 });
 
-test("the homepage has no horizontal scroll on a phone", async ({ browser }) => {
+test("the homepage has no horizontal scroll on a phone", async ({
+  browser,
+}) => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.goto("/");
   const overflow = await page.evaluate(
@@ -73,8 +76,13 @@ test("the homepage has no horizontal scroll on a phone", async ({ browser }) => 
 });
 
 // The site is built from the newest GitHub release, so it can't drift from it.
-test("the homepage and docs match the newest release", async ({ page, request }) => {
-  const res = await request.get("https://api.github.com/repos/moonrakeproject/moonrake/releases?per_page=1");
+test("the homepage and docs match the newest release", async ({
+  page,
+  request,
+}) => {
+  const res = await request.get(
+    "https://api.github.com/repos/moonrakeproject/moonrake/releases?per_page=1",
+  );
   expect(res.ok()).toBe(true);
   const [newest] = await res.json();
   test.skip(!newest, "no release yet");
@@ -91,7 +99,11 @@ test("the homepage and docs match the newest release", async ({ page, request })
   }
 
   await page.goto("/docs/getting-started/installation/");
-  await expect(page.locator("main").getByText(`--version ${version}`).first()).toBeVisible();
+  await expect(
+    page.locator("main").getByText(`--version ${version}`).first(),
+  ).toBeVisible();
   await expect(page.locator("main")).not.toContainText("<version>");
-  await expect(page.locator(".starlight-aside--caution")).toHaveCount(newest.prerelease ? 1 : 0);
+  await expect(page.locator(".starlight-aside--caution")).toHaveCount(
+    newest.prerelease ? 1 : 0,
+  );
 });

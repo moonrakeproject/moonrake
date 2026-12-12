@@ -28,7 +28,9 @@ export async function forward(input: ForwardArgs): Promise<Forward> {
     let output = "";
     const timer = setTimeout(() => {
       child.kill();
-      reject(new Error(`port-forward to ${input.service} timed out: ${output}`));
+      reject(
+        new Error(`port-forward to ${input.service} timed out: ${output}`),
+      );
     }, 30_000);
     child.stdout.on("data", (chunk) => {
       output += chunk;
@@ -43,7 +45,9 @@ export async function forward(input: ForwardArgs): Promise<Forward> {
     });
     child.on("exit", (code) => {
       clearTimeout(timer);
-      reject(new Error(`port-forward to ${input.service} exited ${code}: ${output}`));
+      reject(
+        new Error(`port-forward to ${input.service} exited ${code}: ${output}`),
+      );
     });
   });
 

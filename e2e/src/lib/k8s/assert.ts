@@ -4,7 +4,7 @@ import type { ProjectHandle } from "../types.ts";
 import { core } from "./client.ts";
 
 export interface PodAssertionArgs {
-  service: string;
+  component: string;
   imageContains?: string;
   phase?: "Running" | "Pending" | "Succeeded" | "Failed" | "Unknown";
 }
@@ -47,7 +47,7 @@ export async function pod(
       async () => {
         const pods = await api.listNamespacedPod({
           namespace: project.namespace,
-          labelSelector: `moonrake.io/service=${input.service}`,
+          labelSelector: `moonrake.io/component=${input.component}`,
         });
         const p = pods.items[0];
         if (!p) return null;

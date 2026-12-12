@@ -46,7 +46,9 @@ export default defineConfig({
     video: "retain-on-failure",
     // The UI redirects to Dex at its in-cluster address; send the browser to
     // the port-forward instead.
-    launchOptions: { args: [`--host-resolver-rules=MAP ${DEX_HOST} 127.0.0.1`] },
+    launchOptions: {
+      args: [`--host-resolver-rules=MAP ${DEX_HOST} 127.0.0.1`],
+    },
   },
   projects: [
     { name: "setup", testMatch: /.*\.setup\.ts/ },

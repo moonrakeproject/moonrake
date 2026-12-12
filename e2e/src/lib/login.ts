@@ -5,17 +5,28 @@ import { core } from "./k8s/client.ts";
 
 /** The built-in admin password, from MOONRAKE_ADMIN_PASSWORD or its Secret. */
 export async function adminPassword(): Promise<string> {
-  if (process.env.MOONRAKE_ADMIN_PASSWORD) return process.env.MOONRAKE_ADMIN_PASSWORD;
-  const secret = await core().readNamespacedSecret({ name: "moonrake-ui-auth", namespace: MOONRAKE_NAMESPACE });
+  if (process.env.MOONRAKE_ADMIN_PASSWORD)
+    return process.env.MOONRAKE_ADMIN_PASSWORD;
+  const secret = await core().readNamespacedSecret({
+    name: "moonrake-ui-auth",
+    namespace: MOONRAKE_NAMESPACE,
+  });
   const encoded = secret.data?.password;
-  if (!encoded) throw new Error(`secret ${MOONRAKE_NAMESPACE}/moonrake-ui-auth has no password`);
+  if (!encoded)
+    throw new Error(
+      `secret ${MOONRAKE_NAMESPACE}/moonrake-ui-auth has no password`,
+    );
   return Buffer.from(encoded, "base64").toString("utf8");
 }
 
 /**
  * Signs in through the UI's SSO button and the test Dex, ending on redirect.
  */
-export async function loginWithDex(page: Page, user: keyof typeof USERS, redirect = "/"): Promise<void> {
+export async function loginWithDex(
+  page: Page,
+  user: keyof typeof USERS,
+  redirect = "/",
+): Promise<void> {
   const { email, connector } = USERS[user];
   await page.goto(`/login?redirect=${encodeURIComponent(redirect)}`);
   await page.getByTestId("login-sso").click();
@@ -30,5 +41,7 @@ export async function loginWithDex(page: Page, user: keyof typeof USERS, redirec
     await page.locator("button[type=submit]").click();
   }
   await page.waitForURL((url) => !url.pathname.startsWith("/dex"));
-  await expect(page).toHaveURL(new RegExp(`${redirect.replace(/[/?]/g, "\\$&")}$`));
+  await expect(page).toHaveURL(
+    new RegExp(`${redirect.replace(/[/?]/g, "\\$&")}$`),
+  );
 }

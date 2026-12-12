@@ -1,9 +1,16 @@
+import {
+  AuthorizationV1Api,
+  RbacAuthorizationV1Api,
+} from "@kubernetes/client-node";
 import { expect } from "@playwright/test";
-import { AuthorizationV1Api, RbacAuthorizationV1Api } from "@kubernetes/client-node";
 
 import { kubeconfig } from "./client.ts";
 
-export type Role = "moonrake-admin" | "moonrake-editor" | "moonrake-deployer" | "moonrake-viewer";
+export type Role =
+  | "moonrake-admin"
+  | "moonrake-editor"
+  | "moonrake-deployer"
+  | "moonrake-viewer";
 
 export interface Subject {
   user?: string;
@@ -25,16 +32,33 @@ function rbac(): RbacAuthorizationV1Api {
 }
 
 /** Grants role to subject in namespace with a RoleBinding named name. */
-export async function bind(namespace: string, name: string, role: Role, subject: Subject): Promise<void> {
+export async function bind(
+  namespace: string,
+  name: string,
+  role: Role,
+  subject: Subject,
+): Promise<void> {
   await rbac().createNamespacedRoleBinding({
     namespace,
     body: {
       metadata: { name },
-      roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: role },
+      roleRef: {
+        apiGroup: "rbac.authorization.k8s.io",
+        kind: "ClusterRole",
+        name: role,
+      },
       subjects: [
         subject.user
-          ? { kind: "User", apiGroup: "rbac.authorization.k8s.io", name: subject.user }
-          : { kind: "Group", apiGroup: "rbac.authorization.k8s.io", name: subject.group ?? "" },
+          ? {
+              kind: "User",
+              apiGroup: "rbac.authorization.k8s.io",
+              name: subject.user,
+            }
+          : {
+              kind: "Group",
+              apiGroup: "rbac.authorization.k8s.io",
+              name: subject.group ?? "",
+            },
       ],
     },
   });
@@ -48,7 +72,10 @@ export async function roleBinding(namespace: string, name: string) {
   return rbac().readNamespacedRoleBinding({ namespace, name });
 }
 
-export async function roleBindingExists(namespace: string, name: string): Promise<boolean> {
+export async function roleBindingExists(
+  namespace: string,
+  name: string,
+): Promise<boolean> {
   try {
     await roleBinding(namespace, name);
     return true;

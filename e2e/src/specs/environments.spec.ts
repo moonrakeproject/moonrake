@@ -10,9 +10,9 @@ test("environment URLs: redirects, switching and unknown environments", async ({
   const base = `/projects/${slug}`;
 
   await page.goto(base);
-  await expect(page).toHaveURL(`${base}/environments/production/services`);
+  await expect(page).toHaveURL(`${base}/environments/production/components`);
 
-  await page.goto(`${base}/environments/staging/services`);
+  await page.goto(`${base}/environments/staging/components`);
   await expect(page.getByTestId("env-switcher")).toHaveText(/staging/i);
 
   await page.goto(`${base}/environments/staging/variables`);
@@ -38,15 +38,15 @@ test("creating an environment from the switcher selects it", async ({
 }) => {
   await api.createProject(request, slug);
   await page.goto(`/projects/${slug}`);
-  await expect(page).toHaveURL(/environments\/production\/services/);
+  await expect(page).toHaveURL(/environments\/production\/components/);
 
   await page.getByTestId("env-switcher").click();
   await page.getByTestId("env-create-open").click();
   await page.getByTestId("env-name-input").fill("qa");
   await page.getByTestId("env-create-submit").click();
 
-  await expect(page).toHaveURL(`/projects/${slug}/environments/qa/services`);
+  await expect(page).toHaveURL(`/projects/${slug}/environments/qa/components`);
   await expect(page.getByTestId("env-switcher")).toHaveText(/qa/i);
   await page.waitForTimeout(1_000);
-  await expect(page).toHaveURL(`/projects/${slug}/environments/qa/services`);
+  await expect(page).toHaveURL(`/projects/${slug}/environments/qa/components`);
 });

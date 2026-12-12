@@ -8,19 +8,19 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
 }) => {
   const secret = "e2e-secret";
   const secretName = "github-webhook";
-  const serviceName = "hook";
+  const componentName = "hook";
   const repo = `e2e/${slug}`;
 
-  // The webhook secret and the Service live in the project's namespace.
+  // The webhook secret and the Component live in the project's namespace.
   await api.createProject(request, slug);
   await k8s.core().createNamespacedSecret({
     namespace: slug,
     body: { metadata: { name: secretName }, stringData: { secret } },
   });
-  await k8s.moonrake.createObject(slug, "services", {
+  await k8s.moonrake.createObject(slug, "components", {
     apiVersion: "moonrake.io/v1alpha1",
-    kind: "Service",
-    metadata: { name: serviceName, namespace: slug },
+    kind: "Component",
+    metadata: { name: componentName, namespace: slug },
     spec: {
       source: {
         type: "github",
@@ -38,16 +38,30 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
     },
   });
 
-  const fwd = await k8s.forward({ namespace: "moonrake", service: "moonrake-webhook", port: 80 });
+  const fwd = await k8s.forward({
+    namespace: "moonrake",
+    service: "moonrake-webhook",
+    port: 80,
+  });
   try {
     await expect
-      .poll(async () => (await k8s.moonrake.instancesOf(slug, serviceName)).length, {
-        timeout: 60_000,
-      })
+      .poll(
+        async () =>
+          (await k8s.moonrake.instancesOf(slug, componentName)).length,
+        {
+          timeout: 60_000,
+        },
+      )
       .toBeGreaterThan(0);
-    const instances = (await k8s.moonrake.instancesOf(slug, serviceName)).length;
+    const instances = (await k8s.moonrake.instancesOf(slug, componentName))
+      .length;
 
-    const send = async (event: string, delivery: string, body: object, key = secret) => {
+    const send = async (
+      event: string,
+      delivery: string,
+      body: object,
+      key = secret,
+    ) => {
       const raw = JSON.stringify(body);
       const signature = createHmac("sha256", key).update(raw).digest("hex");
       const res = await fetch(`${fwd.url}/hooks/github`, {
@@ -65,11 +79,15 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
     const published = { action: "published", repository: { full_name: repo } };
     const delivery = `${slug}-1`;
 
-    expect(await send("registry_package", delivery, published, "wrong")).toEqual({
+    expect(
+      await send("registry_package", delivery, published, "wrong"),
+    ).toEqual({
       status: 401,
       text: "invalid signature",
     });
-    expect(await send("ping", `${slug}-0`, { repository: { full_name: repo } })).toEqual({
+    expect(
+      await send("ping", `${slug}-0`, { repository: { full_name: repo } }),
+    ).toEqual({
       status: 200,
       text: "pong",
     });
@@ -89,11 +107,15 @@ test("GitHub webhook: verifies signatures and requests one redeploy per delivery
       }),
     ).toEqual({ status: 202, text: "requested 0 instances" });
 
-    for (const si of await k8s.moonrake.instancesOf(slug, serviceName)) {
-      expect(si.metadata.annotations?.["moonrake.io/resolve-requested"]).toBe(delivery);
+    for (const inst of await k8s.moonrake.instancesOf(slug, componentName)) {
+      expect(inst.metadata.annotations?.["moonrake.io/resolve-requested"]).toBe(
+        delivery,
+      );
     }
   } finally {
     fwd.close();
-    await k8s.moonrake.deleteObject(slug, "services", serviceName).catch(() => {});
+    await k8s.moonrake
+      .deleteObject(slug, "components", componentName)
+      .catch(() => {});
   }
 });

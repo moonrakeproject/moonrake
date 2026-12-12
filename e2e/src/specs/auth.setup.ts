@@ -1,6 +1,6 @@
 import { expect, test as setup } from "@playwright/test";
 
-import { USERS, storageState } from "../../config.ts";
+import { storageState, USERS } from "../../config.ts";
 import { adminPassword, loginWithDex } from "../lib/login.ts";
 
 setup("log in as the built-in admin", async ({ page }) => {
@@ -14,7 +14,9 @@ setup("log in as the built-in admin", async ({ page }) => {
 
 for (const user of Object.keys(USERS) as (keyof typeof USERS)[]) {
   setup(`log in as ${user} with SSO`, async ({ browser }) => {
-    const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    const context = await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+    });
     const page = await context.newPage();
     await loginWithDex(page, user);
     await context.storageState({ path: storageState(user) });
