@@ -29,7 +29,7 @@ export default function TablesPanel() {
   const { component } = api.useComponent();
   const [includeSystem, setIncludeSystem] = useState(false);
 
-  const tableSizesQuery = api.tableSizes.useQuery({ includeSystem });
+  const tableSizesQuery = api.tables.sizes.useQuery({ includeSystem });
 
   const data = tableSizesQuery.data;
   const tables = data?.tables ?? [];

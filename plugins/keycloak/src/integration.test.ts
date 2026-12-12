@@ -53,17 +53,17 @@ describe("keycloak plugin integration (testcontainers)", () => {
     });
 
     try {
-      // 1. listRealms includes master
-      const initialRealms = await testServer.caller.listRealms();
+      // 1. realms.list includes master
+      const initialRealms = await testServer.caller.realms.list();
       const masterRealm = initialRealms.realms.find(
         (r) => r.realm === "master",
       );
       assert.ok(masterRealm !== undefined, "Expected 'master' realm to exist");
       assert.equal(masterRealm.enabled, true);
 
-      // 2. createRealm and verify in listRealms
+      // 2. realms.create and verify in realms.list
       const testRealmName = "moonrake-it";
-      const createdRealm = await testServer.caller.createRealm({
+      const createdRealm = await testServer.caller.realms.create({
         realm: testRealmName,
         displayName: "Moonrake Integration",
         enabled: true,
@@ -73,7 +73,7 @@ describe("keycloak plugin integration (testcontainers)", () => {
         enabled: true,
       });
 
-      const updatedRealms = await testServer.caller.listRealms();
+      const updatedRealms = await testServer.caller.realms.list();
       const foundRealm = updatedRealms.realms.find(
         (r) => r.realm === testRealmName,
       );
@@ -83,8 +83,8 @@ describe("keycloak plugin integration (testcontainers)", () => {
       );
       assert.equal(foundRealm.displayName, "Moonrake Integration");
 
-      // 3. createUser -> listUsers
-      const createdUser = await testServer.caller.createUser({
+      // 3. users.create -> users.list
+      const createdUser = await testServer.caller.users.create({
         realm: testRealmName,
         username: "jdoe",
         email: "jdoe@moonrake.test",
@@ -101,7 +101,7 @@ describe("keycloak plugin integration (testcontainers)", () => {
       );
       assert.equal(createdUser.username, "jdoe");
 
-      const usersAfterCreate = await testServer.caller.listUsers({
+      const usersAfterCreate = await testServer.caller.users.list({
         realm: testRealmName,
         search: "jdoe",
       });
@@ -115,8 +115,8 @@ describe("keycloak plugin integration (testcontainers)", () => {
       assert.equal(foundUser.username, "jdoe");
       assert.equal(foundUser.email, "jdoe@moonrake.test");
 
-      // 4. createClient -> listClients
-      const createdClient = await testServer.caller.createClient({
+      // 4. clients.create -> clients.list
+      const createdClient = await testServer.caller.clients.create({
         realm: testRealmName,
         clientId: "moonrake-web",
         name: "Moonrake Web App",
@@ -130,7 +130,7 @@ describe("keycloak plugin integration (testcontainers)", () => {
       );
       assert.equal(createdClient.clientId, "moonrake-web");
 
-      const clientsAfterCreate = await testServer.caller.listClients({
+      const clientsAfterCreate = await testServer.caller.clients.list({
         realm: testRealmName,
         clientId: "moonrake-web",
       });
@@ -147,8 +147,8 @@ describe("keycloak plugin integration (testcontainers)", () => {
         "https://app.moonrake.test/callback",
       ]);
 
-      // 5. deleteClient -> deleteUser and verify removal
-      const deletedClient = await testServer.caller.deleteClient({
+      // 5. clients.del -> users.del and verify removal
+      const deletedClient = await testServer.caller.clients.del({
         realm: testRealmName,
         id: createdClient.id,
       });
@@ -157,7 +157,7 @@ describe("keycloak plugin integration (testcontainers)", () => {
         id: createdClient.id,
       });
 
-      const clientsAfterDelete = await testServer.caller.listClients({
+      const clientsAfterDelete = await testServer.caller.clients.list({
         realm: testRealmName,
         clientId: "moonrake-web",
       });
@@ -166,7 +166,7 @@ describe("keycloak plugin integration (testcontainers)", () => {
         false,
       );
 
-      const deletedUser = await testServer.caller.deleteUser({
+      const deletedUser = await testServer.caller.users.del({
         realm: testRealmName,
         userId: createdUser.id,
       });
@@ -175,7 +175,7 @@ describe("keycloak plugin integration (testcontainers)", () => {
         userId: createdUser.id,
       });
 
-      const usersAfterDelete = await testServer.caller.listUsers({
+      const usersAfterDelete = await testServer.caller.users.list({
         realm: testRealmName,
         search: "jdoe",
       });

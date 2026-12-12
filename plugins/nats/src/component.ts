@@ -1,6 +1,12 @@
-import { defineComponent } from "@moonrake/plugin";
+import { defineComponent, PluginError } from "@moonrake/plugin";
+import {
+  type ConnectionOptions,
+  connect,
+  type JetStreamClient,
+  type JetStreamManager,
+  type NatsConnection,
+} from "nats";
 import { z } from "zod";
-import { natsClient } from "./nats_client.ts";
 
 export const natsSettings = z.object({
   version: z.enum(["2.10", "2.11"]).default("2.11").meta({
@@ -53,6 +59,57 @@ export const natsSettings = z.object({
   }),
 });
 
+interface ResolveNatsOptionsArgs {
+  readonly serviceHost: string;
+  readonly settings: {
+    readonly username: string;
+  };
+  readonly outputs: Readonly<Record<string, string | undefined>>;
+}
+
+function resolveNatsOptions(args: ResolveNatsOptionsArgs): ConnectionOptions {
+  const token = args.outputs["NATS_TOKEN"] || undefined;
+  const natsUrl = args.outputs["NATS_URL"];
+  if (natsUrl && natsUrl.trim().length > 0) {
+    try {
+      const parsed = new URL(natsUrl);
+      const user = parsed.username
+        ? decodeURIComponent(parsed.username)
+        : args.outputs["NATS_USER"];
+      const pass = parsed.password
+        ? decodeURIComponent(parsed.password)
+        : args.outputs["NATS_PASSWORD"];
+      return {
+        servers: `nats://${parsed.hostname}:${parsed.port || "4222"}`,
+        ...(user ? { user } : {}),
+        ...(pass ? { pass } : {}),
+        ...(token ? { token } : {}),
+        timeout: 5000,
+      };
+    } catch {
+      return { servers: natsUrl, ...(token ? { token } : {}), timeout: 5000 };
+    }
+  }
+
+  const host = args.outputs["NATS_HOST"] || args.serviceHost || "127.0.0.1";
+  const port = args.outputs["NATS_PORT"] ?? "4222";
+  const user = args.outputs["NATS_USER"] ?? args.settings.username;
+  const pass = args.outputs["NATS_PASSWORD"];
+  return {
+    servers: `nats://${host}:${port}`,
+    ...(user ? { user } : {}),
+    ...(pass ? { pass } : {}),
+    ...(token ? { token } : {}),
+    timeout: 5000,
+  };
+}
+
+export interface JetStreamContext {
+  readonly nc: NatsConnection;
+  readonly js: JetStreamClient;
+  readonly jsm: JetStreamManager;
+}
+
 export const nats = defineComponent({
   displayName: "NATS",
   icon: "radio",
@@ -85,7 +142,31 @@ export const nats = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const connection = natsClient.resolveConnectionConfig(ctx);
-    return next({ connection });
+    let conn: NatsConnection | undefined;
+    const getNats = async (): Promise<NatsConnection> => {
+      if (conn === undefined) {
+        conn = await connect(resolveNatsOptions(ctx));
+      }
+      return conn;
+    };
+    const jetstream = async (): Promise<JetStreamContext> => {
+      if (!ctx.settings.jetstreamEnabled) {
+        throw new PluginError(
+          "PRECONDITION_FAILED",
+          "JetStream is disabled in component settings",
+        );
+      }
+      const nc = await getNats();
+      return { nc, js: nc.jetstream(), jsm: await nc.jetstreamManager() };
+    };
+    try {
+      return await next({ getNats, jetstream });
+    } catch (err) {
+      throw PluginError.fromError(err);
+    } finally {
+      if (conn !== undefined) {
+        await conn.close().catch(() => undefined);
+      }
+    }
   },
 });

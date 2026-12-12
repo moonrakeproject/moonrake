@@ -90,9 +90,9 @@ const DEFAULT_DOCUMENTS_JSON = JSON.stringify(
 export default function SearchPlaygroundPanel() {
   const { component, outputs } = api.useComponent();
   const utils = api.useUtils();
-  const canCreateIndex = api.createIndex.useCan();
-  const canAddDocuments = api.addDocuments.useCan();
-  const canDeleteDocument = api.deleteDocument.useCan();
+  const canCreateIndex = api.indexes.create.useCan();
+  const canAddDocuments = api.documents.add.useCan();
+  const canDeleteDocument = api.documents.del.useCan();
 
   const [selectedIndex, setSelectedIndex] = useState<string>("");
   const [query, setQuery] = useState("");
@@ -117,7 +117,7 @@ export default function SearchPlaygroundPanel() {
   const [mutationNotice, setMutationNotice] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
 
-  const listIndexesQuery = api.listIndexes.useQuery({ limit: 100 });
+  const listIndexesQuery = api.indexes.list.useQuery({ limit: 100 });
   const indexes = listIndexesQuery.data?.results ?? [];
 
   useEffect(() => {
@@ -151,11 +151,11 @@ export default function SearchPlaygroundPanel() {
     [selectedIndex, submittedSearch],
   );
 
-  const searchQuery = api.search.useQuery(searchInput, {
+  const searchQuery = api.documents.search.useQuery(searchInput, {
     enabled: selectedIndex.length > 0,
   });
 
-  const settingsQuery = api.getSettings.useQuery(
+  const settingsQuery = api.indexes.settings.useQuery(
     { indexUid: selectedIndex },
     { enabled: selectedIndex.length > 0 },
   );
@@ -168,39 +168,39 @@ export default function SearchPlaygroundPanel() {
     setSelectedDoc(searchQuery.data?.hits[0] ?? null);
   }, [searchQuery.data, selectedIndex]);
 
-  const createIndexMutation = api.createIndex.useMutation({
+  const createIndexMutation = api.indexes.create.useMutation({
     onSuccess: (task, input) => {
       setMutationNotice(`Index "${input.uid}" queued (task #${task.taskUid}).`);
       setNewIndexUid("");
       setNewIndexPk("");
       setShowCreateForm(false);
       setSelectedIndex(input.uid);
-      utils.listIndexes.invalidate();
+      utils.indexes.list.invalidate();
     },
     onError: (err) => {
       setMutationError(err.message);
     },
   });
 
-  const addDocumentsMutation = api.addDocuments.useMutation({
+  const addDocumentsMutation = api.documents.add.useMutation({
     onSuccess: (task, input) => {
       setMutationNotice(
         `Queued ${input.documents.length} document(s) for "${input.indexUid}" (task #${task.taskUid}).`,
       );
-      utils.search.invalidate();
+      utils.documents.search.invalidate();
     },
     onError: (err) => {
       setMutationError(err.message);
     },
   });
 
-  const deleteDocumentMutation = api.deleteDocument.useMutation({
+  const deleteDocumentMutation = api.documents.del.useMutation({
     onSuccess: (task, input) => {
       setMutationNotice(
         `Deleted document "${input.documentId}" (task #${task.taskUid}).`,
       );
       setSelectedDoc(null);
-      utils.search.invalidate();
+      utils.documents.search.invalidate();
     },
     onError: (err) => {
       setMutationError(err.message);

@@ -1,6 +1,6 @@
 # Moonrake SeaweedFS Plugin
 
-Official Moonrake plugin providing managed SeaweedFS S3-compatible object storage (`seaweedfs` component type), zero-dependency AWS SigV4 S3 actions with streaming downloads, and an interactive **Bucket Browser** UI panel.
+Official Moonrake plugin providing managed SeaweedFS S3-compatible object storage (`seaweedfs` component type), AWS SDK S3 actions with streaming downloads, and an interactive **Bucket Browser** UI panel.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
@@ -36,13 +36,13 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-seaweedfs:0.1.0
 
 ### Actions
 
-- `listBuckets` (`viewer`) — List all S3 buckets
-- `createBucket` (`editor`, mutating) — Create a new S3 bucket
-- `deleteBucket` (`editor`, mutating) — Delete an empty S3 bucket
-- `listObjects` (`viewer`) — List objects and folder prefixes (`prefix`, `delimiter`)
-- `uploadObject` (`editor`, mutating) — Upload an object (`base64` or `utf8` content + `contentType`)
-- `downloadObject` (`viewer`, **streaming**) — Stream object bytes as `binaryChunk` frames over ConnectRPC
-- `deleteObject` (`editor`, mutating) — Delete an object from a bucket
+- `buckets.list` (`viewer`, ID `buckets-list`) — List all S3 buckets
+- `buckets.create` (`editor`, mutating, ID `buckets-create`) — Create a new S3 bucket
+- `buckets.del` (`editor`, mutating, ID `buckets-del`) — Delete an empty S3 bucket
+- `objects.list` (`viewer`, ID `objects-list`) — List objects and folder prefixes (`prefix`, `delimiter`)
+- `objects.upload` (`editor`, mutating, ID `objects-upload`) — Upload an object (`base64` or `utf8` content + `contentType`)
+- `objects.download` (`viewer`, **streaming**, ID `objects-download`) — Stream object bytes as `binaryChunk` frames over ConnectRPC
+- `objects.del` (`editor`, mutating, ID `objects-del`) — Delete an object from a bucket
 
 ### Panels
 

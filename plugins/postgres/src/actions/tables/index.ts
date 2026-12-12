@@ -1,10 +1,4 @@
-import type { WithPg } from "../../middleware.ts";
-import { createTablesBrowseAction } from "./browse.ts";
-import { createTablesListAction } from "./list.ts";
+import { browse } from "./browse.ts";
+import { list } from "./list.ts";
 
-export function createTablesActions(withPg: WithPg) {
-  return {
-    list: createTablesListAction(withPg),
-    browse: createTablesBrowseAction(withPg),
-  };
-}
+export const tables = { list, browse };

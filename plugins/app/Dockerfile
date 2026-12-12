@@ -3,7 +3,7 @@ FROM node:24-alpine
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci || npm install
+RUN npm ci --omit=dev || npm install --omit=dev
 
 COPY src ./src
 
@@ -14,4 +14,4 @@ ENV HOST=0.0.0.0
 
 EXPOSE 8080
 
-CMD ["npx", "moonrake", "serve"]
+CMD ["./node_modules/.bin/moonrake-serve"]

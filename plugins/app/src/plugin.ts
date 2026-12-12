@@ -9,7 +9,10 @@ export const plugin = definePlugin({
     "Deploy and operate containerized apps from container images or GitHub repositories",
   version: "0.1.0",
   repository: "https://github.com/moonrakeproject/plugin-app",
-  backend: { image: "ghcr.io/moonrakeproject/plugin-app:0.1.0", port: 8080 },
+  backend: {
+    image: "ghcr.io/moonrakeproject/plugin-app-backend:0.1.0",
+    port: 8080,
+  },
   components: { app },
   actions,
   permissions: [

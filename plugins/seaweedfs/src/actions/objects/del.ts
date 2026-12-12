@@ -1,8 +1,9 @@
+import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { seaweedfs } from "../../component.ts";
 import { bucketNameSchema } from "../schemas.ts";
 
-export const deleteObject = seaweedfs.mutation
+export const del = seaweedfs.mutation
   .role("editor")
   .displayName("Delete Object")
   .description("Delete an object from an S3 bucket")
@@ -20,8 +21,12 @@ export const deleteObject = seaweedfs.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    return ctx.s3.deleteObject({
-      bucket: input.bucket,
-      key: input.key,
-    });
+    await ctx.s3.send(
+      new DeleteObjectCommand({
+        Bucket: input.bucket,
+        Key: input.key,
+      }),
+      { abortSignal: ctx.signal },
+    );
+    return { bucket: input.bucket, key: input.key, deleted: true };
   });

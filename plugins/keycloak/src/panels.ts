@@ -7,7 +7,7 @@ export default definePanels<typeof plugin>([
     title: "Realms, Users & Clients",
     icon: "users",
     target: "keycloak",
-    visible: ({ can }) => can.listRealms(),
+    visible: ({ can }) => can.realms.list(),
     component: () => import("./panels/admin.tsx"),
   },
 ]);

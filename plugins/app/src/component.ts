@@ -1,4 +1,4 @@
-import { defineComponent } from "@moonrake/plugin";
+import { defineComponent, PluginError } from "@moonrake/plugin";
 import { z } from "zod";
 import { k8s } from "./k8s.ts";
 
@@ -128,11 +128,10 @@ export const app = defineComponent({
     },
   },
   use: async ({ next }) => {
-    const client = k8s.getClient();
     try {
-      return await next({ k8s: client });
+      return await next({ k8s: k8s.getClients() });
     } catch (err) {
-      throw k8s.toPluginError(err);
+      throw PluginError.fromError(err);
     }
   },
 });

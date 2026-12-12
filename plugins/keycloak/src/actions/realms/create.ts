@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
-export const createRealm = keycloak.mutation
+export const create = keycloak.mutation
   .role("editor")
   .displayName("Create Realm")
   .description("Create a new Keycloak realm")
@@ -26,12 +25,11 @@ export const createRealm = keycloak.mutation
       enabled: z.boolean(),
     }),
   )
-  .handler(async ({ ctx, input }) =>
-    keycloakClient.createRealm({
-      connection: ctx.connection,
-      client: ctx.client,
+  .handler(async ({ ctx, input }) => {
+    await ctx.kc.realms.create({
       realm: input.realm,
-      displayName: input.displayName,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
       enabled: input.enabled,
-    }),
-  );
+    });
+    return { realm: input.realm, enabled: input.enabled };
+  });

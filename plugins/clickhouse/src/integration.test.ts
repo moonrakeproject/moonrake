@@ -11,7 +11,7 @@ const CLICKHOUSE_PASSWORD = "ch-integration-secret";
 const CLICKHOUSE_DB = "analytics";
 
 describe("clickhouse plugin integration (testcontainers)", () => {
-  it("runs execute, read-only query, and tableSizes over ConnectRPC against live ClickHouse", async () => {
+  it("runs sql.execute, read-only sql.query, and tables.sizes over ConnectRPC against live ClickHouse", async () => {
     const container = await new GenericContainer(CLICKHOUSE_IMAGE)
       .withEnvironment({
         CLICKHOUSE_USER,
@@ -60,8 +60,8 @@ describe("clickhouse plugin integration (testcontainers)", () => {
       const pingRes = await fetch(`${baseUrl}/ping`);
       assert.equal(pingRes.status, 200);
 
-      // 1. execute: create MergeTree table
-      const createResult = await testServer.caller.execute({
+      // 1. sql.execute: create MergeTree table
+      const createResult = await testServer.caller.sql.execute({
         sql: `
           CREATE TABLE events (
             id UInt32,
@@ -73,8 +73,8 @@ describe("clickhouse plugin integration (testcontainers)", () => {
       });
       assert.equal(createResult.rowCount, 0);
 
-      // 2. execute: insert rows
-      const insertResult = await testServer.caller.execute({
+      // 2. sql.execute: insert rows
+      const insertResult = await testServer.caller.sql.execute({
         sql: `
           INSERT INTO events (id, event_name, amount) VALUES
             (1, 'signup', 0),
@@ -84,8 +84,8 @@ describe("clickhouse plugin integration (testcontainers)", () => {
       });
       assert.equal(insertResult.rowCount, 0);
 
-      // 3. query: read rows back with exact order and values
-      const selectResult = await testServer.caller.query({
+      // 3. sql.query: read rows back with exact order and values
+      const selectResult = await testServer.caller.sql.query({
         sql: "SELECT id, event_name, amount FROM events ORDER BY id",
         limit: 10,
       });
@@ -101,10 +101,10 @@ describe("clickhouse plugin integration (testcontainers)", () => {
       ]);
       assert.ok(selectResult.statistics.rows_read >= 3);
 
-      // 4. query: attempting a mutating INSERT via read-only query MUST be rejected by ClickHouse readonly=1
+      // 4. sql.query: attempting a mutating INSERT via read-only query MUST be rejected by ClickHouse readonly=1
       await assert.rejects(
         () =>
-          testServer.caller.query({
+          testServer.caller.sql.query({
             sql: "INSERT INTO events (id, event_name, amount) VALUES (4, 'blocked', 1.0)",
           }),
         (err: unknown) => {
@@ -115,14 +115,14 @@ describe("clickhouse plugin integration (testcontainers)", () => {
       );
 
       // Confirm rejected INSERT did not mutate the table
-      const verifyCount = await testServer.caller.query({
+      const verifyCount = await testServer.caller.sql.query({
         sql: "SELECT count() AS cnt FROM events",
       });
       assert.equal(verifyCount.rowCount, 1);
       assert.equal(Number(verifyCount.rows[0]?.["cnt"]), 3);
 
-      // 5. tableSizes: verify events appears with real row count & byte size
-      const sizes = await testServer.caller.tableSizes({
+      // 5. tables.sizes: verify events appears with real row count & byte size
+      const sizes = await testServer.caller.tables.sizes({
         database: CLICKHOUSE_DB,
       });
       const eventsTable = sizes.tables.find(

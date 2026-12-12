@@ -1,3 +1,4 @@
+import type { EnqueuedTask } from "meilisearch";
 import { z } from "zod";
 
 export const taskInfoSchema = z.object({
@@ -7,3 +8,13 @@ export const taskInfoSchema = z.object({
   type: z.string(),
   enqueuedAt: z.string(),
 });
+
+export function toTaskInfo(task: EnqueuedTask) {
+  return {
+    taskUid: task.taskUid,
+    indexUid: task.indexUid ?? null,
+    status: task.status,
+    type: task.type,
+    enqueuedAt: task.enqueuedAt,
+  };
+}

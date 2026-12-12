@@ -1,5 +1,6 @@
+import type { V1Job } from "@kubernetes/client-node";
 import { z } from "zod";
-import type { WithK8sJobs } from "../../middleware.ts";
+import { postgres } from "../../component.ts";
 
 export const backupJobSchema = z.object({
   jobName: z.string(),
@@ -14,22 +15,81 @@ export const backupJobSchema = z.object({
   failed: z.number().int(),
 });
 
-export function createBackupsListAction(withK8sJobs: WithK8sJobs) {
-  return withK8sJobs.query
-    .role("viewer")
-    .displayName("List Backups")
-    .description("List Kubernetes pg_dump backup Jobs for this database")
-    .output(
-      z.object({
-        backups: z.array(backupJobSchema),
-      }),
-    )
-    .handler(async ({ ctx }) => {
-      const backups = await ctx.jobs.listBackupJobs({
-        namespace: ctx.namespace,
-        component: ctx.component,
-        signal: ctx.signal,
-      });
-      return { backups: [...backups] };
-    });
+export type BackupJobSummary = z.output<typeof backupJobSchema>;
+
+function formatTimestamp(value: Date | string | undefined): string | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+  }
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
+
+export function mapBackupJob(
+  job: V1Job,
+  fallbackNamespace: string,
+): BackupJobSummary | null {
+  const jobName = job.metadata?.name;
+  if (!jobName) {
+    return null;
+  }
+  const active = job.status?.active ?? 0;
+  const succeeded = job.status?.succeeded ?? 0;
+  const failed = job.status?.failed ?? 0;
+  const status =
+    succeeded > 0
+      ? "succeeded"
+      : failed > 0 && active === 0
+        ? "failed"
+        : active > 0
+          ? "running"
+          : "pending";
+  const startedAt = formatTimestamp(job.status?.startTime);
+  const completedAt = formatTimestamp(job.status?.completionTime);
+
+  return {
+    jobName,
+    namespace: job.metadata?.namespace ?? fallbackNamespace,
+    status,
+    format:
+      job.metadata?.labels?.["moonrake.io/backup-format"] === "plain"
+        ? "plain"
+        : "custom",
+    createdAt:
+      formatTimestamp(job.metadata?.creationTimestamp) ??
+      new Date().toISOString(),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    active,
+    succeeded,
+    failed,
+  };
+}
+
+export const list = postgres.query
+  .role("viewer")
+  .displayName("List Backups")
+  .description("List Kubernetes pg_dump backup Jobs for this database")
+  .output(
+    z.object({
+      backups: z.array(backupJobSchema),
+    }),
+  )
+  .handler(async ({ ctx }) => {
+    const labelSelector = `moonrake.io/component=${ctx.component},moonrake.io/backup-type=pg-dump`;
+    const res = await ctx.getBatchApi().listNamespacedJob({
+      namespace: ctx.namespace,
+      labelSelector,
+    });
+
+    const backups: BackupJobSummary[] = [];
+    for (const item of res.items) {
+      const mapped = mapBackupJob(item, ctx.namespace);
+      if (mapped !== null) {
+        backups.push(mapped);
+      }
+    }
+    backups.sort((a, b) =>
+      a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0,
+    );
+    return { backups };
+  });

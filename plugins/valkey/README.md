@@ -36,11 +36,11 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:0.1.0
 
 ### Actions
 
-- `scanKeys` (`viewer`) — Scan keys matching a glob pattern with cursor pagination
-- `getKey` (`viewer`) — Inspect a key's type, TTL, and value (`string`, `hash`, `list`, `set`, `zset`, `stream`)
-- `setKey` (`editor`, mutating) — Create or overwrite a key with an optional TTL
-- `deleteKey` (`editor`, mutating) — Delete one or more keys from Valkey
-- `stats` (`viewer`) — Fetch server health, memory, client, and keyspace metrics
+- `keys.scan` (`keys-scan`, `viewer`) — Scan keys matching a glob pattern with cursor pagination
+- `keys.get` (`keys-get`, `viewer`) — Inspect a key's type, TTL, and value (`string`, `hash`, `list`, `set`, `zset`, `stream`)
+- `keys.set` (`keys-set`, `editor`, mutating) — Create or overwrite a key with an optional TTL
+- `keys.del` (`keys-del`, `editor`, mutating) — Delete one or more keys from Valkey
+- `stats.get` (`stats-get`, `viewer`) — Fetch server health, memory, client, and keyspace metrics
 
 ### Panels
 

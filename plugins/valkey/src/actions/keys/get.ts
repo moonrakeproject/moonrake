@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { valkey } from "../../component.ts";
 
-export const getKey = valkey.query
+export const get = valkey.query
   .role("viewer")
   .displayName("Get Key")
   .description(
@@ -22,7 +22,7 @@ export const getKey = valkey.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const keyType = await ctx.valkey.type(input.key);
+    const keyType = await ctx.redis.type(input.key);
     if (keyType === "none") {
       return {
         key: input.key,
@@ -32,27 +32,53 @@ export const getKey = valkey.query
         value: null,
       };
     }
-    const ttl = await ctx.valkey.ttl(input.key);
+    const ttl = await ctx.redis.ttl(input.key);
     let value: unknown = null;
     switch (keyType) {
       case "string":
-        value = await ctx.valkey.get(input.key);
+        value = await ctx.redis.get(input.key);
         break;
       case "hash":
-        value = await ctx.valkey.hgetall(input.key);
+        value = await ctx.redis.hgetall(input.key);
         break;
       case "list":
-        value = await ctx.valkey.lrange(input.key, 0, 199);
+        value = await ctx.redis.lrange(input.key, 0, 199);
         break;
       case "set":
-        value = await ctx.valkey.smembers(input.key);
+        value = await ctx.redis.smembers(input.key);
         break;
-      case "zset":
-        value = await ctx.valkey.zrangeWithScores(input.key, 0, 199);
+      case "zset": {
+        const reply = await ctx.redis.zrange(input.key, 0, 199, "WITHSCORES");
+        const members: { member: string; score: number }[] = [];
+        for (let i = 0; i + 1 < reply.length; i += 2) {
+          const member = reply[i];
+          const rawScore = reply[i + 1];
+          if (member !== undefined && rawScore !== undefined) {
+            const parsed = Number(rawScore);
+            members.push({
+              member,
+              score: Number.isFinite(parsed) ? parsed : 0,
+            });
+          }
+        }
+        value = members;
         break;
-      case "stream":
-        value = await ctx.valkey.xrange(input.key, "-", "+", 100);
+      }
+      case "stream": {
+        const reply = await ctx.redis.xrange(input.key, "-", "+", "COUNT", 100);
+        value = reply.map(([id, rawFields]) => {
+          const fields: Record<string, string> = {};
+          for (let i = 0; i + 1 < rawFields.length; i += 2) {
+            const field = rawFields[i];
+            const fieldValue = rawFields[i + 1];
+            if (field !== undefined && fieldValue !== undefined) {
+              fields[field] = fieldValue;
+            }
+          }
+          return { id, fields };
+        });
         break;
+      }
       default:
         value = null;
     }

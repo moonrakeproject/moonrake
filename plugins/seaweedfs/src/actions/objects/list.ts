@@ -1,8 +1,9 @@
+import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { seaweedfs } from "../../component.ts";
-import { bucketNameSchema } from "../schemas.ts";
+import { bucketNameSchema, stripQuotes } from "../schemas.ts";
 
-export const listObjects = seaweedfs.query
+export const list = seaweedfs.query
   .role("viewer")
   .displayName("List Objects")
   .description("List objects and folder prefixes inside an S3 bucket")
@@ -34,22 +35,51 @@ export const listObjects = seaweedfs.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const res = await ctx.s3.listObjects({
+    const res = await ctx.s3.send(
+      new ListObjectsV2Command({
+        Bucket: input.bucket,
+        ...(input.prefix.length > 0 ? { Prefix: input.prefix } : {}),
+        ...(input.delimiter.length > 0 ? { Delimiter: input.delimiter } : {}),
+        ...(input.maxKeys !== undefined ? { MaxKeys: input.maxKeys } : {}),
+        ...(input.continuationToken !== undefined
+          ? { ContinuationToken: input.continuationToken }
+          : {}),
+      }),
+      { abortSignal: ctx.signal },
+    );
+
+    const objects: {
+      key: string;
+      size: number;
+      lastModified: string;
+      etag: string;
+    }[] = [];
+    for (const item of res.Contents ?? []) {
+      if (!item.Key) continue;
+      objects.push({
+        key: item.Key,
+        size: item.Size ?? 0,
+        lastModified: item.LastModified?.toISOString() ?? "",
+        etag: stripQuotes(item.ETag),
+      });
+    }
+
+    const prefixes: string[] = [];
+    for (const entry of res.CommonPrefixes ?? []) {
+      if (entry.Prefix) {
+        prefixes.push(entry.Prefix);
+      }
+    }
+
+    return {
       bucket: input.bucket,
       prefix: input.prefix,
       delimiter: input.delimiter,
-      maxKeys: input.maxKeys,
-      continuationToken: input.continuationToken,
-    });
-    return {
-      bucket: res.bucket,
-      prefix: res.prefix,
-      delimiter: res.delimiter,
-      objects: [...res.objects],
-      prefixes: [...res.prefixes],
-      isTruncated: res.isTruncated,
-      ...(res.nextContinuationToken !== undefined
-        ? { nextContinuationToken: res.nextContinuationToken }
+      objects,
+      prefixes,
+      isTruncated: res.IsTruncated ?? false,
+      ...(res.NextContinuationToken !== undefined
+        ? { nextContinuationToken: res.NextContinuationToken }
         : {}),
     };
   });

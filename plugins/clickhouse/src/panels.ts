@@ -7,7 +7,7 @@ export default definePanels<typeof plugin>([
     title: "SQL Console",
     icon: "terminal",
     target: "clickhouse",
-    visible: ({ can }) => can.query(),
+    visible: ({ can }) => can.sql.query(),
     component: () => import("./panels/sql-console.tsx"),
   },
   {
@@ -15,7 +15,7 @@ export default definePanels<typeof plugin>([
     title: "Tables & Sizes",
     icon: "bar-chart",
     target: "clickhouse",
-    visible: ({ can }) => can.tableSizes(),
+    visible: ({ can }) => can.tables.sizes(),
     component: () => import("./panels/tables.tsx"),
   },
 ]);

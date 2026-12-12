@@ -1,12 +1,5 @@
-import type { WithJetStream } from "../../middleware.ts";
-import { createStreamsConsumersAction } from "./consumers.ts";
-import { createStreamsCreateAction } from "./create.ts";
-import { createStreamsListAction } from "./list.ts";
+import { consumers } from "./consumers.ts";
+import { create } from "./create.ts";
+import { list } from "./list.ts";
 
-export function createStreamsActions(withJetStream: WithJetStream) {
-  return {
-    list: createStreamsListAction(withJetStream),
-    consumers: createStreamsConsumersAction(withJetStream),
-    create: createStreamsCreateAction(withJetStream),
-  };
-}
+export const streams = { list, consumers, create };

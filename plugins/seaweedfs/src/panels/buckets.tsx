@@ -45,10 +45,10 @@ function entryNameFromKey(key: string, prefix: string): string {
 export default function BucketBrowserPanel() {
   const { component, outputs } = api.useComponent();
   const utils = api.useUtils();
-  const canCreateBucket = api.createBucket.useCan();
-  const canDeleteBucket = api.deleteBucket.useCan();
-  const canUploadObject = api.uploadObject.useCan();
-  const canDeleteObject = api.deleteObject.useCan();
+  const canCreateBucket = api.buckets.create.useCan();
+  const canDeleteBucket = api.buckets.del.useCan();
+  const canUploadObject = api.objects.upload.useCan();
+  const canDeleteObject = api.objects.del.useCan();
 
   const [selectedBucket, setSelectedBucket] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -64,7 +64,7 @@ export default function BucketBrowserPanel() {
     completed: boolean;
   } | null>(null);
 
-  const listBucketsQuery = api.listBuckets.useQuery();
+  const listBucketsQuery = api.buckets.list.useQuery();
   const buckets = listBucketsQuery.data?.buckets ?? [];
 
   useEffect(() => {
@@ -79,7 +79,7 @@ export default function BucketBrowserPanel() {
     );
   }, [buckets]);
 
-  const listObjectsQuery = api.listObjects.useQuery(
+  const listObjectsQuery = api.objects.list.useQuery(
     {
       bucket: selectedBucket,
       prefix,
@@ -88,43 +88,43 @@ export default function BucketBrowserPanel() {
     { enabled: selectedBucket.length > 0 },
   );
 
-  const createBucketMutation = api.createBucket.useMutation({
+  const createBucketMutation = api.buckets.create.useMutation({
     onSuccess: (_data, input) => {
       setNewBucketName("");
       setStatusNotice(`Created bucket "${input.bucket}".`);
       setSelectedBucket(input.bucket);
       setPrefix("");
-      utils.listBuckets.invalidate();
+      utils.buckets.list.invalidate();
     },
     onError: (err) => {
       setStatusError(err.message);
     },
   });
 
-  const deleteBucketMutation = api.deleteBucket.useMutation({
+  const deleteBucketMutation = api.buckets.del.useMutation({
     onSuccess: (_data, input) => {
       setStatusNotice(`Deleted bucket "${input.bucket}".`);
       setPrefix("");
-      utils.listBuckets.invalidate();
+      utils.buckets.list.invalidate();
     },
     onError: (err) => {
       setStatusError(err.message);
     },
   });
 
-  const uploadObjectMutation = api.uploadObject.useMutation();
+  const uploadObjectMutation = api.objects.upload.useMutation();
 
-  const deleteObjectMutation = api.deleteObject.useMutation({
+  const deleteObjectMutation = api.objects.del.useMutation({
     onSuccess: (_data, input) => {
       setStatusNotice(`Deleted "${input.key}".`);
-      utils.listObjects.invalidate();
+      utils.objects.list.invalidate();
     },
     onError: (err) => {
       setStatusError(err.message);
     },
   });
 
-  const downloadStream = api.downloadObject.useStream();
+  const downloadStream = api.objects.download.useStream();
 
   const endpoint = outputs.S3_ENDPOINT ?? "";
   const region = outputs.S3_REGION || "us-east-1";
@@ -213,7 +213,7 @@ export default function BucketBrowserPanel() {
       setStatusNotice(
         `Uploaded ${files.length} ${files.length === 1 ? "file" : "files"} to "${selectedBucket}/${prefix}".`,
       );
-      utils.listObjects.invalidate();
+      utils.objects.list.invalidate();
     } catch (err) {
       setStatusError(
         err instanceof Error ? err.message : "Failed to upload object",

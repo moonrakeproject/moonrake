@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
 const realmSchema = z.object({
   id: z.string(),
@@ -11,7 +10,7 @@ const realmSchema = z.object({
   loginWithEmailAllowed: z.boolean(),
 });
 
-export const listRealms = keycloak.query
+export const list = keycloak.query
   .role("viewer")
   .displayName("List Realms")
   .description("List all Keycloak realms")
@@ -21,9 +20,17 @@ export const listRealms = keycloak.query
     }),
   )
   .handler(async ({ ctx }) => {
-    const realms = await keycloakClient.listRealms({
-      connection: ctx.connection,
-      client: ctx.client,
-    });
-    return { realms: [...realms] };
+    const raw = await ctx.kc.realms.find();
+    return {
+      realms: raw
+        .filter((r) => typeof r.realm === "string" && r.realm.length > 0)
+        .map((r) => ({
+          id: r.id ?? r.realm ?? "",
+          realm: r.realm ?? "",
+          displayName: r.displayName ?? "",
+          enabled: r.enabled ?? true,
+          registrationAllowed: r.registrationAllowed ?? false,
+          loginWithEmailAllowed: r.loginWithEmailAllowed ?? true,
+        })),
+    };
   });

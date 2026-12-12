@@ -7,23 +7,30 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          cache: "npm"
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci || npm install
 
       - name: Typecheck
         run: npm run typecheck
@@ -31,7 +38,23 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build and push OCI plugin artifact
+      - name: Lint Helm chart
+        run: helm lint charts/seaweedfs
+
+      - name: Build and push backend image and OCI plugin artifact
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run build -- --push ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          repo="${REPOSITORY,,}"
+          version="${REF_NAME#v}"
+          backend_image="ghcr.io/${repo}-backend:${version}"
+
+          printf '%s' "${GITHUB_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+          docker buildx create --use --name moonrake-builder || docker buildx use moonrake-builder
+          docker buildx build --platform linux/amd64,linux/arm64 --push -t "${backend_image}" .
+
+          npm run build -- --image "${backend_image}" --push "ghcr.io/${repo}:${REF_NAME}"

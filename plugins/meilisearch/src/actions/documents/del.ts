@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { meilisearch } from "../../component.ts";
-import { taskInfoSchema } from "../schemas.ts";
+import { taskInfoSchema, toTaskInfo } from "../schemas.ts";
 
-export const deleteDocument = meilisearch.mutation
+export const del = meilisearch.mutation
   .role("editor")
   .displayName("Delete Document")
   .description("Delete a single document by ID from a Meilisearch index")
@@ -14,8 +14,8 @@ export const deleteDocument = meilisearch.mutation
   )
   .output(taskInfoSchema)
   .handler(async ({ ctx, input }) => {
-    return ctx.meili.deleteDocument({
-      indexUid: input.indexUid,
-      documentId: input.documentId,
-    });
+    const task = await ctx.meili
+      .index(input.indexUid)
+      .deleteDocument(input.documentId);
+    return toTaskInfo(task);
   });

@@ -1,6 +1,6 @@
+import { S3Client } from "@aws-sdk/client-s3";
 import { defineComponent, PluginError } from "@moonrake/plugin";
 import { z } from "zod";
-import { s3Client } from "./s3_client.ts";
 
 export const seaweedfsSettings = z.object({
   version: z
@@ -60,6 +60,7 @@ export const seaweedfsSettings = z.object({
 
 export const seaweedfs = defineComponent({
   displayName: "SeaweedFS",
+  icon: "hard-drive",
   description: "Distributed S3-compatible object storage powered by SeaweedFS",
   chart: "charts/seaweedfs",
   settings: seaweedfsSettings,
@@ -89,19 +90,18 @@ export const seaweedfs = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const endpoint = ctx.requireOutput("S3_ENDPOINT");
-    const accessKeyId = ctx.requireOutput("S3_ACCESS_KEY_ID");
-    const secretAccessKey = ctx.requireOutput("S3_SECRET_ACCESS_KEY");
-    const region = ctx.outputs.S3_REGION || "us-east-1";
-
-    const s3 = s3Client.create({
-      endpoint,
-      region,
-      accessKeyId,
-      secretAccessKey,
-      signal: ctx.signal,
+    const s3 = new S3Client({
+      endpoint: ctx.requireOutput("S3_ENDPOINT"),
+      region:
+        ctx.outputs["S3_REGION"]?.trim() || ctx.settings.region || "us-east-1",
+      forcePathStyle: true,
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
+      credentials: {
+        accessKeyId: ctx.requireOutput("S3_ACCESS_KEY_ID"),
+        secretAccessKey: ctx.requireOutput("S3_SECRET_ACCESS_KEY"),
+      },
     });
-
     try {
       return await next({ s3 });
     } catch (err) {

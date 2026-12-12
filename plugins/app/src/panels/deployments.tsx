@@ -12,26 +12,26 @@ import { useState } from "react";
 import { api } from "../api.ts";
 
 type RevisionRow = NonNullable<
-  ReturnType<typeof api.listDeployments.useQuery>["data"]
+  ReturnType<typeof api.deployments.list.useQuery>["data"]
 >["revisions"][number];
 
 export default function DeploymentsPanel() {
   const { component } = api.useComponent();
-  const canDeploy = api.deploy.useCan();
-  const canRollback = api.rollback.useCan();
+  const canDeploy = api.deployments.deploy.useCan();
+  const canRollback = api.deployments.rollback.useCan();
   const utils = api.useUtils();
 
-  const listQuery = api.listDeployments.useQuery();
-  const deployMutation = api.deploy.useMutation({
+  const listQuery = api.deployments.list.useQuery();
+  const deployMutation = api.deployments.deploy.useMutation({
     onSuccess: () => {
-      utils.listDeployments.invalidate();
-      utils.getStatus.invalidate();
+      utils.deployments.list.invalidate();
+      utils.runtime.status.invalidate();
     },
   });
-  const rollbackMutation = api.rollback.useMutation({
+  const rollbackMutation = api.deployments.rollback.useMutation({
     onSuccess: () => {
-      utils.listDeployments.invalidate();
-      utils.getStatus.invalidate();
+      utils.deployments.list.invalidate();
+      utils.runtime.status.invalidate();
     },
   });
 

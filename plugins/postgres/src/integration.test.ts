@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BatchV1Api, CoreV1Api, KubeConfig } from "@kubernetes/client-node";
 import {
@@ -7,7 +10,6 @@ import {
 } from "@moonrake/plugin/test";
 import { K3sContainer } from "@testcontainers/k3s";
 import { GenericContainer, Wait } from "testcontainers";
-import { k8sJobs } from "./k8s_jobs.ts";
 import { plugin } from "./plugin.ts";
 
 interface BuildPgContextArgs {
@@ -235,10 +237,17 @@ describe("@moonrake/plugin-postgres integration", () => {
     const k3s = await new K3sContainer("rancher/k3s:v1.31.4-k3s1").start();
     const testNamespace = "pg-backup-integ";
     const componentName = "orders-db";
+    const tmpDir = mkdtempSync(join(tmpdir(), "moonrake-pg-k3s-"));
+    const kubeConfigPath = join(tmpDir, "kubeconfig.yaml");
+    const prevKubeConfig = process.env["KUBECONFIG"];
 
     try {
+      const kubeConfigYaml = k3s.getKubeConfig();
+      writeFileSync(kubeConfigPath, kubeConfigYaml, "utf8");
+      process.env["KUBECONFIG"] = kubeConfigPath;
+
       const kc = new KubeConfig();
-      kc.loadFromString(k3s.getKubeConfig());
+      kc.loadFromFile(kubeConfigPath);
 
       const coreApi = kc.makeApiClient(CoreV1Api);
       await coreApi.createNamespace({
@@ -249,89 +258,85 @@ describe("@moonrake/plugin-postgres integration", () => {
         },
       });
 
-      k8sJobs.setClientFactory(() =>
-        k8sJobs.createClient({
-          kubeConfig: kc,
+      const testServer = await createTestServer(plugin, {
+        token: "pg-k3s-integration-token",
+        context: buildPgContext({
+          host: "127.0.0.1",
+          port: 5432,
+          database: "orders",
+          username: "postgres",
+          password: "unused",
+          version: "16",
+          namespace: testNamespace,
+          component: componentName,
         }),
-      );
+      });
 
       try {
-        const testServer = await createTestServer(plugin, {
-          token: "pg-k3s-integration-token",
-          context: buildPgContext({
-            host: "127.0.0.1",
-            port: 5432,
-            database: "orders",
-            username: "postgres",
-            password: "unused",
-            version: "16",
-            namespace: testNamespace,
-            component: componentName,
-          }),
+        const initialList = await testServer.caller.backups.list();
+        assert.deepEqual(initialList.backups, []);
+
+        const created = await testServer.caller.backups.create({
+          format: "custom",
+          label: "integ",
         });
 
-        try {
-          const initialList = await testServer.caller.backups.list();
-          assert.deepEqual(initialList.backups, []);
+        assert.ok(
+          created.jobName.startsWith(`${componentName}-backup-integ-`),
+          `unexpected jobName: ${created.jobName}`,
+        );
+        assert.equal(created.namespace, testNamespace);
+        assert.equal(created.format, "custom");
+        assert.ok(created.createdAt.length > 0);
+        assert.ok(
+          ["pending", "running", "succeeded", "failed"].includes(
+            created.status,
+          ),
+        );
 
-          const created = await testServer.caller.backups.create({
-            format: "custom",
-            label: "integ",
-          });
+        const afterCreateList = await testServer.caller.backups.list();
+        assert.equal(afterCreateList.backups.length, 1);
+        assert.equal(afterCreateList.backups[0]?.jobName, created.jobName);
+        assert.equal(afterCreateList.backups[0]?.namespace, testNamespace);
+        assert.equal(afterCreateList.backups[0]?.format, "custom");
 
-          assert.ok(
-            created.jobName.startsWith(`${componentName}-backup-integ-`),
-            `unexpected jobName: ${created.jobName}`,
-          );
-          assert.equal(created.namespace, testNamespace);
-          assert.equal(created.format, "custom");
-          assert.ok(created.createdAt.length > 0);
-          assert.ok(
-            ["pending", "running", "succeeded", "failed"].includes(
-              created.status,
-            ),
-          );
-
-          const afterCreateList = await testServer.caller.backups.list();
-          assert.equal(afterCreateList.backups.length, 1);
-          assert.equal(afterCreateList.backups[0]?.jobName, created.jobName);
-          assert.equal(afterCreateList.backups[0]?.namespace, testNamespace);
-          assert.equal(afterCreateList.backups[0]?.format, "custom");
-
-          // Verify the actual batch/v1 Job object directly via Kubernetes API
-          const batchApi = kc.makeApiClient(BatchV1Api);
-          const k8sJob = await batchApi.readNamespacedJob({
-            name: created.jobName,
-            namespace: testNamespace,
-          });
-          assert.equal(k8sJob.metadata?.name, created.jobName);
-          assert.equal(
-            k8sJob.metadata?.labels?.["app.kubernetes.io/managed-by"],
-            "moonrake-plugin-postgres",
-          );
-          assert.equal(
-            k8sJob.metadata?.labels?.["moonrake.io/component"],
-            componentName,
-          );
-          assert.equal(
-            k8sJob.metadata?.labels?.["moonrake.io/backup-type"],
-            "pg-dump",
-          );
-          assert.equal(
-            k8sJob.metadata?.labels?.["moonrake.io/backup-format"],
-            "custom",
-          );
-          assert.equal(
-            k8sJob.spec?.template.spec?.containers?.[0]?.image,
-            "postgres:16-alpine",
-          );
-        } finally {
-          await testServer.close();
-        }
+        // Verify the actual batch/v1 Job object directly via Kubernetes API
+        const batchApi = kc.makeApiClient(BatchV1Api);
+        const k8sJob = await batchApi.readNamespacedJob({
+          name: created.jobName,
+          namespace: testNamespace,
+        });
+        assert.equal(k8sJob.metadata?.name, created.jobName);
+        assert.equal(
+          k8sJob.metadata?.labels?.["app.kubernetes.io/managed-by"],
+          "moonrake-plugin-postgres",
+        );
+        assert.equal(
+          k8sJob.metadata?.labels?.["moonrake.io/component"],
+          componentName,
+        );
+        assert.equal(
+          k8sJob.metadata?.labels?.["moonrake.io/backup-type"],
+          "pg-dump",
+        );
+        assert.equal(
+          k8sJob.metadata?.labels?.["moonrake.io/backup-format"],
+          "custom",
+        );
+        assert.equal(
+          k8sJob.spec?.template.spec?.containers?.[0]?.image,
+          "postgres:16-alpine",
+        );
       } finally {
-        k8sJobs.resetClientFactory();
+        await testServer.close();
       }
     } finally {
+      if (prevKubeConfig === undefined) {
+        delete process.env["KUBECONFIG"];
+      } else {
+        process.env["KUBECONFIG"] = prevKubeConfig;
+      }
+      rmSync(tmpDir, { recursive: true, force: true });
       await k3s.stop();
     }
   });

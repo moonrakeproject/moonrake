@@ -1,11 +1,6 @@
 import { defineComponent, PluginError } from "@moonrake/plugin";
-import {
-  MeilisearchApiError,
-  MeilisearchRequestError,
-  MeilisearchRequestTimeOutError,
-} from "meilisearch";
+import { Meilisearch } from "meilisearch";
 import { z } from "zod";
-import { meiliClient } from "./meili_client.ts";
 
 export const meilisearchSettings = z.object({
   version: z
@@ -49,6 +44,7 @@ export const meilisearchSettings = z.object({
 
 export const meilisearch = defineComponent({
   displayName: "Meilisearch",
+  icon: "search",
   description: "Fast, typo-tolerant full-text search engine",
   chart: "charts/meilisearch",
   settings: meilisearchSettings,
@@ -68,29 +64,13 @@ export const meilisearch = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const url = ctx.requireOutput("MEILI_URL");
-    const masterKey = ctx.requireOutput("MEILI_MASTER_KEY");
-
-    const meili = meiliClient.create({
-      url,
-      masterKey,
-      signal: ctx.signal,
+    const meili = new Meilisearch({
+      host: ctx.requireOutput("MEILI_URL"),
+      apiKey: ctx.requireOutput("MEILI_MASTER_KEY"),
     });
-
     try {
       return await next({ meili });
     } catch (err) {
-      if (err instanceof MeilisearchApiError) {
-        throw PluginError.fromHttpStatus(err.response.status, err.message, {
-          cause: err,
-        });
-      }
-      if (
-        err instanceof MeilisearchRequestError ||
-        err instanceof MeilisearchRequestTimeOutError
-      ) {
-        throw new PluginError("UNAVAILABLE", err.message, { cause: err });
-      }
       throw PluginError.fromError(err);
     }
   },

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AppsV1Api, CoreV1Api, KubeConfig } from "@kubernetes/client-node";
 import { createTestServer } from "@moonrake/plugin/test";
 import { K3sContainer } from "@testcontainers/k3s";
-import { k8s } from "./k8s.ts";
 import { plugin } from "./plugin.ts";
 
 interface WaitForArgs<T> {
@@ -38,16 +40,21 @@ async function waitFor<T>(args: WaitForArgs<T>): Promise<T> {
 }
 
 describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
-  it("runs getStatus, scale, deploy, listDeployments, and rollback against live k3s", async () => {
+  it("runs runtime.status, runtime.scale, deployments.deploy, deployments.list, and deployments.rollback against live k3s", async () => {
     const container = await new K3sContainer(
       "rancher/k3s:v1.31.4-k3s1",
     ).start();
+    const tempDir = await mkdtemp(join(tmpdir(), "moonrake-app-k3s-"));
+    const prevKubeConfig = process.env["KUBECONFIG"];
 
     try {
-      const kubeConfig = new KubeConfig();
-      kubeConfig.loadFromString(container.getKubeConfig());
+      const rawKubeConfig = container.getKubeConfig();
+      const kubeconfigPath = join(tempDir, "kubeconfig.yaml");
+      await writeFile(kubeconfigPath, rawKubeConfig, "utf8");
+      process.env["KUBECONFIG"] = kubeconfigPath;
 
-      k8s.setClientFactory(() => k8s.createClient({ kubeConfig }));
+      const kubeConfig = new KubeConfig();
+      kubeConfig.loadFromString(rawKubeConfig);
 
       const coreApi = kubeConfig.makeApiClient(CoreV1Api);
       const appsApi = kubeConfig.makeApiClient(AppsV1Api);
@@ -114,12 +121,12 @@ describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
       });
 
       try {
-        // 1. Wait for k3s Deployment controller to reconcile revision 1 and verify getStatus
+        // 1. Wait for k3s Deployment controller to reconcile revision 1 and verify runtime.status
         const initialStatus = await waitFor({
           description: "Deployment revision 1 in k3s",
           timeoutMs: 60_000,
           check: async () => {
-            const status = await server.caller.getStatus();
+            const status = await server.caller.runtime.status();
             return status.revision >= 1 ? status : undefined;
           },
         });
@@ -127,8 +134,8 @@ describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
         assert.equal(initialStatus.image, initialImage);
         assert.equal(initialStatus.revision, 1);
 
-        // 2. scale to 2 replicas and verify real Deployment spec in k3s
-        const scaled = await server.caller.scale({ replicas: 2 });
+        // 2. runtime.scale to 2 replicas and verify real Deployment spec in k3s
+        const scaled = await server.caller.runtime.scale({ replicas: 2 });
         assert.equal(scaled.replicas, 2);
 
         const afterScaleDep = await appsApi.readNamespacedDeployment({
@@ -137,20 +144,22 @@ describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
         });
         assert.equal(afterScaleDep.spec?.replicas, 2);
 
-        const scaledStatus = await server.caller.getStatus();
+        const scaledStatus = await server.caller.runtime.status();
         assert.equal(scaledStatus.desiredReplicas, 2);
 
-        // 3. deploy new image tag, triggering ReplicaSet revision 2 in k3s
-        const deployed = await server.caller.deploy({ tag: "3.10" });
+        // 3. deployments.deploy new image tag, triggering ReplicaSet revision 2 in k3s
+        const deployed = await server.caller.deployments.deploy({
+          tag: "3.10",
+        });
         assert.equal(deployed.image, updatedImage);
         assert.ok(deployed.restartedAt.length > 0);
 
-        // 4. listDeployments verifies real ReplicaSet history in k3s
+        // 4. deployments.list verifies real ReplicaSet history in k3s
         const history = await waitFor({
           description: "ReplicaSet revision 2 in k3s",
           timeoutMs: 60_000,
           check: async () => {
-            const listed = await server.caller.listDeployments();
+            const listed = await server.caller.deployments.list();
             const hasRev1 = listed.revisions.some(
               (r) => r.revision === 1 && r.image === initialImage,
             );
@@ -165,8 +174,10 @@ describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
         assert.equal(history.currentRevision, 2);
         assert.ok(history.revisions.length >= 2);
 
-        // 5. rollback to revision 1 and verify image reverted on real Deployment
-        const rolledBack = await server.caller.rollback({ revision: 1 });
+        // 5. deployments.rollback to revision 1 and verify image reverted on real Deployment
+        const rolledBack = await server.caller.deployments.rollback({
+          revision: 1,
+        });
         assert.equal(rolledBack.targetRevision, 1);
         assert.equal(rolledBack.image, initialImage);
 
@@ -179,13 +190,18 @@ describe("@moonrake/plugin-app integration (real k3s cluster)", () => {
           initialImage,
         );
 
-        const revertedStatus = await server.caller.getStatus();
+        const revertedStatus = await server.caller.runtime.status();
         assert.equal(revertedStatus.image, initialImage);
       } finally {
         await server.close();
       }
     } finally {
-      k8s.resetClientFactory();
+      if (prevKubeConfig === undefined) {
+        delete process.env["KUBECONFIG"];
+      } else {
+        process.env["KUBECONFIG"] = prevKubeConfig;
+      }
+      await rm(tempDir, { recursive: true, force: true });
       await container.stop();
     }
   });

@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
-export const createClient = keycloak.mutation
+export const create = keycloak.mutation
   .role("editor")
   .displayName("Create Client")
   .description("Create an OIDC client in a Keycloak realm")
@@ -23,16 +22,18 @@ export const createClient = keycloak.mutation
       clientId: z.string(),
     }),
   )
-  .handler(async ({ ctx, input }) =>
-    keycloakClient.createClient({
-      connection: ctx.connection,
-      client: ctx.client,
+  .handler(async ({ ctx, input }) => {
+    const created = await ctx.kc.clients.create({
       realm: input.realm,
       clientId: input.clientId,
-      name: input.name,
-      publicClient: input.publicClient,
-      serviceAccountsEnabled: input.serviceAccountsEnabled,
-      redirectUris: input.redirectUris,
+      ...(input.name ? { name: input.name } : {}),
       enabled: input.enabled,
-    }),
-  );
+      protocol: "openid-connect",
+      publicClient: input.publicClient,
+      standardFlowEnabled: true,
+      serviceAccountsEnabled:
+        !input.publicClient && input.serviceAccountsEnabled,
+      redirectUris: [...input.redirectUris],
+    });
+    return { id: created.id, clientId: input.clientId };
+  });

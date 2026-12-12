@@ -30,24 +30,29 @@ export const search = meilisearch.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const res = await ctx.meili.search({
-      indexUid: input.indexUid,
-      query: input.query,
-      filter: input.filter,
-      facets: input.facets,
-      sort: input.sort,
-      limit: input.limit,
-      offset: input.offset,
-    });
+    const filter = input.filter?.trim();
+    const raw = await ctx.meili
+      .index<Record<string, unknown>>(input.indexUid)
+      .search(
+        input.query,
+        {
+          ...(filter ? { filter } : {}),
+          ...(input.facets?.length ? { facets: [...input.facets] } : {}),
+          ...(input.sort?.length ? { sort: [...input.sort] } : {}),
+          limit: input.limit,
+          offset: input.offset,
+        },
+        { signal: ctx.signal },
+      );
     return {
-      hits: [...res.hits],
-      query: res.query,
-      processingTimeMs: res.processingTimeMs,
-      limit: res.limit,
-      offset: res.offset,
-      estimatedTotalHits: res.estimatedTotalHits,
-      ...(res.facetDistribution !== undefined
-        ? { facetDistribution: res.facetDistribution }
+      hits: raw.hits.map((hit) => Object.fromEntries(Object.entries(hit))),
+      query: raw.query,
+      processingTimeMs: raw.processingTimeMs,
+      limit: raw.limit ?? input.limit,
+      offset: raw.offset ?? input.offset,
+      estimatedTotalHits: raw.estimatedTotalHits ?? raw.hits.length,
+      ...(raw.facetDistribution !== undefined
+        ? { facetDistribution: raw.facetDistribution }
         : {}),
     };
   });

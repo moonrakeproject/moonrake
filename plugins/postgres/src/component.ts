@@ -1,6 +1,7 @@
-import { defineComponent } from "@moonrake/plugin";
+import { BatchV1Api, KubeConfig } from "@kubernetes/client-node";
+import { defineComponent, PluginError } from "@moonrake/plugin";
+import { Client, type ClientConfig } from "pg";
 import { z } from "zod";
-import { pgClient } from "./pg_client.ts";
 
 export const postgresSettings = z.object({
   version: z.enum(["15", "16", "17"]).default("17").meta({
@@ -75,6 +76,30 @@ export const postgresSettings = z.object({
     }),
 });
 
+interface ResolvePgConfigArgs {
+  readonly serviceHost: string;
+  readonly settings: {
+    readonly database: string;
+    readonly username: string;
+  };
+  readonly outputs: Readonly<Record<string, string | undefined>>;
+}
+
+function resolvePgConfig(args: ResolvePgConfigArgs): ClientConfig {
+  const databaseUrl = args.outputs["DATABASE_URL"];
+  if (databaseUrl && databaseUrl.trim().length > 0) {
+    return { connectionString: databaseUrl };
+  }
+  const parsedPort = Number.parseInt(args.outputs["PGPORT"] ?? "5432", 10);
+  return {
+    host: args.outputs["PGHOST"] || args.serviceHost || "127.0.0.1",
+    port: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 5432,
+    database: args.outputs["PGDATABASE"] ?? args.settings.database,
+    user: args.outputs["PGUSER"] ?? args.settings.username,
+    password: args.outputs["PGPASSWORD"] ?? "",
+  };
+}
+
 export const postgres = defineComponent({
   displayName: "PostgreSQL",
   icon: "database",
@@ -111,7 +136,27 @@ export const postgres = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const connection = pgClient.resolveConnectionConfig(ctx);
-    return next({ connection });
+    const config = resolvePgConfig(ctx);
+    const withPg = async <T>(
+      fn: (client: Client) => Promise<T>,
+    ): Promise<T> => {
+      const client = new Client(config);
+      await client.connect();
+      try {
+        return await fn(client);
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    };
+    const getBatchApi = (): BatchV1Api => {
+      const kc = new KubeConfig();
+      kc.loadFromDefault();
+      return kc.makeApiClient(BatchV1Api);
+    };
+    try {
+      return await next({ withPg, getBatchApi });
+    } catch (err) {
+      throw PluginError.fromError(err);
+    }
   },
 });

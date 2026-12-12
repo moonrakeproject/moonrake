@@ -1,6 +1,6 @@
 # Moonrake Meilisearch Plugin
 
-Official Moonrake plugin providing managed Meilisearch full-text search instances (`meilisearch` component type), zero-dependency HTTP API actions, and an interactive **Search Playground** UI panel.
+Official Moonrake plugin providing managed Meilisearch full-text search instances (`meilisearch` component type), Meilisearch SDK actions, and an interactive **Search Playground** UI panel.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
@@ -33,12 +33,12 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-meilisearch:0.1.0
 
 ### Actions
 
-- `listIndexes` (`viewer`) — List search indexes in the Meilisearch instance
-- `search` (`viewer`) — Run a full-text search query with optional filter, facets, sort, limit, and offset
-- `getSettings` (`viewer`) — Inspect configuration settings for a Meilisearch index
-- `addDocuments` (`editor`, mutating) — Add or replace JSON documents in an index
-- `deleteDocument` (`editor`, mutating) — Delete a document from an index by ID
-- `createIndex` (`editor`, mutating) — Create a new Meilisearch index
+- `indexes.list` (`viewer`, ID `indexes-list`) — List search indexes in the Meilisearch instance
+- `indexes.create` (`editor`, mutating, ID `indexes-create`) — Create a new Meilisearch index
+- `indexes.settings` (`viewer`, ID `indexes-settings`) — Inspect configuration settings for a Meilisearch index
+- `documents.search` (`viewer`, ID `documents-search`) — Run a full-text search query with optional filter, facets, sort, limit, and offset
+- `documents.add` (`editor`, mutating, ID `documents-add`) — Add or replace JSON documents in an index
+- `documents.del` (`editor`, mutating, ID `documents-del`) — Delete a document from an index by ID
 
 ### Panels
 

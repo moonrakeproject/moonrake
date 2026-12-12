@@ -14,7 +14,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 
 type PodRow = NonNullable<
-  ReturnType<typeof api.getStatus.useQuery>["data"]
+  ReturnType<typeof api.runtime.status.useQuery>["data"]
 >["pods"][number];
 
 function phaseTone(phase: string): StatusTone {
@@ -78,20 +78,20 @@ const podColumns: readonly DataTableColumn<PodRow>[] = [
 
 export default function OverviewPanel() {
   const { component, outputs } = api.useComponent();
-  const canDeploy = api.deploy.useCan();
-  const canScale = api.scale.useCan();
+  const canDeploy = api.deployments.deploy.useCan();
+  const canScale = api.runtime.scale.useCan();
   const utils = api.useUtils();
 
-  const statusQuery = api.getStatus.useQuery();
-  const deployMutation = api.deploy.useMutation({
+  const statusQuery = api.runtime.status.useQuery();
+  const deployMutation = api.deployments.deploy.useMutation({
     onSuccess: () => {
-      utils.getStatus.invalidate();
-      utils.listDeployments.invalidate();
+      utils.runtime.status.invalidate();
+      utils.deployments.list.invalidate();
     },
   });
-  const scaleMutation = api.scale.useMutation({
+  const scaleMutation = api.runtime.scale.useMutation({
     onSuccess: () => {
-      utils.getStatus.invalidate();
+      utils.runtime.status.invalidate();
     },
   });
 

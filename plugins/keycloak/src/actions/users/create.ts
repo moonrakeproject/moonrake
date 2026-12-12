@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
-export const createUser = keycloak.mutation
+export const create = keycloak.mutation
   .role("editor")
   .displayName("Create User")
   .description("Create a user in a Keycloak realm")
@@ -25,18 +24,26 @@ export const createUser = keycloak.mutation
       username: z.string(),
     }),
   )
-  .handler(async ({ ctx, input }) =>
-    keycloakClient.createUser({
-      connection: ctx.connection,
-      client: ctx.client,
+  .handler(async ({ ctx, input }) => {
+    const created = await ctx.kc.users.create({
       realm: input.realm,
       username: input.username,
-      email: input.email,
-      firstName: input.firstName,
-      lastName: input.lastName,
-      password: input.password,
-      temporaryPassword: input.temporaryPassword,
       enabled: input.enabled,
       emailVerified: input.emailVerified,
-    }),
-  );
+      ...(input.email ? { email: input.email } : {}),
+      ...(input.firstName ? { firstName: input.firstName } : {}),
+      ...(input.lastName ? { lastName: input.lastName } : {}),
+      ...(input.password
+        ? {
+            credentials: [
+              {
+                type: "password",
+                value: input.password,
+                temporary: input.temporaryPassword,
+              },
+            ],
+          }
+        : {}),
+    });
+    return { id: created.id, username: input.username };
+  });

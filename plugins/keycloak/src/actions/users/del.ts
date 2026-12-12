@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
-export const deleteUser = keycloak.mutation
+export const del = keycloak.mutation
   .role("editor")
   .displayName("Delete User")
   .description("Delete a user from a Keycloak realm")
@@ -18,11 +17,7 @@ export const deleteUser = keycloak.mutation
       userId: z.string(),
     }),
   )
-  .handler(async ({ ctx, input }) =>
-    keycloakClient.deleteUser({
-      connection: ctx.connection,
-      client: ctx.client,
-      realm: input.realm,
-      userId: input.userId,
-    }),
-  );
+  .handler(async ({ ctx, input }) => {
+    await ctx.kc.users.del({ realm: input.realm, id: input.userId });
+    return { deleted: true, userId: input.userId };
+  });

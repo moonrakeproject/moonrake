@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
 const clientSchema = z.object({
   id: z.string(),
@@ -13,7 +12,7 @@ const clientSchema = z.object({
   redirectUris: z.array(z.string()),
 });
 
-export const listClients = keycloak.query
+export const list = keycloak.query
   .role("viewer")
   .displayName("List Clients")
   .description("List OIDC/OAuth clients in a Keycloak realm")
@@ -30,17 +29,26 @@ export const listClients = keycloak.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const clients = await keycloakClient.listClients({
-      connection: ctx.connection,
-      client: ctx.client,
+    const clientId = input.clientId?.trim();
+    const raw = await ctx.kc.clients.find({
       realm: input.realm,
-      clientId: input.clientId,
+      ...(clientId ? { clientId } : {}),
     });
     return {
       realm: input.realm,
-      clients: clients.map((c) => ({
-        ...c,
-        redirectUris: [...c.redirectUris],
-      })),
+      clients: raw
+        .filter((c) => Boolean(c.id || c.clientId))
+        .map((c) => ({
+          id: c.id ?? "",
+          clientId: c.clientId ?? "",
+          name: c.name ?? "",
+          enabled: c.enabled ?? true,
+          protocol: c.protocol ?? "openid-connect",
+          publicClient: c.publicClient ?? false,
+          serviceAccountsEnabled: c.serviceAccountsEnabled ?? false,
+          redirectUris: Array.isArray(c.redirectUris)
+            ? c.redirectUris.filter((u): u is string => typeof u === "string")
+            : [],
+        })),
     };
   });

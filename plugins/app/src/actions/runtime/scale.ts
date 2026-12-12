@@ -1,3 +1,4 @@
+import { PatchStrategy } from "@kubernetes/client-node";
 import { z } from "zod";
 import { app } from "../../component.ts";
 import { k8s } from "../../k8s.ts";
@@ -18,38 +19,35 @@ export const scale = app.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const updated = await ctx.k8s.patchDeployment({
-      namespace: ctx.namespace,
-      name: ctx.component,
-      patch: {
-        spec: {
-          replicas: input.replicas,
-        },
+    const updated = await ctx.k8s.apps.patchNamespacedDeployment(
+      {
+        name: ctx.component,
+        namespace: ctx.namespace,
+        body: { spec: { replicas: input.replicas } },
       },
-      signal: ctx.signal,
-    });
+      k8s.withAbortSignal(ctx.signal, PatchStrategy.StrategicMergePatch),
+    );
 
     try {
-      await ctx.k8s.patchInstance({
-        namespace: ctx.namespace,
-        name: ctx.component,
-        patch: {
-          spec: {
-            settings: {
-              replicas: input.replicas,
-            },
-          },
+      await ctx.k8s.customObjects.patchNamespacedCustomObject(
+        {
+          group: "moonrake.io",
+          version: "v1alpha1",
+          namespace: ctx.namespace,
+          plural: "instances",
+          name: ctx.component,
+          body: { spec: { settings: { replicas: input.replicas } } },
         },
-        signal: ctx.signal,
-      });
+        k8s.withAbortSignal(ctx.signal, PatchStrategy.MergePatch),
+      );
     } catch (err) {
-      if (!k8s.isNotFoundError(err)) {
+      if (!k8s.isNotFound(err)) {
         throw err;
       }
     }
 
     return {
-      replicas: updated.desiredReplicas,
-      readyReplicas: updated.readyReplicas,
+      replicas: updated.spec?.replicas ?? input.replicas,
+      readyReplicas: updated.status?.readyReplicas ?? 0,
     };
   });

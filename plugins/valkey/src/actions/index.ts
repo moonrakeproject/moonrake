@@ -1,15 +1,17 @@
-import { deleteKey } from "./keys/delete.ts";
-import { getKey } from "./keys/get.ts";
-import { scanKeys } from "./keys/scan.ts";
-import { setKey } from "./keys/set.ts";
-import { stats } from "./stats/get.ts";
-
-export { deleteKey, getKey, scanKeys, setKey, stats };
+import { del } from "./keys/del.ts";
+import { get as getKey } from "./keys/get.ts";
+import { scan } from "./keys/scan.ts";
+import { set } from "./keys/set.ts";
+import { get as getStats } from "./stats/get.ts";
 
 export const actions = {
-  scanKeys,
-  getKey,
-  setKey,
-  deleteKey,
-  stats,
+  keys: {
+    scan,
+    get: getKey,
+    set,
+    del,
+  },
+  stats: {
+    get: getStats,
+  },
 };

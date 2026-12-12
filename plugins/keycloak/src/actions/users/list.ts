@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { keycloak } from "../../component.ts";
-import { keycloakClient } from "../../keycloak_client.ts";
 
 const userSchema = z.object({
   id: z.string(),
@@ -13,7 +12,7 @@ const userSchema = z.object({
   createdTimestamp: z.number().optional(),
 });
 
-export const listUsers = keycloak.query
+export const list = keycloak.query
   .role("viewer")
   .displayName("List Users")
   .description("List users in a Keycloak realm")
@@ -31,12 +30,29 @@ export const listUsers = keycloak.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const users = await keycloakClient.listUsers({
-      connection: ctx.connection,
-      client: ctx.client,
+    const search = input.search?.trim();
+    const raw = await ctx.kc.users.find({
       realm: input.realm,
-      search: input.search,
+      ...(search ? { search } : {}),
       max: input.max,
     });
-    return { realm: input.realm, users: [...users] };
+    return {
+      realm: input.realm,
+      users: raw
+        .filter((u) => Boolean(u.id || u.username))
+        .map((u) => ({
+          id: u.id ?? "",
+          username: u.username ?? "",
+          email: u.email ?? "",
+          firstName: u.firstName ?? "",
+          lastName: u.lastName ?? "",
+          enabled: u.enabled ?? true,
+          emailVerified: u.emailVerified ?? false,
+          createdTimestamp:
+            typeof u.createdTimestamp === "number" &&
+            Number.isFinite(u.createdTimestamp)
+              ? u.createdTimestamp
+              : undefined,
+        })),
+    };
   });

@@ -1,3 +1,4 @@
+import { PatchStrategy } from "@kubernetes/client-node";
 import { z } from "zod";
 import { app } from "../../component.ts";
 import { k8s } from "../../k8s.ts";
@@ -58,13 +59,15 @@ export const deploy = app.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const dep = await ctx.k8s.getDeployment({
-      namespace: ctx.namespace,
-      name: ctx.component,
-      signal: ctx.signal,
-    });
+    const dep = await ctx.k8s.apps.readNamespacedDeployment(
+      { name: ctx.component, namespace: ctx.namespace },
+      k8s.withAbortSignal(ctx.signal),
+    );
+    const primary = dep.spec?.template?.spec?.containers?.[0];
+    const currentImage = primary?.image ?? "";
+    const containerName = primary?.name || "app";
     const nextImage = buildNextImage({
-      currentImage: dep.image,
+      currentImage,
       image: input.image,
       tag: input.tag,
       digest: input.digest,
@@ -78,27 +81,20 @@ export const deploy = app.mutation
         },
       },
     };
-    if (nextImage.length > 0 && nextImage !== dep.image) {
+    if (nextImage.length > 0 && nextImage !== currentImage) {
       templatePatch["spec"] = {
-        containers: [
-          {
-            name: dep.containerName,
-            image: nextImage,
-          },
-        ],
+        containers: [{ name: containerName, image: nextImage }],
       };
     }
 
-    const updated = await ctx.k8s.patchDeployment({
-      namespace: ctx.namespace,
-      name: ctx.component,
-      patch: {
-        spec: {
-          template: templatePatch,
-        },
+    const updated = await ctx.k8s.apps.patchNamespacedDeployment(
+      {
+        name: ctx.component,
+        namespace: ctx.namespace,
+        body: { spec: { template: templatePatch } },
       },
-      signal: ctx.signal,
-    });
+      k8s.withAbortSignal(ctx.signal, PatchStrategy.StrategicMergePatch),
+    );
 
     if (input.image !== undefined || input.tag !== undefined) {
       const settingsPatch: Record<string, unknown> = {};
@@ -109,22 +105,27 @@ export const deploy = app.mutation
         settingsPatch["tag"] = input.tag;
       }
       try {
-        await ctx.k8s.patchInstance({
-          namespace: ctx.namespace,
-          name: ctx.component,
-          patch: { spec: { settings: settingsPatch } },
-          signal: ctx.signal,
-        });
+        await ctx.k8s.customObjects.patchNamespacedCustomObject(
+          {
+            group: "moonrake.io",
+            version: "v1alpha1",
+            namespace: ctx.namespace,
+            plural: "instances",
+            name: ctx.component,
+            body: { spec: { settings: settingsPatch } },
+          },
+          k8s.withAbortSignal(ctx.signal, PatchStrategy.MergePatch),
+        );
       } catch (err) {
-        if (!k8s.isNotFoundError(err)) {
+        if (!k8s.isNotFound(err)) {
           throw err;
         }
       }
     }
 
     return {
-      image: updated.image || nextImage,
-      revision: updated.revision,
+      image: updated.spec?.template?.spec?.containers?.[0]?.image || nextImage,
+      revision: k8s.parseRevision(updated.metadata?.annotations),
       restartedAt,
     };
   });

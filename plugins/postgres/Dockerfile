@@ -14,4 +14,4 @@ ENV HOST=0.0.0.0
 
 EXPOSE 8080
 
-CMD ["npx", "moonrake", "serve"]
+CMD ["./node_modules/.bin/moonrake-serve"]

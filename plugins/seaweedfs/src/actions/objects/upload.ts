@@ -1,8 +1,9 @@
+import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { seaweedfs } from "../../component.ts";
-import { bucketNameSchema } from "../schemas.ts";
+import { bucketNameSchema, stripQuotes } from "../schemas.ts";
 
-export const uploadObject = seaweedfs.mutation
+export const upload = seaweedfs.mutation
   .role("editor")
   .displayName("Upload Object")
   .description("Upload a file into an S3 bucket (base64 or UTF-8 content)")
@@ -24,14 +25,24 @@ export const uploadObject = seaweedfs.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const body =
+    const buf =
       input.encoding === "base64"
         ? Buffer.from(input.content, "base64")
         : Buffer.from(input.content, "utf8");
-    return ctx.s3.putObject({
+    const body = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    const res = await ctx.s3.send(
+      new PutObjectCommand({
+        Bucket: input.bucket,
+        Key: input.key,
+        Body: body,
+        ContentType: input.contentType,
+      }),
+      { abortSignal: ctx.signal },
+    );
+    return {
       bucket: input.bucket,
       key: input.key,
-      body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
-      contentType: input.contentType,
-    });
+      etag: stripQuotes(res.ETag),
+      size: body.byteLength,
+    };
   });

@@ -110,24 +110,24 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
     const bucket = "integration-media";
     const key = "artifacts/payload.bin";
 
-    // 1. createBucket -> listBuckets
-    const created = await testServer.caller.createBucket({ bucket });
+    // 1. buckets.create -> buckets.list
+    const created = await testServer.caller.buckets.create({ bucket });
     assert.deepEqual(created, { bucket, created: true });
 
-    const bucketsRes = await testServer.caller.listBuckets();
+    const bucketsRes = await testServer.caller.buckets.list();
     assert.ok(
       bucketsRes.buckets.some((b) => b.name === bucket),
-      `Expected bucket "${bucket}" in listBuckets result`,
+      `Expected bucket "${bucket}" in buckets.list result`,
     );
 
-    // 2. uploadObject (multi-KB binary payload with all byte values 0x00..0xff)
+    // 2. objects.upload (multi-KB binary payload with all byte values 0x00..0xff)
     const payloadSize = 64 * 1024 + 137;
     const expectedBytes = Buffer.alloc(payloadSize);
     for (let i = 0; i < payloadSize; i += 1) {
       expectedBytes[i] = (i * 31 + 17) & 0xff;
     }
 
-    const uploaded = await testServer.caller.uploadObject({
+    const uploaded = await testServer.caller.objects.upload({
       bucket,
       key,
       content: expectedBytes.toString("base64"),
@@ -139,8 +139,8 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
     assert.equal(uploaded.size, payloadSize);
     assert.ok(uploaded.etag.length > 0, "Expected non-empty ETag on upload");
 
-    // 3. listObjects (root prefix + nested folder listing)
-    const rootList = await testServer.caller.listObjects({
+    // 3. objects.list (root prefix + nested folder listing)
+    const rootList = await testServer.caller.objects.list({
       bucket,
       prefix: "",
       delimiter: "/",
@@ -150,7 +150,7 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
       `Expected "artifacts/" common prefix, got ${JSON.stringify(rootList.prefixes)}`,
     );
 
-    const nestedList = await testServer.caller.listObjects({
+    const nestedList = await testServer.caller.objects.list({
       bucket,
       prefix: "artifacts/",
       delimiter: "/",
@@ -158,15 +158,18 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
     const entry = nestedList.objects.find((obj) => obj.key === key);
     assert.ok(
       entry !== undefined,
-      `Expected object "${key}" in listObjects result`,
+      `Expected object "${key}" in objects.list result`,
     );
     assert.equal(entry.size, payloadSize);
     assert.equal(entry.etag, uploaded.etag);
 
-    // 4. downloadObject over ConnectRPC StreamAction (byte-for-byte match)
+    // 4. objects.download over ConnectRPC StreamAction (byte-for-byte match)
     const events = [];
     const chunks: Buffer[] = [];
-    for await (const ev of testServer.caller.downloadObject({ bucket, key })) {
+    for await (const ev of testServer.caller.objects.download({
+      bucket,
+      key,
+    })) {
       events.push(ev);
       if (ev.event === "chunk" && ev.binaryChunk !== undefined) {
         chunks.push(Buffer.from(ev.binaryChunk));
@@ -186,21 +189,21 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
     assert.equal(lastEvent?.event, "done");
     assert.equal(lastEvent?.data?.bytesSent, payloadSize);
 
-    // 5. deleteObject -> deleteBucket -> verify cleanup
-    const delObj = await testServer.caller.deleteObject({ bucket, key });
+    // 5. objects.del -> buckets.del -> verify cleanup
+    const delObj = await testServer.caller.objects.del({ bucket, key });
     assert.deepEqual(delObj, { bucket, key, deleted: true });
 
-    const afterObjDelete = await testServer.caller.listObjects({
+    const afterObjDelete = await testServer.caller.objects.list({
       bucket,
       prefix: "",
       delimiter: "",
     });
     assert.equal(afterObjDelete.objects.length, 0);
 
-    const delBucket = await testServer.caller.deleteBucket({ bucket });
+    const delBucket = await testServer.caller.buckets.del({ bucket });
     assert.deepEqual(delBucket, { bucket, deleted: true });
 
-    const finalBuckets = await testServer.caller.listBuckets();
+    const finalBuckets = await testServer.caller.buckets.list();
     assert.equal(
       finalBuckets.buckets.some((b) => b.name === bucket),
       false,
@@ -222,7 +225,7 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
       outputs: badOutputs,
     });
     await assert.rejects(
-      () => badCaller.listBuckets(),
+      () => badCaller.buckets.list(),
       (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
 
@@ -236,7 +239,7 @@ describe("@moonrake/plugin-seaweedfs integration (Testcontainers)", () => {
     });
     try {
       await assert.rejects(
-        () => badServer.caller.listBuckets(),
+        () => badServer.caller.buckets.list(),
         (err: unknown) => isConnectError(err) && err.code === 7,
       );
     } finally {

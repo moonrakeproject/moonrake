@@ -8,3 +8,7 @@ export const bucketNameSchema = z
     /^[a-z0-9][a-z0-9.-]*[a-z0-9]$/,
     "Bucket name must be lowercase letters, numbers, dots, or hyphens",
   );
+
+export function stripQuotes(value: string | undefined): string {
+  return (value ?? "").replace(/^"|"$/g, "");
+}

@@ -1,8 +1,9 @@
+import { DeleteBucketCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { seaweedfs } from "../../component.ts";
 import { bucketNameSchema } from "../schemas.ts";
 
-export const deleteBucket = seaweedfs.mutation
+export const del = seaweedfs.mutation
   .role("editor")
   .displayName("Delete Bucket")
   .description("Delete an empty S3 bucket")
@@ -18,5 +19,8 @@ export const deleteBucket = seaweedfs.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    return ctx.s3.deleteBucket({ bucket: input.bucket });
+    await ctx.s3.send(new DeleteBucketCommand({ Bucket: input.bucket }), {
+      abortSignal: ctx.signal,
+    });
+    return { bucket: input.bucket, deleted: true };
   });

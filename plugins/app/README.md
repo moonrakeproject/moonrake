@@ -41,11 +41,11 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-app:0.1.0
 
 ### Actions
 
-- `getStatus` (`viewer`) — Read Deployment rollout state and pod health
-- `listDeployments` (`viewer`) — List ReplicaSet rollout revisions for the app
-- `deploy` (`deployer`, mutating) — Trigger a new rollout or update container image/tag/digest
-- `scale` (`deployer`, mutating) — Scale Deployment replicas
-- `rollback` (`deployer`, mutating) — Roll back the Deployment to a previous ReplicaSet revision
+- `runtime.status` (`runtime-status`, `viewer`) — Read Deployment rollout state and pod health
+- `runtime.scale` (`runtime-scale`, `deployer`, mutating) — Scale Deployment replicas
+- `deployments.list` (`deployments-list`, `viewer`) — List ReplicaSet rollout revisions for the app
+- `deployments.deploy` (`deployments-deploy`, `deployer`, mutating) — Trigger a new rollout or update container image/tag/digest
+- `deployments.rollback` (`deployments-rollback`, `deployer`, mutating) — Roll back the Deployment to a previous ReplicaSet revision
 
 ### Panels
 

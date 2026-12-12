@@ -1,6 +1,31 @@
-import { defineComponent } from "@moonrake/plugin";
+import {
+  ClickHouseError,
+  ClickHouseLogLevel,
+  createClient,
+} from "@clickhouse/client";
+import { defineComponent, PluginError } from "@moonrake/plugin";
 import { z } from "zod";
-import { clickhouseClient } from "./clickhouse_client.ts";
+
+function mapClickHouseError(err: unknown): PluginError {
+  if (err instanceof PluginError) return err;
+  if (err instanceof ClickHouseError) {
+    if (
+      err.code === "164" ||
+      err.type === "READONLY" ||
+      err.code === "497" ||
+      err.type === "ACCESS_DENIED"
+    ) {
+      return new PluginError("FORBIDDEN", err.message, { cause: err });
+    }
+    if (err.code === "516" || err.type === "AUTHENTICATION_FAILED") {
+      return new PluginError("UNAUTHORIZED", err.message, { cause: err });
+    }
+    if (err.code === "62" || err.type === "SYNTAX_ERROR") {
+      return new PluginError("BAD_REQUEST", err.message, { cause: err });
+    }
+  }
+  return PluginError.fromError(err);
+}
 
 export const clickhouseSettings = z.object({
   version: z.enum(["24.8", "24.12", "25.1", "25.3"]).default("25.3").meta({
@@ -106,17 +131,29 @@ export const clickhouse = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const connection = clickhouseClient.resolveConnection({
-      outputs: ctx.outputs,
-      settings: ctx.settings,
-      serviceHost: ctx.serviceHost,
-      requireOutput: ctx.requireOutput,
+    const port = ctx.outputs.CLICKHOUSE_HTTP_PORT?.trim() || "8123";
+    const host = ctx.outputs.CLICKHOUSE_HOST?.trim() || ctx.serviceHost.trim();
+    const url = ctx.outputs.CLICKHOUSE_HOST?.trim()
+      ? `http://${ctx.outputs.CLICKHOUSE_HOST.trim()}:${port}`
+      : ctx.outputs.CLICKHOUSE_URL?.trim()
+        ? new URL(ctx.outputs.CLICKHOUSE_URL.trim()).origin
+        : host.length > 0
+          ? `http://${host}:${port}`
+          : ctx.requireOutput("CLICKHOUSE_HOST");
+    const ch = createClient({
+      url,
+      username: ctx.requireOutput("CLICKHOUSE_USER"),
+      password: ctx.requireOutput("CLICKHOUSE_PASSWORD"),
+      database:
+        ctx.outputs.CLICKHOUSE_DATABASE?.trim() || ctx.settings.database,
+      log: { level: ClickHouseLogLevel.OFF },
     });
-    const client = clickhouseClient.createClient(connection);
     try {
-      return await next({ connection, client });
+      return await next({ ch });
+    } catch (err) {
+      throw mapClickHouseError(err);
     } finally {
-      await client.close();
+      await ch.close();
     }
   },
 });

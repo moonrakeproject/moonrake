@@ -21,7 +21,7 @@ function parseInfoMetrics(rawInfo: string): Record<string, string> {
   return out;
 }
 
-export const stats = valkey.query
+export const get = valkey.query
   .role("viewer")
   .displayName("Server Stats")
   .description(
@@ -42,9 +42,9 @@ export const stats = valkey.query
   )
   .handler(async ({ ctx }) => {
     const [pong, dbSize, rawInfo] = await Promise.all([
-      ctx.valkey.ping(),
-      ctx.valkey.dbsize(),
-      ctx.valkey.info(),
+      ctx.redis.ping(),
+      ctx.redis.dbsize(),
+      ctx.redis.info(),
     ]);
     const info = parseInfoMetrics(rawInfo);
     const parseIntSafe = (val: string | undefined): number => {

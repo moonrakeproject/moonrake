@@ -2,7 +2,7 @@ import { PluginError } from "@moonrake/plugin";
 import { z } from "zod";
 import { valkey } from "../../component.ts";
 
-export const setKey = valkey.mutation
+export const set = valkey.mutation
   .role("editor")
   .displayName("Set Key")
   .description("Create or overwrite a key with an optional TTL")
@@ -28,11 +28,11 @@ export const setKey = valkey.mutation
           typeof input.value === "string"
             ? input.value
             : JSON.stringify(input.value ?? "");
-        await ctx.valkey.set({
-          key: input.key,
-          value: strVal,
-          ttlSeconds: input.ttlSeconds,
-        });
+        if (input.ttlSeconds !== undefined) {
+          await ctx.redis.set(input.key, strVal, "EX", input.ttlSeconds);
+        } else {
+          await ctx.redis.set(input.key, strVal);
+        }
         break;
       }
       case "hash": {
@@ -50,10 +50,12 @@ export const setKey = valkey.mutation
         for (const [k, v] of Object.entries(input.value)) {
           entries[k] = typeof v === "string" ? v : JSON.stringify(v);
         }
-        await ctx.valkey.del([input.key]);
-        await ctx.valkey.hset(input.key, entries);
+        await ctx.redis.del(input.key);
+        if (Object.keys(entries).length > 0) {
+          await ctx.redis.hset(input.key, entries);
+        }
         if (input.ttlSeconds !== undefined) {
-          await ctx.valkey.expire(input.key, input.ttlSeconds);
+          await ctx.redis.expire(input.key, input.ttlSeconds);
         }
         break;
       }
@@ -67,10 +69,12 @@ export const setKey = valkey.mutation
         const items = input.value.map((v) =>
           typeof v === "string" ? v : JSON.stringify(v),
         );
-        await ctx.valkey.del([input.key]);
-        await ctx.valkey.rpush(input.key, items);
+        await ctx.redis.del(input.key);
+        if (items.length > 0) {
+          await ctx.redis.rpush(input.key, ...items);
+        }
         if (input.ttlSeconds !== undefined) {
-          await ctx.valkey.expire(input.key, input.ttlSeconds);
+          await ctx.redis.expire(input.key, input.ttlSeconds);
         }
         break;
       }
@@ -84,10 +88,12 @@ export const setKey = valkey.mutation
         const members = input.value.map((v) =>
           typeof v === "string" ? v : JSON.stringify(v),
         );
-        await ctx.valkey.del([input.key]);
-        await ctx.valkey.sadd(input.key, members);
+        await ctx.redis.del(input.key);
+        if (members.length > 0) {
+          await ctx.redis.sadd(input.key, ...members);
+        }
         if (input.ttlSeconds !== undefined) {
-          await ctx.valkey.expire(input.key, input.ttlSeconds);
+          await ctx.redis.expire(input.key, input.ttlSeconds);
         }
         break;
       }
@@ -98,7 +104,7 @@ export const setKey = valkey.mutation
             "Sorted set value must be an array of { member, score } objects",
           );
         }
-        const members: { member: string; score: number }[] = [];
+        const flat: (string | number)[] = [];
         for (const item of input.value) {
           if (
             typeof item !== "object" ||
@@ -119,12 +125,14 @@ export const setKey = valkey.mutation
               "Each zset item requires string member and numeric score",
             );
           }
-          members.push({ member: rawMember, score: rawScore });
+          flat.push(rawScore, rawMember);
         }
-        await ctx.valkey.del([input.key]);
-        await ctx.valkey.zadd(input.key, members);
+        await ctx.redis.del(input.key);
+        if (flat.length > 0) {
+          await ctx.redis.zadd(input.key, ...flat);
+        }
         if (input.ttlSeconds !== undefined) {
-          await ctx.valkey.expire(input.key, input.ttlSeconds);
+          await ctx.redis.expire(input.key, input.ttlSeconds);
         }
         break;
       }

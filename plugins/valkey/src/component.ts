@@ -1,10 +1,6 @@
-import { defineComponent } from "@moonrake/plugin";
+import { defineComponent, PluginError } from "@moonrake/plugin";
+import { Redis } from "ioredis";
 import { z } from "zod";
-import {
-  type CreateValkeyClientArgs,
-  type ValkeyClient,
-  valkeyClient,
-} from "./valkey_client.ts";
 
 export const valkeySettings = z.object({
   version: z.enum(["8.1", "8.0", "7.2"]).default("8.1").meta({
@@ -61,25 +57,9 @@ export const valkeySettings = z.object({
     }),
 });
 
-interface ConnectionFromContextArgs {
-  readonly serviceHost: string;
-  readonly outputs: Readonly<Record<string, string>>;
-}
-
-function connectionFromContext(
-  args: ConnectionFromContextArgs,
-): CreateValkeyClientArgs {
-  const host = args.outputs["VALKEY_HOST"] || args.serviceHost || "127.0.0.1";
-  const rawPort = args.outputs["VALKEY_PORT"];
-  const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : 6379;
-  const port =
-    Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 6379;
-  const password = args.outputs["VALKEY_PASSWORD"] || undefined;
-  return { host, port, password };
-}
-
 export const valkey = defineComponent({
   displayName: "Valkey",
+  icon: "zap",
   description: "Managed in-memory Valkey (Redis-compatible) data store",
   chart: "charts/valkey",
   settings: valkeySettings,
@@ -111,20 +91,36 @@ export const valkey = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const conn = connectionFromContext({
-      serviceHost: ctx.serviceHost,
-      outputs: ctx.outputs,
+    const host = ctx.outputs.VALKEY_HOST || ctx.serviceHost || "127.0.0.1";
+    const parsedPort = Number.parseInt(ctx.outputs.VALKEY_PORT ?? "", 10);
+    const port =
+      Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 6379;
+    const password = ctx.outputs.VALKEY_PASSWORD || undefined;
+    const redis = new Redis({
+      host,
+      port,
+      password,
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false,
+      connectTimeout: 5000,
+      commandTimeout: 10000,
+      retryStrategy: () => null,
     });
-    let client: ValkeyClient | undefined;
-    try {
-      client = await valkeyClient.getClientFactory()(conn);
-      return await next({ valkey: client });
-    } catch (err) {
-      throw valkeyClient.toPluginError(err);
-    } finally {
-      if (client !== undefined) {
-        await client.close();
+    let connectError: unknown;
+    redis.on("error", (err) => {
+      if (connectError === undefined) {
+        connectError = err;
       }
+    });
+    try {
+      await redis.connect();
+      connectError = undefined;
+      return await next({ redis });
+    } catch (err) {
+      throw PluginError.fromError(connectError ?? err);
+    } finally {
+      await redis.quit().catch(() => redis.disconnect());
     }
   },
 });

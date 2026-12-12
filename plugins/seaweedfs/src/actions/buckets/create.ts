@@ -1,8 +1,9 @@
+import { CreateBucketCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { seaweedfs } from "../../component.ts";
 import { bucketNameSchema } from "../schemas.ts";
 
-export const createBucket = seaweedfs.mutation
+export const create = seaweedfs.mutation
   .role("editor")
   .displayName("Create Bucket")
   .description("Create a new S3 bucket")
@@ -18,5 +19,8 @@ export const createBucket = seaweedfs.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    return ctx.s3.createBucket({ bucket: input.bucket });
+    await ctx.s3.send(new CreateBucketCommand({ Bucket: input.bucket }), {
+      abortSignal: ctx.signal,
+    });
+    return { bucket: input.bucket, created: true };
   });

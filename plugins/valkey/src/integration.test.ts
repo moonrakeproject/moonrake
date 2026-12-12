@@ -22,7 +22,7 @@ function isUnauthenticatedConnectError(err: unknown): boolean {
 }
 
 describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
-  it("runs stats, setKey, getKey, scanKeys, deleteKey, and auth errors against live Valkey", async () => {
+  it("runs stats.get, keys.set, keys.get, keys.scan, keys.del, and auth errors against live Valkey", async () => {
     const password = "valkey-it-secret-password";
     const container = await new GenericContainer("valkey/valkey:8-alpine")
       .withExposedPorts(6379)
@@ -53,8 +53,8 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
       });
 
       try {
-        // 1. stats against real Valkey
-        const statsRes = await server.caller.stats();
+        // 1. stats.get against real Valkey
+        const statsRes = await server.caller.stats.get();
         assert.equal(statsRes.pong, "PONG");
         assert.ok(
           statsRes.version.length > 0 && statsRes.version !== "unknown",
@@ -69,9 +69,9 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
           `expected connectedClients >= 1, got ${statsRes.connectedClients}`,
         );
 
-        // 2. setKey (string + TTL) -> getKey
+        // 2. keys.set (string + TTL) -> keys.get
         const key = "integration:session:42";
-        const setRes = await server.caller.setKey({
+        const setRes = await server.caller.keys.set({
           key,
           type: "string",
           value: "active-session-payload",
@@ -83,7 +83,7 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
           ok: true,
         });
 
-        const getRes = await server.caller.getKey({ key });
+        const getRes = await server.caller.keys.get({ key });
         assert.equal(getRes.key, key);
         assert.equal(getRes.exists, true);
         assert.equal(getRes.type, "string");
@@ -93,11 +93,40 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
           `expected TTL in (0, 120], got ${getRes.ttl}`,
         );
 
-        // 3. scanKeys finds the key matching pattern
+        // 3. keys.set & keys.get for hash and zset
+        await server.caller.keys.set({
+          key: "integration:user:1",
+          type: "hash",
+          value: { name: "Ada", role: "admin" },
+        });
+        const hashRes = await server.caller.keys.get({
+          key: "integration:user:1",
+        });
+        assert.equal(hashRes.type, "hash");
+        assert.deepEqual(hashRes.value, { name: "Ada", role: "admin" });
+
+        await server.caller.keys.set({
+          key: "integration:scores",
+          type: "zset",
+          value: [
+            { member: "alice", score: 10 },
+            { member: "bob", score: 25.5 },
+          ],
+        });
+        const zsetRes = await server.caller.keys.get({
+          key: "integration:scores",
+        });
+        assert.equal(zsetRes.type, "zset");
+        assert.deepEqual(zsetRes.value, [
+          { member: "alice", score: 10 },
+          { member: "bob", score: 25.5 },
+        ]);
+
+        // 4. keys.scan finds the key matching pattern
         const scannedKeys: { key: string; type: string; ttl: number }[] = [];
         let cursor = "0";
         do {
-          const scanRes = await server.caller.scanKeys({
+          const scanRes = await server.caller.keys.scan({
             pattern: "integration:*",
             cursor,
             count: 50,
@@ -107,15 +136,15 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
         } while (cursor !== "0");
 
         const found = scannedKeys.find((entry) => entry.key === key);
-        assert.ok(found, `expected scanKeys to find "${key}"`);
+        assert.ok(found, `expected keys.scan to find "${key}"`);
         assert.equal(found.type, "string");
         assert.ok(found.ttl > 0);
 
-        // 4. deleteKey -> getKey confirms deletion
-        const delRes = await server.caller.deleteKey({ keys: [key] });
+        // 5. keys.del -> keys.get confirms deletion
+        const delRes = await server.caller.keys.del({ keys: [key] });
         assert.deepEqual(delRes, { deleted: 1 });
 
-        const missingRes = await server.caller.getKey({ key });
+        const missingRes = await server.caller.keys.get({ key });
         assert.deepEqual(missingRes, {
           key,
           exists: false,
@@ -127,7 +156,7 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
         await server.close();
       }
 
-      // 5. Wrong password maps to PluginError("UNAUTHORIZED") and ConnectError(Unauthenticated)
+      // 6. Wrong password maps to PluginError("UNAUTHORIZED") and ConnectError(Unauthenticated)
       const wrongPasswordContext = {
         ...baseContext,
         outputs: {
@@ -139,7 +168,7 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
 
       const badCaller = createTestCaller(plugin, wrongPasswordContext);
       await assert.rejects(
-        () => badCaller.stats(),
+        () => badCaller.stats.get(),
         (err: unknown) =>
           err instanceof PluginError && err.code === "UNAUTHORIZED",
       );
@@ -150,7 +179,7 @@ describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
       });
       try {
         await assert.rejects(
-          () => badServer.caller.stats(),
+          () => badServer.caller.stats.get(),
           (err: unknown) => isUnauthenticatedConnectError(err),
         );
       } finally {

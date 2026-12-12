@@ -1,6 +1,9 @@
 import { PluginError } from "@moonrake/plugin";
+import { headers as createHeaders } from "nats";
 import { z } from "zod";
-import type { WithNats } from "../../middleware.ts";
+import { nats } from "../../component.ts";
+
+const encoder = new TextEncoder();
 
 export function assertNonBlankSubject(subject: string): string {
   const trimmed = subject.trim();
@@ -10,36 +13,44 @@ export function assertNonBlankSubject(subject: string): string {
   return trimmed;
 }
 
-export function createSubjectsPublishAction(withNats: WithNats) {
-  return withNats.mutation
-    .role("editor")
-    .displayName("Publish Message")
-    .description("Publish a message to a NATS subject with optional headers")
-    .input(
-      z.object({
-        subject: z.string().min(1),
-        payload: z.string(),
-        headers: z.record(z.string(), z.string()).optional(),
-      }),
-    )
-    .output(
-      z.object({
-        subject: z.string(),
-        bytes: z.number().int(),
-        publishedAt: z.string(),
-      }),
-    )
-    .handler(async ({ ctx, input }) => {
-      const subject = assertNonBlankSubject(input.subject);
-      const result = await ctx.nats.publish({
-        subject,
-        payload: input.payload,
-        headers: input.headers,
-      });
-      return {
-        subject,
-        bytes: result.bytes,
-        publishedAt: new Date().toISOString(),
-      };
-    });
-}
+export const publish = nats.mutation
+  .role("editor")
+  .displayName("Publish Message")
+  .description("Publish a message to a NATS subject with optional headers")
+  .input(
+    z.object({
+      subject: z.string().min(1),
+      payload: z.string(),
+      headers: z.record(z.string(), z.string()).optional(),
+    }),
+  )
+  .output(
+    z.object({
+      subject: z.string(),
+      bytes: z.number().int(),
+      publishedAt: z.string(),
+    }),
+  )
+  .handler(async ({ ctx, input }) => {
+    const subject = assertNonBlankSubject(input.subject);
+    const data = encoder.encode(input.payload);
+    const nc = await ctx.getNats();
+
+    const entries = input.headers ? Object.entries(input.headers) : [];
+    if (entries.length > 0) {
+      const hdrs = createHeaders();
+      for (const [k, v] of entries) {
+        hdrs.set(k, v);
+      }
+      nc.publish(subject, data, { headers: hdrs });
+    } else {
+      nc.publish(subject, data);
+    }
+    await nc.flush();
+
+    return {
+      subject,
+      bytes: data.byteLength,
+      publishedAt: new Date().toISOString(),
+    };
+  });

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { clickhouseClient } from "../../clickhouse_client.ts";
 import { clickhouse } from "../../component.ts";
 
 export const queryStatisticsSchema = z.object({
@@ -29,7 +28,6 @@ export const query = clickhouse.query
   .input(
     z.object({
       sql: z.string().min(1).describe("Read-only SQL query to execute"),
-      database: z.string().optional().describe("Optional target database"),
       limit: z
         .number()
         .int()
@@ -40,13 +38,31 @@ export const query = clickhouse.query
     }),
   )
   .output(queryResultSchema)
-  .handler(async ({ ctx, input }) =>
-    clickhouseClient.query({
-      connection: ctx.connection,
-      client: ctx.client,
-      sql: input.sql,
-      database: input.database,
-      limit: input.limit,
-      signal: ctx.signal,
-    }),
-  );
+  .handler(async ({ ctx, input }) => {
+    const resultSet = await ctx.ch.query({
+      query: input.sql.trim().replace(/;+\s*$/, ""),
+      format: "JSON",
+      clickhouse_settings: {
+        readonly: "1",
+        ...(input.limit !== undefined
+          ? {
+              max_result_rows: String(input.limit),
+              result_overflow_mode: "break",
+            }
+          : {}),
+      },
+      abort_signal: ctx.signal,
+    });
+    const payload = await resultSet.json<Record<string, unknown>>();
+    const rows = payload.data;
+    return {
+      columns: payload.meta ?? [],
+      rows,
+      rowCount: payload.rows ?? rows.length,
+      statistics: payload.statistics ?? {
+        elapsed: 0,
+        rows_read: 0,
+        bytes_read: 0,
+      },
+    };
+  });

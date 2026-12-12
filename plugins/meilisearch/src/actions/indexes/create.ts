@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { meilisearch } from "../../component.ts";
-import { taskInfoSchema } from "../schemas.ts";
+import { taskInfoSchema, toTaskInfo } from "../schemas.ts";
 
-export const createIndex = meilisearch.mutation
+export const create = meilisearch.mutation
   .role("editor")
   .displayName("Create Index")
   .description("Create a new Meilisearch index")
@@ -20,8 +20,10 @@ export const createIndex = meilisearch.mutation
   )
   .output(taskInfoSchema)
   .handler(async ({ ctx, input }) => {
-    return ctx.meili.createIndex({
-      uid: input.uid,
-      primaryKey: input.primaryKey,
-    });
+    const primaryKey = input.primaryKey?.trim();
+    const task = await ctx.meili.createIndex(
+      input.uid,
+      primaryKey ? { primaryKey } : undefined,
+    );
+    return toTaskInfo(task);
   });

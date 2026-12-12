@@ -6,14 +6,14 @@ export default definePanels<typeof plugin>([
     id: "overview",
     title: "Overview",
     target: "app",
-    visible: ({ can }) => can.getStatus(),
+    visible: ({ can }) => can.runtime.status(),
     component: () => import("./panels/overview.tsx"),
   },
   {
     id: "deployments",
     title: "Deployments",
     target: "app",
-    visible: ({ can }) => can.listDeployments(),
+    visible: ({ can }) => can.deployments.list(),
     component: () => import("./panels/deployments.tsx"),
   },
 ]);

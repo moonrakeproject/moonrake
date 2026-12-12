@@ -6,7 +6,7 @@ export default definePanels<typeof plugin>([
     id: "playground",
     title: "Search Playground",
     target: "meilisearch",
-    visible: ({ can }) => can.listIndexes(),
+    visible: ({ can }) => can.indexes.list(),
     component: () => import("./panels/playground.tsx"),
   },
 ]);

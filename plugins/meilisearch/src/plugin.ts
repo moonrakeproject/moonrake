@@ -1,12 +1,5 @@
 import { definePlugin } from "@moonrake/plugin";
-import {
-  addDocuments,
-  createIndex,
-  deleteDocument,
-  getSettings,
-  listIndexes,
-  search,
-} from "./actions/index.ts";
+import { actions } from "./actions/index.ts";
 import { meilisearch } from "./component.ts";
 
 export const plugin = definePlugin({
@@ -17,20 +10,11 @@ export const plugin = definePlugin({
   version: "0.1.0",
   repository: "https://github.com/moonrakeproject/plugin-meilisearch",
   backend: {
-    image: "ghcr.io/moonrakeproject/plugin-meilisearch:0.1.0",
+    image: "ghcr.io/moonrakeproject/plugin-meilisearch-backend:0.1.0",
     port: 8080,
   },
-  components: {
-    meilisearch,
-  },
-  actions: {
-    listIndexes,
-    search,
-    getSettings,
-    addDocuments,
-    deleteDocument,
-    createIndex,
-  },
+  components: { meilisearch },
+  actions,
 });
 
 export default plugin;

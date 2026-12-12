@@ -38,14 +38,14 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-keycloak:0.1.0
 
 ### Actions
 
-- `listRealms` (`viewer`) — List all Keycloak realms
-- `createRealm` (`editor`, mutating) — Create a new Keycloak realm
-- `listUsers` (`viewer`) — List users in a Keycloak realm
-- `createUser` (`editor`, mutating) — Create a user in a Keycloak realm
-- `deleteUser` (`editor`, mutating) — Delete a user from a Keycloak realm
-- `listClients` (`viewer`) — List OIDC/OAuth clients in a Keycloak realm
-- `createClient` (`editor`, mutating) — Create an OIDC client in a Keycloak realm
-- `deleteClient` (`editor`, mutating) — Delete a client from a Keycloak realm
+- `realms.list` (`realms-list`, `viewer`) — List all Keycloak realms
+- `realms.create` (`realms-create`, `editor`, mutating) — Create a new Keycloak realm
+- `users.list` (`users-list`, `viewer`) — List users in a Keycloak realm
+- `users.create` (`users-create`, `editor`, mutating) — Create a user in a Keycloak realm
+- `users.del` (`users-del`, `editor`, mutating) — Delete a user from a Keycloak realm
+- `clients.list` (`clients-list`, `viewer`) — List OIDC/OAuth clients in a Keycloak realm
+- `clients.create` (`clients-create`, `editor`, mutating) — Create an OIDC client in a Keycloak realm
+- `clients.del` (`clients-del`, `editor`, mutating) — Delete a client from a Keycloak realm
 
 ### Panels
 

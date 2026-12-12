@@ -56,7 +56,7 @@ LIMIT 50`;
 export default function SqlConsolePanel() {
   const { component } = api.useComponent();
   const utils = api.useUtils();
-  const canExecute = api.execute.useCan();
+  const canExecute = api.sql.execute.useCan();
 
   const [sql, setSql] = useState(DEFAULT_SQL);
   const [lastMode, setLastMode] = useState<"query" | "execute">("query");
@@ -66,13 +66,13 @@ export default function SqlConsolePanel() {
   } | null>(null);
   const [cleared, setCleared] = useState(false);
 
-  const queryResult = api.query.useQuery(
+  const queryResult = api.sql.query.useQuery(
     submittedQuery ?? { sql: "", limit: 1000 },
     { enabled: submittedQuery !== null },
   );
-  const executeMutation = api.execute.useMutation({
+  const executeMutation = api.sql.execute.useMutation({
     onSuccess: () => {
-      utils.tableSizes.invalidate();
+      utils.tables.sizes.invalidate();
     },
   });
 

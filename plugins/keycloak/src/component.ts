@@ -1,6 +1,6 @@
-import { defineComponent } from "@moonrake/plugin";
+import KcAdminClient from "@keycloak/keycloak-admin-client";
+import { defineComponent, PluginError } from "@moonrake/plugin";
 import { z } from "zod";
-import { keycloakClient } from "./keycloak_client.ts";
 
 export const keycloakSettings = z.object({
   databaseUrl: z
@@ -9,8 +9,10 @@ export const keycloakSettings = z.object({
     .meta({
       title: "Database URL",
       description:
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
         "PostgreSQL connection URL (wire a sibling database via ${{ postgres.DATABASE_URL }})",
       writeOnly: true,
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
       examples: ["${{ postgres.DATABASE_URL }}"],
       varRef: true,
       scope: "environment",
@@ -102,12 +104,20 @@ export const keycloak = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const connection = keycloakClient.resolveConnection({
-      outputs: ctx.outputs,
-      settings: ctx.settings,
-      requireOutput: ctx.requireOutput,
+    const kc = new KcAdminClient({
+      baseUrl: ctx.requireOutput("KEYCLOAK_INTERNAL_URL").replace(/\/+$/, ""),
+      realmName: "master",
     });
-    const client = await keycloakClient.getClientFactory()(connection);
-    return next({ connection, client });
+    try {
+      await kc.auth({
+        grantType: "password",
+        clientId: "admin-cli",
+        username: ctx.requireOutput("KEYCLOAK_ADMIN_USER"),
+        password: ctx.requireOutput("KEYCLOAK_ADMIN_PASSWORD"),
+      });
+      return await next({ kc });
+    } catch (err) {
+      throw PluginError.fromError(err);
+    }
   },
 });

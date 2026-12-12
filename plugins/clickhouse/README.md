@@ -39,9 +39,9 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-clickhouse:0.1.0
 
 ### Actions
 
-- `query` (`viewer`) — Execute a read-only SQL query with `readonly=1` enforced, returning columns, rows, and telemetry (`elapsed`, `rows_read`, `bytes_read`)
-- `execute` (`editor`, mutating) — Execute DDL or DML SQL statements against ClickHouse
-- `tableSizes` (`viewer`) — Inspect `system.parts` for row counts, compressed bytes on disk, uncompressed bytes, compression ratios, and active part counts
+- `sql.query` (`sql-query`, `viewer`) — Execute a read-only SQL query with `readonly=1` enforced, returning columns, rows, and telemetry (`elapsed`, `rows_read`, `bytes_read`)
+- `sql.execute` (`sql-execute`, `editor`, mutating) — Execute DDL or DML SQL statements against ClickHouse
+- `tables.sizes` (`tables-sizes`, `viewer`) — Inspect `system.parts` for row counts, compressed bytes on disk, uncompressed bytes, compression ratios, and active part counts
 
 ### Panels
 

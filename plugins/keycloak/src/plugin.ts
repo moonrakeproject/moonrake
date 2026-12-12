@@ -1,14 +1,5 @@
 import { definePlugin } from "@moonrake/plugin";
-import {
-  createClient,
-  createRealm,
-  createUser,
-  deleteClient,
-  deleteUser,
-  listClients,
-  listRealms,
-  listUsers,
-} from "./actions/index.ts";
+import { actions } from "./actions/index.ts";
 import { keycloak } from "./component.ts";
 
 export const plugin = definePlugin({
@@ -20,22 +11,11 @@ export const plugin = definePlugin({
   icon: "shield",
   repository: "https://github.com/moonrakeproject/plugin-keycloak",
   backend: {
-    image: "ghcr.io/moonrakeproject/plugin-keycloak:0.1.0",
+    image: "ghcr.io/moonrakeproject/plugin-keycloak-backend:0.1.0",
     port: 8080,
   },
-  components: {
-    keycloak,
-  },
-  actions: {
-    listRealms,
-    createRealm,
-    listUsers,
-    createUser,
-    deleteUser,
-    listClients,
-    createClient,
-    deleteClient,
-  },
+  components: { keycloak },
+  actions,
   permissions: [],
 });
 

@@ -16,11 +16,11 @@ import { api } from "../api.ts";
 export default function KeycloakAdminPanel() {
   const { component } = api.useComponent();
   const utils = api.useUtils();
-  const canCreateRealm = api.createRealm.useCan();
-  const canCreateUser = api.createUser.useCan();
-  const canDeleteUser = api.deleteUser.useCan();
-  const canCreateClient = api.createClient.useCan();
-  const canDeleteClient = api.deleteClient.useCan();
+  const canCreateRealm = api.realms.create.useCan();
+  const canCreateUser = api.users.create.useCan();
+  const canDeleteUser = api.users.del.useCan();
+  const canCreateClient = api.clients.create.useCan();
+  const canDeleteClient = api.clients.del.useCan();
 
   const [selectedRealm, setSelectedRealm] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"users" | "clients">("users");
@@ -43,7 +43,7 @@ export default function KeycloakAdminPanel() {
   const [newRedirectUri, setNewRedirectUri] = useState("");
   const [newPublicClient, setNewPublicClient] = useState(true);
 
-  const realmsQuery = api.listRealms.useQuery();
+  const realmsQuery = api.realms.list.useQuery();
   const realms = realmsQuery.data?.realms ?? [];
 
   useEffect(() => {
@@ -55,46 +55,46 @@ export default function KeycloakAdminPanel() {
     );
   }, [realms]);
 
-  const usersQuery = api.listUsers.useQuery(
+  const usersQuery = api.users.list.useQuery(
     { realm: selectedRealm },
     { enabled: selectedRealm.length > 0 },
   );
-  const clientsQuery = api.listClients.useQuery(
+  const clientsQuery = api.clients.list.useQuery(
     { realm: selectedRealm },
     { enabled: selectedRealm.length > 0 },
   );
 
-  const createRealm = api.createRealm.useMutation({
+  const createRealm = api.realms.create.useMutation({
     onSuccess: (created) => {
       setNewRealmName("");
       setNewRealmDisplayName("");
-      utils.listRealms.invalidate();
+      utils.realms.list.invalidate();
       setSelectedRealm(created.realm);
     },
   });
-  const createUser = api.createUser.useMutation({
+  const createUser = api.users.create.useMutation({
     onSuccess: () => {
       setNewUsername("");
       setNewEmail("");
       setNewPassword("");
-      utils.listUsers.invalidate();
+      utils.users.list.invalidate();
     },
   });
-  const deleteUser = api.deleteUser.useMutation({
+  const deleteUser = api.users.del.useMutation({
     onSuccess: () => {
-      utils.listUsers.invalidate();
+      utils.users.list.invalidate();
     },
   });
-  const createClient = api.createClient.useMutation({
+  const createClient = api.clients.create.useMutation({
     onSuccess: () => {
       setNewClientId("");
       setNewRedirectUri("");
-      utils.listClients.invalidate();
+      utils.clients.list.invalidate();
     },
   });
-  const deleteClient = api.deleteClient.useMutation({
+  const deleteClient = api.clients.del.useMutation({
     onSuccess: () => {
-      utils.listClients.invalidate();
+      utils.clients.list.invalidate();
     },
   });
 

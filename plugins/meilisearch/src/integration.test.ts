@@ -123,8 +123,8 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.ok(testServer !== undefined);
     const indexUid = "books";
 
-    // 1. createIndex
-    const createTask = await testServer.caller.createIndex({
+    // 1. indexes.create
+    const createTask = await testServer.caller.indexes.create({
       uid: indexUid,
       primaryKey: "id",
     });
@@ -136,15 +136,15 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
       taskUid: createTask.taskUid,
     });
 
-    // 2. listIndexes
-    const listed = await testServer.caller.listIndexes();
+    // 2. indexes.list
+    const listed = await testServer.caller.indexes.list();
     assert.equal(listed.total, 1);
     const createdIndex = listed.results.find((idx) => idx.uid === indexUid);
     assert.ok(createdIndex !== undefined, "Created index must appear in list");
     assert.equal(createdIndex.primaryKey, "id");
 
-    // 3. addDocuments -> wait -> search
-    const addTask = await testServer.caller.addDocuments({
+    // 3. documents.add -> wait -> documents.search
+    const addTask = await testServer.caller.documents.add({
       indexUid,
       documents: [
         {
@@ -174,7 +174,7 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
       taskUid: addTask.taskUid,
     });
 
-    const searchRes = await testServer.caller.search({
+    const searchRes = await testServer.caller.documents.search({
       indexUid,
       query: "Neuromancer",
       limit: 10,
@@ -184,8 +184,8 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.equal(searchRes.hits[0]?.["id"], "book-2");
     assert.equal(searchRes.hits[0]?.["author"], "William Gibson");
 
-    // 4. getSettings
-    const settingsRes = await testServer.caller.getSettings({ indexUid });
+    // 4. indexes.settings
+    const settingsRes = await testServer.caller.indexes.settings({ indexUid });
     assert.equal(settingsRes.indexUid, indexUid);
     assert.ok(
       Array.isArray(settingsRes.settings["searchableAttributes"]),
@@ -196,8 +196,8 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
       "Settings must include rankingRules array",
     );
 
-    // 5. deleteDocument -> wait -> verify removal
-    const deleteTask = await testServer.caller.deleteDocument({
+    // 5. documents.del -> wait -> verify removal
+    const deleteTask = await testServer.caller.documents.del({
       indexUid,
       documentId: "book-2",
     });
@@ -208,7 +208,7 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
       taskUid: deleteTask.taskUid,
     });
 
-    const afterDelete = await testServer.caller.search({
+    const afterDelete = await testServer.caller.documents.search({
       indexUid,
       query: "Neuromancer",
       limit: 10,
@@ -216,7 +216,7 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     assert.equal(afterDelete.estimatedTotalHits, 0);
     assert.equal(afterDelete.hits.length, 0);
 
-    const remaining = await testServer.caller.search({
+    const remaining = await testServer.caller.documents.search({
       indexUid,
       query: "",
       limit: 10,
@@ -237,7 +237,7 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
       outputs: badOutputs,
     });
     await assert.rejects(
-      () => badCaller.listIndexes(),
+      () => badCaller.indexes.list(),
       (err: unknown) =>
         err instanceof PluginError &&
         (err.code === "FORBIDDEN" || err.code === "UNAUTHORIZED"),
@@ -254,7 +254,7 @@ describe("@moonrake/plugin-meilisearch integration (Testcontainers)", () => {
     });
     try {
       await assert.rejects(
-        () => badServer.caller.listIndexes(),
+        () => badServer.caller.indexes.list(),
         (err: unknown) =>
           isConnectError(err) && (err.code === 7 || err.code === 16),
       );

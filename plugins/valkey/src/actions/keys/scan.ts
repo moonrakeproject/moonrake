@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { valkey } from "../../component.ts";
 
-export const scanKeys = valkey.query
+export const scan = valkey.query
   .role("viewer")
   .displayName("Scan Keys")
   .description("Scan keys matching a glob pattern with cursor pagination")
@@ -25,21 +25,21 @@ export const scanKeys = valkey.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const scanRes = await ctx.valkey.scan({
-      cursor: input.cursor,
-      pattern: input.pattern,
-      count: input.count,
-    });
-    const keys: { key: string; type: string; ttl: number }[] = [];
-    for (const key of scanRes.keys) {
-      const [keyType, ttl] = await Promise.all([
-        ctx.valkey.type(key),
-        ctx.valkey.ttl(key),
-      ]);
-      keys.push({ key, type: keyType, ttl });
-    }
-    return {
-      cursor: scanRes.cursor,
-      keys,
-    };
+    const [cursor, rawKeys] = await ctx.redis.scan(
+      input.cursor,
+      "MATCH",
+      input.pattern,
+      "COUNT",
+      input.count,
+    );
+    const keys = await Promise.all(
+      rawKeys.map(async (key) => {
+        const [type, ttl] = await Promise.all([
+          ctx.redis.type(key),
+          ctx.redis.ttl(key),
+        ]);
+        return { key, type, ttl };
+      }),
+    );
+    return { cursor, keys };
   });

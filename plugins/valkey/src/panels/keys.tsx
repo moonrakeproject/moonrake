@@ -17,14 +17,14 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 
 type ScannedKeyRow = NonNullable<
-  ReturnType<typeof api.scanKeys.useQuery>["data"]
+  ReturnType<typeof api.keys.scan.useQuery>["data"]
 >["keys"][number];
 
-type KeyDetail = NonNullable<ReturnType<typeof api.getKey.useQuery>["data"]>;
+type KeyDetail = NonNullable<ReturnType<typeof api.keys.get.useQuery>["data"]>;
 
 type EditableKeyType = NonNullable<
   Parameters<
-    ReturnType<typeof api.setKey.useMutation>["mutateAsync"]
+    ReturnType<typeof api.keys.set.useMutation>["mutateAsync"]
   >[0]["type"]
 >;
 
@@ -132,8 +132,8 @@ const keyColumns: readonly DataTableColumn<ScannedKeyRow>[] = [
 
 export default function KeysPanel() {
   const { component } = api.useComponent();
-  const canSet = api.setKey.useCan();
-  const canDelete = api.deleteKey.useCan();
+  const canSet = api.keys.set.useCan();
+  const canDelete = api.keys.del.useCan();
   const utils = api.useUtils();
 
   const [patternInput, setPatternInput] = useState("*");
@@ -153,24 +153,24 @@ export default function KeysPanel() {
   const [newKeyValue, setNewKeyValue] = useState("");
   const [newKeyTtl, setNewKeyTtl] = useState("");
 
-  const statsQuery = api.stats.useQuery();
-  const scanQuery = api.scanKeys.useQuery(scanParams);
-  const getKeyQuery = api.getKey.useQuery(
+  const statsQuery = api.stats.get.useQuery();
+  const scanQuery = api.keys.scan.useQuery(scanParams);
+  const getKeyQuery = api.keys.get.useQuery(
     { key: selectedKey ?? "" },
     { enabled: selectedKey !== null },
   );
 
-  const setKeyMutation = api.setKey.useMutation({
+  const setKeyMutation = api.keys.set.useMutation({
     onSuccess: () => {
-      utils.scanKeys.invalidate();
-      utils.getKey.invalidate();
-      utils.stats.invalidate();
+      utils.keys.scan.invalidate();
+      utils.keys.get.invalidate();
+      utils.stats.get.invalidate();
     },
   });
-  const deleteKeyMutation = api.deleteKey.useMutation({
+  const deleteKeyMutation = api.keys.del.useMutation({
     onSuccess: () => {
-      utils.scanKeys.invalidate();
-      utils.stats.invalidate();
+      utils.keys.scan.invalidate();
+      utils.stats.get.invalidate();
     },
   });
 

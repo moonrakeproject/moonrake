@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { valkey } from "../../component.ts";
 
-export const deleteKey = valkey.mutation
+export const del = valkey.mutation
   .role("editor")
   .displayName("Delete Key")
   .description("Delete one or more keys from Valkey")
@@ -16,6 +16,6 @@ export const deleteKey = valkey.mutation
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const deleted = await ctx.valkey.del(input.keys);
+    const deleted = await ctx.redis.del(...input.keys);
     return { deleted };
   });

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { meilisearch } from "../../component.ts";
-import { taskInfoSchema } from "../schemas.ts";
+import { taskInfoSchema, toTaskInfo } from "../schemas.ts";
 
-export const addDocuments = meilisearch.mutation
+export const add = meilisearch.mutation
   .role("editor")
   .displayName("Add Documents")
   .description("Add or update JSON documents in a Meilisearch index")
@@ -15,9 +15,12 @@ export const addDocuments = meilisearch.mutation
   )
   .output(taskInfoSchema)
   .handler(async ({ ctx, input }) => {
-    return ctx.meili.addDocuments({
-      indexUid: input.indexUid,
-      documents: input.documents,
-      primaryKey: input.primaryKey,
-    });
+    const primaryKey = input.primaryKey?.trim();
+    const task = await ctx.meili
+      .index<Record<string, unknown>>(input.indexUid)
+      .addDocuments(
+        [...input.documents],
+        primaryKey ? { primaryKey } : undefined,
+      );
+    return toTaskInfo(task);
   });

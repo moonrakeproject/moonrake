@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { meilisearch } from "../../component.ts";
 
-export const listIndexes = meilisearch.query
+export const list = meilisearch.query
   .role("viewer")
   .displayName("List Indexes")
   .description("List search indexes in the Meilisearch instance")
@@ -29,14 +29,20 @@ export const listIndexes = meilisearch.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const res = await ctx.meili.listIndexes({
-      limit: input.limit,
-      offset: input.offset,
+    const raw = await ctx.meili.getRawIndexes({
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.offset !== undefined ? { offset: input.offset } : {}),
     });
+    const results = raw.results.map((idx) => ({
+      uid: idx.uid,
+      primaryKey: idx.primaryKey ?? null,
+      createdAt: idx.createdAt,
+      updatedAt: idx.updatedAt,
+    }));
     return {
-      results: [...res.results],
-      offset: res.offset,
-      limit: res.limit,
-      total: res.total,
+      results,
+      offset: raw.offset ?? input.offset ?? 0,
+      limit: raw.limit ?? input.limit ?? results.length,
+      total: raw.total,
     };
   });

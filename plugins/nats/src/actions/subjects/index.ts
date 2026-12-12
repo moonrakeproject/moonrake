@@ -1,10 +1,4 @@
-import type { WithNats } from "../../middleware.ts";
-import { createSubjectsPublishAction } from "./publish.ts";
-import { createSubjectsWatchAction } from "./watch.ts";
+import { publish } from "./publish.ts";
+import { watch } from "./watch.ts";
 
-export function createSubjectsActions(withNats: WithNats) {
-  return {
-    publish: createSubjectsPublishAction(withNats),
-    watch: createSubjectsWatchAction(withNats),
-  };
-}
+export const subjects = { publish, watch };

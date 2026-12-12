@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { meilisearch } from "../../component.ts";
 
-export const getSettings = meilisearch.query
+export const settings = meilisearch.query
   .role("viewer")
   .displayName("Get Index Settings")
   .description("Inspect configuration settings for a Meilisearch index")
@@ -17,11 +17,9 @@ export const getSettings = meilisearch.query
     }),
   )
   .handler(async ({ ctx, input }) => {
-    const indexSettings = await ctx.meili.getSettings({
-      indexUid: input.indexUid,
-    });
+    const raw = await ctx.meili.index(input.indexUid).getSettings();
     return {
       indexUid: input.indexUid,
-      settings: indexSettings,
+      settings: Object.fromEntries(Object.entries(raw)),
     };
   });
