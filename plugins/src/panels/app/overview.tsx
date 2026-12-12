@@ -37,7 +37,7 @@ function phaseTone(phase: string): StatusTone {
 const podColumns: readonly DataTableColumn<PodRow>[] = [
   {
     id: "name",
-    header: "Pod",
+    header: "Replica",
     accessor: (row) => row.name,
     sortable: true,
     cell: (row) => <span className="font-mono text-xs">{row.name}</span>,
@@ -155,7 +155,7 @@ export default function OverviewPanel() {
               confirm={{
                 title: `Restart ${component}?`,
                 description:
-                  "This triggers a rolling restart across all app pods.",
+                  "This triggers a rolling restart across all app replicas.",
                 confirmLabel: "Restart",
               }}
               onAction={async () => {
@@ -252,12 +252,12 @@ export default function OverviewPanel() {
         isLoading={statusQuery.isLoading && !status}
         compact
         searchable
-        searchPlaceholder="Filter pods..."
+        searchPlaceholder="Filter replicas..."
         emptyState={
           <EmptyState
             compact
-            title="No running pods"
-            description="No pods are running for this app yet."
+            title="No running replicas"
+            description="No replicas are running for this app yet."
           />
         }
       />

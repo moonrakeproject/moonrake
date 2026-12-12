@@ -38,7 +38,7 @@ export default function Projects() {
             <MonoChip tone="muted">{projectList.length}</MonoChip>
           ) : undefined
         }
-        description="Group environments, components, and shared configuration in Kubernetes."
+        description="Group environments, components, and shared configuration."
         actions={
           canCreate && (isLoading || hasItems) ? (
             <Button

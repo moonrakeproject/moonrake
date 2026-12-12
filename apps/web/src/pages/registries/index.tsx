@@ -96,7 +96,7 @@ export default function GlobalRegistries() {
   return (
     <RegistryList
       title="Registries"
-      description="Shared image pull secrets in the operator namespace. Limit one to specific projects when you add it."
+      description="Shared container registry credentials. Limit one to specific projects when you add it."
     />
   );
 }
@@ -109,12 +109,12 @@ export interface RegistryListArgs {
 
 /**
  * Registry credentials: shared ones, or with project those of one project,
- * stored in its namespace alongside read-only inherited cluster registries.
+ * scoped to this project alongside read-only inherited cluster registries.
  */
 export function RegistryList({
   project,
   title = "Registries",
-  description = "Shared image pull secrets in the operator namespace.",
+  description = "Shared container registry credentials.",
 }: RegistryListArgs) {
   const shared = useQuery({ ...api.registries.list(), enabled: !project });
   const own = useQuery({
@@ -162,9 +162,9 @@ export function RegistryList({
             badge={countBadge}
             description={
               <>
-                Private image pull secrets stored in{" "}
-                <span className="font-mono text-foreground/80">{project}</span>
-                &apos;s namespace and available only to its components.
+                Private registry credentials scoped to{" "}
+                <span className="font-mono text-foreground/80">{project}</span>{" "}
+                and available only to its components.
               </>
             }
             action={addButton}
@@ -291,7 +291,7 @@ export function RegistryList({
         eyebrow="Shared"
         title="Cluster registries"
         badge={countBadge}
-        description="Credentials stored in the operator namespace. Available to every project by default, or restricted to an explicit project list."
+        description="Cluster-wide credentials available to every project by default, or restricted to selected projects."
       >
         {isLoading ? (
           <SectionCard>

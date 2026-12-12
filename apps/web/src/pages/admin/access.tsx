@@ -63,7 +63,7 @@ export default function AdminAccess() {
       <PageHeader
         eyebrow="Admin"
         title="Access"
-        description="Manage cluster-wide RBAC bindings and inspect project or environment access across the cluster."
+        description="Manage cluster-wide access roles and inspect project or environment permissions."
       />
 
       {/* Section 1 — Cluster-wide access */}

@@ -191,7 +191,7 @@ function GeneralTab() {
         bordered={false}
         eyebrow="Identity"
         title="Project identity"
-        description="The display name appears across the workspace. The project slug is immutable and prefixes every environment namespace."
+        description="The display name appears across the workspace. The project slug is immutable and prefixes every environment."
       >
         <SectionCard>
           <form onSubmit={handleSaveProject}>
@@ -276,7 +276,7 @@ function GeneralTab() {
             <MonoChip tone="muted">{environments.length}</MonoChip>
           ) : undefined
         }
-        description="Each environment provisions an isolated Kubernetes namespace managed by the operator."
+        description="Each deployment target provisions an isolated environment for your components."
       >
         <SectionCard>
           <SectionCardContent className="p-0">
@@ -300,7 +300,7 @@ function GeneralTab() {
               <EmptyState
                 compact
                 title="No environments yet"
-                description="Add an environment below to provision a Kubernetes namespace."
+                description="Add an environment below to provision an isolated environment."
               />
             ) : (
               <div className="divide-y divide-border">
@@ -356,7 +356,7 @@ function GeneralTab() {
                           }
                           confirm={{
                             title: `Delete environment "${envLabel(env)}"?`,
-                            description: `This will permanently delete environment "${env.name}" and its Kubernetes namespace (${namespace}).`,
+                            description: `This will permanently delete environment "${env.name}" (${namespace}) and all of its components.`,
                             confirmLabel: "Delete environment",
                             confirmInput: env.name,
                           }}
@@ -417,11 +417,11 @@ function GeneralTab() {
         <EditorialSection
           eyebrow="Danger zone"
           title="Delete project"
-          description="Irreversible action. Permanently deletes this project, every environment, and all Kubernetes namespaces owned by it."
+          description="Irreversible action. Permanently deletes this project, every environment, and all components owned by it."
         >
           <DangerZone
             title="Delete project"
-            description="Permanently delete this project and all of its environments, components, and namespaces."
+            description="Permanently delete this project and all of its environments and components."
             action="Delete project"
             onAction={async () => {
               if (!projectData) return;
@@ -430,7 +430,7 @@ function GeneralTab() {
             }}
             disabled={deleteProject.isPending}
             confirmTitle="Are you absolutely sure?"
-            confirmDescription="This will permanently delete this project and cascade-delete all environments, components, and Kubernetes namespaces."
+            confirmDescription="This will permanently delete this project and cascade-delete all of its environments and components."
             confirmInput={project}
           />
         </EditorialSection>
@@ -455,7 +455,7 @@ function RegistriesTab() {
     <RegistryList
       project={project}
       title="Registries"
-      description="Image pull secrets for this project's components, stored in its namespace. Shared registries are managed by admins."
+      description="Container registry credentials scoped to this project's components. Shared registries are managed by admins."
     />
   );
 }

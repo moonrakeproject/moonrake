@@ -91,7 +91,7 @@ export function LogsPanel({
         type="button"
         onClick={() => setSourceOverride(!showSource)}
         aria-pressed={showSource}
-        title={showSource ? "Hide pod name prefix" : "Show pod name prefix"}
+        title={showSource ? "Hide replica prefix" : "Show replica prefix"}
         className={cn(
           "inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border px-2 font-mono text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
           showSource
@@ -99,7 +99,7 @@ export function LogsPanel({
             : "border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground",
         )}
       >
-        Pods
+        Replicas
       </button>
     ) : undefined;
 
@@ -110,7 +110,7 @@ export function LogsPanel({
       error={
         tail.isError ? tail.error.message || "Failed to load logs." : null
       }
-      emptyMessage="No pod logs yet."
+      emptyMessage="No logs yet."
       flush={flush}
       filterable={!compact}
       showSource={showSource}

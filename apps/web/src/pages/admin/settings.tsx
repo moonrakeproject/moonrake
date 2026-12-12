@@ -76,7 +76,7 @@ export default function AdminSettings() {
   const switchMode = async (mode: api.KubeAuthMode) => {
     await updateMutation.mutateAsync({ mode });
     setTestResult(null);
-    toast.success(`Switched Kubernetes authentication to ${modeLabel(mode)}`);
+    toast.success(`Switched cluster authentication to ${modeLabel(mode)}`);
   };
 
   return (
@@ -84,7 +84,7 @@ export default function AdminSettings() {
       <PageHeader
         eyebrow="Admin"
         title="Settings"
-        description="Configure how Moonrake authenticates requests to the Kubernetes API server."
+        description="Configure how Moonrake authenticates requests to the cluster API."
       />
 
       {settingsQuery.isLoading ? (
@@ -124,11 +124,11 @@ export default function AdminSettings() {
                   AUTHENTICATION
                 </div>
                 <h2 className="text-[15px] font-medium tracking-[-0.015em] text-foreground">
-                  Kubernetes auth mode
+                  Cluster auth mode
                 </h2>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Controls how the Moonrake backend authenticates signed-in
-                  users against the Kubernetes API server.
+                  users against the cluster API.
                 </p>
               </div>
               <div>
@@ -163,7 +163,7 @@ export default function AdminSettings() {
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       Moonrake authenticates with its ServiceAccount and
                       impersonates each signed-in user and their groups on
-                      Kubernetes requests.
+                      cluster API requests.
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
@@ -202,8 +202,8 @@ export default function AdminSettings() {
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       Moonrake forwards the signed-in user&apos;s OIDC Bearer
-                      token directly to the Kubernetes API server without
-                      ServiceAccount impersonation.
+                      token directly to the cluster API without ServiceAccount
+                      impersonation.
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
@@ -241,7 +241,7 @@ export default function AdminSettings() {
               </h2>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 OIDC sign-in claim prefixes configured on Moonrake must match
-                the Kubernetes API server&apos;s OIDC authentication settings.
+                the cluster API&apos;s OIDC authentication settings.
               </p>
             </div>
 
@@ -327,8 +327,8 @@ export default function AdminSettings() {
                   Token forwarding check
                 </h2>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  Test your current OIDC Bearer token against Kubernetes before
-                  enabling Token Forwarding to prevent admin lockout.
+                  Test your current OIDC Bearer token against the cluster API
+                  before enabling Token Forwarding to prevent admin lockout.
                 </p>
               </div>
 
@@ -467,7 +467,7 @@ export default function AdminSettings() {
                     <div className="px-5 py-4 text-xs leading-relaxed text-muted-foreground">
                       {!settings.oidcConfigured
                         ? "Configure an OIDC provider before running the token check or enabling Token Forwarding."
-                        : "No check run yet. Run the check to confirm Kubernetes accepts your OIDC token, matches the configured prefixes, and recognizes your admin permissions."}
+                        : "No check run yet. Run the check to confirm the cluster API accepts your OIDC token, matches the configured prefixes, and recognizes your admin permissions."}
                     </div>
                   )}
 
@@ -490,7 +490,7 @@ export default function AdminSettings() {
                         confirm={{
                           title: "Switch to Token Forwarding?",
                           description:
-                            "Moonrake will forward each user's OIDC Bearer token directly to the Kubernetes API server instead of using ServiceAccount impersonation.",
+                            "Moonrake will forward each user's OIDC Bearer token directly to the cluster API instead of using ServiceAccount impersonation.",
                           confirmLabel: "Switch to Token Forwarding",
                         }}
                         onAction={() => switchMode("tokenForwarding")}
@@ -513,8 +513,8 @@ export default function AdminSettings() {
                         confirm={{
                           title: "Switch to Impersonation?",
                           description: settings.impersonationAvailable
-                            ? "Moonrake will resume using its ServiceAccount to impersonate users and groups on Kubernetes API requests."
-                            : "Warning: ServiceAccount impersonation currently reports as unavailable in this cluster. Switching may break Kubernetes API requests until impersonation permissions are restored.",
+                            ? "Moonrake will resume using its ServiceAccount to impersonate users and groups on cluster API requests."
+                            : "Warning: ServiceAccount impersonation currently reports as unavailable in this cluster. Switching may break cluster API requests until impersonation permissions are restored.",
                           confirmLabel: "Switch to Impersonation",
                         }}
                         onAction={() => switchMode("impersonation")}

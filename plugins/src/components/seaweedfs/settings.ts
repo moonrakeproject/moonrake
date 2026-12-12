@@ -14,7 +14,7 @@ export const settings = z.object({
     }),
   storageSize: z
     .string()
-    .regex(/^\d+(Mi|Gi|Ti)$/, "Must be a Kubernetes quantity like 20Gi")
+    .regex(/^\d+(Mi|Gi|Ti)$/, "Must be a storage size like 20Gi")
     .default("20Gi")
     .meta({
       title: "Storage Size",

@@ -250,8 +250,8 @@ export default function SharedVariables() {
         }
         description={
           <>
-            Shared plain variables injected into components by the operator,
-            plus Kubernetes Secrets for{" "}
+            Shared plain variables injected into components, plus write-only
+            secrets for{" "}
             <span className="font-mono text-foreground/85">secretRef</span>.
           </>
         }
@@ -395,7 +395,7 @@ export default function SharedVariables() {
               description={
                 activeEnv ? (
                   <>
-                    Overrides project variables in namespace{" "}
+                    Overrides project variables in{" "}
                     <span className="font-mono text-foreground/80">
                       {activeNamespace}
                     </span>
@@ -521,7 +521,7 @@ export default function SharedVariables() {
               }
               description={
                 <>
-                  Write-only Kubernetes Secrets stored directly in{" "}
+                  Write-only secrets scoped to{" "}
                   <span className="font-mono text-foreground/80">
                     {activeNamespace}
                   </span>{" "}
@@ -556,7 +556,7 @@ export default function SharedVariables() {
                       compact
                       icon={<LockKey weight="regular" />}
                       title="No secrets in this environment"
-                      description="Secret values are write-only and stored directly in Kubernetes."
+                      description="Secret values are write-only and stored securely by the cluster."
                     />
                   ) : (
                     <div className="divide-y divide-border">

@@ -57,7 +57,7 @@ export const settings = z.object({
     }),
   replicas: z.number().int().min(0).max(100).default(1).meta({
     title: "Replicas",
-    description: "Desired number of running pod replicas",
+    description: "Desired number of running replicas",
     group: "Scaling",
   }),
   command: z.array(z.string()).default([]).meta({

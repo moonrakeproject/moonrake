@@ -22,7 +22,7 @@ function resolvePhase(status: PlatformComponentStatus): string {
 export const status = app.query
   .role("viewer")
   .displayName("Get Status")
-  .description("Read workload rollout state and pod health for the app")
+  .description("Read workload rollout state and replica health for the app")
   .output(
     z.object({
       phase: z.string(),

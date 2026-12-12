@@ -242,8 +242,8 @@ function CreateEnvironmentDialog({
         <DialogHeader>
           <DialogTitle>Create environment</DialogTitle>
           <DialogDescription>
-            Creates a new isolated Kubernetes namespace ({project}-&lt;name&gt;)
-            for your components.
+            Creates an isolated environment ({project}-&lt;name&gt;) for your
+            components.
           </DialogDescription>
         </DialogHeader>
         <div className="py-4 space-y-4">

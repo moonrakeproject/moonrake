@@ -111,7 +111,7 @@
     },
     "replicas": {
       "default": 1,
-      "description": "Desired number of running pod replicas",
+      "description": "Desired number of running replicas",
       "maximum": 100,
       "minimum": 0,
       "title": "Replicas",

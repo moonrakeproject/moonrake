@@ -117,7 +117,7 @@ function RemovePluginContent({
             ? "Checking for dependent components across projects and environments..."
             : hasDependents
               ? "Active components depend on this plugin. Standard removal is blocked until they are deleted."
-              : "No components currently depend on this plugin. Removing it will uninstall its backend and RBAC bindings."}
+              : "No components currently depend on this plugin. Removing it will uninstall its backend and permissions."}
         </DialogDescription>
       </DialogHeader>
 

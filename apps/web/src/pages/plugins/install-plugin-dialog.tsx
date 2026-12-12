@@ -300,8 +300,8 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
               data-testid="plugin-pull-secret-input"
             />
             <FieldDescription className="text-xs">
-              Name of a shared registry secret in the operator namespace for
-              private plugin bundles.
+              Name of a shared registry credential for pulling private plugin
+              images.
             </FieldDescription>
           </Field>
 
