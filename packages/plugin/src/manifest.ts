@@ -98,6 +98,7 @@ export interface SerializeManifestArgs {
   readonly uiEntry?: string;
   readonly schemaVersions?: Readonly<Record<string, number>>;
   readonly pluginApiVersion?: string;
+  readonly version?: string;
 }
 
 export function toManifestPanels(
@@ -526,15 +527,16 @@ export function serializeManifest(
   opts?: SerializeManifestArgs,
 ): PluginManifest {
   const pluginApiVersion = opts?.pluginApiVersion ?? PLUGIN_API_VERSION;
+  const version = opts?.version ?? plugin.version;
 
   assertDns1035Label(plugin.name, "plugin name", 47);
 
   if (plugin.displayName.trim().length === 0) {
     throw new Error("Plugin displayName must be non-empty");
   }
-  if (!SEMVER_RE.test(plugin.version)) {
+  if (!SEMVER_RE.test(version)) {
     throw new Error(
-      `Invalid plugin version "${plugin.version}": must be a valid semantic version`,
+      `Invalid plugin version "${version}": must be a valid semantic version`,
     );
   }
   if (pluginApiVersion.trim().length === 0) {
@@ -741,7 +743,7 @@ export function serializeManifest(
     ...(plugin.description !== undefined
       ? { description: plugin.description }
       : {}),
-    version: plugin.version,
+    version,
     pluginApiVersion,
     ...(plugin.icon !== undefined ? { icon: plugin.icon } : {}),
     ...(plugin.homepage !== undefined ? { homepage: plugin.homepage } : {}),

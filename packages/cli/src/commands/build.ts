@@ -167,6 +167,7 @@ function printHelp(runtime: CliRuntime): void {
       "Options:",
       "  --dir <path>             Plugin repository directory (defaults to cwd)",
       "  --out <dir>              Output directory for local artifact files (defaults to .moonrake/dist)",
+      "  --version <semver>       Override manifest.version (e.g. from git tag in CI)",
       "  --image <image-ref>      Override manifest.backend.image for the plugin backend container",
       "  --push <oci-ref>         Push OCI 1.1 artifact to registry (e.g. ghcr.io/org/plugin:v1.0.0; :latest forbidden)",
       "  --username <user>        Registry username for --push",
@@ -185,6 +186,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
     flags: {
       dir: { kind: "string", short: "d" },
       out: { kind: "string", short: "o" },
+      version: { kind: "string" },
       image: { kind: "string" },
       push: { kind: "string" },
       username: { kind: "string" },
@@ -206,6 +208,14 @@ async function run(args: BuildCommandArgs): Promise<number> {
   const outDir = parsed.strings["out"]
     ? resolve(args.runtime.cwd, parsed.strings["out"])
     : join(pluginDir, ".moonrake", "dist");
+  const rawVersionOverride = parsed.strings["version"];
+  const versionOverride = rawVersionOverride?.trim();
+  if (rawVersionOverride !== undefined) {
+    if (!versionOverride || versionOverride.length === 0) {
+      throw new CliError("--version must be non-empty.");
+    }
+    pluginLoader.assertSemver(versionOverride, "--version");
+  }
   const rawImageOverride = parsed.strings["image"];
   const imageOverride = rawImageOverride?.trim();
   if (
@@ -307,9 +317,11 @@ async function run(args: BuildCommandArgs): Promise<number> {
   }
 
   // 7. Serialize manifest.json + OCI 1.1 artifact layout + artifact.json.
+  const resolvedVersion = versionOverride ?? plugin.version;
   const builtManifest = await pluginLoader.serializePluginManifest({
     plugin,
     pluginApiVersion,
+    ...(versionOverride !== undefined ? { version: versionOverride } : {}),
     panels,
     ...(uiEntry !== undefined ? { uiEntry } : {}),
     schemaVersions: migrationValidation.schemaVersions,
@@ -342,7 +354,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
       imageOverride ??
       existingImage ??
       plugin.backend?.image ??
-      `ghcr.io/moonrakeproject/${plugin.name}-backend:${plugin.version}`;
+      `ghcr.io/moonrakeproject/${plugin.name}-backend:${resolvedVersion}`;
     const resolvedPort = existingPort ?? plugin.backend?.port ?? 8080;
     const resolvedHealthPath =
       existingHealthPath ?? plugin.backend?.healthPath ?? "/healthz";
@@ -366,15 +378,26 @@ async function run(args: BuildCommandArgs): Promise<number> {
   );
   writeFileSync(join(outDir, "manifest.json"), manifestBytes);
 
+  const ociAnnotations: Record<string, string> = {
+    "org.opencontainers.image.version": resolvedVersion,
+    ...(plugin.repository
+      ? { "org.opencontainers.image.source": plugin.repository }
+      : {}),
+    ...(plugin.description
+      ? { "org.opencontainers.image.description": plugin.description }
+      : {}),
+  };
+
   const ociManifest = ociPush.buildOciImageManifest({
     configBytes: manifestBytes,
     layers,
+    annotations: ociAnnotations,
   });
   const ociManifestBytes = Buffer.from(JSON.stringify(ociManifest), "utf8");
 
   writeOciLayout({
     outDir,
-    pluginVersion: plugin.version,
+    pluginVersion: resolvedVersion,
     configBytes: manifestBytes,
     layers,
     ociManifestBytes,
@@ -382,7 +405,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
 
   const artifactSummary = {
     plugin: plugin.name,
-    version: plugin.version,
+    version: resolvedVersion,
     pluginApiVersion,
     manifestFile: "manifest.json",
     ociManifest,
@@ -395,7 +418,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
   );
 
   args.runtime.stdout.write(
-    `Built plugin "${plugin.name}" v${plugin.version} (pluginApiVersion ${pluginApiVersion}) -> ${outDir}\n`,
+    `Built plugin "${plugin.name}" v${resolvedVersion} (pluginApiVersion ${pluginApiVersion}) -> ${outDir}\n`,
   );
   for (const lf of layerFiles) {
     args.runtime.stdout.write(
@@ -409,6 +432,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
       ref: pushRef,
       configBytes: manifestBytes,
       layers,
+      annotations: ociAnnotations,
       username: parsed.strings["username"],
       password: parsed.strings["password"],
       insecure: Boolean(parsed.booleans["insecure"]),

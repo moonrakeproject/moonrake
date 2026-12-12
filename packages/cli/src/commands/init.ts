@@ -402,10 +402,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: "npm"
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci || npm install
 
       - name: Typecheck
         run: npm run typecheck
@@ -413,10 +412,25 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build and push OCI plugin artifact
+      - name: Build and push backend image and OCI plugin artifact
         env:
+          GITHUB_ACTOR: \${{ github.actor }}
+          GITHUB_REPOSITORY: \${{ github.repository }}
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-        run: npm run build -- --push ghcr.io/\${{ github.repository }}:\${{ github.ref_name }}
+          REF_NAME: \${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          repo="$(printf '%s' "\${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          version="\${REF_NAME#v}"
+          backend_image="ghcr.io/\${repo}-backend:\${version}"
+          printf '%s' "\${GITHUB_TOKEN}" | docker login ghcr.io -u "\${GITHUB_ACTOR}" --password-stdin
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=\${GITHUB_SERVER_URL}/\${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=\${version}" \
+            -t "\${backend_image}" .
+          npm run build -- --version "\${version}" --image "\${backend_image}" --push "ghcr.io/\${repo}:\${version}"
+          npm run build -- --version "\${version}" --image "\${backend_image}" --push "ghcr.io/\${repo}:\${REF_NAME}"
 `;
 }
 

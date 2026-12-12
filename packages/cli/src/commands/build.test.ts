@@ -1000,4 +1000,76 @@ export default function Overview() {
       /UI bundle cannot import Node built-in/,
     );
   });
+
+  it("overrides manifest, OCI layout, and artifact version with --version and rejects invalid semver", async () => {
+    const temp = createTempConfigDir();
+    try {
+      const pluginDir = join(temp.dir, "plugin-cache");
+      setupBuildablePlugin(pluginDir, {
+        type: "object",
+        properties: { port: { type: "integer", default: 6379 } },
+      });
+
+      const outDir = join(temp.dir, "dist-version");
+      const cap = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      const code = await runCli({
+        argv: [
+          "build",
+          "--dir",
+          pluginDir,
+          "--out",
+          outDir,
+          "--version",
+          "0.1.0-alpha.2",
+          "--image",
+          "ghcr.io/moonrakeproject/plugin-cache-backend:0.1.0-alpha.2",
+        ],
+        runtime: cap.runtime,
+      });
+      assert.equal(code, 0, cap.getStderr());
+      assert.match(cap.getStdout(), /Built plugin "cache" v0\.1\.0-alpha\.2/);
+
+      const manifest = JSON.parse(
+        readFileSync(join(outDir, "manifest.json"), "utf8"),
+      );
+      assert.equal(manifest.version, "0.1.0-alpha.2");
+      assert.equal(
+        manifest.backend.image,
+        "ghcr.io/moonrakeproject/plugin-cache-backend:0.1.0-alpha.2",
+      );
+
+      const artifact = JSON.parse(
+        readFileSync(join(outDir, "artifact.json"), "utf8"),
+      );
+      assert.equal(artifact.version, "0.1.0-alpha.2");
+      assert.equal(
+        artifact.ociManifest.annotations["org.opencontainers.image.version"],
+        "0.1.0-alpha.2",
+      );
+
+      const index = JSON.parse(
+        readFileSync(join(outDir, "index.json"), "utf8"),
+      );
+      assert.equal(
+        index.manifests[0].annotations["org.opencontainers.image.ref.name"],
+        "0.1.0-alpha.2",
+      );
+
+      const bad = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      const badCode = await runCli({
+        argv: ["build", "--dir", pluginDir, "--version", "not-a-semver"],
+        runtime: bad.runtime,
+      });
+      assert.equal(badCode, 1);
+      assert.match(bad.getStderr(), /Invalid --version "not-a-semver"/);
+    } finally {
+      temp.cleanup();
+    }
+  });
 });

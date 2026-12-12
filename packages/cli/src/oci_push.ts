@@ -44,6 +44,7 @@ export interface OciImageManifest {
   artifactType: string;
   config: OciDescriptor;
   layers: OciDescriptor[];
+  annotations?: Record<string, string>;
 }
 
 export interface RegistryCredentials {
@@ -63,6 +64,7 @@ export interface PushArtifactArgs {
   ref: string;
   configBytes: Buffer;
   layers: readonly OciLayerBlob[];
+  annotations?: Record<string, string>;
   username?: string;
   password?: string;
   insecure?: boolean;
@@ -280,6 +282,7 @@ function encodeBasicAuth(creds: RegistryCredentials): string {
 export function buildOciImageManifest(args: {
   configBytes: Buffer;
   layers: readonly OciLayerBlob[];
+  annotations?: Record<string, string>;
 }): OciImageManifest {
   const configDescriptor: OciDescriptor = {
     mediaType: MEDIA_TYPE_MANIFEST,
@@ -302,6 +305,9 @@ export function buildOciImageManifest(args: {
     artifactType: MEDIA_TYPE_MANIFEST,
     config: configDescriptor,
     layers: layerDescriptors,
+    ...(args.annotations && Object.keys(args.annotations).length > 0
+      ? { annotations: { ...args.annotations } }
+      : {}),
   };
 }
 
@@ -461,6 +467,7 @@ export async function pushArtifact(
   const manifest = buildOciImageManifest({
     configBytes: args.configBytes,
     layers: args.layers,
+    ...(args.annotations ? { annotations: args.annotations } : {}),
   });
 
   // 1. Upload config blob (plugin manifest.json)

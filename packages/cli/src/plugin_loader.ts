@@ -169,6 +169,7 @@ export interface ResolvePluginApiVersionArgs {
 export interface BuildManifestArgs {
   plugin: LoadedPluginDefinition;
   pluginApiVersion: string;
+  version?: string;
   panels?: readonly LoadedPanelDefinition[];
   uiEntry?: string;
   schemaVersions?: Readonly<Record<string, number>>;
@@ -210,6 +211,7 @@ export type SerializeManifestFn = (
     readonly uiEntry?: string;
     readonly schemaVersions?: Readonly<Record<string, number>>;
     readonly pluginApiVersion?: string;
+    readonly version?: string;
   },
 ) => JsonObject;
 
@@ -1033,20 +1035,25 @@ function assertRelativeUiEntry(entry: string): string {
   return entry;
 }
 
+export function assertSemver(raw: string, label: string): void {
+  if (!SEMVER_RE.test(raw)) {
+    throw new CliError(
+      `Invalid ${label} "${raw}": must be a valid semantic version.`,
+    );
+  }
+}
+
 export function buildPluginManifest(
   args: BuildManifestArgs,
 ): BuiltPluginManifest {
   const { plugin, pluginApiVersion } = args;
+  const version = args.version ?? plugin.version;
 
   assertDns1035Label(plugin.name, "plugin name", 47);
   if (plugin.displayName.trim().length === 0) {
     throw new CliError("Plugin displayName must be non-empty.");
   }
-  if (!SEMVER_RE.test(plugin.version)) {
-    throw new CliError(
-      `Invalid plugin version "${plugin.version}": must be a valid semantic version.`,
-    );
-  }
+  assertSemver(version, "plugin version");
   if (pluginApiVersion.trim().length === 0) {
     throw new CliError("pluginApiVersion must be non-empty.");
   }
@@ -1237,7 +1244,7 @@ export function buildPluginManifest(
     ...(plugin.description !== undefined
       ? { description: plugin.description }
       : {}),
-    version: plugin.version,
+    version,
     pluginApiVersion,
     ...(plugin.icon !== undefined ? { icon: plugin.icon } : {}),
     ...(plugin.homepage !== undefined ? { homepage: plugin.homepage } : {}),
@@ -1256,18 +1263,25 @@ export function buildPluginManifest(
 export async function serializePluginManifest(
   args: BuildManifestArgs,
 ): Promise<JsonObject> {
+  if (args.version !== undefined) {
+    assertSemver(args.version, "plugin version");
+  }
   if (args.pluginDir && isSdkPluginDefinition(args.rawPlugin)) {
     const sdk = await loadPluginSdk(args.pluginDir);
     if (sdk.serializeManifest) {
       try {
-        return sdk.serializeManifest(args.rawPlugin, {
+        const serialized = sdk.serializeManifest(args.rawPlugin, {
           panels: args.panels ?? [],
           ...(args.uiEntry !== undefined ? { uiEntry: args.uiEntry } : {}),
           ...(args.schemaVersions !== undefined
             ? { schemaVersions: args.schemaVersions }
             : {}),
+          ...(args.version !== undefined ? { version: args.version } : {}),
           pluginApiVersion: args.pluginApiVersion,
         });
+        return args.version !== undefined
+          ? { ...serialized, version: args.version }
+          : serialized;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         throw new CliError(message);
@@ -1281,6 +1295,7 @@ export async function serializePluginManifest(
 export const pluginLoader = {
   isValidDns1035Label,
   assertDns1035Label,
+  assertSemver,
   assertPinnedImageRef,
   assertHealthPath,
   extractMajorMinor,
