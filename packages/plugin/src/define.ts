@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { AnyDefinedPanel } from "./panels.js";
 import type { PluginPlatformClient } from "./platform.js";
 import {
   compileSettingsSchema,
@@ -1799,6 +1800,7 @@ export interface DefinePluginArgs<
   readonly repository?: string;
   readonly components?: TComponents;
   readonly actions?: TActions;
+  readonly panels?: readonly AnyDefinedPanel[];
   readonly capabilities?: readonly PluginCapability[];
   readonly backend?: PluginBackendConfig;
 }
@@ -1816,6 +1818,7 @@ export interface PluginDefinition<
   readonly repository?: string;
   readonly components: TComponents;
   readonly actions: TActions;
+  readonly panels: readonly AnyDefinedPanel[];
   readonly resolvedComponents: readonly ResolvedComponent[];
   readonly resolvedActions: readonly ResolvedAction[];
   readonly capabilities: readonly PluginCapability[];
@@ -1929,6 +1932,7 @@ export function definePlugin<
     repository: args.repository,
     components,
     actions,
+    panels: [...(args.panels ?? [])],
     resolvedComponents,
     resolvedActions,
     capabilities: [...(args.capabilities ?? [])],

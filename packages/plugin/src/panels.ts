@@ -3,19 +3,37 @@ import {
   type ActionTree,
   type AnyActionProcedure,
   type AnyPluginDefinition,
+  type ComponentsRecord,
   toActionId,
 } from "./define.js";
 
-export type ComponentTargetKey<TPlugin extends AnyPluginDefinition> =
-  Extract<keyof TPlugin["components"], string> extends never
-    ? string
-    : Extract<keyof TPlugin["components"], string>;
+export interface PanelsPluginShape<
+  TComponents extends ComponentsRecord = ComponentsRecord,
+  TActions extends ActionTree = ActionTree,
+> {
+  readonly components: TComponents;
+  readonly actions: TActions;
+}
 
-export type PanelTarget<TPlugin extends AnyPluginDefinition> =
-  | ComponentTargetKey<TPlugin>
+type ResolvePanelsShape<TFirst, TSecond> = TFirst extends PanelsPluginShape
+  ? TFirst
+  : TFirst extends ComponentsRecord
+    ? PanelsPluginShape<
+        TFirst,
+        TSecond extends ActionTree ? TSecond : ActionTree
+      >
+    : PanelsPluginShape;
+
+export type ComponentTargetKey<TShape extends PanelsPluginShape> =
+  Extract<keyof TShape["components"], string> extends never
+    ? string
+    : Extract<keyof TShape["components"], string>;
+
+export type PanelTarget<TShape extends PanelsPluginShape> =
+  | ComponentTargetKey<TShape>
   | "*"
   | `${string}/${string}`
-  | readonly (ComponentTargetKey<TPlugin> | "*" | `${string}/${string}`)[];
+  | readonly (ComponentTargetKey<TShape> | "*" | `${string}/${string}`)[];
 
 type ExtractComponentSettings<T> = T extends {
   readonly _types?: { readonly settings: infer TSettings };
@@ -29,27 +47,27 @@ type ExtractComponentOutputs<T> = T extends {
   ? Readonly<TOutputs>
   : Readonly<Record<string, string>>;
 
-export type PluginSettingsUnion<TPlugin extends AnyPluginDefinition> = [
-  Extract<keyof TPlugin["components"], string>,
+export type PluginSettingsUnion<TShape extends PanelsPluginShape> = [
+  Extract<keyof TShape["components"], string>,
 ] extends [never]
   ? Readonly<Record<string, unknown>>
   : {
       [K in Extract<
-        keyof TPlugin["components"],
+        keyof TShape["components"],
         string
-      >]: ExtractComponentSettings<TPlugin["components"][K]>;
-    }[Extract<keyof TPlugin["components"], string>];
+      >]: ExtractComponentSettings<TShape["components"][K]>;
+    }[Extract<keyof TShape["components"], string>];
 
-export type PluginOutputsUnion<TPlugin extends AnyPluginDefinition> = [
-  Extract<keyof TPlugin["components"], string>,
+export type PluginOutputsUnion<TShape extends PanelsPluginShape> = [
+  Extract<keyof TShape["components"], string>,
 ] extends [never]
   ? Readonly<Record<string, string>>
   : {
       [K in Extract<
-        keyof TPlugin["components"],
+        keyof TShape["components"],
         string
-      >]: ExtractComponentOutputs<TPlugin["components"][K]>;
-    }[Extract<keyof TPlugin["components"], string>];
+      >]: ExtractComponentOutputs<TShape["components"][K]>;
+    }[Extract<keyof TShape["components"], string>];
 
 export type CanProxy<TActions> = {
   readonly [K in keyof TActions]: TActions[K] extends AnyActionProcedure
@@ -67,34 +85,36 @@ export interface PanelComponentSummary {
 }
 
 export interface PanelVisibleContext<
-  TPlugin extends AnyPluginDefinition = AnyPluginDefinition,
+  TShape extends PanelsPluginShape = AnyPluginDefinition,
 > {
-  readonly can: CanProxy<TPlugin["actions"]>;
-  readonly settings: PluginSettingsUnion<TPlugin>;
+  readonly can: CanProxy<TShape["actions"]>;
+  readonly settings: PluginSettingsUnion<TShape>;
   readonly component: PanelComponentSummary;
 }
 
 export interface DefinePanelEntryArgs<
-  TPlugin extends AnyPluginDefinition = AnyPluginDefinition,
+  TShape extends PanelsPluginShape = AnyPluginDefinition,
 > {
   readonly id: string;
   readonly title: string;
   readonly icon?: string;
-  readonly target?: PanelTarget<TPlugin>;
-  readonly visible?: (ctx: PanelVisibleContext<TPlugin>) => boolean;
+  readonly target?: PanelTarget<TShape>;
+  visible?(ctx: PanelVisibleContext<TShape>): boolean;
   readonly component: () => Promise<{ readonly default: ComponentType }>;
 }
 
 export interface DefinedPanel<
-  TPlugin extends AnyPluginDefinition = AnyPluginDefinition,
+  TShape extends PanelsPluginShape = AnyPluginDefinition,
 > {
   readonly id: string;
   readonly title: string;
   readonly icon?: string;
   readonly componentTypes: readonly string[];
-  readonly visible?: (ctx: PanelVisibleContext<TPlugin>) => boolean;
+  visible?(ctx: PanelVisibleContext<TShape>): boolean;
   readonly component: () => Promise<{ readonly default: ComponentType }>;
 }
+
+export type AnyDefinedPanel = DefinedPanel<PanelsPluginShape>;
 
 const IGNORED_CAN_PROPS: ReadonlySet<string> = new Set([
   "then",
@@ -146,9 +166,12 @@ function normalizePanelTarget(
   return [...target];
 }
 
-export function definePanels<TPlugin extends AnyPluginDefinition>(
-  panels: readonly DefinePanelEntryArgs<TPlugin>[],
-): readonly DefinedPanel<TPlugin>[] {
+export function definePanels<
+  TFirst extends PanelsPluginShape | ComponentsRecord = AnyPluginDefinition,
+  TSecond extends ActionTree = ActionTree,
+>(
+  panels: readonly DefinePanelEntryArgs<ResolvePanelsShape<TFirst, TSecond>>[],
+): readonly DefinedPanel<ResolvePanelsShape<TFirst, TSecond>>[] {
   return panels.map((entry) => ({
     id: entry.id,
     title: entry.title,

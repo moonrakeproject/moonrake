@@ -663,8 +663,9 @@ export function serializeManifest(
 
   const panelIds = new Set<string>();
   const panels: ManifestPanel[] = [];
+  const sourcePanels = opts?.panels ?? toManifestPanels(plugin.panels);
 
-  for (const panel of opts?.panels ?? []) {
+  for (const panel of sourcePanels) {
     assertDns1035Label(panel.id, "panel id");
     if (panelIds.has(panel.id)) {
       throw new Error(`Duplicate panel id "${panel.id}"`);

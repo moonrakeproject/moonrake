@@ -71,6 +71,7 @@ export {
   toManifestPanels,
 } from "./manifest.js";
 export {
+  type AnyDefinedPanel,
   type CanProxy,
   type ComponentTargetKey,
   createCanProxy,
@@ -78,6 +79,7 @@ export {
   type DefinePanelEntryArgs,
   definePanels,
   type PanelComponentSummary,
+  type PanelsPluginShape,
   type PanelTarget,
   type PanelVisibleContext,
   type PluginOutputsUnion,
