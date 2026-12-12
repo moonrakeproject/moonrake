@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { z } from "zod";
@@ -424,6 +429,146 @@ describe("@moonrake/plugin/test createTestServer", () => {
       );
     } finally {
       await srv[Symbol.asyncDispose]();
+    }
+  });
+});
+
+describe("moonrake-serve binary", () => {
+  it("auto-discovers src/plugin.ts, serves /healthz, and handles ConnectRPC actions with token auth", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "moonrake-serve-test-"));
+    const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const serveBinPath = join(packageDir, "dist", "serve-bin.js");
+    const pluginSdkUrl = pathToFileURL(
+      join(packageDir, "dist", "index.js"),
+    ).href;
+
+    mkdirSync(join(tempDir, "src"), { recursive: true });
+    writeFileSync(
+      join(tempDir, "src", "plugin.ts"),
+      `import { definePlugin, defineTarget } from ${JSON.stringify(pluginSdkUrl)};
+
+const anyTarget = defineTarget("*");
+
+export const plugin = definePlugin({
+  name: "serve-fixture",
+  version: "0.2.0",
+  actions: {
+    ping: anyTarget.query.handler(({ ctx }) => ({
+      pong: true,
+      component: ctx.component,
+    })),
+  },
+});
+
+export default plugin;
+`,
+      "utf8",
+    );
+
+    const token = "serve-bin-secret";
+    const child = spawn(
+      process.execPath,
+      [serveBinPath, "--host", "127.0.0.1", "--port", "0", "--token", token],
+      {
+        cwd: tempDir,
+        env: { ...process.env, PORT: "", HOST: "", MOONRAKE_PLUGIN_TOKEN: "" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    try {
+      const listeningUrl = await new Promise<string>(
+        (resolveUrl, rejectUrl) => {
+          let stdoutBuf = "";
+          let stderrBuf = "";
+          const timeout = setTimeout(() => {
+            rejectUrl(
+              new Error(
+                `Timed out waiting for moonrake-serve. stdout=${stdoutBuf} stderr=${stderrBuf}`,
+              ),
+            );
+          }, 10_000);
+
+          child.stdout.on("data", (chunk: Buffer) => {
+            stdoutBuf += chunk.toString("utf8");
+            const match = /listening on (http:\/\/[^\s]+)/.exec(stdoutBuf);
+            if (match?.[1]) {
+              clearTimeout(timeout);
+              resolveUrl(match[1]);
+            }
+          });
+
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderrBuf += chunk.toString("utf8");
+          });
+
+          child.once("exit", (code) => {
+            clearTimeout(timeout);
+            rejectUrl(
+              new Error(
+                `moonrake-serve exited early with code ${code}. stdout=${stdoutBuf} stderr=${stderrBuf}`,
+              ),
+            );
+          });
+        },
+      );
+
+      // 1. GET /healthz returns 200 JSON payload
+      const healthRes = await fetch(`${listeningUrl}/healthz`);
+      assert.equal(healthRes.status, 200);
+      assert.deepEqual(await healthRes.json(), {
+        status: "ok",
+        plugin: "serve-fixture",
+        version: "0.2.0",
+      });
+
+      // 2. HEAD /healthz returns 200
+      const headRes = await fetch(`${listeningUrl}/healthz`, {
+        method: "HEAD",
+      });
+      assert.equal(headRes.status, 200);
+
+      // 3. ConnectRPC endpoints work with token auth
+      const transport = createConnectTransport({
+        baseUrl: listeningUrl,
+        httpVersion: "1.1",
+      });
+      const client = createClient(PluginService, transport);
+
+      const rpcHealth = await client.health({});
+      assert.equal(rpcHealth.status, "ok");
+      assert.equal(rpcHealth.pluginVersion, "0.2.0");
+
+      await assert.rejects(
+        () =>
+          client.invokeAction({
+            action: "ping",
+            payloadJson: "{}",
+          }),
+        (err: unknown) =>
+          err instanceof ConnectError && err.code === Code.Unauthenticated,
+      );
+
+      const res = await client.invokeAction(
+        {
+          action: "ping",
+          context: { component: "demo-comp" },
+          payloadJson: "{}",
+        },
+        { headers: { [PLUGIN_TOKEN_HEADER]: token } },
+      );
+      assert.deepEqual(JSON.parse(res.resultJson), {
+        pong: true,
+        component: "demo-comp",
+      });
+    } finally {
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        await new Promise<void>((resolveExit) => {
+          child.once("exit", () => resolveExit());
+        });
+      }
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

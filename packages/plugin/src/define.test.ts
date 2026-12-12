@@ -747,6 +747,146 @@ describe("PluginError static helpers", () => {
     assert.equal(mappedNull.message, "Unexpected plugin error");
     assert.equal(mappedNull.cause, null);
   });
+
+  it("normalizes Kubernetes ApiException, Keycloak NetworkError, MeilisearchApiError, Abort/Timeout, and Redis/Valkey errors", () => {
+    // 1. @kubernetes/client-node ApiException (numeric code 100..599 + JSON/Buffer/object body.message)
+    const k8sJsonBodyErr = Object.assign(
+      new Error("HTTP-Code: 404\nMessage: An error occurred\nBody: ..."),
+      {
+        code: 404,
+        body: JSON.stringify({
+          kind: "Status",
+          message: 'pods "web-0" not found',
+          code: 404,
+        }),
+      },
+    );
+    const mappedK8sJson = PluginError.fromError(k8sJsonBodyErr);
+    assert.equal(mappedK8sJson.code, "NOT_FOUND");
+    assert.equal(mappedK8sJson.message, 'pods "web-0" not found');
+    assert.equal(mappedK8sJson.cause, k8sJsonBodyErr);
+
+    const k8sBufferBodyErr = Object.assign(new Error("HTTP-Code: 403"), {
+      code: 403,
+      body: Buffer.from(
+        JSON.stringify({ message: "secrets is forbidden: RBAC denied" }),
+        "utf8",
+      ),
+    });
+    const mappedK8sBuffer = PluginError.fromError(k8sBufferBodyErr);
+    assert.equal(mappedK8sBuffer.code, "FORBIDDEN");
+    assert.equal(mappedK8sBuffer.message, "secrets is forbidden: RBAC denied");
+    assert.equal(mappedK8sBuffer.cause, k8sBufferBodyErr);
+
+    const k8sObjBodyErr = {
+      code: 409,
+      body: { message: 'configmaps "cfg" already exists' },
+      message: "HTTP-Code: 409",
+    };
+    const mappedK8sObj = PluginError.fromError(k8sObjBodyErr);
+    assert.equal(mappedK8sObj.code, "CONFLICT");
+    assert.equal(mappedK8sObj.message, 'configmaps "cfg" already exists');
+    assert.equal(mappedK8sObj.cause, k8sObjBodyErr);
+
+    // Out-of-range numeric code is not treated as an HTTP status
+    const nonHttpNumericCode = Object.assign(new Error("driver error"), {
+      code: 42,
+    });
+    const mappedNonHttpCode = PluginError.fromError(nonHttpNumericCode);
+    assert.equal(mappedNonHttpCode.code, "INTERNAL");
+    assert.equal(mappedNonHttpCode.message, "driver error");
+
+    // 2. @keycloak/keycloak-admin-client NetworkError (response.status + responseData.errorMessage)
+    const keycloakErr = Object.assign(
+      new Error("Network response was not OK."),
+      {
+        response: { status: 409 },
+        responseData: { errorMessage: "User exists with same username" },
+      },
+    );
+    const mappedKeycloak = PluginError.fromError(keycloakErr);
+    assert.equal(mappedKeycloak.code, "CONFLICT");
+    assert.equal(mappedKeycloak.message, "User exists with same username");
+    assert.equal(mappedKeycloak.cause, keycloakErr);
+
+    // 3. meilisearch MeilisearchApiError (response.status + cause.message)
+    const meiliErr = Object.assign(new Error("MeilisearchApiError"), {
+      response: { status: 404 },
+      cause: {
+        message: "Index `movies` not found.",
+        code: "index_not_found",
+      },
+    });
+    const mappedMeili = PluginError.fromError(meiliErr);
+    assert.equal(mappedMeili.code, "NOT_FOUND");
+    assert.equal(mappedMeili.message, "Index `movies` not found.");
+    assert.equal(mappedMeili.cause, meiliErr);
+
+    // response.status fallback to err.message when neither responseData.errorMessage nor cause.message is set
+    const genericRespErr = Object.assign(new Error("Invalid API key"), {
+      response: { status: 401 },
+    });
+    const mappedGenericResp = PluginError.fromError(genericRespErr);
+    assert.equal(mappedGenericResp.code, "UNAUTHORIZED");
+    assert.equal(mappedGenericResp.message, "Invalid API key");
+
+    // 4. AbortError / TimeoutError -> UNAVAILABLE
+    const abortErr = new DOMException(
+      "The operation was aborted",
+      "AbortError",
+    );
+    const mappedAbort = PluginError.fromError(abortErr);
+    assert.equal(mappedAbort.code, "UNAVAILABLE");
+    assert.equal(mappedAbort.message, "The operation was aborted");
+    assert.equal(mappedAbort.cause, abortErr);
+
+    const timeoutErr = new DOMException(
+      "The operation timed out",
+      "TimeoutError",
+    );
+    const mappedTimeout = PluginError.fromError(timeoutErr);
+    assert.equal(mappedTimeout.code, "UNAVAILABLE");
+    assert.equal(mappedTimeout.message, "The operation timed out");
+    assert.equal(mappedTimeout.cause, timeoutErr);
+
+    const wrappedTimeout = new Error("request failed", {
+      cause: new DOMException("signal timed out", "TimeoutError"),
+    });
+    const mappedWrappedTimeout = PluginError.fromError(wrappedTimeout);
+    assert.equal(mappedWrappedTimeout.code, "UNAVAILABLE");
+    assert.equal(mappedWrappedTimeout.message, "request failed");
+
+    // 5. Redis / Valkey auth and loading errors
+    const wrongPassErr = new Error(
+      "WRONGPASS invalid username-password pair or user is disabled.",
+    );
+    const mappedWrongPass = PluginError.fromError(wrongPassErr);
+    assert.equal(mappedWrongPass.code, "UNAUTHORIZED");
+    assert.equal(
+      mappedWrongPass.message,
+      "WRONGPASS invalid username-password pair or user is disabled.",
+    );
+    assert.equal(mappedWrongPass.cause, wrongPassErr);
+
+    const noAuthErr = new Error("NOAUTH Authentication required.");
+    const mappedNoAuth = PluginError.fromError(noAuthErr);
+    assert.equal(mappedNoAuth.code, "UNAUTHORIZED");
+    assert.equal(mappedNoAuth.message, "NOAUTH Authentication required.");
+
+    const loadingErr = new Error(
+      "LOADING Redis is loading the dataset in memory",
+    );
+    const mappedLoading = PluginError.fromError(loadingErr);
+    assert.equal(mappedLoading.code, "UNAVAILABLE");
+    assert.equal(
+      mappedLoading.message,
+      "LOADING Redis is loading the dataset in memory",
+    );
+
+    const unrelatedLowercase = new Error("failed loading local file");
+    const mappedUnrelated = PluginError.fromError(unrelatedLowercase);
+    assert.equal(mappedUnrelated.code, "INTERNAL");
+  });
 });
 
 describe("action context helpers (serviceHost and requireOutput)", () => {

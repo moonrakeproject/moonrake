@@ -38,6 +38,18 @@ const NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   "EAI_AGAIN",
 ]);
 
+const REDIS_AUTH_ERROR_RE = /\b(?:WRONGPASS|NOAUTH)\b/;
+const REDIS_LOADING_ERROR_RE = /\bLOADING\b/;
+
+function isHttpStatusCode(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 100 &&
+    value <= 599
+  );
+}
+
 function mapHttpStatusToPluginErrorCode(status: number): PluginErrorCode {
   switch (status) {
     case 400:
@@ -75,6 +87,18 @@ function getStringCode(value: unknown): string | undefined {
   return undefined;
 }
 
+function getErrorName(value: unknown): string | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "name" in value &&
+    typeof value.name === "string"
+  ) {
+    return value.name;
+  }
+  return undefined;
+}
+
 function isNetworkError(err: unknown): boolean {
   const directCode = getStringCode(err);
   if (directCode !== undefined && NETWORK_ERROR_CODES.has(directCode)) {
@@ -87,6 +111,102 @@ function isNetworkError(err: unknown): boolean {
     }
   }
   return false;
+}
+
+function isAbortOrTimeoutError(err: unknown): boolean {
+  const directName = getErrorName(err);
+  if (directName === "AbortError" || directName === "TimeoutError") {
+    return true;
+  }
+  if (typeof err === "object" && err !== null && "cause" in err) {
+    const causeName = getErrorName(err.cause);
+    if (causeName === "AbortError" || causeName === "TimeoutError") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractNonEmptyMessageProp(value: unknown): string | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "message" in value &&
+    typeof value.message === "string"
+  ) {
+    const trimmed = value.message.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function extractBodyMessage(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null || !("body" in err)) {
+    return undefined;
+  }
+  const { body } = err;
+  if (body instanceof Uint8Array) {
+    const decoded = new TextDecoder().decode(body).trim();
+    if (decoded.length === 0) {
+      return undefined;
+    }
+    try {
+      const parsed: unknown = JSON.parse(decoded);
+      return extractNonEmptyMessageProp(parsed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof body === "string") {
+    const trimmed = body.trim();
+    if (trimmed.length === 0) {
+      return undefined;
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return extractNonEmptyMessageProp(parsed);
+    } catch {
+      return undefined;
+    }
+  }
+  return extractNonEmptyMessageProp(body);
+}
+
+function extractResponseError(
+  err: unknown,
+): { readonly status: number; readonly message?: string } | undefined {
+  if (
+    typeof err !== "object" ||
+    err === null ||
+    !("response" in err) ||
+    typeof err.response !== "object" ||
+    err.response === null ||
+    !("status" in err.response) ||
+    !isHttpStatusCode(err.response.status)
+  ) {
+    return undefined;
+  }
+
+  let message: string | undefined;
+  if (
+    "responseData" in err &&
+    typeof err.responseData === "object" &&
+    err.responseData !== null &&
+    "errorMessage" in err.responseData &&
+    typeof err.responseData.errorMessage === "string" &&
+    err.responseData.errorMessage.trim().length > 0
+  ) {
+    message = err.responseData.errorMessage.trim();
+  } else if ("cause" in err) {
+    message = extractNonEmptyMessageProp(err.cause);
+  }
+
+  return {
+    status: err.response.status,
+    ...(message !== undefined ? { message } : {}),
+  };
 }
 
 function extractHttpStatus(err: unknown): number | undefined {
@@ -123,6 +243,9 @@ function extractHttpStatus(err: unknown): number | undefined {
     Number.isFinite(err.$metadata.httpStatusCode)
   ) {
     return err.$metadata.httpStatusCode;
+  }
+  if ("code" in err && isHttpStatusCode(err.code)) {
+    return err.code;
   }
   return undefined;
 }
@@ -192,16 +315,38 @@ export class PluginError extends Error {
     if (err instanceof PluginError) {
       return err;
     }
-    const message =
-      extractErrorMessage(err) ?? fallbackMessage ?? "Unexpected plugin error";
-    if (isNetworkError(err)) {
-      return new PluginError("UNAVAILABLE", message, { cause: err });
+    const rawMessage = extractErrorMessage(err);
+    const defaultMessage =
+      rawMessage ?? fallbackMessage ?? "Unexpected plugin error";
+    if (isNetworkError(err) || isAbortOrTimeoutError(err)) {
+      return new PluginError("UNAVAILABLE", defaultMessage, { cause: err });
+    }
+    const responseErr = extractResponseError(err);
+    if (responseErr !== undefined) {
+      return PluginError.fromHttpStatus(
+        responseErr.status,
+        responseErr.message ?? defaultMessage,
+        { cause: err },
+      );
     }
     const httpStatus = extractHttpStatus(err);
     if (httpStatus !== undefined) {
-      return PluginError.fromHttpStatus(httpStatus, message, { cause: err });
+      const bodyMessage = extractBodyMessage(err);
+      return PluginError.fromHttpStatus(
+        httpStatus,
+        bodyMessage ?? defaultMessage,
+        { cause: err },
+      );
     }
-    return new PluginError("INTERNAL", message, { cause: err });
+    if (rawMessage !== undefined) {
+      if (REDIS_AUTH_ERROR_RE.test(rawMessage)) {
+        return new PluginError("UNAUTHORIZED", rawMessage, { cause: err });
+      }
+      if (REDIS_LOADING_ERROR_RE.test(rawMessage)) {
+        return new PluginError("UNAVAILABLE", rawMessage, { cause: err });
+      }
+    }
+    return new PluginError("INTERNAL", defaultMessage, { cause: err });
   }
 }
 

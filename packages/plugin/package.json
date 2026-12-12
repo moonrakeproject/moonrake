@@ -5,6 +5,9 @@
   "files": [
     "dist"
   ],
+  "bin": {
+    "moonrake-serve": "./dist/serve-bin.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
