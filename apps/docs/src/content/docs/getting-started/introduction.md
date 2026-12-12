@@ -1,38 +1,46 @@
 ---
 title: Introduction
-description: What Moonrake is and how it works as a light overlay on Kubernetes.
+description: What Moonrake is, its five declarative resources, and how its runtime-agnostic model runs on Kubernetes.
 ---
 
 :::caution[Alpha]
 Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, settings, and behaviour can change in breaking ways between releases. Do not run it in production yet.
 :::
 
-Moonrake is an open source platform for deploying applications on Kubernetes. Describe a project with four custom resources in `moonrake.io/v1alpha1` and get running, reachable workloads. GitHub Actions builds and pushes container images; a GitHub webhook tells Moonrake when to deploy.
+Moonrake is an open-source platform for deploying applications, databases, and stateful components on your own infrastructure. Describe projects with five declarative resources (`Project`, `Environment`, `Component`, `Instance`, and `Plugin`) and get running, reachable workloads. GitHub Actions builds and pushes container images; a GitHub webhook tells Moonrake when to deploy.
 
-## Four resources, plain Kubernetes underneath
+## Five declarative resources
 
 | Kind | Scope | What it manages |
 | --- | --- | --- |
-| `Project` | Cluster | Groups Environments and Services and holds shared project variables. Creates namespace `<project>`. |
-| `Environment` | Project namespace | A copy of the project such as `staging` or `production`. Creates namespace `<project>-<environment>`. |
-| `Service` | Project namespace | An application defined once per project: image repository, port, health check, resources, and default env. |
-| `ServiceInstance` | Environment namespace | A Service running in one Environment: release policy (`track` or `pin`), replicas, overrides, and domains. |
+| `Project` | Global | Groups Environments and Components and holds shared project variables. |
+| `Environment` | Project | An isolated deployment target such as `staging` or `production` with environment-level variables. |
+| `Component` | Project | An application or plugin-backed workload (such as Postgres or Valkey) defined once per project with its source or plugin settings, resources, and default env. |
+| `Instance` | Environment | A Component running in one Environment: per-environment settings, release policy (`track` or `pin`), replicas, overrides, and domains. |
+| `Plugin` | Global | A pinned OCI 1.1 artifact that registers portable component types, typed outputs, backend actions, and React UI panels. |
 
-Every Service automatically gets one `ServiceInstance` in every active Environment of its Project. Each instance reconciles into standard Kubernetes resources:
+Every `Component` automatically gets one `Instance` in every active `Environment` of its `Project`.
 
-- **Namespace** for every Project and Environment
-- **Deployment** and **ClusterIP Service** for every ServiceInstance
+## Runtime-agnostic architecture
+
+Moonrake's resource model and plugin SDK are designed to be runtime-agnostic. Components and plugins declare portable `workload`, `settings`, `outputs`, `actions`, and React `panels` without coupling to a specific orchestrator.
+
+**Kubernetes** is the first supported runtime backend. When running on Kubernetes, the five resources are represented as `moonrake.io/v1alpha1` custom resources and each `Instance` reconciles into standard Kubernetes objects:
+
+- **Namespace** for every Project (`<project>`) and Environment (`<project>-<environment>`)
+- **Deployment** or **StatefulSet** and **ClusterIP Service** for every Instance
 - **Gateway API `HTTPRoute`** when domains are configured
-- **Secret** for merged environment variables and copied pull credentials
+- **Secret** for merged environment variables, sensitive outputs, and copied pull credentials
 
 ## Design principles
 
-- **Removable at any time:** Everything Moonrake creates is plain Kubernetes. Uninstall the operator and your pods, Services, and HTTPRoutes keep serving traffic untouched.
-- **Kubernetes is the only datastore:** No external Postgres or control-plane database to back up or keep in sync. Even webhook delivery deduplication is stored in annotations and status fields.
-- **Standard Gateway API:** Works with Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik, or any other conformant Gateway API implementation without vendor-specific annotations.
-- **Native Kubernetes RBAC:** Permissions for the web UI and `kubectl` use the exact same four ClusterRoles (`moonrake-viewer`, `moonrake-deployer`, `moonrake-editor`, `moonrake-admin`) bound in Project or Environment namespaces.
+- **Removable at any time:** Moonrake compiles declarative resources into plain underlying runtime objects. On Kubernetes, uninstall the operator and your pods, Deployments, StatefulSets, Services, and HTTPRoutes keep serving traffic untouched.
+- **No external control-plane database:** Moonrake stores state directly in the runtime's native store — on Kubernetes, custom resources, annotations, and status fields — with no external Postgres or control-plane database to back up or keep in sync.
+- **Portable OCI plugins:** Extend Moonrake with databases, caches, queues, and custom services packaged as OCI 1.1 artifacts without writing orchestrator-specific manifests.
+- **Standard networking & access:** On Kubernetes, Moonrake uses standard Gateway API (Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik) without vendor-specific Ingress annotations, and enforces permissions for both the web UI and `kubectl` with native Kubernetes RBAC (`moonrake-viewer`, `moonrake-deployer`, `moonrake-editor`, `moonrake-admin`).
 
 ## Next steps
 
-- [Install Moonrake](/docs/getting-started/installation/) on any Kubernetes 1.30+ cluster.
+- [Install Moonrake](/docs/getting-started/installation/) on Kubernetes 1.30+.
 - Follow the [Quickstart](/docs/getting-started/quickstart/) to deploy an app from GitHub and promote it from staging to production.
+- Explore [Plugins Overview](/docs/plugins/) to add managed databases and stateful components or build your own.

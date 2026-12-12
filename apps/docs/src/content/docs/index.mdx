@@ -1,11 +1,11 @@
 ---
 title: Moonrake Documentation
-description: Deploy applications and managed components on your Kubernetes cluster using five custom resources and OCI plugins.
+description: Deploy applications, databases, and stateful components on your own infrastructure using five declarative resources and portable OCI plugins.
 template: doc
 tableOfContents: false
 hero:
   title: Moonrake Documentation
-  tagline: Deploy applications and managed components on your Kubernetes cluster using five custom resources and OCI plugins.
+  tagline: Deploy applications, databases, and stateful components on your own infrastructure using five declarative resources and portable OCI plugins.
   actions:
     - text: Install Moonrake
       link: /docs/getting-started/installation/
@@ -23,17 +23,17 @@ Moonrake is in alpha. Every release is an `-alpha` pre-release. Resources, setti
 
 ## Use Moonrake
 
-Install the operator, deploy your first workload, and promote immutable digests across environments.
+Install Moonrake, deploy your first workload, and promote immutable digests across environments.
 
 <CardGrid>
   <LinkCard
     title="Introduction"
-    description="Learn how Project, Environment, Component, Instance, and Plugin compile to standard Kubernetes resources."
+    description="Learn how Project, Environment, Component, Instance, and Plugin model workloads across runtime backends."
     href="/docs/getting-started/introduction/"
   />
   <LinkCard
     title="Installation"
-    description="Install the operator, CRDs, and web UI on Kubernetes 1.30+ with Helm."
+    description="Install Moonrake's Kubernetes runtime backend (operator, CRDs, and web UI) on Kubernetes 1.30+ with Helm."
     href="/docs/getting-started/installation/"
   />
   <LinkCard
@@ -50,7 +50,7 @@ Install the operator, deploy your first workload, and promote immutable digests 
 
 ## Plugins
 
-Install official plugins or build custom component types, backend actions, and UI panels.
+Install official plugins or build portable component types, backend actions, and React UI panels.
 
 <CardGrid>
   <LinkCard
@@ -60,34 +60,34 @@ Install official plugins or build custom component types, backend actions, and U
   />
   <LinkCard
     title="Build a Plugin"
-    description="Scaffold a plugin repository, define settings and workloads, test locally, and push an OCI artifact."
+    description="Scaffold a plugin repository, declare portable settings and workloads, test locally, and push an OCI artifact."
     href="/docs/plugins/build-a-plugin/"
   />
 </CardGrid>
 
 ## Guides & Reference
 
-Configure routing, authentication, Helm chart values, and cluster diagnostics.
+Configure routing, authentication, runtime settings, and diagnostics.
 
 <CardGrid>
   <LinkCard
     title="Domains & Gateway API"
-    description="Attach HTTPRoutes to Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, or Traefik."
+    description="Expose components on Kubernetes with Gateway API HTTPRoutes across Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, or Traefik."
     href="/docs/guides/domains-and-gateway/"
   />
   <LinkCard
     title="Access & SSO"
-    description="Configure Kubernetes RBAC roles and OpenID Connect single sign-on for the web UI."
+    description="Configure OpenID Connect single sign-on and Kubernetes RBAC roles for the web UI."
     href="/docs/guides/access-and-sso/"
   />
   <LinkCard
     title="API Reference"
-    description="Read field specifications and validation rules for Moonrake custom resources."
+    description="Read field specifications and validation rules for Project, Environment, Component, Instance, and Plugin."
     href="/docs/reference/api/"
   />
   <LinkCard
     title="Helm Configuration"
-    description="Configure chart values for Gateway routing, webhooks, OIDC, RBAC bindings, and resources."
+    description="Configure Helm chart values for the Kubernetes runtime backend, including Gateway routing, webhooks, OIDC, and RBAC."
     href="/docs/reference/helm-values/"
   />
 </CardGrid>

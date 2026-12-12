@@ -1,13 +1,13 @@
 ---
 title: Installation
-description: Install Moonrake on a Kubernetes 1.30+ cluster with kubectl or Helm.
+description: Install Moonrake's Kubernetes runtime backend on a Kubernetes 1.30+ cluster with kubectl or Helm.
 ---
 
 :::caution[Alpha]
 Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, settings, and behaviour can change in breaking ways between releases. Do not run it in production yet.
 :::
 
-You need a Kubernetes 1.30+ cluster and `kubectl`. Moonrake installs into the `moonrake` namespace: the operator, the web UI, admission policies, and the `moonrake.io/v1alpha1` CRDs.
+The current release ships with the Kubernetes runtime backend (Kubernetes 1.30+). You need a Kubernetes 1.30+ cluster and `kubectl`. Moonrake installs into the `moonrake` namespace: the operator, the web UI, admission policies, and the `moonrake.io/v1alpha1` CRDs.
 
 ## With kubectl
 

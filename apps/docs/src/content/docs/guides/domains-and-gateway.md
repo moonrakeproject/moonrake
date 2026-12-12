@@ -1,9 +1,9 @@
 ---
 title: Domains & Gateway API
-description: Expose Moonrake services, webhooks, and the web UI using standard Kubernetes Gateway API HTTPRoutes.
+description: Expose Moonrake components, webhooks, and the web UI on the Kubernetes runtime backend using standard Gateway API HTTPRoutes.
 ---
 
-Moonrake serves domains through standard Kubernetes **Gateway API `HTTPRoute`** resources rather than vendor-specific Ingress annotations. Any conformant implementation works: Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik, and others.
+On the Kubernetes runtime backend, Moonrake serves domains through standard Kubernetes **Gateway API `HTTPRoute`** resources rather than vendor-specific Ingress annotations. Any conformant implementation works: Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik, and others.
 
 ## Pointing Moonrake at a Gateway
 
@@ -45,18 +45,18 @@ spec:
 If you also expose the GitHub webhook receiver (`webhook.route.enabled=true`) or web UI (`ui.route.enabled=true`) on the same Gateway, make sure the listener also allows routes from the `moonrake` namespace (or set `from: All`).
 :::
 
-## Attaching domains to a ServiceInstance
+## Attaching domains to an Instance
 
 Add up to 10 hostnames under `spec.domains`:
 
 ```yaml
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: api
   namespace: acme-production
 spec:
-  service: api
+  component: api
   domains:
     - api.example.com
   release:

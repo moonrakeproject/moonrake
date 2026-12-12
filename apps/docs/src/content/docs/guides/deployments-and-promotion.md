@@ -1,27 +1,27 @@
 ---
 title: Deployments & Promotion
-description: Understand tag tracking, digest pinning, GitHub webhooks, service links, and environment variables.
+description: Understand tag tracking, digest pinning, GitHub webhooks, component links, and environment variables.
 ---
 
-Moonrake separates **what a service is** (`Service`) from **what runs in each environment** (`ServiceInstance`).
+Moonrake separates **what a component is** (`Component`) from **what runs in each environment** (`Instance`).
 
 ## Track vs. pin releases
 
-Every `ServiceInstance` specifies a `spec.release.type`:
+Every app `Instance` specifies a `spec.release.type`:
 
-- **`track`** follows a container tag (defaulting to `Service.spec.source.config.tag`). When a GitHub webhook arrives, the operator resolves the tag to its current `sha256` digest and updates the Deployment only if the digest changed.
+- **`track`** follows a container tag (defaulting to `Component.spec.source.config.tag`). When a GitHub webhook arrives, Moonrake resolves the tag to its current `sha256` digest and rolls out an update only if the digest changed.
 - **`pin`** runs one exact `sha256` digest (`spec.release.config.digest`). Webhook deliveries do not change pinned instances.
 
-Promoting staging to production pins production's `ServiceInstance` to `status.digest` from staging — no rebuild required.
+Promoting staging to production pins production's `Instance` to `status.digest` from staging — no rebuild required.
 
 ```yaml
 apiVersion: moonrake.io/v1alpha1
-kind: ServiceInstance
+kind: Instance
 metadata:
   name: api
   namespace: acme-production
 spec:
-  service: api
+  component: api
   replicas: 3
   release:
     type: pin
@@ -33,11 +33,11 @@ spec:
 
 Moonrake never polls container registries on a timer. When GitHub delivers a signed `registry_package` (`published`) or `workflow_run` (`completed` + `success`) webhook to `/hooks/github`:
 
-1. The receiver verifies the HMAC signature against matching Services' webhook Secrets.
-2. It patches `moonrake.io/resolve-requested: <X-GitHub-Delivery>` onto each tracking `ServiceInstance`.
-3. The controller resolves the tag once per unique delivery ID and records it in `status.lastResolvedRequest`.
+1. The receiver verifies the HMAC signature against matching Components' webhook secrets.
+2. It marks each tracking `Instance` with the GitHub delivery ID (`moonrake.io/resolve-requested: <X-GitHub-Delivery>`).
+3. The reconciler resolves the tag once per unique delivery ID and records it in `status.lastResolvedRequest`.
 
-Repeated deliveries are automatically deduplicated without external state. If a tag fails to resolve while an older image is already running, the existing Deployment stays up and retries every 30 seconds.
+Repeated deliveries are automatically deduplicated without external state. If a tag fails to resolve while an older image is already running, the existing workload stays up and retries every 30 seconds.
 
 ## Environment variables & precedence
 
@@ -45,21 +45,21 @@ Variables merge in four layers, where later layers override earlier ones:
 
 1. `Project.spec.variables` (plain values only)
 2. `Environment.spec.variables` (plain values only)
-3. `Service.spec.env` (plain values, `secretRef`, or `serviceRef`)
-4. `ServiceInstance.spec.env` (per-environment overrides)
+3. `Component.spec.env` (plain values, `secretRef`, or `componentRef`)
+4. `Instance.spec.env` (per-environment overrides)
 
-Project and Environment variables are merged into a `moonrake-environment-variables` Secret in each Environment namespace. Changing a variable updates the `moonrake.io/variables-hash` pod annotation and triggers a clean rolling update.
+Changing a variable triggers a clean rolling update of affected instances. On the Kubernetes runtime backend, Project and Environment variables are merged into a `moonrake-environment-variables` Secret in each Environment namespace and tracked via the `moonrake.io/variables-hash` pod annotation.
 
-## Typed service links (`serviceRef`)
+## Typed component links (`componentRef`)
 
-Services in the same Environment can reference each other's outputs without hardcoding cluster DNS names:
+Components in the same Environment can reference each other's outputs without hardcoding internal hostnames or connection strings:
 
 ```yaml
 spec:
   env:
     - name: CACHE_URL
       valueFrom:
-        serviceRef:
+        componentRef:
           name: redis
           output: internalUrl
     - name: DATABASE_PASSWORD
@@ -69,20 +69,22 @@ spec:
           key: password
 ```
 
-Available `serviceRef.output` values:
+App components publish four standard `componentRef.output` values:
 
 | Output | Value |
 | --- | --- |
-| `host` | In-cluster DNS name (`<name>.<namespace>.svc`) |
-| `port` | Container port from the target Service |
+| `host` | Internal network hostname (`<name>.<namespace>.svc` on Kubernetes) |
+| `port` | Container port from the target Component |
 | `internalUrl` | `http://<host>:<port>` |
-| `url` | Public URL of the target's first domain (`https://` if served by an HTTPS listener) |
+| `url` | Public URL of the target's first domain (`https://` if served over HTTPS) |
+
+Plugin-backed components can also publish custom typed outputs (for example `DATABASE_URL` or `HOST`) declared by the plugin. Outputs marked `sensitive` are injected securely without exposing their values in status fields.
 
 If a referenced dependency is not ready yet, the instance stays `Pending` with reason `DependencyNotReady` until the output resolves.
 
 ## Private registry pull secrets
 
-Configure `spec.source.config.pullSecret` with a `kubernetes.io/dockerconfigjson` Secret:
+On the Kubernetes runtime backend, configure `spec.source.config.pullSecret` with a `kubernetes.io/dockerconfigjson` Secret:
 
 - **`scope: Project`** (default): reads the Secret from the Project's namespace (`<project>`).
 - **`scope: Cluster`**: reads a shared Secret from the operator's release namespace (`moonrake`). Restrict which projects may use it via the `moonrake.io/projects` annotation (unset or `*` allows all projects).

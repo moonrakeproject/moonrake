@@ -1,9 +1,9 @@
 ---
 title: Access & SSO
-description: Manage permissions with Kubernetes RBAC and enable OpenID Connect single sign-on for the Moonrake web UI.
+description: Manage permissions with native Kubernetes RBAC and enable OpenID Connect single sign-on for the Moonrake web UI.
 ---
 
-Moonrake has no separate user database or proprietary permission layer. Access for both the web UI and `kubectl` is enforced by native Kubernetes RBAC.
+Moonrake has no separate user database or proprietary permission layer. On the Kubernetes runtime backend, access for both the web UI and `kubectl` is enforced by native Kubernetes RBAC.
 
 ## Built-in ClusterRoles
 
@@ -11,10 +11,10 @@ The Helm chart installs four cumulative ClusterRoles (which also aggregate into 
 
 | ClusterRole | Permissions |
 | --- | --- |
-| `moonrake-viewer` | Read Projects, Environments, Services, ServiceInstances, pods, logs, and events |
-| `moonrake-deployer` | Everything in `moonrake-viewer`, plus deploy, promote, and scale (`serviceinstances/deploy` and `serviceinstances/scale`) |
-| `moonrake-editor` | Everything in `moonrake-deployer`, plus edit Environments, Services, ServiceInstances, variables, and Secrets |
-| `moonrake-admin` | Everything in `moonrake-editor`, plus create/delete Projects and manage RoleBindings |
+| `moonrake-viewer` | Read Projects, Environments, Components, Instances, pods, logs, and events |
+| `moonrake-deployer` | Everything in `moonrake-viewer`, plus deploy, promote, and scale (`instances/deploy` and `instances/scale`) |
+| `moonrake-editor` | Everything in `moonrake-deployer`, plus edit Environments, Components, Instances, variables, and Secrets |
+| `moonrake-admin` | Everything in `moonrake-editor`, plus create/delete Projects, manage Plugins, and manage RoleBindings |
 
 ## Project vs. Environment bindings
 

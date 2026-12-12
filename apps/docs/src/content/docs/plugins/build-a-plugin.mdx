@@ -9,7 +9,7 @@ import { FileTree } from "@astrojs/starlight/components";
 Moonrake is in alpha. The `@moonrake/plugin` SDK and CLI commands can change between releases.
 :::
 
-This guide shows how to create a new Moonrake plugin, verify it locally, and package it as an OCI 1.1 artifact.
+This guide shows how to create a new Moonrake plugin with portable `workload`, `settings`, `outputs`, `actions`, and React `panels`, verify it locally, and package it as an OCI 1.1 artifact — without touching any orchestrator directly.
 
 ## Prerequisites
 
@@ -80,7 +80,7 @@ export const settings = z.object({
 });
 ```
 
-Open `src/components/cache/index.ts` to connect the settings schema to a Kubernetes workload and typed outputs with `defineComponent`:
+Open `src/components/cache/index.ts` to connect the settings schema to a portable workload specification and typed outputs with `defineComponent`:
 
 ```ts
 import { defineComponent } from "@moonrake/plugin";
@@ -103,7 +103,7 @@ export const cache = defineComponent({
   },
   outputs: {
     HOST: {
-      description: "Cluster DNS hostname for the component",
+      description: "Internal network hostname for the component",
       value: "{{ .service.host }}",
     },
   },
@@ -141,7 +141,7 @@ npm run typecheck
 npm test
 ```
 
-The generated `src/plugin.test.ts` runs `testPlugin(plugin).validate()` to check your manifest, settings schemas, actions, and panels without a Kubernetes cluster.
+The generated `src/plugin.test.ts` runs `testPlugin(plugin).validate()` to check your manifest, settings schemas, actions, and panels completely offline, without a running Moonrake server or runtime backend.
 
 ## 5. Run live development
 

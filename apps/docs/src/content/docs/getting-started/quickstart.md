@@ -3,7 +3,7 @@ title: Quickstart
 description: Deploy an app from GitHub Actions, expose a domain with Gateway API, and promote digests from staging to production.
 ---
 
-This walkthrough takes about 15 minutes from a clean cluster to a live domain and digest-pinned promotion.
+This walkthrough uses Moonrake's Kubernetes runtime backend and takes about 15 minutes from a clean cluster to a live domain and digest-pinned promotion.
 
 ## Prerequisites
 
@@ -88,7 +88,7 @@ EOF
 kubectl wait --for=jsonpath='{.status.phase}'=Active project/acme
 ```
 
-Moonrake creates the `acme` namespace for the project's Environments, Services, and Secrets. If your container image is private, create a pull Secret with `read:packages`:
+Moonrake creates the `acme` namespace for the project's Environments, Components, and Secrets. If your container image is private, create a pull Secret with `read:packages`:
 
 ```bash
 kubectl -n acme create secret docker-registry ghcr-pull \
@@ -106,7 +106,7 @@ kubectl -n acme create secret generic github-webhook \
 echo "$WEBHOOK_SECRET"
 ```
 
-## 5. Define Environments and Service
+## 5. Define Environments and Component
 
 Save as `acme.yaml` and run `kubectl apply -f acme.yaml`:
 
@@ -124,7 +124,7 @@ metadata:
   namespace: acme
 ---
 apiVersion: moonrake.io/v1alpha1
-kind: Service
+kind: Component
 metadata:
   name: api
   namespace: acme
@@ -149,10 +149,10 @@ spec:
     path: /healthz
 ```
 
-Moonrake creates the `acme-staging` and `acme-production` namespaces and an `api` `ServiceInstance` in each, tracking `main`. Watch them come up:
+Moonrake creates the `acme-staging` and `acme-production` namespaces and an `api` `Instance` in each, tracking `main`. Watch them come up:
 
 ```bash
-kubectl get si -A -w
+kubectl get inst -A -w
 ```
 
 ## 6. Connect the GitHub Webhook
@@ -169,18 +169,18 @@ In your app repository, open **Settings → Webhooks → Add webhook**:
 Push a commit to `main`. Once GitHub Actions pushes the new image, GitHub calls `/hooks/github` and Moonrake resolves `main` to the new `sha256` digest and rolls out every tracking instance:
 
 ```bash
-kubectl -n acme-staging get si api -w -o wide
+kubectl -n acme-staging get inst api -w -o wide
 ```
 
 ## 8. Attach a domain
 
-Domains belong to a specific `ServiceInstance`:
+Domains belong to a specific `Instance`:
 
 ```bash
-kubectl -n acme-production patch si api --type=merge \
+kubectl -n acme-production patch inst api --type=merge \
   -p '{"spec":{"domains":["api.example.com"]}}'
 
-kubectl -n acme-production get si api
+kubectl -n acme-production get inst api
 ```
 
 ## 9. Promote from staging to production
@@ -188,14 +188,14 @@ kubectl -n acme-production get si api
 Pin production to the exact verified `sha256` digest running in staging. Production stops following new webhook pushes until you promote again:
 
 ```bash
-DIGEST=$(kubectl -n acme-staging get si api -o jsonpath='{.status.digest}')
-kubectl -n acme-production patch si api --type=merge \
+DIGEST=$(kubectl -n acme-staging get inst api -o jsonpath='{.status.digest}')
+kubectl -n acme-production patch inst api --type=merge \
   -p "{\"spec\":{\"release\":{\"type\":\"pin\",\"config\":{\"digest\":\"$DIGEST\"}}}}"
 ```
 
 To resume tracking `main` in production:
 
 ```bash
-kubectl -n acme-production patch si api --type=merge \
+kubectl -n acme-production patch inst api --type=merge \
   -p '{"spec":{"release":{"type\":\"track\",\"config":null}}}'
 ```

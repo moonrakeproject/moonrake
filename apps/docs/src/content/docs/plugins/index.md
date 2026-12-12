@@ -1,28 +1,28 @@
 ---
 title: Plugins Overview
-description: Extend Moonrake with OCI plugins that add managed component types, actions, and UI panels.
+description: Extend Moonrake with portable OCI plugins that add managed component types, typed outputs, backend actions, and React UI panels.
 ---
 
 :::caution[Alpha]
 Moonrake is in alpha. Resources, CLI flags, and plugin APIs can change between releases. Do not run Moonrake in production yet.
 :::
 
-A Moonrake plugin is an OCI 1.1 artifact that adds one or more component types to a cluster. Each plugin defines settings schemas, Kubernetes workload templates, typed outputs, backend actions, and optional UI panels.
+A Moonrake plugin is an OCI 1.1 artifact that adds one or more component types to Moonrake. Each plugin declares portable `workload` specs, typed `settings` schemas, `outputs`, backend `actions`, and optional React `panels` — without touching any underlying orchestrator directly.
 
 ## How plugins work
 
-Moonrake uses five `moonrake.io/v1alpha1` custom resources: `Project`, `Environment`, `Component`, `Instance`, and `Plugin`.
+Moonrake uses five declarative resources: `Project`, `Environment`, `Component`, `Instance`, and `Plugin`.
 
-- A `Plugin` resource points to a pinned OCI artifact reference and declares its cluster or project scope.
-- The operator reads the plugin manifest and registers its component types.
+- A `Plugin` resource points to a pinned OCI artifact reference and declares its global or per-project scope.
+- Moonrake reads the plugin manifest and registers its component types, actions, and UI panels.
 - A `Component` resource selects a component type and configures its settings.
-- An `Instance` resource reconciles the component in a target `Environment` and creates plain Kubernetes resources (`Deployment`, `StatefulSet`, `Service`, `Secret`, `HTTPRoute`).
+- An `Instance` resource reconciles the component in a target `Environment`, translating the plugin's portable workload specification into native resources on the active runtime backend.
 
 If a plugin requests platform capabilities (such as `component:read`, `component:write`, or `jobs:run`), an administrator approves those capabilities during installation.
 
 ## Official plugin
 
-Moonrake ships all eight official components in a single built-in plugin (`ghcr.io/moonrakeproject/plugins`), pre-installed by default as `moonrake`. Each component runs plain workloads inside your Kubernetes cluster.
+Moonrake ships all eight official components in a single built-in plugin (`ghcr.io/moonrakeproject/plugins`), pre-installed by default as `moonrake`. Each component compiles down to native workloads on your runtime backend.
 
 | Component | Purpose |
 | --- | --- |

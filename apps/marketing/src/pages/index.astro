@@ -8,11 +8,11 @@ const current = release.current();
 const preRelease = current && current.stage !== "stable" ? current : undefined;
 
 const resourceMap = [
-  { crd: "Project", target: "Namespace and shared project scope" },
-  { crd: "Environment", target: "Isolated Namespace (staging, production)" },
-  { crd: "Component", target: "An app, database, or cache, defined once" },
-  { crd: "Instance", target: "A Component in one environment, with its own digest and overrides" },
-  { crd: "Plugin", target: "Component types such as PostgreSQL, Valkey, and NATS" },
+  { kind: "Project", target: "Shared project scope, variables, and access" },
+  { kind: "Environment", target: "Isolated deployment target (staging, production)" },
+  { kind: "Component", target: "An app, database, or cache, defined once" },
+  { kind: "Instance", target: "A Component in one environment, with its own digest and overrides" },
+  { kind: "Plugin", target: "Component types such as PostgreSQL, Valkey, and NATS" },
 ];
 
 // One entry per official component in plugins/src/components/; the site e2e test keeps them in sync.
@@ -40,13 +40,13 @@ const workspaceTabs = [
   },
   {
     id: "logs",
-    label: "Live pod logs",
+    label: "Live logs",
     caption:
-      "Stream stdout directly from running pods across replicas and inspect Kubernetes events when a rollout stalls.",
+      "Stream stdout directly from running replicas and inspect rollout events when a deploy stalls.",
     src: "/moonrake-logs.webp",
     width: 1188,
     height: 914,
-    alt: "Moonrake live pod logs streaming production requests for the api component",
+    alt: "Moonrake live logs streaming production requests for the api component",
   },
   {
     id: "canvas",
@@ -71,13 +71,13 @@ const workspaceTabs = [
     <meta name="theme-color" content="#0e1011" />
     <meta
       name="description"
-      content={`Open source platform for running apps and their databases on Kubernetes${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Deploy from GitHub, add PostgreSQL or Valkey from the canvas, and promote verified image digests.`}
+      content={`Open source platform for running apps and their databases on your own infrastructure${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Deploy from GitHub, add PostgreSQL or Valkey from the canvas, and promote verified image digests.`}
     />
     <meta property="og:site_name" content="Moonrake" />
-    <meta property="og:title" content="Moonrake — Deploy to your own Kubernetes" />
+    <meta property="og:title" content="Moonrake — Deploy to your own infrastructure" />
     <meta
       property="og:description"
-      content="Five custom resources, no external database, standard Gateway API routing. Everything keeps running if Moonrake is removed."
+      content="Five declarative resources, no external control-plane database, portable plugins. Everything keeps running if Moonrake is removed."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://moonrake.io/" />
@@ -86,16 +86,16 @@ const workspaceTabs = [
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="Moonrake — Deploy to your own Kubernetes. Four custom resources with plain Kubernetes underneath."
+      content="Moonrake — Deploy to your own infrastructure. Five declarative resources with portable plugins."
     />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Moonrake — Deploy to your own Kubernetes" />
+    <meta name="twitter:title" content="Moonrake — Deploy to your own infrastructure" />
     <meta
       name="twitter:description"
-      content="Deploy apps from GitHub Actions to your own Kubernetes cluster. Everything keeps running if Moonrake is removed."
+      content="Five declarative resources, no external control-plane database, portable plugins. Everything keeps running if Moonrake is removed."
     />
     <meta name="twitter:image" content="https://moonrake.io/og-image.png" />
-    <title>Moonrake — Deploy to your own Kubernetes</title>
+    <title>Moonrake — Deploy to your own infrastructure</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -189,7 +189,7 @@ const workspaceTabs = [
               )}
               <h1 class="m-h1" data-intro-part="headline">
                 <span class="m-line-mask"><span class="m-line" data-intro-line="1">Deploy to your</span></span>{" "}
-                <span class="m-line-mask"><span class="m-line" data-intro-line="2">own Kubernetes.</span></span>
+                <span class="m-line-mask"><span class="m-line" data-intro-line="2">own infrastructure.</span></span>
               </h1>
               <p class="m-lead mt-4" data-intro-part="lead">
                 Run apps and databases on your own cluster. Deploy from GitHub,
@@ -298,13 +298,15 @@ const workspaceTabs = [
             </div>
             <div class="min-w-0 lg:col-span-8">
               <h2 class="m-h2">
-                Five custom resources over plain Kubernetes.
+                Five declarative resources. Zero lock-in.
               </h2>
               <p class="m-lead mt-3">
                 Moonrake defines five types in{" "}
                 <code class="m-inline-code">moonrake.io/v1alpha1</code> and
-                compiles them into native cluster resources. GitHub Actions
-                notifies Moonrake by webhook, and promotion pins the exact{" "}
+                compiles them into native workloads on your cluster — starting
+                with Kubernetes today, without locking your apps or plugins to
+                a single runtime. GitHub Actions notifies Moonrake by webhook,
+                and promotion pins the exact{" "}
                 <code class="m-inline-code">sha256</code> digest without
                 rebuilding.
               </p>
@@ -320,7 +322,7 @@ const workspaceTabs = [
                       style="border-color: var(--m-line);"
                     >
                       <dt class="m-mono text-[13px] font-medium text-[#eef1f1] sm:col-span-4">
-                        {row.crd}
+                        {row.kind}
                       </dt>
                       <dd
                         class="m-0 text-[14px] sm:col-span-8"
@@ -337,22 +339,22 @@ const workspaceTabs = [
                 <div>
                   <h3 class="m-h3">Removable at any time</h3>
                   <p class="m-body mt-2">
-                    Uninstall the operator and your running pods and routes keep
-                    serving traffic.
+                    Uninstall Moonrake and your running workloads and routes
+                    keep serving traffic.
                   </p>
                 </div>
                 <div>
                   <h3 class="m-h3">Nothing extra to run</h3>
                   <p class="m-body mt-2">
-                    Moonrake keeps its state in Kubernetes, so it has no
-                    database of its own to back up.
+                    Moonrake keeps its state declaratively alongside your
+                    cluster, so it has no separate database to back up.
                   </p>
                 </div>
                 <div>
-                  <h3 class="m-h3">Standard Gateway API</h3>
+                  <h3 class="m-h3">Portable plugin model</h3>
                   <p class="m-body mt-2">
-                    Works with Envoy Gateway, Cilium, Istio, NGINX, or Traefik
-                    HTTPRoutes.
+                    Plugins declare typed settings, workloads, and React panels
+                    without coupling directly to the underlying orchestrator.
                   </p>
                 </div>
               </div>
@@ -443,8 +445,8 @@ const workspaceTabs = [
               <p class="m-lead mt-3">
                 Every edit writes a clean{" "}
                 <code class="m-inline-code">moonrake.io/v1alpha1</code> manifest.
-                Commit the same YAML to Git and inspect the compiled workloads
-                with <code class="m-inline-code">kubectl</code>.
+                Commit the same YAML to Git and inspect or version-control your
+                entire stack alongside your code.
               </p>
 
               <div class="m-code-panel mt-10">
@@ -488,7 +490,7 @@ const workspaceTabs = [
                 Self-host for free, or use Moonrake Cloud.
               </h2>
               <p class="m-lead mt-3">
-                The operator and web UI are Apache-2.0 open source with no
+                The control plane and web UI are Apache-2.0 open source with no
                 feature gates between self-hosted and managed clusters.
               </p>
 
@@ -516,8 +518,8 @@ const workspaceTabs = [
                       </span>
                     </div>
                     <p class="m-body mt-3.5">
-                      Run on Kubernetes 1.30+ with Gateway API on DigitalOcean,
-                      Hetzner, EKS, GKE, or bare metal.
+                      Run on any cluster — DigitalOcean, Hetzner, AWS, GCP, or
+                      bare metal (Kubernetes 1.30+ runtime available today).
                     </p>
                   </div>
                   <div class="mt-4">

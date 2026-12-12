@@ -1,9 +1,9 @@
 ---
 title: Helm Configuration
-description: Reference for Moonrake Helm chart values and operator binary flags.
+description: Reference for Moonrake's Kubernetes runtime backend Helm chart values and operator binary flags.
 ---
 
-Install or upgrade the chart from GitHub Container Registry:
+Install or upgrade the Kubernetes runtime backend chart from GitHub Container Registry:
 
 ```bash
 helm install moonrake oci://ghcr.io/moonrakeproject/charts/moonrake --version <version> \
