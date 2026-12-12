@@ -1,0 +1,16 @@
+{
+  "name": "@moonrake/e2e-fixture-broken",
+  "version": "1.0.0",
+  "description": "Self-contained E2E fixture plugin for testing browser fault isolation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node ../../../packages/cli/dist/bin.js build"
+  },
+  "dependencies": {
+    "@moonrake/plugin": "^0.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^4.0.0"
+  }
+}

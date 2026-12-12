@@ -1,0 +1,6 @@
+apiVersion: v2
+name: echo
+description: Lightweight busybox HTTP echo responder for Moonrake E2E tests
+type: application
+version: 1.0.0
+appVersion: "1.36"

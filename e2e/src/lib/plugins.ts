@@ -25,6 +25,13 @@ export interface ResolvePluginRefArgs {
   env?: Readonly<Record<string, string | undefined>>;
 }
 
+export interface FixturePluginRefs {
+  readonly echoV1: string | null;
+  readonly echoV2: string | null;
+  readonly echoV2ExpandedPerms: string | null;
+  readonly broken: string | null;
+}
+
 export interface PluginSseError {
   readonly code: string;
   readonly message: string;
@@ -159,6 +166,36 @@ function resolvePluginRef(args: ResolvePluginRefArgs): string | null {
   }
   const tag = args.tag ?? env["E2E_PLUGIN_TAG"]?.trim() ?? "v0.1.0";
   return `${registry}/plugin-${args.name}:${tag}`;
+}
+
+function resolveFixtureRefs(
+  args: PluginRegistryEnvArgs = {},
+): FixturePluginRefs {
+  const env = args.env ?? process.env;
+  return {
+    echoV1: resolvePluginRef({
+      name: "echo",
+      tag: "1.0.0",
+      env,
+    }),
+    echoV2: resolvePluginRef({
+      name: "echo",
+      tag: "2.0.0",
+      overrideEnvVar: "E2E_PLUGIN_ECHO_UPGRADE_REF",
+      env,
+    }),
+    echoV2ExpandedPerms: resolvePluginRef({
+      name: "echo",
+      tag: "2.1.0",
+      overrideEnvVar: "E2E_PLUGIN_ECHO_EXPANDED_PERMS_REF",
+      env,
+    }),
+    broken: resolvePluginRef({
+      name: "broken",
+      tag: "1.0.0",
+      env,
+    }),
+  };
 }
 
 function buildSseEvent(
@@ -588,6 +625,7 @@ export const plugins = {
   getPluginRegistry,
   hasPluginRegistry,
   resolvePluginRef,
+  resolveFixtureRefs,
   parseSseText,
   parseSseStream,
   createCliWorkspace,

@@ -2,9 +2,11 @@
 # Local kind cluster for Moonrake development, e2e tests and CI.
 #
 #   hack/cluster.sh up                  cluster + Gateway API CRDs, no install
-#   hack/cluster.sh deploy [--ui] [--dex] [-- <helm args>]
+#   hack/cluster.sh deploy [--ui] [--dex] [--plugins] [-- <helm args>]
 #                                       build images, install the chart; --ui
-#                                       adds the web UI, --dex an OIDC provider
+#                                       adds the web UI, --dex an OIDC provider,
+#                                       --plugins starts a local OCI registry
+#                                       and pushes E2E fixture plugins
 #   hack/cluster.sh ensure              up, then deploy only if Moonrake is missing
 #   hack/cluster.sh password            print the UI admin password
 #   hack/cluster.sh down                delete the cluster and its kubeconfig
@@ -77,11 +79,12 @@ dex() {
 }
 
 deploy() {
-  local ui=false use_dex=false
+  local ui=false use_dex=false use_plugins=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --ui) ui=true; shift ;;
       --dex) use_dex=true; shift ;;
+      --plugins) use_plugins=true; shift ;;
       --) shift; break ;;
       *) echo "unknown deploy flag: $1" >&2; exit 2 ;;
     esac
@@ -116,6 +119,11 @@ deploy() {
     )
   fi
 
+  local plugin_args=()
+  if [ "${use_plugins}" = true ]; then
+    plugin_args=(--set plugins.ociInsecure=true)
+  fi
+
   # Helm installs CRDs only on first install; apply them so reruns upgrade them.
   kubectl apply --server-side -f "${ROOT}/apps/operator/chart/crds" >/dev/null
   helm upgrade --install moonrake "${ROOT}/apps/operator/chart" \
@@ -123,7 +131,7 @@ deploy() {
     --set image.repository="${OPERATOR_IMAGE%:*}" \
     --set image.tag="${OPERATOR_IMAGE##*:}" \
     --set image.pullPolicy=Never \
-    "${ui_args[@]}" "${oidc_args[@]}" "$@" \
+    "${ui_args[@]}" "${oidc_args[@]}" "${plugin_args[@]}" "$@" \
     --wait --timeout 3m
   kubectl -n moonrake rollout restart deployment -l app.kubernetes.io/instance=moonrake >/dev/null
   kubectl -n moonrake rollout status deployment/moonrake --timeout=120s
@@ -131,6 +139,10 @@ deploy() {
     kubectl -n moonrake rollout status deployment/moonrake-ui --timeout=120s
     echo "UI: kubectl -n moonrake port-forward svc/moonrake-ui 8080:8080, then http://localhost:8080"
     echo "Log in as admin with the password from: pnpm cluster:password"
+  fi
+  if [ "${use_plugins}" = true ]; then
+    bash "${HACK}/push-e2e-plugins.sh"
+    echo "Plugins: export E2E_PLUGIN_REGISTRY=registry.${E2E_REGISTRY_NAMESPACE:-moonrake-e2e}.svc.cluster.local:5000"
   fi
 }
 

@@ -4,7 +4,7 @@ import { api, expect, k8s, plugins, test } from "../lib/index.ts";
 test.describe("plugins: fault isolation", () => {
   test.skip(
     !plugins.hasPluginRegistry(),
-    "Set E2E_PLUGIN_REGISTRY (e.g. ghcr.io/moonrake) to run plugin fault-isolation specs.",
+    "Set E2E_PLUGIN_REGISTRY (e.g. registry.moonrake-e2e.svc.cluster.local:5000) to run plugin fault-isolation specs.",
   );
 
   test("scaling plugin backend to 0 isolates 503 PLUGIN_UNAVAILABLE while workload & core tabs stay healthy", async ({
@@ -12,27 +12,27 @@ test.describe("plugins: fault isolation", () => {
     request,
     slug,
   }) => {
-    const postgresRef = plugins.resolvePluginRef({ name: "postgres" });
-    if (!postgresRef) {
-      test.skip(true, "Missing postgres OCI ref");
+    const { echoV1: echoRef } = plugins.resolveFixtureRefs();
+    if (!echoRef) {
+      test.skip(true, "Missing echo fixture OCI ref");
       return;
     }
 
     await api.plugins.ensureInstalled(request, {
-      name: "postgres",
-      ref: postgresRef,
+      name: "echo",
+      ref: echoRef,
     });
-    await k8s.plugins.waitForPluginPhase({ name: "postgres", phase: "Ready" });
+    await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
 
     await api.createProject(request, slug);
     await k8s.rbac.waitForNamespace(`${slug}-production`);
 
     await api.createPluginComponent(request, {
       project: slug,
-      name: "pg",
-      plugin: "postgres",
-      componentType: "postgres",
-      settings: { database: "app", storageSize: "1Gi" },
+      name: "echo-a",
+      plugin: "echo",
+      componentType: "echo",
+      settings: { greeting: "isolation-test" },
     });
 
     await expect
@@ -40,17 +40,17 @@ test.describe("plugins: fault isolation", () => {
         async () => {
           const inst = await k8s.plugins.getInstance(
             `${slug}-production`,
-            "pg",
+            "echo-a",
           );
           return inst.phase ?? "";
         },
-        { timeout: 150_000, intervals: [2_000, 3_000] },
+        { timeout: 90_000, intervals: [1_000, 2_000] },
       )
       .toBe("Running");
 
-    // Scale plugin backend Deployment in moonrake-plugin-postgres to 0 replicas.
+    // Scale plugin backend Deployment in moonrake-plugin-echo to 0 replicas.
     const scaled = await k8s.plugins.scaleBackend({
-      plugin: "postgres",
+      plugin: "echo",
       replicas: 0,
     });
     expect(scaled.length).toBeGreaterThan(0);
@@ -63,10 +63,9 @@ test.describe("plugins: fault isolation", () => {
             const res = await api.actions.invoke(request, {
               project: slug,
               env: "production",
-              component: "pg",
-              plugin: "postgres",
-              action: "query",
-              payload: { sql: "SELECT 1;", readOnly: true },
+              component: "echo-a",
+              plugin: "echo",
+              action: "info",
             });
             return `${res.status}:${res.errorCode ?? ""}`;
           },
@@ -76,24 +75,23 @@ test.describe("plugins: fault isolation", () => {
 
       await page.goto(`/projects/${slug}/environments/production/components`);
       await page
-        .locator('[data-testid="component.node"][data-name="pg"]')
+        .locator('[data-testid="component.node"][data-name="echo-a"]')
         .click();
       const drawer = page.getByTestId("component.drawer");
       await expect(drawer).toBeVisible();
 
       await page
-        .getByTestId("component.drawer.tab.plugin:postgres:sql-console")
+        .getByTestId("component.drawer.tab.plugin:echo:console")
         .click();
-      await drawer.getByRole("button", { name: /Run Read-Only/i }).click();
       await expect(drawer).toContainText(
-        /Plugin "postgres" is unavailable|unavailable/i,
+        /Plugin "echo" is unavailable|unavailable/i,
         { timeout: 20_000 },
       );
 
-      // (b) The user's running PostgreSQL workload stays Running.
+      // (b) The user's running echo workload stays Running.
       const pods = await k8s.plugins.listWorkloadPods(
         `${slug}-production`,
-        "pg",
+        "echo-a",
       );
       expect(pods.some((p) => p.status?.phase === "Running")).toBe(true);
 
@@ -104,7 +102,7 @@ test.describe("plugins: fault isolation", () => {
       ).toHaveAttribute("aria-selected", "true");
 
       const logsRes = await request.get(
-        `/api/projects/${slug}/environments/production/components/pg/logs`,
+        `/api/projects/${slug}/environments/production/components/echo-a/logs`,
       );
       expect(logsRes.status()).toBe(200);
       await drawer.getByRole("tab", { name: "Logs" }).click();
@@ -114,7 +112,7 @@ test.describe("plugins: fault isolation", () => {
       );
 
       const eventsRes = await request.get(
-        `/api/projects/${slug}/environments/production/components/pg/events`,
+        `/api/projects/${slug}/environments/production/components/echo-a/events`,
       );
       expect(eventsRes.status()).toBe(200);
       await drawer.getByRole("tab", { name: "Events" }).click();
@@ -123,7 +121,7 @@ test.describe("plugins: fault isolation", () => {
         "true",
       );
     } finally {
-      await k8s.plugins.scaleBackend({ plugin: "postgres", replicas: 1 });
+      await k8s.plugins.scaleBackend({ plugin: "echo", replicas: 1 });
     }
 
     // Confirm plugin recovers once scaled back to 1.
@@ -133,10 +131,9 @@ test.describe("plugins: fault isolation", () => {
           const res = await api.actions.invoke(request, {
             project: slug,
             env: "production",
-            component: "pg",
-            plugin: "postgres",
-            action: "query",
-            payload: { sql: "SELECT 1;", readOnly: true },
+            component: "echo-a",
+            plugin: "echo",
+            action: "info",
           });
           return res.status;
         },
@@ -144,53 +141,162 @@ test.describe("plugins: fault isolation", () => {
       )
       .toBe(200);
   });
-});
 
-test.describe("plugins: schema migration & permission re-approval on upgrade", () => {
-  test("upgrading plugin schema version runs gojq migration and records pre-migration backup annotation", async ({
+  test("broken-plugin render crash and entry.js load crash are isolated without crashing the component drawer", async ({
+    page,
     request,
     slug,
   }) => {
-    const v1Ref = plugins.resolvePluginRef({ name: "postgres" });
-    const v2Ref = plugins.resolvePluginRef({
-      name: "postgres",
-      overrideEnvVar: "E2E_PLUGIN_POSTGRES_UPGRADE_REF",
-    });
-    const hasDistinctUpgradeRef =
-      Boolean(process.env["E2E_PLUGIN_POSTGRES_UPGRADE_REF"]?.trim()) &&
-      Boolean(v1Ref) &&
-      v1Ref !== v2Ref;
-
-    test.skip(
-      !hasDistinctUpgradeRef || !v1Ref || !v2Ref,
-      "Set E2E_PLUGIN_REGISTRY and E2E_PLUGIN_POSTGRES_UPGRADE_REF (a schema v2 bundle) to run migration upgrade specs.",
-    );
-    if (!v1Ref || !v2Ref) return;
+    const { echoV1: echoRef, broken: brokenRef } = plugins.resolveFixtureRefs();
+    if (!echoRef || !brokenRef) {
+      test.skip(true, "Missing echo or broken fixture OCI ref");
+      return;
+    }
 
     await api.plugins.ensureInstalled(request, {
-      name: "postgres",
-      ref: v1Ref,
+      name: "echo",
+      ref: echoRef,
     });
-    await k8s.plugins.waitForPluginPhase({ name: "postgres", phase: "Ready" });
+    await api.plugins.ensureInstalled(request, {
+      name: "broken",
+      ref: brokenRef,
+    });
+    await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
+    await k8s.plugins.waitForPluginPhase({ name: "broken", phase: "Ready" });
 
     await api.createProject(request, slug);
     await k8s.rbac.waitForNamespace(`${slug}-production`);
 
     await api.createPluginComponent(request, {
       project: slug,
-      name: "pg",
-      plugin: "postgres",
-      componentType: "postgres",
+      name: "broken-a",
+      plugin: "broken",
+      componentType: "broken",
+      settings: { label: "crash-test" },
+    });
+    await api.createPluginComponent(request, {
+      project: slug,
+      name: "echo-a",
+      plugin: "echo",
+      componentType: "echo",
+      settings: { greeting: "healthy-sibling" },
+    });
+
+    for (const component of ["broken-a", "echo-a"]) {
+      await expect
+        .poll(
+          async () =>
+            (await k8s.plugins.getInstance(`${slug}-production`, component))
+              .phase ?? "",
+          { timeout: 90_000, intervals: [1_000, 2_000] },
+        )
+        .toBe("Running");
+    }
+
+    try {
+      // 1. Panel component throw is caught by PluginPanelBoundary while core tabs stay healthy.
+      await page.goto(`/projects/${slug}/environments/production/components`);
+      await page
+        .locator('[data-testid="component.node"][data-name="broken-a"]')
+        .click();
+      const drawer = page.getByTestId("component.drawer");
+      await expect(drawer).toBeVisible();
+
+      await page
+        .getByTestId("component.drawer.tab.plugin:broken:crash")
+        .click();
+      await expect(drawer).toContainText(/Failed to render "Crash Panel"/i, {
+        timeout: 20_000,
+      });
+
+      await drawer.getByRole("tab", { name: "Settings" }).click();
+      await expect(
+        drawer.getByRole("tab", { name: "Settings" }),
+      ).toHaveAttribute("aria-selected", "true");
+
+      // 2. Throwing entry.js during dynamic import is caught by loadPluginEntry; sibling echo panel & core tabs stay healthy.
+      await page.goto(
+        `/projects/${slug}/environments/production/components?crashEntry=1`,
+      );
+      await page
+        .locator('[data-testid="component.node"][data-name="broken-a"]')
+        .click();
+      await expect(drawer).toBeVisible();
+      await expect(
+        page.getByTestId("component.drawer.tab.plugin:broken:crash"),
+      ).toHaveCount(0);
+      await drawer.getByRole("tab", { name: "Settings" }).click();
+      await expect(
+        drawer.getByRole("tab", { name: "Settings" }),
+      ).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Escape");
+
+      await page
+        .locator('[data-testid="component.node"][data-name="echo-a"]')
+        .click();
+      await expect(drawer).toBeVisible();
+      await page
+        .getByTestId("component.drawer.tab.plugin:echo:console")
+        .click();
+      await expect(page.getByTestId("echo-info-output")).toContainText(
+        "healthy-sibling",
+        { timeout: 20_000 },
+      );
+    } finally {
+      await api.plugins.remove(request, { name: "broken", force: true });
+    }
+  });
+});
+
+test.describe("plugins: schema migration & permission re-approval on upgrade", () => {
+  test.skip(
+    !plugins.hasPluginRegistry(),
+    "Set E2E_PLUGIN_REGISTRY (e.g. registry.moonrake-e2e.svc.cluster.local:5000) to run plugin upgrade specs.",
+  );
+
+  test("upgrading plugin schema version runs gojq migration and records pre-migration backup annotation", async ({
+    request,
+    slug,
+  }) => {
+    const { echoV1: v1Ref, echoV2: v2Ref } = plugins.resolveFixtureRefs();
+    if (!v1Ref || !v2Ref || v1Ref === v2Ref) {
+      test.skip(true, "Missing distinct echo v1 and v2 OCI refs");
+      return;
+    }
+
+    // Ensure echo is installed at v1.0.0 before creating the v1 component.
+    await api.plugins.remove(request, { name: "echo", force: true });
+    if (
+      await k8s.plugins.namespaceExists(k8s.plugins.pluginNamespace("echo"))
+    ) {
+      await k8s.plugins.waitForNamespaceDeleted(
+        k8s.plugins.pluginNamespace("echo"),
+      );
+    }
+    await api.plugins.ensureInstalled(request, {
+      name: "echo",
+      ref: v1Ref,
+    });
+    await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
+
+    await api.createProject(request, slug);
+    await k8s.rbac.waitForNamespace(`${slug}-production`);
+
+    await api.createPluginComponent(request, {
+      project: slug,
+      name: "echo-a",
+      plugin: "echo",
+      componentType: "echo",
       schemaVersion: 1,
-      settings: { database: "app", storageSize: "1Gi" },
+      settings: { greeting: "hi-from-v1" },
     });
 
     await expect
       .poll(
         async () =>
-          (await k8s.plugins.getInstance(`${slug}-production`, "pg")).phase ??
-          "",
-        { timeout: 150_000, intervals: [2_000, 3_000] },
+          (await k8s.plugins.getInstance(`${slug}-production`, "echo-a"))
+            .phase ?? "",
+        { timeout: 90_000, intervals: [1_000, 2_000] },
       )
       .toBe("Running");
 
@@ -203,41 +309,47 @@ test.describe("plugins: schema migration & permission re-approval on upgrade", (
     try {
       const updateRes = await plugins.runCli({
         workspace: cli,
-        args: ["plugin", "update", "postgres", v2Ref, "--yes", "--json"],
+        args: ["plugin", "update", "echo", v2Ref, "--yes", "--json"],
       });
       expect(updateRes.exitCode, updateRes.stderr).toBe(0);
 
       await k8s.plugins.waitForPluginPhase({
-        name: "postgres",
+        name: "echo",
         phase: "Ready",
       });
 
-      // Wait for automatic gojq migration to bump schemaVersion & write backup annotation.
+      // Wait for live in-operator gojq v1 -> v2 migration to bump schemaVersion and rename greeting -> message.
       await expect
         .poll(
           async () => {
-            const inst = await k8s.plugins.getInstance(
-              `${slug}-production`,
-              "pg",
-            );
-            return inst.schemaVersion ?? 0;
+            const comp = await k8s.plugins.getComponent(slug, "echo-a");
+            return comp.schemaVersion ?? 0;
           },
-          { timeout: 120_000, intervals: [2_000, 3_000] },
+          { timeout: 90_000, intervals: [1_000, 2_000] },
         )
         .toBeGreaterThanOrEqual(2);
 
-      const migrated = await k8s.plugins.getInstance(
-        `${slug}-production`,
-        "pg",
-      );
+      const migratedComp = await k8s.plugins.getComponent(slug, "echo-a");
+      expect(migratedComp.settings["message"]).toBe("hi-from-v1");
+      expect(migratedComp.settings["greeting"]).toBeUndefined();
+
       const backupJson =
-        migrated.annotations[k8s.plugins.PRE_MIGRATION_BACKUP_ANNOTATION];
+        migratedComp.annotations[k8s.plugins.PRE_MIGRATION_BACKUP_ANNOTATION];
       expect(backupJson).toBeDefined();
       expect(() => JSON.parse(backupJson ?? "")).not.toThrow();
-      expect(migrated.phase).toBe("Running");
+      expect(backupJson).toContain("hi-from-v1");
+
+      await expect
+        .poll(
+          async () =>
+            (await k8s.plugins.getInstance(`${slug}-production`, "echo-a"))
+              .phase ?? "",
+          { timeout: 60_000, intervals: [1_000, 2_000] },
+        )
+        .toBe("Running");
     } finally {
       cli.cleanup();
-      await api.plugins.update(request, { name: "postgres", ref: v1Ref });
+      await api.plugins.remove(request, { name: "echo", force: true });
     }
   });
 
@@ -245,44 +357,44 @@ test.describe("plugins: schema migration & permission re-approval on upgrade", (
     page,
     request,
   }) => {
-    const baseRef = plugins.resolvePluginRef({ name: "postgres" });
-    const expandedRef = plugins.resolvePluginRef({
-      name: "postgres",
-      overrideEnvVar: "E2E_PLUGIN_POSTGRES_EXPANDED_PERMS_REF",
-    });
-    const hasExpandedRef =
-      Boolean(process.env["E2E_PLUGIN_POSTGRES_EXPANDED_PERMS_REF"]?.trim()) &&
-      Boolean(baseRef) &&
-      baseRef !== expandedRef;
+    const { echoV1: baseRef, echoV2ExpandedPerms: expandedRef } =
+      plugins.resolveFixtureRefs();
+    if (!baseRef || !expandedRef || baseRef === expandedRef) {
+      test.skip(true, "Missing distinct echo base and expanded-perms OCI refs");
+      return;
+    }
 
-    test.skip(
-      !hasExpandedRef || !baseRef || !expandedRef,
-      "Set E2E_PLUGIN_REGISTRY and E2E_PLUGIN_POSTGRES_EXPANDED_PERMS_REF to run permission expansion re-approval specs.",
-    );
-    if (!baseRef || !expandedRef) return;
+    await api.plugins.remove(request, { name: "echo", force: true });
+    if (
+      await k8s.plugins.namespaceExists(k8s.plugins.pluginNamespace("echo"))
+    ) {
+      await k8s.plugins.waitForNamespaceDeleted(
+        k8s.plugins.pluginNamespace("echo"),
+      );
+    }
 
     await api.plugins.ensureInstalled(request, {
-      name: "postgres",
+      name: "echo",
       ref: baseRef,
     });
-    await k8s.plugins.waitForPluginPhase({ name: "postgres", phase: "Ready" });
+    await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
 
     try {
-      // Point Plugin CR directly at expanded-permissions ref without approving new rules.
-      await k8s.plugins.patchPluginRef({ name: "postgres", ref: expandedRef });
+      // Point Plugin CR directly at expanded-permissions ref without approving new batch/jobs rules.
+      await k8s.plugins.patchPluginRef({ name: "echo", ref: expandedRef });
 
       await k8s.plugins.waitForPluginPhase({
-        name: "postgres",
+        name: "echo",
         phase: "PendingApproval",
       });
 
       // UI shows PendingApproval and requires explicit checkbox re-approval.
       await page.goto("/plugins");
-      await expect(page.getByTestId("plugin-status-postgres")).toContainText(
+      await expect(page.getByTestId("plugin-status-echo")).toContainText(
         /Pending approval/i,
       );
 
-      await page.getByTestId("plugin-update-postgres").click();
+      await page.getByTestId("plugin-update-echo").click();
       await page.getByTestId("plugin-ref-input").fill(expandedRef);
       await page.getByTestId("plugin-inspect-submit").click();
       await expect(page.getByTestId("plugin-review-step")).toBeVisible({
@@ -295,23 +407,14 @@ test.describe("plugins: schema migration & permission re-approval on upgrade", (
       await page.getByTestId("plugin-confirm-install").click();
 
       await k8s.plugins.waitForPluginPhase({
-        name: "postgres",
+        name: "echo",
         phase: "Ready",
       });
-      await expect(page.getByTestId("plugin-status-postgres")).toContainText(
+      await expect(page.getByTestId("plugin-status-echo")).toContainText(
         /Ready/i,
       );
     } finally {
-      const inspectedBase = await api.plugins.inspect(request, {
-        ref: baseRef,
-      });
-      if (inspectedBase.ok && inspectedBase.data) {
-        await api.plugins.update(request, {
-          name: "postgres",
-          ref: baseRef,
-          approvedPermissions: inspectedBase.data.declaredPermissions,
-        });
-      }
+      await api.plugins.remove(request, { name: "echo", force: true });
     }
   });
 });

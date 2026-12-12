@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "greeting": {
+      "default": "hello",
+      "description": "Greeting message returned by the echo responder",
+      "title": "Greeting",
+      "type": "string",
+      "x-moonrake": {
+        "group": "General",
+        "order": 0,
+        "widget": "text"
+      }
+    },
+    "secretToken": {
+      "description": "Optional write-only secret token stored in a Kubernetes Secret",
+      "format": "password",
+      "title": "Secret Token",
+      "type": "string",
+      "writeOnly": true,
+      "x-moonrake": {
+        "group": "Security",
+        "order": 1,
+        "widget": "password"
+      }
+    },
+    "upstreamUrl": {
+      "description": "Optional upstream service URL wired via varRef",
+      "title": "Upstream URL",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Wiring",
+        "order": 2,
+        "varRef": true,
+        "widget": "text"
+      }
+    }
+  },
+  "required": ["greeting"],
+  "type": "object"
+}

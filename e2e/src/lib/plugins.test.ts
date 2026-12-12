@@ -87,6 +87,20 @@ describe("plugins.resolvePluginRef", () => {
       }),
       "localhost:5000/custom-pg:v10.0.0",
     );
+
+    const fixtures = plugins.resolveFixtureRefs({
+      env: {
+        E2E_PLUGIN_REGISTRY: "registry.moonrake-e2e.svc.cluster.local:5000/",
+      },
+    });
+    assert.deepEqual(fixtures, {
+      echoV1: "registry.moonrake-e2e.svc.cluster.local:5000/plugin-echo:1.0.0",
+      echoV2: "registry.moonrake-e2e.svc.cluster.local:5000/plugin-echo:2.0.0",
+      echoV2ExpandedPerms:
+        "registry.moonrake-e2e.svc.cluster.local:5000/plugin-echo:2.1.0",
+      broken:
+        "registry.moonrake-e2e.svc.cluster.local:5000/plugin-broken:1.0.0",
+    });
   });
 });
 

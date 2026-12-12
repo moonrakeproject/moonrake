@@ -55,6 +55,28 @@ export default defineConfig({
     {
       name: "chromium",
       dependencies: ["setup"],
+      testIgnore: /plugins-.*\.spec\.ts/,
+      use: { browserName: "chromium", storageState: storageState("admin") },
+    },
+    {
+      name: "plugins-lifecycle",
+      dependencies: ["setup"],
+      testMatch: /plugins-lifecycle\.spec\.ts/,
+      fullyParallel: false,
+      use: { browserName: "chromium", storageState: storageState("admin") },
+    },
+    {
+      name: "plugins-rbac-and-actions",
+      dependencies: ["plugins-lifecycle"],
+      testMatch: /plugins-rbac-and-actions\.spec\.ts/,
+      fullyParallel: false,
+      use: { browserName: "chromium", storageState: storageState("admin") },
+    },
+    {
+      name: "plugins-upgrade-and-isolation",
+      dependencies: ["plugins-rbac-and-actions"],
+      testMatch: /plugins-upgrade-and-isolation\.spec\.ts/,
+      fullyParallel: false,
       use: { browserName: "chromium", storageState: storageState("admin") },
     },
   ],

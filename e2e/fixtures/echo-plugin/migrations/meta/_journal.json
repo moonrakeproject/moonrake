@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "entries": [
+    {
+      "componentType": "echo",
+      "schemaVersion": 1,
+      "tag": "0001_initial",
+      "snapshot": "meta/echo_v1.snapshot.json",
+      "when": 1797045152058
+    }
+  ]
+}

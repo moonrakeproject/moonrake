@@ -6,6 +6,7 @@ import type {
   V1Role,
   V1RoleBinding,
   V1Secret,
+  V1Service,
 } from "@kubernetes/client-node";
 import { expect } from "@playwright/test";
 
@@ -50,6 +51,14 @@ export interface InstanceCr {
   readonly schemaVersion?: number;
   readonly settings: Readonly<Record<string, unknown>>;
   readonly phase?: string;
+}
+
+export interface ComponentCr {
+  readonly name: string;
+  readonly namespace: string;
+  readonly annotations: Readonly<Record<string, string>>;
+  readonly schemaVersion?: number;
+  readonly settings: Readonly<Record<string, unknown>>;
 }
 
 export interface WaitForPluginPhaseArgs {
@@ -155,6 +164,23 @@ function parseInstanceCr(raw: unknown): InstanceCr {
     schemaVersion: readNumber(spec, "schemaVersion"),
     settings: rawSettings,
     phase: readString(status, "phase"),
+  };
+}
+
+function parseComponentCr(raw: unknown): ComponentCr {
+  if (!isRecord(raw)) {
+    throw new Error("Invalid Component custom resource response");
+  }
+  const meta = isRecord(raw["metadata"]) ? raw["metadata"] : {};
+  const spec = isRecord(raw["spec"]) ? raw["spec"] : {};
+  const rawSettings = isRecord(spec["settings"]) ? spec["settings"] : {};
+
+  return {
+    name: readString(meta, "name") ?? "",
+    namespace: readString(meta, "namespace") ?? "",
+    annotations: readStringMap(meta["annotations"]),
+    schemaVersion: readNumber(spec, "schemaVersion"),
+    settings: rawSettings,
   };
 }
 
@@ -301,6 +327,15 @@ export async function listBackendDeployments(
   return list.items;
 }
 
+export async function listBackendServices(
+  pluginName: string,
+): Promise<V1Service[]> {
+  const list = await core().listNamespacedService({
+    namespace: pluginNamespace(pluginName),
+  });
+  return list.items;
+}
+
 export async function scaleBackend(
   args: ScalePluginBackendArgs,
 ): Promise<string[]> {
@@ -360,6 +395,20 @@ export async function getInstance(
     name,
   });
   return parseInstanceCr(raw);
+}
+
+export async function getComponent(
+  namespace: string,
+  name: string,
+): Promise<ComponentCr> {
+  const raw: unknown = await custom().getNamespacedCustomObject({
+    group,
+    version,
+    namespace,
+    plural: "components",
+    name,
+  });
+  return parseComponentCr(raw);
 }
 
 export async function listWorkloadPods(

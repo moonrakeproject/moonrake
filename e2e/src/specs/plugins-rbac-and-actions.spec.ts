@@ -29,8 +29,8 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
 
     await page.getByTestId("project-access-add").click();
     await page.getByTestId("binding-grant-action").click();
-    await page.getByTestId("binding-plugin-input").fill("postgres");
-    await page.getByTestId("binding-action-input").fill("backup");
+    await page.getByTestId("binding-plugin-input").fill("echo");
+    await page.getByTestId("binding-action-input").fill("reload");
     await page.getByTestId("binding-subject-name-0").fill(alice);
     await page.getByTestId("binding-submit").click();
 
@@ -44,7 +44,7 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
               verb: "create",
               group: "moonrake.io",
               resource: "instances",
-              subresource: "plugin.postgres.backup",
+              subresource: "plugin.echo.reload",
               namespace: ns,
             }),
           { timeout: 30_000, intervals: [500, 1_000, 2_000] },
@@ -57,7 +57,7 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
           verb: "create",
           group: "moonrake.io",
           resource: "instances",
-          subresource: "plugin.postgres.execute",
+          subresource: "plugin.echo.ping",
           namespace: ns,
         }),
       ).toBe(false);
@@ -86,8 +86,8 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
         window.localStorage.setItem(
           key,
           JSON.stringify({
-            hiddenPanels: ["postgres/sql-console"],
-            hiddenComponentTypes: ["postgres/postgres"],
+            hiddenPanels: ["echo/console"],
+            hiddenComponentTypes: ["echo/echo"],
           }),
         );
       },
@@ -105,69 +105,54 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
 test.describe("plugins: actions across all 4 roles, single-action grants & Customize UI", () => {
   test.skip(
     !plugins.hasPluginRegistry(),
-    "Set E2E_PLUGIN_REGISTRY (e.g. ghcr.io/moonrake) to run plugin RBAC and action specs.",
+    "Set E2E_PLUGIN_REGISTRY (e.g. registry.moonrake-e2e.svc.cluster.local:5000) to run plugin RBAC and action specs.",
   );
 
-  test("unary postgres & streaming nats actions enforce RBAC across viewer, deployer, editor, admin, and single-action grants", async ({
+  test("unary & streaming echo actions enforce RBAC across viewer, deployer, editor, admin, single-action grants, and panel UI", async ({
     request,
     slug,
     as,
   }) => {
-    const postgresRef = plugins.resolvePluginRef({ name: "postgres" });
-    const natsRef = plugins.resolvePluginRef({ name: "nats" });
-    if (!postgresRef || !natsRef) {
-      test.skip(true, "Missing postgres or nats OCI ref");
+    const { echoV1: echoRef } = plugins.resolveFixtureRefs();
+    if (!echoRef) {
+      test.skip(true, "Missing echo fixture OCI ref");
       return;
     }
 
     await api.plugins.ensureInstalled(request, {
-      name: "postgres",
-      ref: postgresRef,
+      name: "echo",
+      ref: echoRef,
     });
-    await api.plugins.ensureInstalled(request, {
-      name: "nats",
-      ref: natsRef,
-    });
-    await k8s.plugins.waitForPluginPhase({ name: "postgres", phase: "Ready" });
-    await k8s.plugins.waitForPluginPhase({ name: "nats", phase: "Ready" });
+    await k8s.plugins.waitForPluginPhase({ name: "echo", phase: "Ready" });
 
     await api.createProject(request, slug);
     await waitForNamespace(`${slug}-production`);
 
     await api.createPluginComponent(request, {
       project: slug,
-      name: "pg",
-      plugin: "postgres",
-      componentType: "postgres",
-      settings: { database: "app", storageSize: "1Gi" },
-    });
-    await api.createPluginComponent(request, {
-      project: slug,
-      name: "mq",
-      plugin: "nats",
-      componentType: "nats",
-      settings: { jetstreamEnabled: true, storageSize: "1Gi" },
+      name: "echo-a",
+      plugin: "echo",
+      componentType: "echo",
+      settings: { greeting: "rbac-hello" },
     });
 
-    for (const component of ["pg", "mq"]) {
-      await expect
-        .poll(
-          async () => {
-            const inst = await api.getInstance(request, {
-              project: slug,
-              env: "production",
-              component,
-            });
-            const status =
-              typeof inst["status"] === "object" && inst["status"] !== null
-                ? inst["status"]
-                : {};
-            return "phase" in status ? String(status.phase) : "";
-          },
-          { timeout: 150_000, intervals: [2_000, 3_000] },
-        )
-        .toBe("Running");
-    }
+    await expect
+      .poll(
+        async () => {
+          const inst = await api.getInstance(request, {
+            project: slug,
+            env: "production",
+            component: "echo-a",
+          });
+          const status =
+            typeof inst["status"] === "object" && inst["status"] !== null
+              ? inst["status"]
+              : {};
+          return "phase" in status ? String(status.phase) : "";
+        },
+        { timeout: 90_000, intervals: [1_000, 2_000] },
+      )
+      .toBe("Running");
 
     const { page: alicePage, request: aliceReq } = await as("alice");
     const { page: bobPage, request: bobReq } = await as("bob");
@@ -179,162 +164,142 @@ test.describe("plugins: actions across all 4 roles, single-action grants & Custo
     });
 
     try {
-      await test.step("moonrake-viewer: read-only query & streaming watch-subject succeed; backup & execute return 403", async () => {
+      await test.step("moonrake-viewer: info query & streaming events succeed; reload & ping return 403", async () => {
         await bind(slug, "alice-role", "moonrake-viewer", { user: alice });
 
         await eventuallyStatus(async () => {
           const res = await api.actions.invoke(aliceReq, {
             project: slug,
             env: "production",
-            component: "pg",
-            plugin: "postgres",
-            action: "query",
-            payload: { sql: "SELECT 1 AS ok;", readOnly: true },
+            component: "echo-a",
+            plugin: "echo",
+            action: "info",
           });
           return res.status;
         }, 200);
 
-        const backupRes = await api.actions.invoke(aliceReq, {
+        const reloadRes = await api.actions.invoke(aliceReq, {
           project: slug,
           env: "production",
-          component: "pg",
-          plugin: "postgres",
-          action: "backup",
-          payload: { format: "plain" },
+          component: "echo-a",
+          plugin: "echo",
+          action: "reload",
         });
-        expect(backupRes.status).toBe(403);
+        expect(reloadRes.status).toBe(403);
 
-        const execRes = await api.actions.invoke(aliceReq, {
+        const pingRes = await api.actions.invoke(aliceReq, {
           project: slug,
           env: "production",
-          component: "pg",
-          plugin: "postgres",
-          action: "execute",
-          payload: { sql: "CREATE TABLE IF NOT EXISTS t1 (id int);" },
+          component: "echo-a",
+          plugin: "echo",
+          action: "ping",
+          payload: { note: "denied-for-viewer" },
         });
-        expect(execRes.status).toBe(403);
+        expect(pingRes.status).toBe(403);
 
         // CLI honors the exact same RBAC rules.
-        const cliQuery = await plugins.runCli({
+        const cliInfo = await plugins.runCli({
+          workspace: aliceCli,
+          args: ["action", "echo-a", "echo/info", "--json"],
+        });
+        expect(cliInfo.exitCode, cliInfo.stderr).toBe(0);
+        expect(cliInfo.stdout).toContain("rbac-hello");
+
+        const cliPingDenied = await plugins.runCli({
           workspace: aliceCli,
           args: [
             "action",
-            "pg",
-            "postgres/query",
+            "echo-a",
+            "echo/ping",
             "--input",
-            JSON.stringify({ sql: "SELECT 1 AS ok;", readOnly: true }),
-            "--json",
+            JSON.stringify({ note: "denied" }),
           ],
         });
-        expect(cliQuery.exitCode, cliQuery.stderr).toBe(0);
+        expect(cliPingDenied.exitCode).not.toBe(0);
 
-        const cliExecDenied = await plugins.runCli({
-          workspace: aliceCli,
-          args: [
-            "action",
-            "pg",
-            "postgres/execute",
-            "--input",
-            JSON.stringify({ sql: "CREATE TABLE IF NOT EXISTS t1 (id int);" }),
-          ],
-        });
-        expect(cliExecDenied.exitCode).not.toBe(0);
-
-        // Viewer can stream nats watch-subject while admin publishes a live message.
-        const subject = `e2e.${slug}.events`;
-        const streamPromise = api.actions.stream({
+        // Viewer can stream echo/events and receives all 3 SSE events.
+        const streamResult = await api.actions.stream({
           request: aliceReq,
           project: slug,
           env: "production",
-          component: "mq",
-          plugin: "nats",
-          action: "watch-subject",
-          payload: { subject },
-          maxEvents: 1,
+          component: "echo-a",
+          plugin: "echo",
+          action: "events",
+          payload: { prefix: "rbac" },
+          maxEvents: 3,
           timeoutMs: 20_000,
         });
-
-        await new Promise((r) => setTimeout(r, 1_500));
-        const pubRes = await api.actions.invoke(request, {
-          project: slug,
-          env: "production",
-          component: "mq",
-          plugin: "nats",
-          action: "publish",
-          payload: { subject, payload: "hello-nats-sse" },
-        });
-        expect(pubRes.status).toBe(200);
-
-        const streamResult = await streamPromise;
         expect(streamResult.status).toBe(200);
-        expect(streamResult.events.length).toBeGreaterThanOrEqual(1);
+        expect(streamResult.events.length).toBe(3);
         expect(JSON.stringify(streamResult.events[0]?.data)).toContain(
-          "hello-nats-sse",
+          "rbac-1",
+        );
+        expect(JSON.stringify(streamResult.events[2]?.data)).toContain(
+          "rbac-3",
         );
 
         await unbind(slug, "alice-role");
       });
 
-      await test.step("moonrake-deployer: query & backup succeed; execute returns 403", async () => {
+      await test.step("moonrake-deployer: info & reload succeed; ping returns 403", async () => {
         await bind(slug, "alice-role", "moonrake-deployer", { user: alice });
 
         await eventuallyStatus(async () => {
           const res = await api.actions.invoke(aliceReq, {
             project: slug,
             env: "production",
-            component: "pg",
-            plugin: "postgres",
-            action: "backup",
-            payload: { format: "plain", label: "deployer-test" },
+            component: "echo-a",
+            plugin: "echo",
+            action: "reload",
           });
           return res.status;
         }, 200);
 
-        const execRes = await api.actions.invoke(aliceReq, {
+        const pingRes = await api.actions.invoke(aliceReq, {
           project: slug,
           env: "production",
-          component: "pg",
-          plugin: "postgres",
-          action: "execute",
-          payload: { sql: "CREATE TABLE IF NOT EXISTS t2 (id int);" },
+          component: "echo-a",
+          plugin: "echo",
+          action: "ping",
+          payload: { note: "denied-for-deployer" },
         });
-        expect(execRes.status).toBe(403);
+        expect(pingRes.status).toBe(403);
 
         await unbind(slug, "alice-role");
       });
 
-      await test.step("moonrake-editor & moonrake-admin: execute succeeds", async () => {
+      await test.step("moonrake-editor & moonrake-admin: ping succeeds", async () => {
         await bind(slug, "alice-role", "moonrake-editor", { user: alice });
         await eventuallyStatus(async () => {
           const res = await api.actions.invoke(aliceReq, {
             project: slug,
             env: "production",
-            component: "pg",
-            plugin: "postgres",
-            action: "execute",
-            payload: { sql: "CREATE TABLE IF NOT EXISTS e2e_items (id int);" },
+            component: "echo-a",
+            plugin: "echo",
+            action: "ping",
+            payload: { note: "editor-ok" },
           });
           return res.status;
         }, 200);
         await unbind(slug, "alice-role");
 
         // Admin executes directly too.
-        const adminExec = await api.actions.invoke(request, {
+        const adminPing = await api.actions.invoke(request, {
           project: slug,
           env: "production",
-          component: "pg",
-          plugin: "postgres",
-          action: "execute",
-          payload: { sql: "INSERT INTO e2e_items (id) VALUES (42);" },
+          component: "echo-a",
+          plugin: "echo",
+          action: "ping",
+          payload: { note: "admin-ok" },
         });
-        expect(adminExec.status).toBe(200);
+        expect(adminPing.status).toBe(200);
       });
 
-      await test.step("single-action grant gives viewer bob postgres/backup without editor privileges", async () => {
+      await test.step("single-action grant gives viewer bob echo/reload without editor privileges", async () => {
         await bind(slug, "bob-viewer", "moonrake-viewer", { user: bob });
         const grantRes = await api.access.createProject(request, {
           project: slug,
-          action: { plugin: "postgres", action: "backup" },
+          action: { plugin: "echo", action: "reload" },
           subjects: [{ kind: "User", name: bob }],
         });
         expect(grantRes.status(), await grantRes.text()).toBe(201);
@@ -343,79 +308,91 @@ test.describe("plugins: actions across all 4 roles, single-action grants & Custo
           const res = await api.actions.invoke(bobReq, {
             project: slug,
             env: "production",
-            component: "pg",
-            plugin: "postgres",
-            action: "backup",
-            payload: { format: "plain", label: "single-grant" },
+            component: "echo-a",
+            plugin: "echo",
+            action: "reload",
           });
           return res.status;
         }, 200);
 
-        const deniedExec = await api.actions.invoke(bobReq, {
+        const deniedPing = await api.actions.invoke(bobReq, {
           project: slug,
           env: "production",
-          component: "pg",
-          plugin: "postgres",
-          action: "execute",
-          payload: { sql: "DROP TABLE IF EXISTS e2e_items;" },
+          component: "echo-a",
+          plugin: "echo",
+          action: "ping",
+          payload: { note: "still-denied" },
         });
-        expect(deniedExec.status).toBe(403);
+        expect(deniedPing.status).toBe(403);
       });
 
-      await test.step("per-user Customize popover hides panels for alice without affecting RBAC or bob", async () => {
+      await test.step("entry.js panel renders query + stream + visible() and Customize popover hides per user", async () => {
         await bind(slug, "alice-viewer", "moonrake-viewer", { user: alice });
 
         await alicePage.goto(
           `/projects/${slug}/environments/production/components`,
         );
         await alicePage
-          .locator('[data-testid="component.node"][data-name="pg"]')
+          .locator('[data-testid="component.node"][data-name="echo-a"]')
           .click();
         await expect(alicePage.getByTestId("component.drawer")).toBeVisible();
 
-        const sqlTab = alicePage.getByTestId(
-          "component.drawer.tab.plugin:postgres:sql-console",
+        const consoleTab = alicePage.getByTestId(
+          "component.drawer.tab.plugin:echo:console",
         );
-        await expect(sqlTab).toBeVisible();
+        await expect(consoleTab).toBeVisible();
+        await consoleTab.click();
 
-        // Hide SQL Console via Customize popover.
+        // Panel renders info query output and hides editor-only Send Ping button for viewer.
+        await expect(alicePage.getByTestId("echo-info-output")).toContainText(
+          "rbac-hello",
+          { timeout: 20_000 },
+        );
+        await expect(
+          alicePage.getByRole("button", { name: "Send Ping" }),
+        ).toHaveCount(0);
+
+        // Stream Events button streams 3 SSE events in the panel UI.
+        await alicePage.getByRole("button", { name: "Stream Events" }).click();
+        await expect(
+          alicePage.getByTestId("echo-events-list").locator("li"),
+        ).toHaveCount(3, { timeout: 20_000 });
+
+        // Hide Echo Console via Customize popover.
         await alicePage
           .getByTestId("component-drawer-panels-customize")
           .click();
         await alicePage
-          .getByRole("menuitemcheckbox", { name: /SQL Console/i })
+          .getByRole("menuitemcheckbox", { name: /Echo Console/i })
           .click();
-        await expect(sqlTab).toHaveCount(0);
+        await expect(consoleTab).toHaveCount(0);
 
         // API query still succeeds (hiding in UI is strictly separate from RBAC).
         const stillAllowed = await api.actions.invoke(aliceReq, {
           project: slug,
           env: "production",
-          component: "pg",
-          plugin: "postgres",
-          action: "query",
-          payload: { sql: "SELECT 1;", readOnly: true },
+          component: "echo-a",
+          plugin: "echo",
+          action: "info",
         });
         expect(stillAllowed.status).toBe(200);
 
-        // Bob still sees the SQL Console tab unaffected by alice's localStorage preferences.
+        // Bob still sees the Echo Console tab unaffected by alice's localStorage preferences.
         await bobPage.goto(
           `/projects/${slug}/environments/production/components`,
         );
         await bobPage
-          .locator('[data-testid="component.node"][data-name="pg"]')
+          .locator('[data-testid="component.node"][data-name="echo-a"]')
           .click();
         await expect(
-          bobPage.getByTestId(
-            "component.drawer.tab.plugin:postgres:sql-console",
-          ),
+          bobPage.getByTestId("component.drawer.tab.plugin:echo:console"),
         ).toBeVisible();
 
-        // Reset hidden panels restores SQL Console for alice.
+        // Reset hidden panels restores Echo Console for alice.
         await alicePage
           .getByTestId("component-drawer-panels-customize-reset")
           .click();
-        await expect(sqlTab).toBeVisible();
+        await expect(consoleTab).toBeVisible();
       });
     } finally {
       aliceCli.cleanup();
