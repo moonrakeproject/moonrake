@@ -66,7 +66,9 @@ test("install.yaml installs the moonrake namespace, operator and UI", async ({
 });
 
 test("the homepage lists every official plugin", async ({ page }) => {
-  const dir = fileURLToPath(new URL("../../../plugins", import.meta.url));
+  const dir = fileURLToPath(
+    new URL("../../../plugins/src/components", import.meta.url),
+  );
   const official = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)

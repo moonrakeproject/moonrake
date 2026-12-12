@@ -20,11 +20,11 @@ Moonrake uses five `moonrake.io/v1alpha1` custom resources: `Project`, `Environm
 
 If a plugin requests platform capabilities (such as `component:read`, `component:write`, or `jobs:run`), an administrator approves those capabilities during installation.
 
-## Official plugins
+## Official plugin
 
-Moonrake ships eight official plugins. Each plugin runs plain workloads inside your Kubernetes cluster.
+Moonrake ships all eight official components in a single built-in plugin (`ghcr.io/moonrakeproject/plugins`), pre-installed by default as `moonrake`. Each component runs plain workloads inside your Kubernetes cluster.
 
-| Plugin | Purpose |
+| Component | Purpose |
 | --- | --- |
 | `app` | Deploy containerized applications from container images or GitHub repositories. |
 | `postgres` | Run managed PostgreSQL databases with a SQL console, table browser, and `pg_dump` backup jobs. |
@@ -56,13 +56,13 @@ moonrake plugin list --project acme
 Run `moonrake plugin install` with a pinned OCI reference. Moonrake rejects mutable `:latest` tags.
 
 ```bash
-moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:v0.1.0 --scope cluster
+moonrake plugin install ghcr.io/moonrakeproject/plugins:v0.1.0 --scope cluster
 ```
 
-To restrict a plugin to specific projects, pass `--scope projects` and `--projects`:
+To restrict a plugin (such as a custom internal plugin) to specific projects, pass `--scope projects` and `--projects`:
 
 ```bash
-moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:v0.1.0 \
+moonrake plugin install ghcr.io/acme/my-plugin:v1.0.0 \
   --scope projects \
   --projects acme,staging
 ```
@@ -72,13 +72,13 @@ moonrake plugin install ghcr.io/moonrakeproject/plugin-valkey:v0.1.0 \
 Update an installed plugin to a new pinned version:
 
 ```bash
-moonrake plugin update valkey ghcr.io/moonrakeproject/plugin-valkey:v0.2.0
+moonrake plugin update moonrake ghcr.io/moonrakeproject/plugins:v0.2.0
 ```
 
 Remove an installed plugin:
 
 ```bash
-moonrake plugin remove valkey
+moonrake plugin remove my-plugin
 ```
 
 ## Build your own plugin

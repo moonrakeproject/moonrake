@@ -15,7 +15,7 @@ const resourceMap = [
   { crd: "Plugin", target: "Component types such as PostgreSQL, Valkey, and NATS" },
 ];
 
-// One entry per official plugin in plugins/; the site e2e test keeps them in sync.
+// One entry per official component in plugins/src/components/; the site e2e test keeps them in sync.
 const plugins = [
   { id: "app", name: "App", body: "Containers from an image or a GitHub repository" },
   { id: "postgres", name: "PostgreSQL", body: "Relational database with a ready DATABASE_URL" },
@@ -102,11 +102,24 @@ const workspaceTabs = [
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&display=swap"
     />
+    <script is:inline>
+      try {
+        var navEntry = performance.getEntriesByType("navigation")[0];
+        var isReload =
+          navEntry && "type" in navEntry && navEntry.type === "reload";
+        if (
+          !window.matchMedia("(prefers-reduced-motion: reduce)").matches &&
+          (isReload || !sessionStorage.getItem("moonrake-intro-seen"))
+        ) {
+          document.documentElement.dataset.intro = "loading";
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <a href="#main-content" class="m-skip-link">Skip to content</a>
 
-    <header class="m-container m-header">
+    <header class="m-container m-header" data-intro-item="header">
       <a
         href="/"
         class="inline-flex min-h-[36px] items-center text-[#eef1f1]"
@@ -152,11 +165,13 @@ const workspaceTabs = [
 
     <main id="main-content">
       <!-- Asymmetric Split Hero -->
-      <section class="m-hero-section pt-10 pb-20 sm:pt-16 sm:pb-24">
-        <div class="m-hero-eclipse" aria-hidden="true"></div>
+      <section class="m-hero-section pt-10 pb-20 sm:pt-16 sm:pb-24" data-hero-section>
+        <div class="m-hero-eclipse" data-hero-eclipse aria-hidden="true">
+          <canvas class="m-hero-eclipse-canvas" data-eclipse-canvas></canvas>
+        </div>
         <div class="m-container relative z-[1]">
           <div class="m-hero-grid">
-            <div class="min-w-0">
+            <div class="min-w-0" data-intro-item="left">
               {preRelease && (
                 <a
                   href={preRelease.url}
@@ -166,19 +181,23 @@ const workspaceTabs = [
                   title={preRelease.tag}
                   data-testid="release-notice"
                   data-version={preRelease.version}
+                  data-intro-part="badge"
                 >
                   <span class="m-alpha-tag">{release.label(preRelease.stage)}</span>
                   <span>Not for production yet</span>
                 </a>
               )}
-              <h1 class="m-h1">Deploy to your own Kubernetes.</h1>
-              <p class="m-lead mt-4">
+              <h1 class="m-h1" data-intro-part="headline">
+                <span class="m-line-mask"><span class="m-line" data-intro-line="1">Deploy to your</span></span>{" "}
+                <span class="m-line-mask"><span class="m-line" data-intro-line="2">own Kubernetes.</span></span>
+              </h1>
+              <p class="m-lead mt-4" data-intro-part="lead">
                 Run apps and databases on your own cluster. Deploy from GitHub,
                 add PostgreSQL or Valkey from the canvas, and promote digests
                 from staging to production.
               </p>
 
-              <div class="mt-6 flex flex-wrap items-center gap-3">
+              <div class="mt-6 flex flex-wrap items-center gap-3" data-intro-part="actions">
                 <a
                   href="/docs/getting-started/installation/"
                   class="m-btn-primary"
@@ -188,7 +207,7 @@ const workspaceTabs = [
                 <a href="/docs/" class="m-btn-secondary">Read the docs</a>
               </div>
 
-              <div class="m-copy-bar mt-3">
+              <div class="m-copy-bar mt-3" data-intro-part="install">
                 <code class="m-mono min-w-0 flex-1 truncate text-[12px] text-[#aeb8bc]">
                   kubectl apply -f https://moonrake.io/install.yaml
                 </code>
@@ -204,7 +223,7 @@ const workspaceTabs = [
               </div>
             </div>
 
-            <div class="min-w-0">
+            <div class="min-w-0" data-intro-item="frame">
               <div class="m-hero-frame">
                 <img
                   src="/moonrake-canvas-panel-dark.webp"
@@ -222,7 +241,8 @@ const workspaceTabs = [
       </section>
 
       <!-- Plugins -->
-      <section class="m-divider py-20 sm:py-24" data-testid="plugins">
+      <section class="m-divider m-divider-animated py-20 sm:py-24" data-testid="plugins" data-intro-item="below">
+        <div class="m-divider-rule" aria-hidden="true"></div>
         <div class="m-container">
           <div class="grid gap-3 lg:grid-cols-12 lg:gap-12">
             <div class="lg:col-span-4">
@@ -231,9 +251,10 @@ const workspaceTabs = [
             <div class="min-w-0 lg:col-span-8">
               <h2 class="m-h2">Add a database from the canvas.</h2>
               <p class="m-lead mt-3">
-                Each plugin adds a component type with its own settings, panels,
-                and outputs that other components can reference. Install the
-                ones you need.
+                Moonrake ships with eight official components built into a single
+                plugin, each with its own settings, panels, and outputs that
+                other components can reference. Build and install your own
+                plugins for anything else.
               </p>
 
               <ul class="m-plugin-grid mt-10">
@@ -269,7 +290,7 @@ const workspaceTabs = [
       </section>
 
       <!-- Section 1: Architecture -->
-      <section class="m-divider py-20 sm:py-24">
+      <section class="m-divider py-20 sm:py-24" data-reveal>
         <div class="m-container">
           <div class="grid gap-3 lg:grid-cols-12 lg:gap-12">
             <div class="lg:col-span-4">
@@ -341,7 +362,7 @@ const workspaceTabs = [
       </section>
 
       <!-- Section 2: Workspace -->
-      <section class="m-divider py-20 sm:py-24">
+      <section class="m-divider py-20 sm:py-24" data-reveal>
         <div class="m-container">
           <div class="grid gap-3 lg:grid-cols-12 lg:gap-12">
             <div class="lg:col-span-4">
@@ -411,7 +432,7 @@ const workspaceTabs = [
       </section>
 
       <!-- Section 3: Manifest -->
-      <section class="m-divider py-20 sm:py-24">
+      <section class="m-divider py-20 sm:py-24" data-reveal>
         <div class="m-container">
           <div class="grid gap-3 lg:grid-cols-12 lg:gap-12">
             <div class="lg:col-span-4">
@@ -456,7 +477,7 @@ const workspaceTabs = [
       </section>
 
       <!-- Section 4: Pricing -->
-      <section id="pricing" class="m-divider py-20 sm:py-24">
+      <section id="pricing" class="m-divider py-20 sm:py-24" data-reveal>
         <div class="m-container">
           <div class="grid gap-3 lg:grid-cols-12 lg:gap-12">
             <div class="lg:col-span-4">
@@ -597,7 +618,197 @@ const workspaceTabs = [
       </div>
     </footer>
 
+    <div class="m-scrollbar" data-m-scrollbar aria-hidden="true">
+      <div class="m-scrollbar-thumb" data-m-scrollbar-thumb></div>
+    </div>
+
     <script>
+      import { eclipseGl } from "../lib/eclipse-gl";
+
+      const root = document.documentElement;
+      const reducedMotion = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      const shouldPlayIntro = root.dataset.intro === "loading" && !reducedMotion;
+
+      const heroSection = document.querySelector("[data-hero-section]");
+      const eclipseWrap = document.querySelector("[data-hero-eclipse]");
+      const eclipseCanvas = document.querySelector("[data-eclipse-canvas]");
+
+      if (
+        heroSection instanceof HTMLElement &&
+        eclipseCanvas instanceof HTMLCanvasElement
+      ) {
+        const eclipseController = eclipseGl.mount({
+          canvas: eclipseCanvas,
+          section: heroSection,
+          reducedMotion,
+          startSettled: !shouldPlayIntro,
+        });
+        if (eclipseWrap instanceof HTMLElement) {
+          eclipseWrap.dataset.gl = eclipseController ? "ready" : "fallback";
+        }
+      }
+
+      if (shouldPlayIntro) {
+        try {
+          sessionStorage.setItem("moonrake-intro-seen", "1");
+        } catch {}
+        requestAnimationFrame(() => {
+          root.dataset.intro = "playing";
+        });
+      } else {
+        delete root.dataset.intro;
+      }
+
+      // Custom thin obsidian overlay scrollbar (fades in after entry, auto-dims when idle, draggable)
+      const sbTrack = document.querySelector("[data-m-scrollbar]");
+      const sbThumb = document.querySelector("[data-m-scrollbar-thumb]");
+      if (
+        sbTrack instanceof HTMLElement &&
+        sbThumb instanceof HTMLElement
+      ) {
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
+        let dragging = false;
+        let dragStartY = 0;
+        let dragStartScroll = 0;
+
+        const updateThumb = () => {
+          const docH = document.documentElement.scrollHeight;
+          const viewH = window.innerHeight;
+          const maxScroll = Math.max(0, docH - viewH);
+          if (maxScroll <= 1) {
+            sbTrack.dataset.empty = "true";
+            return;
+          }
+          delete sbTrack.dataset.empty;
+          const trackH = sbTrack.clientHeight;
+          const thumbH = Math.max(36, Math.round((viewH / docH) * trackH));
+          const maxThumbY = Math.max(1, trackH - thumbH);
+          const thumbY = (window.scrollY / maxScroll) * maxThumbY;
+          sbThumb.style.height = `${thumbH}px`;
+          sbThumb.style.transform = `translate3d(0, ${thumbY.toFixed(1)}px, 0)`;
+        };
+
+        const wakeScrollbar = () => {
+          sbTrack.dataset.active = "true";
+          if (idleTimer !== null) clearTimeout(idleTimer);
+          if (!dragging) {
+            idleTimer = setTimeout(() => {
+              delete sbTrack.dataset.active;
+            }, 1200);
+          }
+        };
+
+        window.addEventListener(
+          "scroll",
+          () => {
+            updateThumb();
+            wakeScrollbar();
+          },
+          { passive: true },
+        );
+        window.addEventListener("resize", updateThumb, { passive: true });
+
+        sbTrack.addEventListener("pointerenter", () => {
+          if (idleTimer !== null) clearTimeout(idleTimer);
+          sbTrack.dataset.active = "true";
+        });
+        sbTrack.addEventListener("pointerleave", () => {
+          if (!dragging) {
+            idleTimer = setTimeout(() => {
+              delete sbTrack.dataset.active;
+            }, 600);
+          }
+        });
+
+        sbThumb.addEventListener("pointerdown", (event) => {
+          event.preventDefault();
+          dragging = true;
+          dragStartY = event.clientY;
+          dragStartScroll = window.scrollY;
+          sbTrack.dataset.dragging = "true";
+          sbTrack.dataset.active = "true";
+          sbThumb.setPointerCapture(event.pointerId);
+        });
+
+        sbThumb.addEventListener("pointermove", (event) => {
+          if (!dragging) return;
+          const docH = document.documentElement.scrollHeight;
+          const viewH = window.innerHeight;
+          const maxScroll = Math.max(1, docH - viewH);
+          const trackH = sbTrack.clientHeight;
+          const thumbH = sbThumb.offsetHeight;
+          const maxThumbY = Math.max(1, trackH - thumbH);
+          const deltaY = event.clientY - dragStartY;
+          const nextScroll = dragStartScroll + (deltaY / maxThumbY) * maxScroll;
+          window.scrollTo({
+            top: Math.min(Math.max(nextScroll, 0), maxScroll),
+            behavior: "instant",
+          });
+        });
+
+        const endDrag = (event: PointerEvent) => {
+          if (!dragging) return;
+          dragging = false;
+          delete sbTrack.dataset.dragging;
+          if (sbThumb.hasPointerCapture(event.pointerId)) {
+            sbThumb.releasePointerCapture(event.pointerId);
+          }
+          wakeScrollbar();
+        };
+        sbThumb.addEventListener("pointerup", endDrag);
+        sbThumb.addEventListener("pointercancel", endDrag);
+
+        sbTrack.addEventListener("pointerdown", (event) => {
+          if (event.target === sbThumb) return;
+          const rect = sbTrack.getBoundingClientRect();
+          const ratio = Math.min(
+            Math.max((event.clientY - rect.top) / Math.max(1, rect.height), 0),
+            1,
+          );
+          const maxScroll = Math.max(
+            0,
+            document.documentElement.scrollHeight - window.innerHeight,
+          );
+          window.scrollTo({ top: ratio * maxScroll, behavior: "smooth" });
+        });
+
+        updateThumb();
+        if (shouldPlayIntro) {
+          setTimeout(() => {
+            updateThumb();
+            wakeScrollbar();
+          }, 2100);
+        }
+      }
+
+      const revealNodes = Array.from(
+        document.querySelectorAll("[data-reveal]"),
+      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+
+      if (reducedMotion) {
+        for (const el of revealNodes) el.dataset.revealed = "true";
+      } else if (revealNodes.length > 0) {
+        const revealObserver = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (
+                entry.isIntersecting &&
+                entry.target instanceof HTMLElement
+              ) {
+                entry.target.dataset.revealed = "true";
+                revealObserver.unobserve(entry.target);
+              }
+            }
+          },
+          { rootMargin: "0px 0px -10% 0px", threshold: 0.06 },
+        );
+        for (const el of revealNodes) {
+          revealObserver.observe(el);
+        }
+      }
+
       const copyBtn = document.querySelector("[data-copy-install]");
       const copyStatus = document.querySelector("[data-copy-status]");
       if (copyBtn instanceof HTMLButtonElement) {
