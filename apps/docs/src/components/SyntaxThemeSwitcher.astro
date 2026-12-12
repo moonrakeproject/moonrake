@@ -1,0 +1,109 @@
+<div class="ec-theme-switcher" role="group" aria-label="Syntax theme switcher">
+  <span class="ec-switcher-label">Syntax</span>
+  <button type="button" data-theme-id="moonrake-dark">Moonrake</button>
+  <button type="button" data-theme-id="vesper">Vesper</button>
+  <button type="button" data-theme-id="github-dark-default">GitHub</button>
+  <button type="button" data-theme-id="min-dark">Min</button>
+  <button type="button" data-theme-id="poimandres">Poimandres</button>
+  <button type="button" data-theme-id="night-owl">Night Owl</button>
+</div>
+
+<script>
+  const STORAGE_KEY = "moonrake-ec-theme";
+  const DEFAULT_THEME = "moonrake-dark";
+  const switcher = document.querySelector(".ec-theme-switcher");
+
+  if (switcher instanceof HTMLElement) {
+    document.body.appendChild(switcher);
+    const buttons = Array.from(switcher.querySelectorAll("button[data-theme-id]")).filter(
+      (el): el is HTMLButtonElement => el instanceof HTMLButtonElement,
+    );
+
+    const applyTheme = (id: string) => {
+      document.documentElement.dataset.ecTheme = id;
+      try {
+        localStorage.setItem(STORAGE_KEY, id);
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+      for (const btn of buttons) {
+        const active = btn.dataset.themeId === id;
+        btn.setAttribute("aria-pressed", String(active));
+      }
+    };
+
+    let initial = DEFAULT_THEME;
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved && buttons.some((b) => b.dataset.themeId === saved)) {
+        initial = saved;
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    applyTheme(initial);
+
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.themeId;
+        if (id) applyTheme(id);
+      });
+    }
+  }
+</script>
+
+<style>
+  .ec-theme-switcher {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 999;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.3rem 0.35rem 0.3rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(14, 16, 17, 0.92);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    font-family: var(--sl-font);
+  }
+
+  .ec-switcher-label {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #6c777c;
+    margin-inline-end: 0.25rem;
+  }
+
+  .ec-theme-switcher button {
+    all: unset;
+    cursor: pointer;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1;
+    padding: 0.35rem 0.6rem;
+    border-radius: 999px;
+    color: #8c979c;
+    transition:
+      color 120ms ease,
+      background-color 120ms ease;
+  }
+
+  .ec-theme-switcher button:hover {
+    color: #f0f3f3;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .ec-theme-switcher button[aria-pressed="true"] {
+    color: #ffffff;
+    background: #c4411e;
+  }
+
+  :global([data-theme="light"]) .ec-theme-switcher {
+    display: none;
+  }
+</style>

@@ -1,0 +1,76 @@
+---
+import Default from "@astrojs/starlight/components/TableOfContents.astro";
+---
+
+<Default />
+
+<script>
+  const toc = document.querySelector("starlight-toc");
+  if (toc instanceof HTMLElement) {
+    const setTocCurrent = (link: HTMLAnchorElement) => {
+      const proto = Object.getPrototypeOf(toc);
+      const setter = proto
+        ? Object.getOwnPropertyDescriptor(proto, "current")?.set
+        : undefined;
+      if (setter) {
+        setter.call(toc, link);
+        return;
+      }
+      for (const a of toc.querySelectorAll('a[aria-current="true"]')) {
+        a.removeAttribute("aria-current");
+      }
+      link.setAttribute("aria-current", "true");
+    };
+
+    let lockedLink: HTMLAnchorElement | null = null;
+    let syncing = false;
+
+    const unlock = () => {
+      lockedLink = null;
+    };
+
+    const scrollKeys = new Set([
+      "ArrowDown",
+      "ArrowUp",
+      "PageDown",
+      "PageUp",
+      "Space",
+      "Home",
+      "End",
+    ]);
+
+    window.addEventListener("wheel", unlock, { passive: true });
+    window.addEventListener("touchmove", unlock, { passive: true });
+    window.addEventListener("keydown", (event) => {
+      if (scrollKeys.has(event.code)) {
+        unlock();
+      }
+    });
+
+    toc.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const link = target.closest('a[href^="#"]');
+      if (!(link instanceof HTMLAnchorElement)) return;
+      lockedLink = link;
+      syncing = true;
+      setTocCurrent(link);
+      syncing = false;
+    });
+
+    const observer = new MutationObserver(() => {
+      if (syncing || !lockedLink) return;
+      if (lockedLink.getAttribute("aria-current") !== "true") {
+        syncing = true;
+        setTocCurrent(lockedLink);
+        syncing = false;
+      }
+    });
+
+    observer.observe(toc, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-current"],
+    });
+  }
+</script>

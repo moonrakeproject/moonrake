@@ -1,0 +1,180 @@
+---
+title: Build a Plugin
+description: Scaffold, test, develop, and publish a Moonrake plugin with @moonrake/plugin and the Moonrake CLI.
+---
+
+import { FileTree } from "@astrojs/starlight/components";
+
+:::caution[Alpha]
+Moonrake is in alpha. The `@moonrake/plugin` SDK and CLI commands can change between releases.
+:::
+
+This guide shows how to create a new Moonrake plugin, verify it locally, and package it as an OCI 1.1 artifact.
+
+## Prerequisites
+
+- Node.js 24 or newer
+- `@moonrake/cli` installed locally or available via `npx`
+- A running Moonrake server (required only for live development with `moonrake dev`)
+
+## 1. Scaffold the plugin repository
+
+Run `moonrake init` with a lowercase DNS-1035 plugin name:
+
+```bash
+moonrake init cache
+cd cache
+npm install
+```
+
+The command creates this project layout:
+
+<FileTree>
+- cache/
+  - package.json
+  - tsconfig.json
+  - Dockerfile Backend container image
+  - migrations/
+    - cache/ Schema snapshots and .jq migrations
+    - meta/
+      - _journal.json Migration journal
+  - src/
+    - **plugin.ts** Plugin manifest and exports
+    - api.ts Typed React client for panels
+    - panels.ts Lazy UI panel registry
+    - plugin.test.ts Contract and action tests
+    - actions/
+      - index.ts Backend query and mutation handlers
+    - components/
+      - index.ts
+      - cache/
+        - **index.ts** Workload and outputs definition
+        - **settings.ts** Zod settings schema and hints
+    - panels/
+      - overview.tsx Component UI panel
+</FileTree>
+
+## 2. Define settings and workload
+
+Open `src/components/cache/settings.ts` to define typed settings with Zod. Use `.meta()` to configure UI form widgets and groups.
+
+```ts
+import { z } from "zod";
+
+export const settings = z.object({
+  image: z.string().default("nginx:alpine").meta({
+    description: "Container image",
+    widget: "text",
+    group: "Runtime",
+  }),
+  port: z.number().int().min(1).max(65535).default(8080).meta({
+    description: "Container port",
+    widget: "number",
+    group: "Runtime",
+  }),
+  replicas: z.number().int().min(1).max(10).default(1).meta({
+    description: "Number of replicas",
+    widget: "number",
+    group: "Scaling",
+  }),
+});
+```
+
+Open `src/components/cache/index.ts` to connect the settings schema to a Kubernetes workload and typed outputs with `defineComponent`:
+
+```ts
+import { defineComponent } from "@moonrake/plugin";
+import { settings } from "./settings.ts";
+
+export const cache = defineComponent({
+  displayName: "Cache",
+  description: "Managed Cache component",
+  settings,
+  workload: {
+    kind: "stateless",
+    image: "{{ .settings.image }}",
+    replicas: "{{ .settings.replicas }}",
+    ports: [
+      {
+        name: "http",
+        port: "{{ .settings.port }}",
+      },
+    ],
+  },
+  outputs: {
+    HOST: {
+      description: "Cluster DNS hostname for the component",
+      value: "{{ .service.host }}",
+    },
+  },
+});
+```
+
+## 3. Register components, actions, and panels
+
+`src/plugin.ts` combines your components, backend actions, and lazy-loaded UI panels with `definePlugin`:
+
+```ts
+import { definePlugin } from "@moonrake/plugin";
+import { actions } from "./actions/index.ts";
+import { components } from "./components/index.ts";
+import panels from "./panels.ts";
+
+export default definePlugin({
+  name: "cache",
+  displayName: "Cache",
+  description: "Moonrake plugin for Cache",
+  version: "0.1.0",
+  capabilities: [],
+  components,
+  actions,
+  panels,
+});
+```
+
+## 4. Validate and test locally
+
+Run typechecking and unit tests using `@moonrake/plugin/test`:
+
+```bash
+npm run typecheck
+npm test
+```
+
+The generated `src/plugin.test.ts` runs `testPlugin(plugin).validate()` to check your manifest, settings schemas, actions, and panels without a Kubernetes cluster.
+
+## 5. Run live development
+
+Start `moonrake dev` to run your local UI bundle and ConnectRPC backend through a dev tunnel to a Moonrake server:
+
+```bash
+npm run dev
+```
+
+Save changes in `src/` to rebuild UI panels and reload backend handlers automatically.
+
+## 6. Generate schema migrations
+
+Whenever you change `settings.ts`, run `moonrake migrate` to diff your schema against the snapshot and generate a `gojq` (`.jq`) migration:
+
+```bash
+npm run migrate
+```
+
+Commit the updated files in `migrations/` together with your schema changes. `moonrake build` checks for unmigrated schema drift before packaging.
+
+## 7. Build and push the OCI artifact
+
+Package the plugin manifest, UI bundle, and migrations into an OCI 1.1 artifact:
+
+```bash
+npm run build
+```
+
+Push the artifact to an OCI registry using a pinned version tag (Moonrake forbids `:latest`):
+
+```bash
+npm run build -- --push ghcr.io/<org>/moonrake-plugin-cache:v0.1.0
+```
+
+If your plugin includes backend actions, also build and push the container image from the generated `Dockerfile` and reference its pinned tag in `backend.image` or `--image`.

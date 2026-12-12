@@ -1,51 +1,73 @@
 ---
 title: Moonrake Documentation
-description: Open source platform for deploying apps on Kubernetes with four CRDs and plain Kubernetes underneath.
+description: Deploy applications and managed components on your Kubernetes cluster using five custom resources and OCI plugins.
 template: doc
+tableOfContents: false
 hero:
   title: Moonrake Documentation
-  tagline: Deploy apps from GitHub to your own Kubernetes cluster with four custom resources and zero lock-in.
+  tagline: Deploy applications and managed components on your Kubernetes cluster using five custom resources and OCI plugins.
   actions:
     - text: Install Moonrake
       link: /docs/getting-started/installation/
       icon: right-arrow
-    - text: Quickstart
-      link: /docs/getting-started/quickstart/
+    - text: Build a Plugin
+      link: /docs/plugins/build-a-plugin/
       variant: secondary
 ---
 
-import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 :::caution[Alpha]
-Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, settings, and behaviour can change in breaking ways between releases. Do not run it in production yet.
+Moonrake is in alpha. Every release is an `-alpha` pre-release. Resources, settings, and behavior can change between releases. Do not run Moonrake in production yet.
 :::
 
-## Start here
+## Use Moonrake
+
+Install the operator, deploy your first workload, and promote immutable digests across environments.
 
 <CardGrid>
   <LinkCard
     title="Introduction"
-    description="Understand Moonrake's four moonrake.io/v1alpha1 resources and how everything compiles to plain Kubernetes."
+    description="Learn how Project, Environment, Component, Instance, and Plugin compile to standard Kubernetes resources."
     href="/docs/getting-started/introduction/"
   />
   <LinkCard
     title="Installation"
-    description="Install the operator, CRDs, and web UI on Kubernetes 1.30+ with kubectl or Helm."
+    description="Install the operator, CRDs, and web UI on Kubernetes 1.30+ with Helm."
     href="/docs/getting-started/installation/"
   />
   <LinkCard
     title="Quickstart"
-    description="Deploy an app from GitHub Actions, expose a domain with Gateway API, and promote digests."
+    description="Deploy an application from GitHub Actions, attach a domain with Gateway API, and promote digests."
     href="/docs/getting-started/quickstart/"
   />
   <LinkCard
     title="Deployments & Promotion"
-    description="Track tags via GitHub webhooks, pin immutable sha256 digests, and wire serviceRef dependencies."
+    description="Track image tags through GitHub webhooks, pin immutable sha256 digests, and connect components."
     href="/docs/guides/deployments-and-promotion/"
   />
 </CardGrid>
 
-## Guides & reference
+## Plugins
+
+Install official plugins or build custom component types, backend actions, and UI panels.
+
+<CardGrid>
+  <LinkCard
+    title="Plugins Overview"
+    description="Browse official plugins and manage OCI plugin installations with the Moonrake CLI."
+    href="/docs/plugins/"
+  />
+  <LinkCard
+    title="Build a Plugin"
+    description="Scaffold a plugin repository, define settings and workloads, test locally, and push an OCI artifact."
+    href="/docs/plugins/build-a-plugin/"
+  />
+</CardGrid>
+
+## Guides & Reference
+
+Configure routing, authentication, Helm chart values, and cluster diagnostics.
 
 <CardGrid>
   <LinkCard
@@ -60,18 +82,18 @@ Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, s
   />
   <LinkCard
     title="API Reference"
-    description="Full field and validation reference for Project, Environment, Service, and ServiceInstance."
+    description="Read field specifications and validation rules for Moonrake custom resources."
     href="/docs/reference/api/"
   />
   <LinkCard
     title="Helm Configuration"
-    description="Every chart value for gateway routing, webhooks, OIDC, RBAC bindings, and resources."
+    description="Configure chart values for Gateway routing, webhooks, OIDC, RBAC bindings, and resources."
     href="/docs/reference/helm-values/"
   />
 </CardGrid>
 
 <LinkCard
   title="Troubleshooting"
-  description="Diagnose instance conditions, pull secrets, Gateway routes, and GitHub webhook deliveries."
+  description="Diagnose instance conditions, image pull secrets, Gateway routes, and GitHub webhook deliveries."
   href="/docs/reference/troubleshooting/"
 />

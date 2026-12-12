@@ -1,0 +1,30 @@
+---
+import SidebarPersister from "@astrojs/starlight/components/SidebarPersister.astro";
+import SidebarSublist from "starlight-theme-black/overrides/SidebarSublist.astro";
+import SyntaxThemeSwitcher from "./SyntaxThemeSwitcher.astro";
+
+const { sidebar } = Astro.locals.starlightRoute;
+const pathname = Astro.url.pathname;
+
+const sectionGroups: Record<string, ReadonlySet<string>> = {
+  docs: new Set(["Getting Started", "Guides"]),
+  plugins: new Set(["Using Plugins", "Authoring Plugins"]),
+  reference: new Set(["Reference"]),
+};
+
+const activeSection = pathname.startsWith("/docs/plugins")
+  ? "plugins"
+  : pathname.startsWith("/docs/reference")
+    ? "reference"
+    : "docs";
+
+const allowed = sectionGroups[activeSection];
+const filteredSidebar = allowed
+  ? sidebar.filter((entry) => entry.type === "group" && allowed.has(entry.label))
+  : sidebar;
+---
+
+<SidebarPersister>
+  <SidebarSublist sublist={filteredSidebar.length > 0 ? filteredSidebar : sidebar} />
+</SidebarPersister>
+<SyntaxThemeSwitcher />
