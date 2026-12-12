@@ -16,7 +16,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` starts a local kind cluster with the operator on first run, then runs the backend and web app on your machine against it. The cluster's kubeconfig is written to `.kube/config`, so your own kubeconfig is never touched.
+`pnpm dev` starts a local kind cluster with the operator on first run, then runs the backend, web app, marketing site, and docs on your machine against it. The cluster's kubeconfig is written to `.kube/config`, so your own kubeconfig is never touched.
 
 ## Commands
 
@@ -26,7 +26,8 @@ pnpm dev
 | `pnpm test` | Run Nx `test` targets across packages (Playwright uses the separate `e2e` target) |
 | `pnpm test:e2e` | Run Playwright (`nx run @moonrake/e2e:e2e`) |
 | `pnpm lint` | Run ESLint (web) and golangci-lint (operator) |
-| `pnpm dev:all` | Also run the docs and marketing sites |
+| `pnpm dev:app` | Run only the backend and web app against the dev cluster |
+| `pnpm dev:site` | Run only the marketing and docs sites (no cluster required) |
 | `pnpm cluster:up` | Start the kind cluster without installing Moonrake |
 | `pnpm cluster:ensure` | Start the cluster and install Moonrake only if it is missing (runs before `pnpm dev`) |
 | `pnpm cluster:deploy` | Rebuild the operator and install it on the cluster |
