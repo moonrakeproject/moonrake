@@ -1,6 +1,13 @@
-import { Field, FieldDescription, FieldLabel, Spinner } from "@moonrake/ui";
+import {
+  Checkbox,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  SegmentedControl,
+  Spinner,
+} from "@moonrake/ui";
+import { FolderSimple, Globe } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { GlobeIcon, FolderIcon } from "lucide-react";
 import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -35,40 +42,32 @@ export function ScopePicker({
   return (
     <Field>
       <FieldLabel className="text-xs">Availability scope</FieldLabel>
-      <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-muted/40 p-1">
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onChange({ type: "Cluster" })}
-          data-testid="plugin-scope-cluster"
-          className={cn(
-            "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
-            scope.type === "Cluster"
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <GlobeIcon className="size-3.5" />
-          Cluster-wide
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() =>
-            onChange({ type: "Projects", projects: selectedProjects })
+      <SegmentedControl
+        aria-label="Availability scope"
+        value={scope.type}
+        disabled={disabled}
+        onChange={(nextType) => {
+          if (nextType === "Cluster") {
+            onChange({ type: "Cluster" });
+          } else {
+            onChange({ type: "Projects", projects: selectedProjects });
           }
-          data-testid="plugin-scope-projects"
-          className={cn(
-            "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
-            scope.type === "Projects"
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <FolderIcon className="size-3.5" />
-          Specific projects
-        </button>
-      </div>
+        }}
+        options={[
+          {
+            value: "Cluster",
+            label: "Cluster-wide",
+            icon: <Globe weight="regular" />,
+            testId: "plugin-scope-cluster",
+          },
+          {
+            value: "Projects",
+            label: "Specific projects",
+            icon: <FolderSimple weight="regular" />,
+            testId: "plugin-scope-projects",
+          },
+        ]}
+      />
 
       <FieldDescription className="text-xs">
         {scope.type === "Cluster"
@@ -78,7 +77,7 @@ export function ScopePicker({
 
       {scope.type === "Projects" && (
         <div
-          className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-border bg-card p-1.5"
+          className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-border bg-surface/70 p-1.5"
           data-testid="plugin-scope-project-list"
         >
           {projectsQuery.isLoading ? (
@@ -99,54 +98,50 @@ export function ScopePicker({
               {projects.map((proj) => {
                 const checked = selectedProjects.includes(proj.name);
                 return (
-                  <label
+                  <Checkbox
                     key={proj.name}
-                    className={cn(
-                      "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-muted/60",
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() => toggleProject(proj.name)}
+                    data-testid={`plugin-scope-project-${proj.name}`}
+                    containerClassName={cn(
+                      "w-full items-center rounded-md px-2 py-1.5 transition-colors hover:bg-muted/50",
                       checked && "bg-muted/40",
                     )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabled}
-                      onChange={() => toggleProject(proj.name)}
-                      data-testid={`plugin-scope-project-${proj.name}`}
-                      className="size-3.5 cursor-pointer rounded border-border accent-primary"
-                    />
-                    <span className="truncate font-medium text-foreground">
-                      {proj.spec.displayName || proj.name}
-                    </span>
-                    {proj.spec.displayName && (
-                      <span className="truncate font-mono text-[11px] text-muted-foreground">
-                        {proj.name}
+                    label={
+                      <span className="flex min-w-0 items-baseline gap-1.5 text-xs">
+                        <span className="truncate font-medium text-foreground">
+                          {proj.spec.displayName || proj.name}
+                        </span>
+                        {proj.spec.displayName && (
+                          <span className="truncate font-mono text-[11px] font-normal text-muted-foreground">
+                            {proj.name}
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </label>
+                    }
+                  />
                 );
               })}
               {extraProjects.map((name) => {
                 const checked = selectedProjects.includes(name);
                 return (
-                  <label
+                  <Checkbox
                     key={name}
-                    className={cn(
-                      "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-muted/60",
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() => toggleProject(name)}
+                    data-testid={`plugin-scope-project-${name}`}
+                    containerClassName={cn(
+                      "w-full items-center rounded-md px-2 py-1.5 transition-colors hover:bg-muted/50",
                       checked && "bg-muted/40",
                     )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabled}
-                      onChange={() => toggleProject(name)}
-                      data-testid={`plugin-scope-project-${name}`}
-                      className="size-3.5 cursor-pointer rounded border-border accent-primary"
-                    />
-                    <span className="truncate font-mono text-foreground">
-                      {name}
-                    </span>
-                  </label>
+                    label={
+                      <span className="truncate font-mono text-xs text-foreground">
+                        {name}
+                      </span>
+                    }
+                  />
                 );
               })}
             </div>

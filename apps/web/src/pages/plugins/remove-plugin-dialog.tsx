@@ -1,5 +1,6 @@
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogDescription,
   DialogFooter,
@@ -9,12 +10,13 @@ import {
   Field,
   FieldLabel,
   Input,
+  MonoChip,
   Separator,
   Spinner,
   TreeView,
 } from "@moonrake/ui";
+import { ShieldWarning, Warning } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangleIcon, ShieldAlertIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
@@ -24,12 +26,14 @@ export interface RemovePluginDialogArgs {
   plugin: api.Plugin | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onRemoved?: () => void;
 }
 
 export function RemovePluginDialog({
   plugin,
   open,
   onOpenChange,
+  onRemoved,
 }: RemovePluginDialogArgs) {
   return (
     <Dialog
@@ -41,6 +45,7 @@ export function RemovePluginDialog({
         <RemovePluginContent
           plugin={plugin}
           onClose={() => onOpenChange(false)}
+          onRemoved={onRemoved}
         />
       )}
     </Dialog>
@@ -50,9 +55,14 @@ export function RemovePluginDialog({
 interface RemovePluginContentArgs {
   plugin: api.Plugin;
   onClose: () => void;
+  onRemoved?: () => void;
 }
 
-function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
+function RemovePluginContent({
+  plugin,
+  onClose,
+  onRemoved,
+}: RemovePluginContentArgs) {
   const [confirmName, setConfirmName] = useState("");
   const [acknowledgedUnmanaged, setAcknowledgedUnmanaged] = useState(false);
 
@@ -88,6 +98,7 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
           : `Removed plugin ${plugin.name}`,
       );
       onClose();
+      onRemoved?.();
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to remove plugin",
@@ -98,7 +109,9 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
   return (
     <div className="grid gap-4" data-testid="remove-plugin-dialog">
       <DialogHeader>
-        <DialogTitle>Remove {plugin.name}?</DialogTitle>
+        <DialogTitle>
+          Remove <span className="font-mono">{plugin.name}</span>?
+        </DialogTitle>
         <DialogDescription>
           {dependentsQuery.isLoading
             ? "Checking for dependent components across projects and environments..."
@@ -125,10 +138,10 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
       ) : hasDependents && dependents ? (
         <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
           <div
-            className="flex items-start gap-2.5 rounded-lg border border-severity-warning/35 bg-severity-warning/10 px-3 py-2.5 text-xs text-severity-warning-text"
+            className="flex items-start gap-2.5 rounded-lg border border-severity-warning/30 bg-severity-warning/10 px-3 py-2.5 text-xs text-severity-warning-text"
             data-testid="remove-plugin-blocked-banner"
           >
-            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
+            <Warning weight="regular" className="mt-0.5 size-4 shrink-0" />
             <div className="space-y-1">
               <p className="font-semibold">
                 Removal blocked — {totalComponents}{" "}
@@ -145,7 +158,7 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-foreground">
+            <div className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground/80">
               Dependent components ({dependents.projects.length}{" "}
               {dependents.projects.length === 1 ? "project" : "projects"})
             </div>
@@ -160,14 +173,17 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
           <Separator />
 
           <div
-            className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3"
+            className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/[0.06] p-3.5"
             data-testid="remove-plugin-force-section"
           >
             <div className="flex items-start gap-2 text-xs">
-              <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
+              <ShieldWarning
+                weight="regular"
+                className="mt-0.5 size-4 shrink-0 text-destructive"
+              />
               <div className="space-y-0.5">
                 <p className="font-semibold text-destructive">Force remove</p>
-                <p className="text-muted-foreground">
+                <p className="leading-relaxed text-muted-foreground">
                   Uninstalling this plugin while components still depend on it
                   will leave existing workloads and data running unmanaged.
                   Moonrake will no longer reconcile or display plugin panels for
@@ -176,20 +192,19 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-start gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={acknowledgedUnmanaged}
-                onChange={(e) => setAcknowledgedUnmanaged(e.target.checked)}
-                disabled={removeMutation.isPending}
-                data-testid="remove-plugin-force-ack"
-                className="mt-0.5 size-3.5 shrink-0 cursor-pointer rounded border-border accent-destructive"
-              />
-              <span className="text-foreground">
-                I understand that existing workloads and data will stay running
-                unmanaged.
-              </span>
-            </label>
+            <Checkbox
+              checked={acknowledgedUnmanaged}
+              onChange={(e) => setAcknowledgedUnmanaged(e.target.checked)}
+              disabled={removeMutation.isPending}
+              data-testid="remove-plugin-force-ack"
+              className="checked:border-destructive checked:bg-destructive dark:checked:border-destructive dark:checked:bg-destructive"
+              label={
+                <span className="text-xs font-normal text-foreground">
+                  I understand that existing workloads and data will stay
+                  running unmanaged.
+                </span>
+              }
+            />
 
             <Field>
               <FieldLabel
@@ -204,6 +219,7 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
               </FieldLabel>
               <Input
                 id="force-remove-confirm-name"
+                inputSize="sm"
                 value={confirmName}
                 onChange={(e) => setConfirmName(e.target.value)}
                 placeholder={plugin.name}
@@ -216,11 +232,21 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
         </div>
       ) : (
         <div
-          className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground"
+          className="space-y-2 rounded-lg border border-border bg-surface/70 px-3.5 py-3 text-xs text-muted-foreground"
           data-testid="remove-plugin-safe-summary"
         >
-          Plugin <span className="font-mono text-foreground">{plugin.name}</span>{" "}
-          ({plugin.ref}) has no dependent components and can be safely removed.
+          <p className="leading-relaxed">
+            Plugin <span className="font-mono text-foreground">{plugin.name}</span>{" "}
+            has no dependent components and can be safely removed.
+          </p>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground/80">
+              Ref
+            </span>
+            <MonoChip className="max-w-full truncate" title={plugin.ref}>
+              {plugin.ref}
+            </MonoChip>
+          </div>
         </div>
       )}
 
@@ -239,7 +265,7 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
           hasDependents ? (
             <Button
               type="button"
-              variant="destructive"
+              variant="destructive-solid"
               size="sm"
               isDisabled={!canForceRemove}
               onPress={() => {
@@ -253,7 +279,7 @@ function RemovePluginContent({ plugin, onClose }: RemovePluginContentArgs) {
           ) : (
             <Button
               type="button"
-              variant="destructive"
+              variant="destructive-solid"
               size="sm"
               isDisabled={removeMutation.isPending}
               onPress={() => {

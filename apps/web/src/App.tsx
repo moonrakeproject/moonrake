@@ -17,6 +17,7 @@ import { RequireAuth } from "./lib/auth";
 import AdminAccess from "./pages/admin/access";
 import AdminSettings from "./pages/admin/settings";
 import Login from "./pages/login/index";
+import PluginDetail from "./pages/plugins/detail";
 import Plugins from "./pages/plugins/index";
 import Projects from "./pages/projects/index";
 import Components from "./pages/projects/components/index";
@@ -43,6 +44,7 @@ function AppRoutes() {
             <Route path="/projects" element={<Projects />} />
             <Route path="/registries" element={<Registries />} />
             <Route path="/plugins" element={<Plugins />} />
+            <Route path="/plugins/:name" element={<PluginDetail />} />
             <Route path="/admin/access" element={<AdminAccess />} />
             <Route path="/admin/settings" element={<AdminSettings />} />
           </Route>

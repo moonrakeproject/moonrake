@@ -453,6 +453,8 @@ export interface PluginPullSecretRef {
 
 export interface PluginStatus {
   phase: string;
+  displayName?: string;
+  description?: string;
   version?: string;
   resolvedDigest?: string;
   pluginApiVersion?: string;

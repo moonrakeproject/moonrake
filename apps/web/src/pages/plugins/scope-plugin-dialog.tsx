@@ -88,7 +88,9 @@ function ScopePluginForm({ plugin, onClose }: ScopePluginFormArgs) {
       data-testid="plugin-scope-form"
     >
       <DialogHeader>
-        <DialogTitle>Edit scope for {plugin.name}</DialogTitle>
+        <DialogTitle>
+          Edit scope for <span className="font-mono">{plugin.name}</span>
+        </DialogTitle>
         <DialogDescription>
           Control which projects can create components and view panels provided
           by this plugin.

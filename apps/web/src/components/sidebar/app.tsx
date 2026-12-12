@@ -96,7 +96,7 @@ export function AppSidebar({
           {
             title: "Plugins",
             url: "/plugins",
-            active: pathname === "/plugins",
+            active: pathname === "/plugins" || pathname.startsWith("/plugins/"),
             icon: <PuzzlePiece weight="regular" />,
           },
         ]
