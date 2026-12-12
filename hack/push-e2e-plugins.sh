@@ -102,7 +102,13 @@ build_and_load_images() {
   if ! docker image inspect "${WORKLOAD_IMAGE}" >/dev/null 2>&1; then
     docker pull "${WORKLOAD_IMAGE}"
   fi
-  kind load docker-image "${WORKLOAD_IMAGE}" --name "${CLUSTER}"
+  if ! kind load docker-image "${WORKLOAD_IMAGE}" --name "${CLUSTER}" 2>/dev/null; then
+    local full_ref="${WORKLOAD_IMAGE}"
+    if [[ "${full_ref}" != */* ]]; then
+      full_ref="docker.io/library/${full_ref}"
+    fi
+    docker exec "${CLUSTER}-control-plane" ctr --namespace=k8s.io images pull "${full_ref}" >/dev/null
+  fi
 }
 
 ensure_cli_built() {
@@ -113,9 +119,9 @@ ensure_cli_built() {
 }
 
 push_fixtures() {
-  local pf_pid=""
+  pf_pid=""
   cleanup() {
-    if [ -n "${pf_pid}" ]; then
+    if [ -n "${pf_pid:-}" ]; then
       kill "${pf_pid}" >/dev/null 2>&1 || true
       wait "${pf_pid}" >/dev/null 2>&1 || true
     fi

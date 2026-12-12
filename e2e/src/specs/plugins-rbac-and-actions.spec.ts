@@ -41,7 +41,7 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
           async () =>
             allowed({
               user: alice,
-              verb: "create",
+              verb: "execute",
               group: "moonrake.io",
               resource: "instances",
               subresource: "plugin.echo.reload",
@@ -54,7 +54,7 @@ test.describe("plugins: admin access UI single-action grants & user preferences"
       expect(
         await allowed({
           user: alice,
-          verb: "create",
+          verb: "execute",
           group: "moonrake.io",
           resource: "instances",
           subresource: "plugin.echo.ping",
@@ -139,14 +139,20 @@ test.describe("plugins: actions across all 4 roles, single-action grants & Custo
     await expect
       .poll(
         async () => {
-          const inst = await api.getInstance(request, {
-            project: slug,
-            env: "production",
-            component: "echo-a",
-          });
+          const res = await request.get(
+            `/api/projects/${encodeURIComponent(slug)}/environments/production/instances/echo-a`,
+          );
+          if (!res.ok()) {
+            return "";
+          }
+          const inst: unknown = await res.json();
           const status =
-            typeof inst["status"] === "object" && inst["status"] !== null
-              ? inst["status"]
+            typeof inst === "object" &&
+            inst !== null &&
+            "status" in inst &&
+            typeof inst.status === "object" &&
+            inst.status !== null
+              ? inst.status
               : {};
           return "phase" in status ? String(status.phase) : "";
         },

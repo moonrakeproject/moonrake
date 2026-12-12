@@ -236,11 +236,8 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
           env: "production",
           component: "echo-a",
         });
-        const status = isRecord(echoAInstance["status"])
-          ? echoAInstance["status"]
-          : {};
-        const outputs = isRecord(status["componentOutputs"])
-          ? status["componentOutputs"]
+        const outputs = isRecord(echoAInstance["componentOutputs"])
+          ? echoAInstance["componentOutputs"]
           : {};
         const echoHost = isRecord(outputs["ECHO_HOST"])
           ? outputs["ECHO_HOST"]
@@ -292,8 +289,10 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
           page.locator('[data-testid="component.node"][data-name="echo-b"]'),
         ).toBeVisible();
         await expect(
-          page.locator('.react-flow__edge[data-id="echo-b->echo-a"]'),
-        ).toBeVisible();
+          page.locator(
+            '.react-flow__edge[data-id="echo-b->echo-a"] path.react-flow__edge-path',
+          ),
+        ).toHaveAttribute("d", /^M/);
 
         // Verify sensitive secret token value is never leaked in the component drawer.
         await page

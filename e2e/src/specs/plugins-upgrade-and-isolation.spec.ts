@@ -38,11 +38,15 @@ test.describe("plugins: fault isolation", () => {
     await expect
       .poll(
         async () => {
-          const inst = await k8s.plugins.getInstance(
-            `${slug}-production`,
-            "echo-a",
-          );
-          return inst.phase ?? "";
+          try {
+            const inst = await k8s.plugins.getInstance(
+              `${slug}-production`,
+              "echo-a",
+            );
+            return inst.phase ?? "";
+          } catch {
+            return "";
+          }
         },
         { timeout: 90_000, intervals: [1_000, 2_000] },
       )
@@ -290,15 +294,21 @@ test.describe("plugins: schema migration & capability re-approval on upgrade", (
       name: "echo-a",
       plugin: "echo",
       componentType: "echo",
-      schemaVersion: 1,
       settings: { greeting: "hi-from-v1" },
     });
 
     await expect
       .poll(
-        async () =>
-          (await k8s.plugins.getInstance(`${slug}-production`, "echo-a"))
-            .phase ?? "",
+        async () => {
+          try {
+            return (
+              (await k8s.plugins.getInstance(`${slug}-production`, "echo-a"))
+                .phase ?? ""
+            );
+          } catch {
+            return "";
+          }
+        },
         { timeout: 90_000, intervals: [1_000, 2_000] },
       )
       .toBe("Running");
@@ -416,6 +426,7 @@ test.describe("plugins: schema migration & capability re-approval on upgrade", (
         name: "echo",
         phase: "Ready",
       });
+      await page.reload();
       await expect(page.getByTestId("plugin-status-echo")).toContainText(
         /Ready/i,
       );
