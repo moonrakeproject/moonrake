@@ -604,3 +604,42 @@ tree across all component types contributed by that plugin.
 - Force removal deletes the `Plugin` CR, `moonrake-plugin-<name>` namespace, and
   plugin RBAC only. Existing user workloads, PVCs, and Secrets stay running so
   data is never deleted silently.
+
+## 37. Single-writer native workloads, `Task` CRD, and Kubernetes-free plugin capabilities
+
+This supersedes the Helm runner and raw Kubernetes plugin RBAC in Decisions 28–32.
+The Moonrake operator is the single writer of Kubernetes resources for all user
+workloads, and plugins never hold Kubernetes credentials or talk to the Kubernetes
+API server directly.
+
+- **Declarative native `workload` reconciliation:** Component types declare a
+  `workload` specification (`stateless` `Deployment` or `stateful` `StatefulSet`,
+  templated `image`/`replicas`/`command`/`args`/`env`/`ports`/`files`/`volumes`/
+  `resources`/`probes`/`route`, `gojq` `when` guards, immutable operator-generated
+  `<instance>-secrets`, and operator-owned template `outputs` with automatic
+  sensitivity tainting) directly inside `manifest.json`. The operator renders and
+  reconciles native Kubernetes objects directly via `internal/workload/`, removing
+  `helm.sh/helm/v3` and `MediaTypeComponentChart` layers completely.
+- **Runtime status & revision history:** `Instance.status.runtime` mirrors live
+  replicas, image, revision, and Pod summaries from the reconciled `Deployment`
+  or `StatefulSet` and its Pods. `Instance.status.revisions` retains up to the
+  last 10 `(revision, image, settings, createdAt)` snapshots (using un-interpolated
+  CRD settings so secrets never enter status).
+- **`Task` CRD for one-shot jobs:** Plugins needing batch operations (such as
+  database backups/restores) declare the `jobs:run` capability and request tasks
+  through the platform API, which creates namespaced `Task` CRs in the target
+  Environment namespace. `TaskReconciler` reconciles each `Task` into a hardened
+  `batch/v1` `Job` (`backoffLimit: 1`, `ttlSecondsAfterFinished: 86400`,
+  `restartPolicy: Never`, `automountServiceAccountToken: false`) whose `secretEnv`
+  may mount keys strictly from `<component>-secrets` — never arbitrary Secrets.
+- **Capabilities replacing raw K8s RBAC:** `Plugin.spec.approvedCapabilities` and
+  `Plugin.status.declaredCapabilities` replace `approvedPermissions` /
+  `declaredPermissions` with three platform capabilities (`component:read`,
+  `component:write`, `jobs:run`). The operator creates zero Environment Kubernetes
+  `Role`/`RoleBinding` objects for plugins, sets
+  `automountServiceAccountToken: false` unconditionally on every plugin backend
+  `Deployment`, blocks all Kubernetes API egress (`443`/`6443`) in plugin
+  `NetworkPolicy`, and opens egress only to DNS, in-scope Environment namespaces
+  (for database/broker traffic), and the Moonrake UI backend (`8080`) when at
+  least one capability is approved.
+

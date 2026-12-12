@@ -131,6 +131,10 @@ plugins:
     scope:
       type: Cluster
       projects: []
+    # Platform capabilities approved for the default app plugin.
+    approvedCapabilities:
+      - component:read
+      - component:write
 
 serviceAccount:
   create: true

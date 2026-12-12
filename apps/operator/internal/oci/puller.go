@@ -35,7 +35,6 @@ const (
 
 const (
 	manifestFileName  = "manifest.json"
-	chartsDirName     = "charts"
 	uiDirName         = "ui"
 	migrationsDirName = "migrations"
 )
@@ -79,7 +78,7 @@ func NewPuller(cacheDir string) *Puller {
 }
 
 // InspectResult holds the lightweight metadata resolved by Puller.Inspect
-// without pulling UI or Helm chart blobs.
+// without pulling UI or migrations blobs.
 type InspectResult struct {
 	Digest    string
 	Manifest  *Manifest
@@ -93,18 +92,6 @@ type CachedArtifact struct {
 	Dir       string
 	Manifest  *Manifest
 	Summaries StatusSummaries
-}
-
-// ComponentChartPath returns the path to charts/<componentType>.tgz if present, or "".
-func (a *CachedArtifact) ComponentChartPath(componentType string) string {
-	if a == nil || a.Dir == "" || !isSafeIdentifier(componentType) {
-		return ""
-	}
-	p := filepath.Join(a.Dir, chartsDirName, componentType+".tgz")
-	if info, err := os.Stat(p); err == nil && !info.IsDir() {
-		return p
-	}
-	return ""
 }
 
 // UIDir returns the path to the unpacked UI bundle directory if present, or "".
@@ -133,7 +120,7 @@ func (a *CachedArtifact) MigrationsDir() string {
 
 // Inspect resolves ref to an immutable digest, fetches only the plugin manifest
 // JSON blob, validates required fields, and checks API version compatibility.
-// It does not pull UI or chart layers and does not write to CacheDir.
+// It does not pull UI or migrations layers and does not write to CacheDir.
 func (p *Puller) Inspect(ctx context.Context, ref string, pullSecretBytes []byte) (*InspectResult, error) {
 	parsedRef, err := ValidateRef(ref, p.nameOptions()...)
 	if err != nil {
@@ -340,7 +327,6 @@ func (p *Puller) pullLayersIntoDir(
 	var (
 		hasUI         bool
 		hasMigrations bool
-		seenCharts    = make(map[string]struct{})
 	)
 
 	maxLayer := p.maxLayerBytes()
@@ -352,40 +338,6 @@ func (p *Puller) pullLayersIntoDir(
 		case MediaTypeManifest:
 			// Already fetched and validated.
 			continue
-
-		case MediaTypeComponentChart:
-			componentType := ""
-			if layerDesc.Annotations != nil {
-				componentType = layerDesc.Annotations[AnnotationComponentType]
-			}
-			if !isSafeIdentifier(componentType) {
-				return fmt.Errorf(
-					"%w: component chart layer has invalid %s annotation %q",
-					ErrPathTraversal,
-					AnnotationComponentType,
-					componentType,
-				)
-			}
-			if _, dup := seenCharts[componentType]; dup {
-				return fmt.Errorf("duplicate component chart layer for component type %q", componentType)
-			}
-			seenCharts[componentType] = struct{}{}
-
-			data, err := readBlobVerified(repo, layerDesc, maxLayer, remoteOpts)
-			if err != nil {
-				return fmt.Errorf("read component chart layer %q: %w", componentType, err)
-			}
-			if err := validateTarGz(data, maxExtract, maxFiles); err != nil {
-				return fmt.Errorf("validate component chart archive %q: %w", componentType, err)
-			}
-			chartsDir := filepath.Join(destDir, chartsDirName)
-			if err := os.MkdirAll(chartsDir, 0o750); err != nil {
-				return fmt.Errorf("create charts dir: %w", err)
-			}
-			chartPath := filepath.Join(chartsDir, componentType+".tgz")
-			if err := os.WriteFile(chartPath, data, 0o640); err != nil {
-				return fmt.Errorf("write chart for %q: %w", componentType, err)
-			}
 
 		case MediaTypeUI:
 			if hasUI {
@@ -589,67 +541,6 @@ func cleanArchivePath(name string) (string, error) {
 	}
 
 	return cleaned, nil
-}
-
-func validateTarGz(data []byte, maxExtractBytes int64, maxFiles int) error {
-	gz, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("open gzip stream: %w", err)
-	}
-	defer func() {
-		_ = gz.Close()
-	}()
-
-	tr := tar.NewReader(gz)
-	var (
-		totalBytes int64
-		fileCount  int
-	)
-
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read tar header: %w", err)
-		}
-
-		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
-			continue
-		}
-
-		fileCount++
-		if fileCount > maxFiles {
-			return fmt.Errorf("%w: archive exceeds limit of %d entries", ErrLayerTooLarge, maxFiles)
-		}
-
-		if _, err := cleanArchivePath(hdr.Name); err != nil {
-			return err
-		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			continue
-		case tar.TypeReg, 0:
-			if hdr.Size < 0 {
-				return fmt.Errorf("invalid negative file size for %q", hdr.Name)
-			}
-			remaining := maxExtractBytes - totalBytes
-			n, copyErr := io.Copy(io.Discard, io.LimitReader(tr, remaining+1))
-			if copyErr != nil {
-				return fmt.Errorf("read tar entry %q: %w", hdr.Name, copyErr)
-			}
-			totalBytes += n
-			if totalBytes > maxExtractBytes {
-				return fmt.Errorf("%w: extracted archive exceeds limit of %d bytes", ErrLayerTooLarge, maxExtractBytes)
-			}
-		default:
-			return fmt.Errorf("%w: unsupported archive entry type %d for %q", ErrPathTraversal, hdr.Typeflag, hdr.Name)
-		}
-	}
-
-	return nil
 }
 
 func extractTarGz(data []byte, destDir string, maxExtractBytes int64, maxFiles int) error {

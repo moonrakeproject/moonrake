@@ -321,34 +321,14 @@ spec:
               digest:
                 description: Digest is the exact image running.
                 type: string
-              helmRelease:
-                description: HelmRelease records the deployed Helm release for plugin-backed
-                  instances.
-                properties:
-                  chartVersion:
-                    description: ChartVersion is the version of the Helm chart deployed.
-                    type: string
-                  inputHash:
-                    description: |-
-                      InputHash fingerprints the rendered chart inputs so identical reconciles
-                      do not bump the Helm release revision.
-                    type: string
-                  releaseName:
-                    description: ReleaseName is the Helm release name in the Environment
-                      namespace.
-                    type: string
-                  revision:
-                    description: Revision is the deployed Helm release revision number.
-                    type: integer
-                type: object
               image:
                 description: |-
                   Image is the full reference running: image:tag@digest for track
                   releases and image@digest for pin releases.
                 type: string
               lastDeployedAt:
-                description: LastDeployedAt is when the running image or Helm release
-                  was last changed.
+                description: LastDeployedAt is when the running image or workload
+                  revision was last changed.
                 format: date-time
                 type: string
               lastResolvedRequest:
@@ -396,6 +376,106 @@ spec:
                 description: ReadyReplicas is the number of ready pods.
                 format: int32
                 type: integer
+              revisions:
+                description: Revisions records up to the last 10 deployed revisions
+                  of this Instance.
+                items:
+                  description: |-
+                    InstanceRevisionSummary records a historical revision snapshot for an
+                    Instance.
+                  properties:
+                    createdAt:
+                      description: CreatedAt is when this revision was created.
+                      format: date-time
+                      type: string
+                    image:
+                      description: Image is the primary container image deployed in
+                        this revision.
+                      type: string
+                    revision:
+                      description: Revision is the sequential revision number starting
+                        at 1.
+                      format: int32
+                      minimum: 1
+                      type: integer
+                    settings:
+                      description: Settings is the merged settings snapshot for this
+                        revision.
+                      x-kubernetes-preserve-unknown-fields: true
+                  required:
+                  - createdAt
+                  - revision
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-map-keys:
+                - revision
+                x-kubernetes-list-type: map
+              runtime:
+                description: Runtime summarizes the live workload replicas, image,
+                  and Pods.
+                properties:
+                  availableReplicas:
+                    description: AvailableReplicas is the number of available Pods.
+                    format: int32
+                    type: integer
+                  desiredReplicas:
+                    description: DesiredReplicas is the desired replica count.
+                    format: int32
+                    type: integer
+                  image:
+                    description: Image is the primary container image currently reconciled.
+                    type: string
+                  pods:
+                    description: Pods lists the current Pods belonging to this Instance.
+                    items:
+                      description: InstancePodSummary summarizes one Pod belonging
+                        to an Instance workload.
+                      properties:
+                        image:
+                          description: Image is the primary container image running
+                            in the Pod.
+                          type: string
+                        name:
+                          description: Name of the Pod.
+                          type: string
+                        phase:
+                          description: Phase is the Pod lifecycle phase.
+                          type: string
+                        ready:
+                          description: Ready reports whether the Pod is Ready.
+                          type: boolean
+                        restarts:
+                          description: Restarts is the sum of container restart counts
+                            across the Pod.
+                          format: int32
+                          type: integer
+                        startedAt:
+                          description: StartedAt is when the Pod started running.
+                          format: date-time
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  readyReplicas:
+                    description: ReadyReplicas is the number of ready Pods.
+                    format: int32
+                    type: integer
+                  revision:
+                    description: Revision is the current monotonically increasing
+                      deployment revision.
+                    format: int32
+                    type: integer
+                  updatedReplicas:
+                    description: UpdatedReplicas is the number of Pods running the
+                      latest template.
+                    format: int32
+                    type: integer
+                type: object
               url:
                 description: URL is the public URL, if any.
                 type: string

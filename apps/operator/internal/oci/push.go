@@ -35,9 +35,6 @@ type ArtifactInput struct {
 
 	// Migrations is an optional tar.gz archive of gojq settings migrations.
 	Migrations []byte
-
-	// ComponentCharts maps component type ID to its tar.gz Helm chart bytes.
-	ComponentCharts map[string][]byte
 }
 
 // PushOptions configures Push.
@@ -190,25 +187,6 @@ func buildArtifactImage(artifact ArtifactInput) (v1.Image, error) {
 	if len(artifact.Migrations) > 0 {
 		if err := appendLayer(artifact.Migrations, MediaTypeMigrations, nil); err != nil {
 			return nil, fmt.Errorf("add migrations layer: %w", err)
-		}
-	}
-
-	if len(artifact.ComponentCharts) > 0 {
-		componentTypes := make([]string, 0, len(artifact.ComponentCharts))
-		for ct := range artifact.ComponentCharts {
-			componentTypes = append(componentTypes, ct)
-		}
-		slices.Sort(componentTypes)
-
-		for _, ct := range componentTypes {
-			err := appendLayer(
-				artifact.ComponentCharts[ct],
-				MediaTypeComponentChart,
-				map[string]string{AnnotationComponentType: ct},
-			)
-			if err != nil {
-				return nil, fmt.Errorf("add component chart layer %q: %w", ct, err)
-			}
 		}
 	}
 

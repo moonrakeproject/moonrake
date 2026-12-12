@@ -30,6 +30,10 @@ const (
 	// Secret name that holds its sensitive outputs in the Environment namespace.
 	OutputsSecretSuffix = "-outputs"
 
+	// SecretsSecretSuffix is appended to an Instance/Component name to form the
+	// Secret name that holds its operator-generated immutable secrets.
+	SecretsSecretSuffix = "-secrets"
+
 	// AnnotationResolveRequested is set on an Instance by the webhook
 	// receiver to the GitHub delivery ID that asked for the tracked tag to be
 	// resolved again. The controller resolves when it differs from
@@ -53,9 +57,9 @@ const (
 	// references.
 	FinalizerInstances = "moonrake.io/instances"
 
-	// FinalizerHelmRelease uninstalls the Helm release deployed by a
-	// plugin-backed Instance before the instance is deleted.
-	FinalizerHelmRelease = "moonrake.io/helm-release"
+	// FinalizerWorkload cleans up operator-managed RBAC and outputs Secrets
+	// for a plugin-backed Instance before the instance is deleted.
+	FinalizerWorkload = "moonrake.io/workload"
 
 	// FinalizerPlugin blocks deleting a Plugin while dependents exist (unless
 	// forced) and cleans up its runtime namespace and RBAC before removal.

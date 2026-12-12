@@ -45,44 +45,20 @@ type PluginScope struct {
 	Projects []string `json:"projects,omitempty"`
 }
 
-// PluginPolicyRule describes a namespaced Kubernetes RBAC rule declared by or
-// approved for a Plugin in in-scope Environment namespaces.
-type PluginPolicyRule struct {
-	// APIGroups lists the API groups containing the resources. Use "" for the
-	// core API group.
-	// +required
-	// +listType=atomic
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:items:MaxLength=253
-	APIGroups []string `json:"apiGroups"`
+// PluginCapability names a platform capability granted to a Plugin through the
+// Moonrake platform API rather than direct Kubernetes RBAC.
+// +kubebuilder:validation:Enum=component:read;component:write;jobs:run
+type PluginCapability string
 
-	// Resources lists the resource names this rule applies to.
-	// +required
-	// +listType=atomic
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=64
-	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=128
-	Resources []string `json:"resources"`
-
-	// Verbs lists the Kubernetes API verbs granted on the resources.
-	// +required
-	// +listType=atomic
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=32
-	Verbs []string `json:"verbs"`
-
-	// ResourceNames restricts the rule to specific named resources.
-	// +optional
-	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=64
-	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=253
-	ResourceNames []string `json:"resourceNames,omitempty"`
-}
+// Plugin capabilities.
+const (
+	// PluginCapabilityComponentRead allows reading component status and settings.
+	PluginCapabilityComponentRead PluginCapability = "component:read"
+	// PluginCapabilityComponentWrite allows updating component settings and triggering redeploys.
+	PluginCapabilityComponentWrite PluginCapability = "component:write"
+	// PluginCapabilityJobsRun allows launching one-shot Task jobs for a component.
+	PluginCapabilityJobsRun PluginCapability = "jobs:run"
+)
 
 // PluginSpec is the desired state of a Plugin.
 type PluginSpec struct {
@@ -111,15 +87,12 @@ type PluginSpec struct {
 	// +kubebuilder:default=true
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// ApprovedPermissions lists the exact namespaced Kubernetes RBAC rules
-	// approved by a cluster admin for this plugin in in-scope Environment
-	// namespaces. Wildcards and control-plane API groups are rejected.
+	// ApprovedCapabilities lists the platform capabilities approved by a cluster
+	// admin for this plugin.
 	// +optional
-	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=64
-	// +kubebuilder:validation:XValidation:rule="self.all(r, r.apiGroups.all(g, !g.contains('*')) && r.resources.all(res, !res.contains('*')) && r.verbs.all(v, !v.contains('*')))",message="approvedPermissions must not contain wildcard '*'"
-	// +kubebuilder:validation:XValidation:rule="self.all(r, r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io', 'admissionregistration.k8s.io', 'certificates.k8s.io'])))",message="approvedPermissions must not grant access to rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io"
-	ApprovedPermissions []PluginPolicyRule `json:"approvedPermissions,omitempty"`
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=16
+	ApprovedCapabilities []PluginCapability `json:"approvedCapabilities,omitempty"`
 }
 
 // PluginPhase summarises the lifecycle state of a Plugin.
@@ -249,7 +222,7 @@ type PluginActionSummary struct {
 }
 
 // PluginStatus is the observed state of a Plugin. It holds compact metadata
-// only (no UI bundles or Helm charts) so etcd objects stay under 15 KB.
+// only (no UI bundles) so etcd objects stay under 15 KB.
 type PluginStatus struct {
 	// Phase summarises the plugin's lifecycle state.
 	// +optional
@@ -295,11 +268,11 @@ type PluginStatus struct {
 	// +listMapKey=id
 	Actions []PluginActionSummary `json:"actions,omitempty"`
 
-	// DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested
-	// by the plugin manifest.
+	// DeclaredCapabilities lists the platform capabilities requested by the
+	// plugin manifest.
 	// +optional
-	// +listType=atomic
-	DeclaredPermissions []PluginPolicyRule `json:"declaredPermissions,omitempty"`
+	// +listType=set
+	DeclaredCapabilities []PluginCapability `json:"declaredCapabilities,omitempty"`
 
 	// Conditions report detailed readiness and reconciliation state.
 	// +optional

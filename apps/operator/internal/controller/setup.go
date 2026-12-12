@@ -15,7 +15,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 	settingsschema "github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
 )
@@ -51,12 +50,8 @@ type Options struct {
 	// PluginOCIInsecure allows plain-HTTP OCI plugin registries (opt-in for
 	// local development and E2E testing only; default false enforces HTTPS).
 	PluginOCIInsecure bool
-	// AllowSecretPermissions permits approving core/secrets rules in Plugin RBAC.
-	AllowSecretPermissions bool
 	// PluginPuller optionally overrides the default OCI puller (used in tests).
 	PluginPuller PluginPuller
-	// HelmRunner optionally overrides the default Helm SDK runner (used in tests).
-	HelmRunner helm.Runner
 	// DependentsChecker optionally overrides the default plugin dependents checker.
 	DependentsChecker DependentsChecker
 }
@@ -102,10 +97,6 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		p.Insecure = opts.PluginOCIInsecure
 		puller = p
 	}
-	helmRunner := opts.HelmRunner
-	if helmRunner == nil {
-		helmRunner = helm.NewSDKRunner(mgr.GetConfig())
-	}
 	validator := settingsschema.NewValidator()
 
 	if err := (&ProjectReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
@@ -142,7 +133,6 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		APIReader:  mgr.GetAPIReader(),
 		Resolver:   resolver,
 		Puller:     puller,
-		Helm:       helmRunner,
 		Validator:  validator,
 		Options:    opts,
 		gatewayAPI: err == nil,
@@ -151,14 +141,17 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		return fmt.Errorf("instance controller: %w", err)
 	}
 
+	if err := (&TaskReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("task controller: %w", err)
+	}
+
 	plugins := &PluginReconciler{
-		Client:                 mgr.GetClient(),
-		APIReader:              mgr.GetAPIReader(),
-		Puller:                 puller,
-		Dependents:             opts.DependentsChecker,
-		OperatorNamespace:      opts.OperatorNamespace,
-		UIServiceAccount:       opts.UIServiceAccount,
-		AllowSecretPermissions: opts.AllowSecretPermissions,
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		Puller:            puller,
+		Dependents:        opts.DependentsChecker,
+		OperatorNamespace: opts.OperatorNamespace,
+		UIServiceAccount:  opts.UIServiceAccount,
 	}
 	if err := plugins.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("plugin controller: %w", err)

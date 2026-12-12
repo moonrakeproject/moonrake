@@ -11,6 +11,7 @@ object is applied.
 - [Component](#component)
 - [Instance](#instance)
 - [Plugin](#plugin)
+- [Task](#task)
 
 ## Project
 
@@ -194,13 +195,8 @@ Rules:
 | `status.componentOutputs` | object | ComponentOutputs holds declared outputs for plugin-backed Instances. Sensitive outputs are marked Sensitive=true with an empty Value and stored in the <instance>-outputs Secret. |  |
 | `status.conditions` | []object | Conditions: SourceReady (the image resolved), Available (the Deployment runs every replica of the current image) and Ready (both, plus dependencies and domains). See the README for reasons. |  |
 | `status.digest` | string | Digest is the exact image running. |  |
-| `status.helmRelease` | object | HelmRelease records the deployed Helm release for plugin-backed instances. |  |
-| `status.helmRelease.chartVersion` | string | ChartVersion is the version of the Helm chart deployed. |  |
-| `status.helmRelease.inputHash` | string | InputHash fingerprints the rendered chart inputs so identical reconciles do not bump the Helm release revision. |  |
-| `status.helmRelease.releaseName` | string | ReleaseName is the Helm release name in the Environment namespace. |  |
-| `status.helmRelease.revision` | integer | Revision is the deployed Helm release revision number. |  |
 | `status.image` | string | Image is the full reference running: image:tag@digest for track releases and image@digest for pin releases. |  |
-| `status.lastDeployedAt` | date-time | LastDeployedAt is when the running image or Helm release was last changed. |  |
+| `status.lastDeployedAt` | date-time | LastDeployedAt is when the running image or workload revision was last changed. |  |
 | `status.lastResolvedRequest` | string | LastResolvedRequest is the last moonrake.io/resolve-requested annotation value the controller acted on. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.outputs` | object | Outputs holds legacy app outputs (host, port, internalUrl, url). |  |
@@ -210,6 +206,25 @@ Rules:
 | `status.outputs.url` | string | URL is the public URL of the first domain, if any. It uses https when the Gateway listener serving that domain is HTTPS. |  |
 | `status.phase` | string | Phase summarises the conditions: Pending while waiting on something, Deploying while rolling out, Running once available, Failed when it cannot proceed without a change. | one of `Pending`, `Deploying`, `Running`, `Failed` |
 | `status.readyReplicas` | integer | ReadyReplicas is the number of ready pods. |  |
+| `status.revisions` | []object | Revisions records up to the last 10 deployed revisions of this Instance. | max items 10 |
+| `status.revisions[].createdAt` | date-time | CreatedAt is when this revision was created. | required |
+| `status.revisions[].image` | string | Image is the primary container image deployed in this revision. |  |
+| `status.revisions[].revision` | integer | Revision is the sequential revision number starting at 1. | required; min 1 |
+| `status.revisions[].settings` |  | Settings is the merged settings snapshot for this revision. |  |
+| `status.runtime` | object | Runtime summarizes the live workload replicas, image, and Pods. |  |
+| `status.runtime.availableReplicas` | integer | AvailableReplicas is the number of available Pods. |  |
+| `status.runtime.desiredReplicas` | integer | DesiredReplicas is the desired replica count. |  |
+| `status.runtime.image` | string | Image is the primary container image currently reconciled. |  |
+| `status.runtime.pods` | []object | Pods lists the current Pods belonging to this Instance. |  |
+| `status.runtime.pods[].image` | string | Image is the primary container image running in the Pod. |  |
+| `status.runtime.pods[].name` | string | Name of the Pod. | required |
+| `status.runtime.pods[].phase` | string | Phase is the Pod lifecycle phase. |  |
+| `status.runtime.pods[].ready` | boolean | Ready reports whether the Pod is Ready. |  |
+| `status.runtime.pods[].restarts` | integer | Restarts is the sum of container restart counts across the Pod. |  |
+| `status.runtime.pods[].startedAt` | date-time | StartedAt is when the Pod started running. |  |
+| `status.runtime.readyReplicas` | integer | ReadyReplicas is the number of ready Pods. |  |
+| `status.runtime.revision` | integer | Revision is the current monotonically increasing deployment revision. |  |
+| `status.runtime.updatedReplicas` | integer | UpdatedReplicas is the number of Pods running the latest template. |  |
 | `status.url` | string | URL is the public URL, if any. |  |
 
 ## Plugin
@@ -227,11 +242,7 @@ Rules:
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
-| `spec.approvedPermissions` | []object | ApprovedPermissions lists the exact namespaced Kubernetes RBAC rules approved by a cluster admin for this plugin in in-scope Environment namespaces. Wildcards and control-plane API groups are rejected. | max items 64; `self.all(r, r.apiGroups.all(g, !g.contains('*')) && r.resources.all(res, !res.contains('*')) && r.verbs.all(v, !v.contains('*')))`: approvedPermissions must not contain wildcard '*'; `self.all(r, r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io', 'admissionregistration.k8s.io', 'certificates.k8s.io'])))`: approvedPermissions must not grant access to rbac.authorization.k8s.io, admissionregistration.k8s.io, or certificates.k8s.io |
-| `spec.approvedPermissions[].apiGroups` | []string | APIGroups lists the API groups containing the resources. Use "" for the core API group. | required; min items 1; max items 16; each item: max length 253 |
-| `spec.approvedPermissions[].resourceNames` | []string | ResourceNames restricts the rule to specific named resources. | max items 64; each item: min length 1; max length 253 |
-| `spec.approvedPermissions[].resources` | []string | Resources lists the resource names this rule applies to. | required; min items 1; max items 64; each item: min length 1; max length 128 |
-| `spec.approvedPermissions[].verbs` | []string | Verbs lists the Kubernetes API verbs granted on the resources. | required; min items 1; max items 16; each item: min length 1; max length 32 |
+| `spec.approvedCapabilities` | []string | ApprovedCapabilities lists the platform capabilities approved by a cluster admin for this plugin. | max items 16; each item: one of `component:read`, `component:write`, `jobs:run` |
 | `spec.enabled` | boolean | Enabled controls whether the plugin is active. | default `true` |
 | `spec.pullSecretRef` | object | PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the operator's namespace used to pull the plugin OCI artifact. |  |
 | `spec.pullSecretRef.name` | string | Name of the referenced object. | required; min length 1; max length 253 |
@@ -264,11 +275,7 @@ Rules:
 | `status.componentTypes[].outputs[].sensitive` | boolean | Sensitive marks outputs stored in a Secret rather than status.outputs. |  |
 | `status.componentTypes[].schemaVersion` | integer | SchemaVersion is the current settings schema version for this component type. | min 1 |
 | `status.conditions` | []object | Conditions report detailed readiness and reconciliation state. |  |
-| `status.declaredPermissions` | []object | DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested by the plugin manifest. |  |
-| `status.declaredPermissions[].apiGroups` | []string | APIGroups lists the API groups containing the resources. Use "" for the core API group. | required; min items 1; max items 16; each item: max length 253 |
-| `status.declaredPermissions[].resourceNames` | []string | ResourceNames restricts the rule to specific named resources. | max items 64; each item: min length 1; max length 253 |
-| `status.declaredPermissions[].resources` | []string | Resources lists the resource names this rule applies to. | required; min items 1; max items 64; each item: min length 1; max length 128 |
-| `status.declaredPermissions[].verbs` | []string | Verbs lists the Kubernetes API verbs granted on the resources. | required; min items 1; max items 16; each item: min length 1; max length 32 |
+| `status.declaredCapabilities` | []string | DeclaredCapabilities lists the platform capabilities requested by the plugin manifest. | each item: one of `component:read`, `component:write`, `jobs:run` |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 | `status.panels` | []object | Panels summarises the UI panels contributed by this plugin. |  |
 | `status.panels[].componentTypes` | []string | ComponentTypes lists the component type IDs this panel applies to. |  |
@@ -280,3 +287,37 @@ Rules:
 | `status.resolvedDigest` | string | ResolvedDigest is the immutable OCI digest resolved from spec.ref. |  |
 | `status.uiEntry` | string | UIEntry is the relative ESM entry module path inside the plugin UI bundle (for example "entry.js"), if the plugin contributes a UI. |  |
 | `status.version` | string | Version is the semantic version reported by the plugin manifest. |  |
+
+## Task
+
+Task runs a one-shot hardened Kubernetes Job for a Component inside an Environment namespace.
+
+Namespaced. Plural `tasks`, short name `mr-task`.
+
+### spec
+
+| Field | Type | Description | Validation |
+|---|---|---|---|
+| `spec.args` | []string | Args are arguments passed to the container entrypoint. |  |
+| `spec.command` | []string | Command overrides the container entrypoint. |  |
+| `spec.component` | string | Component names the Component in this Environment that the Task runs for. SecretEnv keys are mounted exclusively from <component>-secrets. | required; min length 1; max length 63; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
+| `spec.env` | object | Env sets plain environment variables on the Task container. |  |
+| `spec.image` | string | Image is the container image executed by the Task Job. | required; min length 1; max length 512 |
+| `spec.labels` | object | Labels attaches optional metadata labels to the Task Job. |  |
+| `spec.plugin` | string | Plugin names the installed Plugin that requested this Task. | required; min length 1; max length 47; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
+| `spec.secretEnv` | object | SecretEnv maps container environment variable names to keys inside this component's own operator-managed <component>-secrets Secret. |  |
+| `spec.ttlSecondsAfterFinished` | integer | TTLSecondsAfterFinished limits the lifetime of the finished Job in seconds. | default `86400`; min 0 |
+
+### status
+
+| Field | Type | Description | Validation |
+|---|---|---|---|
+| `status.active` | integer | Active is the number of actively running Pods. |  |
+| `status.completedAt` | date-time | CompletedAt is when the underlying Job completed. |  |
+| `status.failed` | integer | Failed is the number of Pods that reached Failed. |  |
+| `status.jobName` | string | JobName is the name of the Kubernetes Job created for this Task. |  |
+| `status.message` | string | Message provides human-readable details about the current Task status. |  |
+| `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
+| `status.phase` | string | Phase summarizes the Task execution state. | one of `Pending`, `Running`, `Succeeded`, `Failed` |
+| `status.startedAt` | date-time | StartedAt is when the underlying Job started executing. |  |
+| `status.succeeded` | integer | Succeeded is the number of Pods that reached Succeeded. |  |

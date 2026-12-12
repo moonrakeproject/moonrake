@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +34,6 @@ import (
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/registry"
 )
@@ -48,58 +46,7 @@ var (
 	clientset *kubernetes.Clientset
 	// registryHost is an in-memory OCI registry, e.g. 127.0.0.1:12345.
 	registryHost string
-	fakeHelm     *fakeHelmRunner
 )
-
-type fakeHelmRunner struct {
-	mu         sync.Mutex
-	installs   map[string][]helm.ReleaseArgs
-	uninstalls map[string]int
-}
-
-func newFakeHelmRunner() *fakeHelmRunner {
-	return &fakeHelmRunner{
-		installs:   map[string][]helm.ReleaseArgs{},
-		uninstalls: map[string]int{},
-	}
-}
-
-func (f *fakeHelmRunner) InstallOrUpgrade(_ context.Context, args helm.ReleaseArgs) (*helm.ReleaseInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	key := args.Namespace + "/" + args.ReleaseName
-	f.installs[key] = append(f.installs[key], args)
-	return &helm.ReleaseInfo{
-		Name:         args.ReleaseName,
-		Namespace:    args.Namespace,
-		Version:      len(f.installs[key]),
-		Status:       "deployed",
-		ChartVersion: "1.0.0",
-	}, nil
-}
-
-func (f *fakeHelmRunner) Uninstall(_ context.Context, namespace, releaseName string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	key := namespace + "/" + releaseName
-	f.uninstalls[key]++
-	return nil
-}
-
-func (f *fakeHelmRunner) installCalls(namespace, releaseName string) []helm.ReleaseArgs {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	src := f.installs[namespace+"/"+releaseName]
-	out := make([]helm.ReleaseArgs, len(src))
-	copy(out, src)
-	return out
-}
-
-func (f *fakeHelmRunner) uninstallCount(namespace, releaseName string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.uninstalls[namespace+"/"+releaseName]
-}
 
 // testOptions are the reconciler options the tests run with.
 var testOptions = controller.Options{
@@ -157,7 +104,6 @@ func run(m *testing.M) int {
 	}
 	defer func() { _ = os.RemoveAll(pluginCacheDir) }()
 
-	fakeHelm = newFakeHelmRunner()
 	opts := testOptions
 	opts.PluginCacheDir = pluginCacheDir
 	opts.PluginPuller = &oci.Puller{
@@ -165,7 +111,6 @@ func run(m *testing.M) int {
 		SupportedAPIVersion: oci.DefaultSupportedAPIVersion,
 		Insecure:            true,
 	}
-	opts.HelmRunner = fakeHelm
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

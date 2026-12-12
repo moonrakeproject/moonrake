@@ -11,7 +11,7 @@ import (
 
 // httpRoute attaches the instance's domains to the operator's Gateway and
 // sends all their traffic to the internal Service.
-func (w workload) httpRoute(gateway Gateway) *gatewayv1ac.HTTPRouteApplyConfiguration {
+func (w appWorkload) httpRoute(gateway Gateway) *gatewayv1ac.HTTPRouteApplyConfiguration {
 	parent := gatewayv1ac.ParentReference().
 		WithNamespace(gatewayv1.Namespace(gateway.Namespace)).
 		WithName(gatewayv1.ObjectName(gateway.Name))

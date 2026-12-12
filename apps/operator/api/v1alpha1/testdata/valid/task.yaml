@@ -1,0 +1,17 @@
+apiVersion: moonrake.io/v1alpha1
+kind: Task
+metadata:
+  name: pg-backup-1
+  namespace: acme-staging
+spec:
+  component: postgres
+  plugin: postgres
+  image: postgres:16-alpine
+  command: ["pg_dump"]
+  args: ["-Fc", "-h", "postgres.acme-staging.svc"]
+  env:
+    PGUSER: postgres
+  secretEnv:
+    PGPASSWORD: password
+  labels:
+    format: custom

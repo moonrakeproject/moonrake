@@ -1,0 +1,9 @@
+# error: Unsupported value: "k8s:admin"
+apiVersion: moonrake.io/v1alpha1
+kind: Plugin
+metadata:
+  name: bad-capability
+spec:
+  ref: ghcr.io/moonrakeproject/plugin-app:1.0.0
+  approvedCapabilities:
+    - k8s:admin

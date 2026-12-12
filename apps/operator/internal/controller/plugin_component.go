@@ -3,8 +3,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,20 +26,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/migrate"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/outputs"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/workload"
 )
 
 const (
-	// outputsRetryAfter is how long to wait before re-checking declared outputs
-	// whose backing Secret or Service has not been created by the workload yet.
-	outputsRetryAfter = 2 * time.Second
 	// pluginRetryAfter is how long to wait before retrying a transient plugin
 	// resolution or artifact fetch error during Component reconciliation.
 	pluginRetryAfter = 2 * time.Second
+
+	// maxInstanceRevisions caps Instance.status.revisions to the last 10 entries.
+	maxInstanceRevisions = 10
 )
 
 // varRefPattern matches ${{ <targetComponent>.<OUTPUT> }} references in settings
@@ -246,8 +243,6 @@ func cloneJSONValue(v any) any {
 
 // stripIntroducedNils removes keys whose value became nil during partial
 // override migration unless that key was already explicitly nil in original.
-// Nested maps that become empty solely because all their keys were newly
-// introduced nils are also omitted when the parent key was absent in original.
 func stripIntroducedNils(original, migrated map[string]any) map[string]any {
 	out := make(map[string]any, len(migrated))
 	for k, v := range migrated {
@@ -279,7 +274,7 @@ func rawSettingsBackup(j *apiextensionsv1.JSON) string {
 	return string(bytes.TrimSpace(j.Raw))
 }
 
-// reconcilePlugin handles reconciliation for a plugin-backed Instance.
+// reconcilePlugin handles native workload reconciliation for a plugin-backed Instance.
 func (r *InstanceReconciler) reconcilePlugin(
 	ctx context.Context,
 	inst *v1alpha1.Instance,
@@ -289,8 +284,8 @@ func (r *InstanceReconciler) reconcilePlugin(
 ) (ctrl.Result, error) {
 	project := comp.Namespace
 
-	// Ensure finalizer so Helm releases are uninstalled cleanly on deletion.
-	if err := r.ensureHelmFinalizer(ctx, inst); err != nil {
+	// Ensure finalizer so outputs UI RBAC and Secrets are cleaned up cleanly on deletion.
+	if err := r.ensureWorkloadFinalizer(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -313,15 +308,8 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
-	chartPath := resolved.artifact.ComponentChartPath(comp.Spec.ComponentType)
-	if chartPath == "" {
-		st.fail(v1alpha1.ReasonPluginNotFound,
-			fmt.Sprintf("plugin %q artifact is missing Helm chart for component type %q", comp.Spec.Plugin, comp.Spec.ComponentType))
-		return ctrl.Result{}, nil
-	}
-
 	// 2. Ensure parent Component has migrated to the plugin's target schema version
-	// before merging and deploying. Never touch a running Helm release while a
+	// before merging and deploying. Never touch a running workload while a
 	// migration or settings validation is failing.
 	targetVer := resolved.componentType.SchemaVersion
 	if targetVer > 0 && comp.Spec.SchemaVersion > 0 && comp.Spec.SchemaVersion < targetVer {
@@ -443,7 +431,7 @@ func (r *InstanceReconciler) reconcilePlugin(
 	}
 
 	// 5. Resolve ${{ <targetComponent>.<OUTPUT> }} in merged settings (in memory
-	// only — never written back to CRD specs) and in merged env vars.
+	// only — never written back to CRD specs or status.revisions) and in user env vars.
 	resolvedSettings, waiting, err := r.resolveSettingsRefs(ctx, inst.Namespace, mergedSettings)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -453,7 +441,7 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
-	helmEnv, waiting, err := r.helmEnv(ctx, inst, comp)
+	extraEnv, waiting, err := r.resolvedWorkloadEnv(ctx, inst, comp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -462,91 +450,118 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
-	// 6. Build standard moonrake.* + settings Helm values and deploy.
-	if r.Helm == nil {
-		return ctrl.Result{}, fmt.Errorf("helm runner is not configured")
-	}
-
-	labels := pluginComponentLabels(project, env.Name, comp.Name, inst.Name, comp.Spec.Plugin)
-	values := r.buildPluginHelmValues(project, env.Name, inst, comp, helmEnv, labels, resolvedSettings)
-	inputHash, err := computeHelmInputHash(resolved.artifact.Digest, chartPath, values, labels)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("hash helm release inputs: %w", err)
-	}
-
-	if st.HelmRelease == nil || st.HelmRelease.InputHash != inputHash {
-		info, deployErr := r.Helm.InstallOrUpgrade(ctx, helm.ReleaseArgs{
-			Namespace:   inst.Namespace,
-			ReleaseName: inst.Name,
-			ChartPath:   chartPath,
-			Values:      values,
-			Labels:      labels,
-		})
-		if deployErr != nil {
-			st.fail(v1alpha1.ReasonRolloutFailed, deployErr.Error())
-			return ctrl.Result{RequeueAfter: retryAfter}, nil
-		}
-		prevRev := 0
-		if st.HelmRelease != nil {
-			prevRev = st.HelmRelease.Revision
-		}
-		st.HelmRelease = &v1alpha1.HelmReleaseStatus{
-			ReleaseName:  info.Name,
-			Revision:     info.Version,
-			ChartVersion: info.ChartVersion,
-			InputHash:    inputHash,
-		}
-		if info.Version != prevRev || st.LastDeployedAt == nil {
-			now := metav1.Now()
-			st.LastDeployedAt = &now
+	var varsHash string
+	if resolved.componentType.Workload.InheritEnvVars {
+		varsHash, err = r.variablesHash(ctx, inst.Namespace)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
-	// 7. Extract declared outputs and sync <instance>-outputs Secret.
-	reader := r.APIReader
-	if reader == nil {
-		reader = r.Client
-	}
-	extracted, err := outputs.Extract(ctx, outputs.ExtractArgs{
-		Reader:        reader,
-		Namespace:     inst.Namespace,
-		InstanceName:  inst.Name,
-		ComponentName: comp.Name,
-		Declared:      resolved.componentType.Outputs,
+	// 6. Reconcile native Kubernetes workload resources & operator-owned outputs.
+	res, err := workload.Reconcile(ctx, workload.ReconcileArgs{
+		Client:        r.Client,
+		APIReader:     r.APIReader,
+		Scheme:        r.Scheme(),
+		Instance:      inst,
+		Component:     comp,
+		Environment:   env.Name,
+		Project:       project,
+		Plugin:        comp.Spec.Plugin,
+		Spec:          resolved.componentType.Workload,
+		Outputs:       resolved.componentType.Outputs,
+		Settings:      resolvedSettings,
+		ExtraEnv:      extraEnv,
+		VariablesHash: varsHash,
+		GatewayAPI:    r.gatewayAPI,
+		Gateway: workload.GatewayConfig{
+			Namespace: r.Gateway.Namespace,
+			Name:      r.Gateway.Name,
+			Listener:  r.Gateway.Listener,
+		},
 	})
 	if err != nil {
-		st.fail(v1alpha1.ReasonRolloutFailed, fmt.Sprintf("extract outputs: %v", err))
-		return ctrl.Result{}, nil
+		st.fail(v1alpha1.ReasonRolloutFailed, err.Error())
+		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
 
-	if err := r.syncOutputsSecret(ctx, inst, labels, extracted.SecretData); err != nil {
+	// 7. Sync sensitive outputs Secret + least-privilege UI SA RBAC.
+	labels := workload.Labels(project, env.Name, comp.Name, inst.Name, comp.Spec.Plugin)
+	if err := r.syncOutputsSecret(ctx, inst, labels, res.Outputs.SecretData); err != nil {
 		return ctrl.Result{}, fmt.Errorf("sync outputs secret: %w", err)
 	}
 
-	if len(extracted.StatusOutputs) > 0 {
-		st.ComponentOutputs = extracted.StatusOutputs
+	if len(res.Outputs.StatusOutputs) > 0 {
+		st.ComponentOutputs = res.Outputs.StatusOutputs
 	} else {
 		st.ComponentOutputs = nil
 	}
-	if len(inst.Spec.Domains) > 0 {
-		st.URL = "http://" + inst.Spec.Domains[0]
-	} else {
-		st.URL = ""
+	st.URL = res.URL
+	st.Image = res.Rendered.Image
+	st.ReadyReplicas = res.Runtime.ReadyReplicas
+
+	// 8. Record revision snapshot (max 10) whenever image or merged CRD settings change.
+	// Snapshot uses un-interpolated mergedSettings so secrets never enter status.revisions.
+	snapshotJSON, err := encodeSettingsJSON(mergedSettings)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("encode revision settings snapshot: %w", err)
+	}
+	revNum, revChanged := recordRevision(st.InstanceStatus, res.Rendered.Image, snapshotJSON)
+	res.Runtime.Revision = revNum
+	st.Runtime = res.Runtime
+	if revChanged || st.LastDeployedAt == nil {
+		now := metav1.Now()
+		st.LastDeployedAt = &now
 	}
 
-	// 8. Report readiness.
+	// 9. Report readiness.
 	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("plugin %s/%s (%s)", comp.Spec.Plugin, comp.Spec.ComponentType, resolved.plugin.Status.Version))
-	if len(extracted.Missing) > 0 {
-		st.available(false, v1alpha1.ReasonDeploying, fmt.Sprintf("waiting for outputs: %s", strings.Join(extracted.Missing, ", ")))
-		return ctrl.Result{RequeueAfter: outputsRetryAfter}, nil
+	st.available(res.Available, res.AvailReason, res.AvailMessage)
+	if res.RouteReason != "" {
+		st.unrouted(res.RouteReason, res.RouteMessage)
 	}
-	st.available(true, v1alpha1.ReasonAvailable, fmt.Sprintf("helm release %s revision %d deployed", st.HelmRelease.ReleaseName, st.HelmRelease.Revision))
 	return ctrl.Result{}, nil
 }
 
-func (r *InstanceReconciler) ensureHelmFinalizer(ctx context.Context, inst *v1alpha1.Instance) error {
+// recordRevision appends a new InstanceRevisionSummary when image or settings
+// differ from the latest revision, capping the history to maxInstanceRevisions.
+func recordRevision(status *v1alpha1.InstanceStatus, image string, settings *apiextensionsv1.JSON) (int32, bool) {
+	if len(status.Revisions) > 0 {
+		last := status.Revisions[len(status.Revisions)-1]
+		if last.Image == image && jsonEqual(last.Settings, settings) {
+			return last.Revision, false
+		}
+	}
+	var nextRev int32 = 1
+	if len(status.Revisions) > 0 {
+		nextRev = status.Revisions[len(status.Revisions)-1].Revision + 1
+	}
+	status.Revisions = append(status.Revisions, v1alpha1.InstanceRevisionSummary{
+		Revision:  nextRev,
+		Image:     image,
+		Settings:  settings,
+		CreatedAt: metav1.Now(),
+	})
+	if len(status.Revisions) > maxInstanceRevisions {
+		status.Revisions = status.Revisions[len(status.Revisions)-maxInstanceRevisions:]
+	}
+	return nextRev, true
+}
+
+func jsonEqual(a, b *apiextensionsv1.JSON) bool {
+	var rawA, rawB []byte
+	if a != nil {
+		rawA = bytes.TrimSpace(a.Raw)
+	}
+	if b != nil {
+		rawB = bytes.TrimSpace(b.Raw)
+	}
+	return bytes.Equal(rawA, rawB)
+}
+
+func (r *InstanceReconciler) ensureWorkloadFinalizer(ctx context.Context, inst *v1alpha1.Instance) error {
 	base := inst.DeepCopy()
-	controllerutil.AddFinalizer(inst, v1alpha1.FinalizerHelmRelease)
+	controllerutil.AddFinalizer(inst, v1alpha1.FinalizerWorkload)
 	if equality.Semantic.DeepEqual(base.ObjectMeta, inst.ObjectMeta) {
 		return nil
 	}
@@ -554,20 +569,15 @@ func (r *InstanceReconciler) ensureHelmFinalizer(ctx context.Context, inst *v1al
 }
 
 func (r *InstanceReconciler) finalize(ctx context.Context, inst *v1alpha1.Instance) error {
-	if !controllerutil.ContainsFinalizer(inst, v1alpha1.FinalizerHelmRelease) {
+	if !controllerutil.ContainsFinalizer(inst, v1alpha1.FinalizerWorkload) {
 		return nil
-	}
-	if r.Helm != nil {
-		if err := r.Helm.Uninstall(ctx, inst.Namespace, inst.Name); err != nil {
-			return fmt.Errorf("uninstall helm release %s/%s: %w", inst.Namespace, inst.Name, err)
-		}
 	}
 	// Clean up owned outputs Secret and its UI RBAC explicitly (envtest has no GC controller).
 	if err := r.deleteOutputsUIRBAC(ctx, inst); err != nil {
 		return err
 	}
 	var sec corev1.Secret
-	secKey := client.ObjectKey{Namespace: inst.Namespace, Name: outputs.SecretName(inst.Name)}
+	secKey := client.ObjectKey{Namespace: inst.Namespace, Name: workload.OutputsSecretName(inst.Name)}
 	if err := r.Get(ctx, secKey, &sec); err == nil && metav1.IsControlledBy(&sec, inst) {
 		if err := r.Delete(ctx, &sec); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete outputs secret %s: %w", secKey, err)
@@ -575,7 +585,7 @@ func (r *InstanceReconciler) finalize(ctx context.Context, inst *v1alpha1.Instan
 	}
 
 	base := inst.DeepCopy()
-	controllerutil.RemoveFinalizer(inst, v1alpha1.FinalizerHelmRelease)
+	controllerutil.RemoveFinalizer(inst, v1alpha1.FinalizerWorkload)
 	return r.Patch(ctx, inst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
@@ -585,7 +595,7 @@ func (r *InstanceReconciler) syncOutputsSecret(
 	labels map[string]string,
 	secretData map[string][]byte,
 ) error {
-	secretName := outputs.SecretName(inst.Name)
+	secretName := workload.OutputsSecretName(inst.Name)
 	if len(secretData) == 0 {
 		if err := r.deleteOutputsUIRBAC(ctx, inst); err != nil {
 			return err
@@ -757,82 +767,6 @@ func (r *InstanceReconciler) deleteOutputsUIRBAC(ctx context.Context, inst *v1al
 	return nil
 }
 
-func pluginComponentLabels(project, environment, component, instance, plugin string) map[string]string {
-	return map[string]string{
-		v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
-		v1alpha1.LabelProject:     project,
-		v1alpha1.LabelEnvironment: environment,
-		v1alpha1.LabelComponent:   component,
-		v1alpha1.LabelInstance:    instance,
-		v1alpha1.LabelPlugin:      plugin,
-	}
-}
-
-func (r *InstanceReconciler) buildPluginHelmValues(
-	project, environment string,
-	inst *v1alpha1.Instance,
-	comp *v1alpha1.Component,
-	helmEnv []map[string]any,
-	labels map[string]string,
-	resolvedSettings map[string]any,
-) map[string]any {
-	gatewayVal := map[string]any{}
-	if r.Gateway.Name != "" {
-		gatewayVal["namespace"] = r.Gateway.Namespace
-		gatewayVal["name"] = r.Gateway.Name
-		if r.Gateway.Listener != "" {
-			gatewayVal["listener"] = r.Gateway.Listener
-		}
-	}
-
-	domains := make([]string, len(inst.Spec.Domains))
-	copy(domains, inst.Spec.Domains)
-
-	moonrake := map[string]any{
-		"project":       project,
-		"environment":   environment,
-		"namespace":     inst.Namespace,
-		"component":     inst.Name,
-		"componentType": comp.Spec.ComponentType,
-		"domains":       domains,
-		"gateway":       gatewayVal,
-		"env":           helmEnv,
-		"labels":        maps.Clone(labels),
-	}
-
-	values := map[string]any{
-		"moonrake": moonrake,
-		"settings": resolvedSettings,
-	}
-	for k, v := range resolvedSettings {
-		if k == "moonrake" || k == "settings" {
-			continue
-		}
-		values[k] = v
-	}
-	return values
-}
-
-func computeHelmInputHash(digest, chartPath string, values map[string]any, labels map[string]string) (string, error) {
-	payload := struct {
-		Digest    string            `json:"digest"`
-		ChartPath string            `json:"chartPath"`
-		Values    map[string]any    `json:"values"`
-		Labels    map[string]string `json:"labels"`
-	}{
-		Digest:    digest,
-		ChartPath: chartPath,
-		Values:    values,
-		Labels:    labels,
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])[:16], nil
-}
-
 // resolvedOutput describes a single output looked up from a sibling
 // Instance in the same Environment namespace.
 type resolvedOutput struct {
@@ -861,7 +795,7 @@ func (r *InstanceReconciler) lookupComponentOutput(
 	// 1. Plugin-backed componentOutputs map.
 	if entry, ok := other.Status.ComponentOutputs[outputName]; ok {
 		if entry.Sensitive {
-			secName := outputs.SecretName(targetComponent)
+			secName := workload.OutputsSecretName(targetComponent)
 			reader := r.APIReader
 			if reader == nil {
 				reader = r.Client
@@ -1001,16 +935,16 @@ func (r *InstanceReconciler) resolveStringRefs(
 	return b.String(), "", nil
 }
 
-// helmEnv resolves merged env vars into Kubernetes container-env-shaped maps
-// for Helm values, using secretKeyRef for sensitive component outputs so secrets
-// are never passed in plaintext env lists.
-func (r *InstanceReconciler) helmEnv(
+// resolvedWorkloadEnv resolves merged Component + Instance env vars into
+// corev1.EnvVar entries, using secretKeyRef for sensitive component outputs so
+// secrets are never passed in plaintext Pod specs.
+func (r *InstanceReconciler) resolvedWorkloadEnv(
 	ctx context.Context,
 	inst *v1alpha1.Instance,
 	comp *v1alpha1.Component,
-) (vars []map[string]any, waiting string, err error) {
+) (vars []corev1.EnvVar, waiting string, err error) {
 	merged := mergeEnv(comp.Spec.Env, inst.Spec.Env)
-	vars = make([]map[string]any, 0, len(merged))
+	vars = make([]corev1.EnvVar, 0, len(merged))
 	for _, v := range merged {
 		switch {
 		case v.Value != nil:
@@ -1023,18 +957,18 @@ func (r *InstanceReconciler) helmEnv(
 					return nil, fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
 				}
 				if out.sensitive {
-					vars = append(vars, map[string]any{
-						"name": v.Name,
-						"valueFrom": map[string]any{
-							"secretKeyRef": map[string]any{
-								"name": out.secretName,
-								"key":  out.secretKey,
+					vars = append(vars, corev1.EnvVar{
+						Name: v.Name,
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: out.secretName},
+								Key:                  out.secretKey,
 							},
 						},
 					})
 					continue
 				}
-				vars = append(vars, map[string]any{"name": v.Name, "value": out.value})
+				vars = append(vars, corev1.EnvVar{Name: v.Name, Value: out.value})
 				continue
 			}
 			resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
@@ -1044,15 +978,15 @@ func (r *InstanceReconciler) helmEnv(
 			if waitMsg != "" {
 				return nil, fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
 			}
-			vars = append(vars, map[string]any{"name": v.Name, "value": resolved})
+			vars = append(vars, corev1.EnvVar{Name: v.Name, Value: resolved})
 
 		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
-			vars = append(vars, map[string]any{
-				"name": v.Name,
-				"valueFrom": map[string]any{
-					"secretKeyRef": map[string]any{
-						"name": v.ValueFrom.SecretRef.Name,
-						"key":  v.ValueFrom.SecretRef.Key,
+			vars = append(vars, corev1.EnvVar{
+				Name: v.Name,
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: v.ValueFrom.SecretRef.Name},
+						Key:                  v.ValueFrom.SecretRef.Key,
 					},
 				},
 			})
@@ -1067,18 +1001,18 @@ func (r *InstanceReconciler) helmEnv(
 				return nil, fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
 			}
 			if out.sensitive {
-				vars = append(vars, map[string]any{
-					"name": v.Name,
-					"valueFrom": map[string]any{
-						"secretKeyRef": map[string]any{
-							"name": out.secretName,
-							"key":  out.secretKey,
+				vars = append(vars, corev1.EnvVar{
+					Name: v.Name,
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: out.secretName},
+							Key:                  out.secretKey,
 						},
 					},
 				})
 				continue
 			}
-			vars = append(vars, map[string]any{"name": v.Name, "value": out.value})
+			vars = append(vars, corev1.EnvVar{Name: v.Name, Value: out.value})
 		}
 	}
 	return vars, "", nil

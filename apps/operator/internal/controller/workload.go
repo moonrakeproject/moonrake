@@ -19,8 +19,8 @@ import (
 // Environment's variables Secret changes.
 const annotationVariablesHash = "moonrake.io/variables-hash"
 
-// workload is everything needed to build the objects an Instance runs.
-type workload struct {
+// appWorkload is everything needed to build the objects a legacy app Instance runs.
+type appWorkload struct {
 	instance      *v1alpha1.Instance
 	component     *v1alpha1.Component
 	environment   string
@@ -33,7 +33,7 @@ type workload struct {
 	scheme string
 }
 
-func (w workload) labels() map[string]string {
+func (w appWorkload) labels() map[string]string {
 	return map[string]string{
 		v1alpha1.LabelManagedBy:      v1alpha1.ManagedByValue,
 		v1alpha1.LabelProject:        w.component.Namespace,
@@ -44,11 +44,11 @@ func (w workload) labels() map[string]string {
 	}
 }
 
-func (w workload) selector() map[string]string {
+func (w appWorkload) selector() map[string]string {
 	return map[string]string{v1alpha1.LabelComponent: w.instance.Name}
 }
 
-func (w workload) owner() *metav1ac.OwnerReferenceApplyConfiguration {
+func (w appWorkload) owner() *metav1ac.OwnerReferenceApplyConfiguration {
 	return metav1ac.OwnerReference().
 		WithAPIVersion(v1alpha1.GroupVersion.String()).
 		WithKind("Instance").
@@ -59,7 +59,7 @@ func (w workload) owner() *metav1ac.OwnerReferenceApplyConfiguration {
 }
 
 // replicas is the instance override, else the Component default.
-func (w workload) replicas() int32 {
+func (w appWorkload) replicas() int32 {
 	if w.instance.Spec.Replicas != nil {
 		return *w.instance.Spec.Replicas
 	}
@@ -71,7 +71,7 @@ func (w workload) replicas() int32 {
 
 // resources merges instance overrides over Component defaults field by field,
 // applied as both requests and limits.
-func (w workload) resources() *corev1ac.ResourceRequirementsApplyConfiguration {
+func (w appWorkload) resources() *corev1ac.ResourceRequirementsApplyConfiguration {
 	list := corev1.ResourceList{}
 	for _, r := range []*v1alpha1.Resources{w.component.Spec.Resources, w.instance.Spec.Resources} {
 		if r == nil {
@@ -90,7 +90,7 @@ func (w workload) resources() *corev1ac.ResourceRequirementsApplyConfiguration {
 	return corev1ac.ResourceRequirements().WithRequests(list).WithLimits(list)
 }
 
-func (w workload) deployment() *appsv1ac.DeploymentApplyConfiguration {
+func (w appWorkload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 	port := w.component.Spec.Port
 	container := corev1ac.Container().
 		WithName("app").
@@ -134,7 +134,7 @@ func (w workload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 				WithSpec(pod)))
 }
 
-func (w workload) internalService() *corev1ac.ServiceApplyConfiguration {
+func (w appWorkload) internalService() *corev1ac.ServiceApplyConfiguration {
 	port := w.component.Spec.Port
 	return corev1ac.Service(w.instance.Name, w.instance.Namespace).
 		WithLabels(w.labels()).
@@ -150,7 +150,7 @@ func (w workload) internalService() *corev1ac.ServiceApplyConfiguration {
 }
 
 // outputs are the values other Components read through componentRef.
-func (w workload) outputs() *v1alpha1.Outputs {
+func (w appWorkload) outputs() *v1alpha1.Outputs {
 	host := fmt.Sprintf("%s.%s.svc", w.instance.Name, w.instance.Namespace)
 	port := w.component.Spec.Port
 	return &v1alpha1.Outputs{
@@ -162,7 +162,7 @@ func (w workload) outputs() *v1alpha1.Outputs {
 }
 
 // url is the public URL of the first domain, or empty.
-func (w workload) url() string {
+func (w appWorkload) url() string {
 	if len(w.instance.Spec.Domains) == 0 {
 		return ""
 	}

@@ -23,8 +23,8 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/helm"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/schema"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/workload"
 )
 
 // retryAfter is how long to wait before retrying a registry or pull secret
@@ -37,15 +37,14 @@ type DigestResolver interface {
 }
 
 // InstanceReconciler resolves an instance's image and runs it as a
-// Deployment, an internal Service and, with domains, an HTTPRoute — or deploys
-// a Helm release for plugin-backed Components.
+// Deployment, an internal Service and, with domains, an HTTPRoute — or renders
+// and reconciles native Kubernetes workloads for plugin-backed Components.
 type InstanceReconciler struct {
 	client.Client
 	// APIReader reads user Secrets, which are not cached.
 	APIReader client.Reader
 	Resolver  DigestResolver
 	Puller    PluginPuller
-	Helm      helm.Runner
 	Validator *schema.Validator
 	Options
 	// gatewayAPI is true when the cluster has the Gateway API CRDs.
@@ -56,8 +55,9 @@ type InstanceReconciler struct {
 // +kubebuilder:rbac:groups=moonrake.io,resources=instances/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=instances/finalizers,verbs=update
 // +kubebuilder:rbac:groups=moonrake.io,resources=plugins,verbs=get;list;watch
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services;configmaps;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
 
@@ -151,7 +151,7 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 	}
 
 	// 3. Deploy.
-	w := workload{
+	w := appWorkload{
 		instance:    inst,
 		component:   &comp,
 		environment: env.Name,
@@ -195,6 +195,18 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 		return ctrl.Result{}, err
 	}
 	st.ReadyReplicas = deploy.Status.ReadyReplicas
+	pods, err := workload.ListPodSummaries(ctx, r.Client, inst.Namespace, w.selector())
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	st.Runtime = &v1alpha1.InstanceRuntimeStatus{
+		Image:             st.Image,
+		DesiredReplicas:   w.replicas(),
+		ReadyReplicas:     deploy.Status.ReadyReplicas,
+		AvailableReplicas: deploy.Status.AvailableReplicas,
+		UpdatedReplicas:   deploy.Status.UpdatedReplicas,
+		Pods:              pods,
+	}
 	available, reason, message := availability(&deploy, w.replicas(), st.Image != inst.Status.Image)
 	st.available(available, reason, message)
 	if routeReason != "" {
@@ -398,7 +410,7 @@ func (r *InstanceReconciler) apply(ctx context.Context, obj runtime.ApplyConfigu
 // route serves the instance's domains through an HTTPRoute on the operator's
 // Gateway, or removes the route when there are no domains. It sets w.scheme
 // and returns a reason and message when the domains cannot be served.
-func (r *InstanceReconciler) route(ctx context.Context, w *workload) (reason, message string, err error) {
+func (r *InstanceReconciler) route(ctx context.Context, w *appWorkload) (reason, message string, err error) {
 	inst := w.instance
 	if len(inst.Spec.Domains) == 0 {
 		if !r.gatewayAPI {
@@ -470,8 +482,11 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Instance{}).
 		Owns(&appsv1.Deployment{}).
+		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Owns(&corev1.ConfigMap{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{})
 	if r.gatewayAPI {
@@ -529,6 +544,20 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 					return nil
 				}
 				return r.namespaceInstances(ctx, obj.GetNamespace())
+			})).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(
+			func(_ context.Context, obj client.Object) []reconcile.Request {
+				instName := obj.GetLabels()[v1alpha1.LabelInstance]
+				if instName == "" {
+					instName = obj.GetLabels()[v1alpha1.LabelComponent]
+				}
+				if instName == "" {
+					return nil
+				}
+				return []reconcile.Request{{NamespacedName: client.ObjectKey{
+					Namespace: obj.GetNamespace(),
+					Name:      instName,
+				}}}
 			})).
 		Watches(&v1alpha1.Plugin{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {

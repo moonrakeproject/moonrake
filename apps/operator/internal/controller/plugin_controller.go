@@ -53,11 +53,12 @@ const (
 	// not explicitly configured in the plugin manifest.
 	DefaultPluginBackendHealthPath = oci.DefaultBackendHealthPath
 
-	pluginTokenRandomBytes           = 32
-	uiComponentLabelKey              = "app.kubernetes.io/component"
-	uiComponentLabelValue            = "ui"
-	pluginBackendComponentLabelValue = "plugin-backend"
-	namespaceMetadataLabel           = "kubernetes.io/metadata.name"
+	pluginTokenRandomBytes                 = 32
+	uiComponentLabelKey                    = "app.kubernetes.io/component"
+	uiComponentLabelValue                  = "ui"
+	uiBackendPort                    int32 = 8080
+	pluginBackendComponentLabelValue       = "plugin-backend"
+	namespaceMetadataLabel                 = "kubernetes.io/metadata.name"
 )
 
 // PluginPuller resolves, inspects, and caches Moonrake OCI 1.1 plugin artifacts.
@@ -118,11 +119,10 @@ func (c LabelDependentsChecker) CountDependents(ctx context.Context, pluginName 
 }
 
 // PluginReconciler reconciles Plugin resources: inspecting OCI 1.1 artifacts,
-// enforcing API compatibility and zero-escalate permission approval, isolating
-// plugin runtimes in moonrake-plugin-<name>, reconciling hardened backend
-// Deployments and Services directly, provisioning aggregated action
-// ClusterRoles and scoped environment RBAC, and safely removing plugins without
-// deleting user workloads.
+// enforcing API compatibility and capability approval, isolating plugin
+// runtimes in moonrake-plugin-<name>, reconciling hardened Kubernetes-free
+// backend Deployments and Services directly, provisioning aggregated action
+// ClusterRoles, and safely removing plugins without deleting user workloads.
 type PluginReconciler struct {
 	client.Client
 	// APIReader reads user pull Secrets and existing plugin token Secrets
@@ -137,8 +137,6 @@ type PluginReconciler struct {
 	// access to moonrake-plugin-token in each plugin namespace. Defaults to
 	// <OperatorNamespace>/moonrake-ui.
 	UIServiceAccount types.NamespacedName
-	// AllowSecretPermissions permits approving core/secrets rules in plugin RBAC.
-	AllowSecretPermissions bool
 }
 
 // +kubebuilder:rbac:groups=moonrake.io,resources=plugins,verbs=get;list;watch;update;patch
@@ -207,9 +205,6 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); err != nil {
-			return ctrl.Result{}, err
-		}
 		status.BackendEndpoint = ""
 		fail(v1alpha1.PluginPhasePending, v1alpha1.ReasonPluginDisabled, "plugin is disabled")
 		return ctrl.Result{}, nil
@@ -253,47 +248,33 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 	setCond(v1alpha1.ConditionAPICompatible, metav1.ConditionTrue, v1alpha1.ReasonAPICompatible,
 		fmt.Sprintf("plugin API version %s is compatible", inspect.Manifest.PluginAPIVersion))
 
-	// Always expose newly declared permissions so admins can review and approve
+	// Always expose newly declared capabilities so admins can review and approve
 	// them. On initial install (no prior version running yet), also surface the
 	// inspected metadata immediately. On upgrade, keep the prior running version
-	// metadata intact until permission approval succeeds.
-	status.DeclaredPermissions = inspect.Summaries.DeclaredPermissions
+	// metadata intact until capability approval succeeds.
+	status.DeclaredCapabilities = inspect.Summaries.DeclaredCapabilities
 	if status.ResolvedDigest == "" {
 		applyInspectMetadata(status, inspect)
 	}
 
-	// 4. Permission approval gate & zero-escalate ceiling validation.
-	// Always prune/reconcile Environment RBAC before returning Failed or
-	// PendingApproval so revoking permissions immediately revokes K8s RBAC.
-	if err := validateGrantablePermissions(plugin.Spec.ApprovedPermissions, r.AllowSecretPermissions); err != nil {
-		if cleanupErr := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); cleanupErr != nil {
-			return ctrl.Result{}, cleanupErr
-		}
+	// 4. Capability validation & approval gate.
+	if err := validateCapabilities(plugin.Spec.ApprovedCapabilities); err != nil {
 		setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionFalse, v1alpha1.ReasonPermissionsForbidden, err.Error())
 		fail(v1alpha1.PluginPhaseFailed, v1alpha1.ReasonPermissionsForbidden, err.Error())
 		return ctrl.Result{}, nil
 	}
 
-	unapproved := unapprovedPermissions(inspect.Summaries.DeclaredPermissions, plugin.Spec.ApprovedPermissions)
+	unapproved := unapprovedCapabilities(inspect.Summaries.DeclaredCapabilities, plugin.Spec.ApprovedCapabilities)
 	if len(unapproved) > 0 {
-		if len(plugin.Spec.ApprovedPermissions) == 0 || status.ResolvedDigest == "" {
-			if cleanupErr := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); cleanupErr != nil {
-				return ctrl.Result{}, cleanupErr
-			}
-		} else {
-			if rbacErr := r.reconcileEnvironmentRBAC(ctx, plugin); rbacErr != nil {
-				return ctrl.Result{}, rbacErr
-			}
-		}
-		msg := fmt.Sprintf("plugin declares unapproved permissions: %s", formatPolicyRules(unapproved))
+		msg := fmt.Sprintf("plugin declares unapproved capabilities: %s", formatCapabilities(unapproved))
 		setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionFalse, v1alpha1.ReasonPermissionsNotApproved, msg)
 		fail(v1alpha1.PluginPhasePendingApproval, v1alpha1.ReasonPermissionsNotApproved, msg)
 		return ctrl.Result{}, nil
 	}
 
-	approvedMsg := "no Kubernetes RBAC permissions declared"
-	if len(inspect.Summaries.DeclaredPermissions) > 0 {
-		approvedMsg = "all declared permissions are approved"
+	approvedMsg := "no platform capabilities declared"
+	if len(inspect.Summaries.DeclaredCapabilities) > 0 {
+		approvedMsg = "all declared capabilities are approved"
 	}
 	setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionTrue, v1alpha1.ReasonPermissionsApproved, approvedMsg)
 
@@ -361,12 +342,7 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		return ctrl.Result{}, err
 	}
 
-	// 8. Scoped environment RBAC.
-	if err := r.reconcileEnvironmentRBAC(ctx, plugin); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// 9. Ready.
+	// 8. Ready.
 	status.Phase = v1alpha1.PluginPhaseReady
 	setReady(&status.Conditions, plugin.Generation, metav1.ConditionTrue, v1alpha1.ReasonReconciled, "")
 	return ctrl.Result{}, nil
@@ -380,7 +356,7 @@ func applyInspectMetadata(status *v1alpha1.PluginStatus, inspect *oci.InspectRes
 	status.ComponentTypes = inspect.Summaries.ComponentTypes
 	status.Panels = inspect.Summaries.Panels
 	status.Actions = inspect.Summaries.Actions
-	status.DeclaredPermissions = inspect.Summaries.DeclaredPermissions
+	status.DeclaredCapabilities = inspect.Summaries.DeclaredCapabilities
 }
 
 func applyArtifactMetadata(status *v1alpha1.PluginStatus, artifact *oci.CachedArtifact) {
@@ -391,7 +367,7 @@ func applyArtifactMetadata(status *v1alpha1.PluginStatus, artifact *oci.CachedAr
 	status.ComponentTypes = artifact.Summaries.ComponentTypes
 	status.Panels = artifact.Summaries.Panels
 	status.Actions = artifact.Summaries.Actions
-	status.DeclaredPermissions = artifact.Summaries.DeclaredPermissions
+	status.DeclaredCapabilities = artifact.Summaries.DeclaredCapabilities
 }
 
 func (r *PluginReconciler) readPullSecret(ctx context.Context, plugin *v1alpha1.Plugin) (
@@ -503,12 +479,24 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 	udp := corev1.ProtocolUDP
 	portBackend := intstr.FromInt32(backendPort)
 	portDNS := intstr.FromInt32(53)
-	portHTTPS := intstr.FromInt32(443)
-	portKubeAPI := intstr.FromInt32(6443)
+	portUI := intstr.FromInt32(uiBackendPort)
 
 	opNS := r.OperatorNamespace
 	if opNS == "" {
 		opNS = "moonrake"
+	}
+
+	uiPeer := networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{
+				namespaceMetadataLabel: opNS,
+			},
+		},
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{
+				uiComponentLabelKey: uiComponentLabelValue,
+			},
+		},
 	}
 
 	envNamespaceSelector := &metav1.LabelSelector{
@@ -542,16 +530,16 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			},
 		},
 	}
-	if len(plugin.Spec.ApprovedPermissions) > 0 {
-		// Kubernetes API server (only granted when the plugin holds approved RBAC).
+	if len(plugin.Spec.ApprovedCapabilities) > 0 {
+		// Platform callback egress to Moonrake UI backend (never K8s API 443/6443).
 		egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+			To: []networkingv1.NetworkPolicyPeer{uiPeer},
 			Ports: []networkingv1.NetworkPolicyPort{
-				{Protocol: &tcp, Port: &portHTTPS},
-				{Protocol: &tcp, Port: &portKubeAPI},
+				{Protocol: &tcp, Port: &portUI},
 			},
 		})
 	}
-	// In-scope Moonrake environment namespaces.
+	// In-scope Moonrake environment namespaces (database/broker traffic).
 	egress = append(egress, networkingv1.NetworkPolicyEgressRule{
 		To: []networkingv1.NetworkPolicyPeer{
 			{NamespaceSelector: envNamespaceSelector},
@@ -572,20 +560,7 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{
 				{
-					From: []networkingv1.NetworkPolicyPeer{
-						{
-							NamespaceSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									namespaceMetadataLabel: opNS,
-								},
-							},
-							PodSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									uiComponentLabelKey: uiComponentLabelValue,
-								},
-							},
-						},
-					},
+					From: []networkingv1.NetworkPolicyPeer{uiPeer},
 					Ports: []networkingv1.NetworkPolicyPort{
 						{Protocol: &tcp, Port: &portBackend},
 					},
@@ -691,7 +666,7 @@ func (r *PluginReconciler) reconcilePluginBackend(
 
 		podSpec := &deploy.Spec.Template.Spec
 		podSpec.ServiceAccountName = pluginServiceAccountName(plugin.Name)
-		podSpec.AutomountServiceAccountToken = ptr.To(len(plugin.Spec.ApprovedPermissions) > 0)
+		podSpec.AutomountServiceAccountToken = ptr.To(false)
 		podSpec.ImagePullSecrets = imagePullSecrets
 		podSpec.SecurityContext = &corev1.PodSecurityContext{
 			RunAsNonRoot: ptr.To(true),
@@ -918,9 +893,6 @@ func (r *PluginReconciler) finalize(ctx context.Context, plugin *v1alpha1.Plugin
 	if err := r.deleteActionClusterRoles(ctx, plugin.Name); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.cleanupStaleEnvironmentRBAC(ctx, plugin.Name, nil); err != nil {
-		return ctrl.Result{}, err
-	}
 
 	var ns corev1.Namespace
 	err := r.Get(ctx, client.ObjectKey{Name: pluginNS}, &ns)
@@ -945,30 +917,8 @@ func (r *PluginReconciler) finalize(ctx context.Context, plugin *v1alpha1.Plugin
 }
 
 // SetupWithManager registers the PluginReconciler and watches owned runtime
-// namespaces, action ClusterRoles, Moonrake environment namespaces, and
-// plugin-labelled RBAC/NetworkPolicy/dependent objects.
+// namespaces, action ClusterRoles, and plugin-labelled backend/RBAC/dependent objects.
 func (r *PluginReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	enqueueAllPlugins := handler.EnqueueRequestsFromMapFunc(
-		func(ctx context.Context, obj client.Object) []reconcile.Request {
-			ns, ok := obj.(*corev1.Namespace)
-			if !ok {
-				return nil
-			}
-			if _, isEnv := environmentForNamespace(ns); !isEnv {
-				return nil
-			}
-			var plugins v1alpha1.PluginList
-			if err := r.List(ctx, &plugins); err != nil {
-				ctrl.LoggerFrom(ctx).Error(err, "list plugins for environment namespace", "namespace", ns.Name)
-				return nil
-			}
-			reqs := make([]reconcile.Request, 0, len(plugins.Items))
-			for i := range plugins.Items {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKey{Name: plugins.Items[i].Name}})
-			}
-			return reqs
-		})
-
 	enqueueByPluginLabel := handler.EnqueueRequestsFromMapFunc(
 		func(_ context.Context, obj client.Object) []reconcile.Request {
 			name := obj.GetLabels()[v1alpha1.LabelPlugin]
@@ -991,7 +941,6 @@ func (r *PluginReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Plugin{}).
 		Owns(&corev1.Namespace{}).
 		Owns(&rbacv1.ClusterRole{}).
-		Watches(&corev1.Namespace{}, enqueueAllPlugins).
 		Watches(&appsv1.Deployment{}, enqueueBackendByPluginLabel).
 		Watches(&corev1.Service{}, enqueueBackendByPluginLabel).
 		Watches(&rbacv1.Role{}, enqueueByPluginLabel).

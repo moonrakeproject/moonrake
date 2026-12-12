@@ -1,0 +1,10 @@
+# error: must be created in a Moonrake environment namespace
+apiVersion: moonrake.io/v1alpha1
+kind: Task
+metadata:
+  name: bad-task-ns
+  namespace: acme
+spec:
+  component: postgres
+  plugin: postgres
+  image: postgres:16-alpine

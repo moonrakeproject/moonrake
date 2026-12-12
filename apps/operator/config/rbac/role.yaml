@@ -113,6 +113,7 @@ rules:
   - environments
   - plugins
   - projects
+  - tasks
   verbs:
   - get
   - list
@@ -137,6 +138,7 @@ rules:
   - instances/status
   - plugins/status
   - projects/status
+  - tasks/status
   verbs:
   - get
   - patch

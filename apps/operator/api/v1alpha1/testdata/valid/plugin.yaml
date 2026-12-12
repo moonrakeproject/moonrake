@@ -19,10 +19,7 @@ spec:
       - acme
       - demo
   enabled: true
-  approvedPermissions:
-    - apiGroups: [""]
-      resources: [pods, services, persistentvolumeclaims]
-      verbs: [get, list, watch]
-    - apiGroups: [apps]
-      resources: [statefulsets]
-      verbs: [get, list, watch]
+  approvedCapabilities:
+    - component:read
+    - component:write
+    - jobs:run

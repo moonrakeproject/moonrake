@@ -1,6 +1,7 @@
 {{- if and .Values.plugins .Values.plugins.app .Values.plugins.app.enabled }}
 {{- $app := .Values.plugins.app }}
 {{- $scopeType := default "Cluster" ($app.scope.type | default "Cluster") }}
+{{- $caps := default (list "component:read" "component:write") $app.approvedCapabilities }}
 apiVersion: moonrake.io/v1alpha1
 kind: Plugin
 metadata:
@@ -20,17 +21,8 @@ spec:
       {{- toYaml $app.scope.projects | nindent 6 }}
     {{- end }}
   enabled: true
-  approvedPermissions:
-    - apiGroups: [apps]
-      resources: [deployments]
-      verbs: [get, list, patch]
-    - apiGroups: [apps]
-      resources: [replicasets]
-      verbs: [get, list]
-    - apiGroups: [""]
-      resources: [pods]
-      verbs: [get, list]
-    - apiGroups: [moonrake.io]
-      resources: [instances]
-      verbs: [get, list, patch]
+  {{- if $caps }}
+  approvedCapabilities:
+    {{- toYaml $caps | nindent 4 }}
+  {{- end }}
 {{- end }}

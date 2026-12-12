@@ -22,9 +22,10 @@ metadata:
     {{- include "moonrake.ui.labels" . | nindent 4 }}
 ---
 # Cluster-wide, the UI backend has read-only discovery on Moonrake resources
-# and namespaces, asks Kubernetes whether the logged-in user may do something,
-# and (when enabled) impersonates users and groups only. It holds no write
-# permissions on CRDs, RBAC, or project/environment Secrets.
+# and namespaces, manages Task CRs on behalf of approved jobs:run plugins, asks
+# Kubernetes whether the logged-in user may do something, and (when enabled)
+# impersonates users and groups only. It holds no write permissions on other
+# CRDs, RBAC, or project/environment Secrets.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -35,6 +36,9 @@ rules:
   - apiGroups: [moonrake.io]
     resources: [projects, environments, components, instances, plugins]
     verbs: [get, list, watch]
+  - apiGroups: [moonrake.io]
+    resources: [tasks]
+    verbs: [get, list, watch, create]
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, list, watch]

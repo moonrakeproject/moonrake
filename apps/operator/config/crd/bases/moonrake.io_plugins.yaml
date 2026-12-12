@@ -57,75 +57,22 @@ spec:
           spec:
             description: PluginSpec is the desired state of a Plugin.
             properties:
-              approvedPermissions:
+              approvedCapabilities:
                 description: |-
-                  ApprovedPermissions lists the exact namespaced Kubernetes RBAC rules
-                  approved by a cluster admin for this plugin in in-scope Environment
-                  namespaces. Wildcards and control-plane API groups are rejected.
+                  ApprovedCapabilities lists the platform capabilities approved by a cluster
+                  admin for this plugin.
                 items:
                   description: |-
-                    PluginPolicyRule describes a namespaced Kubernetes RBAC rule declared by or
-                    approved for a Plugin in in-scope Environment namespaces.
-                  properties:
-                    apiGroups:
-                      description: |-
-                        APIGroups lists the API groups containing the resources. Use "" for the
-                        core API group.
-                      items:
-                        maxLength: 253
-                        type: string
-                      maxItems: 16
-                      minItems: 1
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    resourceNames:
-                      description: ResourceNames restricts the rule to specific named
-                        resources.
-                      items:
-                        maxLength: 253
-                        minLength: 1
-                        type: string
-                      maxItems: 64
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    resources:
-                      description: Resources lists the resource names this rule applies
-                        to.
-                      items:
-                        maxLength: 128
-                        minLength: 1
-                        type: string
-                      maxItems: 64
-                      minItems: 1
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    verbs:
-                      description: Verbs lists the Kubernetes API verbs granted on
-                        the resources.
-                      items:
-                        maxLength: 32
-                        minLength: 1
-                        type: string
-                      maxItems: 16
-                      minItems: 1
-                      type: array
-                      x-kubernetes-list-type: atomic
-                  required:
-                  - apiGroups
-                  - resources
-                  - verbs
-                  type: object
-                maxItems: 64
+                    PluginCapability names a platform capability granted to a Plugin through the
+                    Moonrake platform API rather than direct Kubernetes RBAC.
+                  enum:
+                  - component:read
+                  - component:write
+                  - jobs:run
+                  type: string
+                maxItems: 16
                 type: array
-                x-kubernetes-list-type: atomic
-                x-kubernetes-validations:
-                - message: approvedPermissions must not contain wildcard '*'
-                  rule: self.all(r, r.apiGroups.all(g, !g.contains('*')) && r.resources.all(res,
-                    !res.contains('*')) && r.verbs.all(v, !v.contains('*')))
-                - message: approvedPermissions must not grant access to rbac.authorization.k8s.io,
-                    admissionregistration.k8s.io, or certificates.k8s.io
-                  rule: self.all(r, r.apiGroups.all(g, !(g in ['rbac.authorization.k8s.io',
-                    'admissionregistration.k8s.io', 'certificates.k8s.io'])))
+                x-kubernetes-list-type: set
               enabled:
                 default: true
                 description: Enabled controls whether the plugin is active.
@@ -196,7 +143,7 @@ spec:
           status:
             description: |-
               PluginStatus is the observed state of a Plugin. It holds compact metadata
-              only (no UI bundles or Helm charts) so etcd objects stay under 15 KB.
+              only (no UI bundles) so etcd objects stay under 15 KB.
             properties:
               actions:
                 description: Actions summarises the actions exposed by this plugin.
@@ -369,65 +316,21 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              declaredPermissions:
+              declaredCapabilities:
                 description: |-
-                  DeclaredPermissions lists the namespaced Kubernetes RBAC rules requested
-                  by the plugin manifest.
+                  DeclaredCapabilities lists the platform capabilities requested by the
+                  plugin manifest.
                 items:
                   description: |-
-                    PluginPolicyRule describes a namespaced Kubernetes RBAC rule declared by or
-                    approved for a Plugin in in-scope Environment namespaces.
-                  properties:
-                    apiGroups:
-                      description: |-
-                        APIGroups lists the API groups containing the resources. Use "" for the
-                        core API group.
-                      items:
-                        maxLength: 253
-                        type: string
-                      maxItems: 16
-                      minItems: 1
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    resourceNames:
-                      description: ResourceNames restricts the rule to specific named
-                        resources.
-                      items:
-                        maxLength: 253
-                        minLength: 1
-                        type: string
-                      maxItems: 64
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    resources:
-                      description: Resources lists the resource names this rule applies
-                        to.
-                      items:
-                        maxLength: 128
-                        minLength: 1
-                        type: string
-                      maxItems: 64
-                      minItems: 1
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    verbs:
-                      description: Verbs lists the Kubernetes API verbs granted on
-                        the resources.
-                      items:
-                        maxLength: 32
-                        minLength: 1
-                        type: string
-                      maxItems: 16
-                      minItems: 1
-                      type: array
-                      x-kubernetes-list-type: atomic
-                  required:
-                  - apiGroups
-                  - resources
-                  - verbs
-                  type: object
+                    PluginCapability names a platform capability granted to a Plugin through the
+                    Moonrake platform API rather than direct Kubernetes RBAC.
+                  enum:
+                  - component:read
+                  - component:write
+                  - jobs:run
+                  type: string
                 type: array
-                x-kubernetes-list-type: atomic
+                x-kubernetes-list-type: set
               observedGeneration:
                 description: ObservedGeneration is the metadata.generation the status
                   was written for.

@@ -1,4 +1,4 @@
-# Instances live in an Environment's namespace.
+# Instances and Tasks live in an Environment's namespace.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -10,7 +10,7 @@ spec:
       - apiGroups: [moonrake.io]
         apiVersions: ["*"]
         operations: [CREATE]
-        resources: [instances]
+        resources: [instances, tasks]
   variables:
     - name: labels
       expression: "has(namespaceObject.metadata.labels) ? namespaceObject.metadata.labels : {}"

@@ -142,25 +142,86 @@ type OutputValue struct {
 	Sensitive bool `json:"sensitive,omitempty"`
 }
 
-// HelmReleaseStatus records the deployed Helm release for a plugin-backed
+// InstancePodSummary summarizes one Pod belonging to an Instance workload.
+type InstancePodSummary struct {
+	// Name of the Pod.
+	// +required
+	Name string `json:"name"`
+
+	// Phase is the Pod lifecycle phase.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+
+	// Ready reports whether the Pod is Ready.
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+
+	// Restarts is the sum of container restart counts across the Pod.
+	// +optional
+	Restarts int32 `json:"restarts,omitempty"`
+
+	// Image is the primary container image running in the Pod.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// StartedAt is when the Pod started running.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+}
+
+// InstanceRuntimeStatus summarizes the live Kubernetes workload state of an
 // Instance.
-type HelmReleaseStatus struct {
-	// ReleaseName is the Helm release name in the Environment namespace.
+type InstanceRuntimeStatus struct {
+	// Revision is the current monotonically increasing deployment revision.
 	// +optional
-	ReleaseName string `json:"releaseName,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
 
-	// Revision is the deployed Helm release revision number.
+	// Image is the primary container image currently reconciled.
 	// +optional
-	Revision int `json:"revision,omitempty"`
+	Image string `json:"image,omitempty"`
 
-	// ChartVersion is the version of the Helm chart deployed.
+	// DesiredReplicas is the desired replica count.
 	// +optional
-	ChartVersion string `json:"chartVersion,omitempty"`
+	DesiredReplicas int32 `json:"desiredReplicas,omitempty"`
 
-	// InputHash fingerprints the rendered chart inputs so identical reconciles
-	// do not bump the Helm release revision.
+	// ReadyReplicas is the number of ready Pods.
 	// +optional
-	InputHash string `json:"inputHash,omitempty"`
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// AvailableReplicas is the number of available Pods.
+	// +optional
+	AvailableReplicas int32 `json:"availableReplicas,omitempty"`
+
+	// UpdatedReplicas is the number of Pods running the latest template.
+	// +optional
+	UpdatedReplicas int32 `json:"updatedReplicas,omitempty"`
+
+	// Pods lists the current Pods belonging to this Instance.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Pods []InstancePodSummary `json:"pods,omitempty"`
+}
+
+// InstanceRevisionSummary records a historical revision snapshot for an
+// Instance.
+type InstanceRevisionSummary struct {
+	// Revision is the sequential revision number starting at 1.
+	// +required
+	// +kubebuilder:validation:Minimum=1
+	Revision int32 `json:"revision"`
+
+	// Image is the primary container image deployed in this revision.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// Settings is the merged settings snapshot for this revision.
+	// +optional
+	Settings *apiextensionsv1.JSON `json:"settings,omitempty"`
+
+	// CreatedAt is when this revision was created.
+	// +required
+	CreatedAt metav1.Time `json:"createdAt"`
 }
 
 // InstanceStatus is the observed state of an Instance.
@@ -188,7 +249,7 @@ type InstanceStatus struct {
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
 
-	// LastDeployedAt is when the running image or Helm release was last changed.
+	// LastDeployedAt is when the running image or workload revision was last changed.
 	// +optional
 	LastDeployedAt *metav1.Time `json:"lastDeployedAt,omitempty"`
 
@@ -207,9 +268,16 @@ type InstanceStatus struct {
 	// +optional
 	ComponentOutputs map[string]OutputValue `json:"componentOutputs,omitempty"`
 
-	// HelmRelease records the deployed Helm release for plugin-backed instances.
+	// Runtime summarizes the live workload replicas, image, and Pods.
 	// +optional
-	HelmRelease *HelmReleaseStatus `json:"helmRelease,omitempty"`
+	Runtime *InstanceRuntimeStatus `json:"runtime,omitempty"`
+
+	// Revisions records up to the last 10 deployed revisions of this Instance.
+	// +optional
+	// +listType=map
+	// +listMapKey=revision
+	// +kubebuilder:validation:MaxItems=10
+	Revisions []InstanceRevisionSummary `json:"revisions,omitempty"`
 
 	// Conditions: SourceReady (the image resolved), Available (the Deployment
 	// runs every replica of the current image) and Ready (both, plus

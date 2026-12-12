@@ -162,27 +162,10 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTarGz migrations: %v", err)
 	}
-	chartA, err := BuildTarGz(map[string][]byte{
-		"a/Chart.yaml": []byte("apiVersion: v2\nname: chart-a\nversion: 1.2.0\n"),
-	})
-	if err != nil {
-		t.Fatalf("BuildTarGz chart a: %v", err)
-	}
-	chartB, err := BuildTarGz(map[string][]byte{
-		"b/Chart.yaml": []byte("apiVersion: v2\nname: chart-b\nversion: 1.2.0\n"),
-	})
-	if err != nil {
-		t.Fatalf("BuildTarGz chart b: %v", err)
-	}
-
 	pushedDigest, err := Push(ctx, tagRef, ArtifactInput{
 		Manifest:   manifest,
 		UI:         uiTar,
 		Migrations: migrationsTar,
-		ComponentCharts: map[string][]byte{
-			"a": chartA,
-			"b": chartB,
-		},
 	}, PushOptions{Insecure: true})
 	if err != nil {
 		t.Fatalf("Push failed: %v", err)
@@ -234,8 +217,8 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	if len(inspected.Summaries.Actions) != 1 || inspected.Summaries.Actions[0].Role != v1alpha1.PluginActionRoleEditor {
 		t.Fatalf("Inspect Summaries.Actions = %+v, want editor action", inspected.Summaries.Actions)
 	}
-	if len(inspected.Summaries.DeclaredPermissions) != 1 {
-		t.Fatalf("Inspect Summaries.DeclaredPermissions len = %d, want 1", len(inspected.Summaries.DeclaredPermissions))
+	if len(inspected.Summaries.DeclaredCapabilities) != 1 || inspected.Summaries.DeclaredCapabilities[0] != v1alpha1.PluginCapabilityComponentRead {
+		t.Fatalf("Inspect Summaries.DeclaredCapabilities = %+v, want [component:read]", inspected.Summaries.DeclaredCapabilities)
 	}
 
 	// First Fetch pulls all layers and populates digest-keyed cache.
@@ -253,26 +236,9 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 		t.Fatalf("art.Dir = %q, want %q", art.Dir, wantDir)
 	}
 
-	// Verify manifest.json, charts/a.tgz, charts/b.tgz, ui/, migrations/.
+	// Verify manifest.json, ui/, migrations/.
 	if _, err := os.Stat(filepath.Join(art.Dir, "manifest.json")); err != nil {
 		t.Fatalf("manifest.json missing: %v", err)
-	}
-
-	for id, wantBytes := range map[string][]byte{"a": chartA, "b": chartB} {
-		p := art.ComponentChartPath(id)
-		if p == "" {
-			t.Fatalf("ComponentChartPath(%q) is empty", id)
-		}
-		got, err := os.ReadFile(p)
-		if err != nil || !bytes.Equal(got, wantBytes) {
-			t.Fatalf("charts/%s.tgz content mismatch (err=%v)", id, err)
-		}
-	}
-	if p := art.ComponentChartPath("nonexistent"); p != "" {
-		t.Fatalf("ComponentChartPath(nonexistent) = %q, want empty", p)
-	}
-	if p := art.ComponentChartPath("../evil"); p != "" {
-		t.Fatalf("ComponentChartPath(../evil) = %q, want empty", p)
 	}
 
 	if uiDir := art.UIDir(); uiDir == "" {
@@ -316,9 +282,6 @@ func TestPullerInspectFetchAndOfflineCache(t *testing.T) {
 	}
 	if cachedArt.Digest != pushedDigest {
 		t.Fatalf("offline Fetch digest = %q, want %q", cachedArt.Digest, pushedDigest)
-	}
-	if cachedArt.ComponentChartPath("a") == "" || cachedArt.ComponentChartPath("b") == "" {
-		t.Fatal("offline Fetch missing cached component charts")
 	}
 	if cachedArt.MigrationsDir() == "" {
 		t.Fatal("offline Fetch missing cached migrations directory")
@@ -374,9 +337,7 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 		name         string
 		entry        tar.Header
 		body         []byte
-		asChart      bool
 		asMigrations bool
-		chartKey     string
 	}{
 		{
 			name:  "parent traversal in UI layer",
@@ -413,20 +374,6 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 			entry:        tar.Header{Name: "meta/link.jq", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink},
 			asMigrations: true,
 		},
-		{
-			name:     "parent traversal in chart tarball",
-			entry:    tar.Header{Name: "../evil-chart.yaml", Mode: 0o644, Typeflag: tar.TypeReg},
-			body:     []byte("pwned"),
-			asChart:  true,
-			chartKey: "a",
-		},
-		{
-			name:     "traversal in component-type annotation",
-			entry:    tar.Header{Name: "Chart.yaml", Mode: 0o644, Typeflag: tar.TypeReg},
-			body:     []byte("ok"),
-			asChart:  true,
-			chartKey: "../evil",
-		},
 	}
 
 	for i, tc := range tests {
@@ -435,12 +382,9 @@ func TestPullerRejectsPathTraversal(t *testing.T) {
 
 			archive := mustBuildRawTarGz(t, tc.entry, tc.body)
 			input := ArtifactInput{Manifest: sampleManifest("1.0")}
-			switch {
-			case tc.asChart:
-				input.ComponentCharts = map[string][]byte{tc.chartKey: archive}
-			case tc.asMigrations:
+			if tc.asMigrations {
 				input.Migrations = archive
-			default:
+			} else {
 				input.UI = archive
 			}
 
@@ -850,16 +794,26 @@ func sampleManifest(apiVersion string) *Manifest {
 				SchemaVersion:  1,
 				SettingsSchema: json.RawMessage(`{"type":"object","properties":{"replicas":{"type":"integer"}}}`),
 				Outputs: []OutputManifest{
-					{Name: "url", Description: "Component URL"},
-					{Name: "password", Description: "Admin password", Sensitive: true},
+					{Name: "url", Value: "{{.route.url}}", Description: "Component URL"},
+					{Name: "password", Value: "{{.secrets.password}}", Description: "Admin password", Sensitive: true},
 				},
-				Chart: "charts/a.tgz",
+				Workload: WorkloadSpec{
+					Kind:  WorkloadKindStateful,
+					Image: "postgres:16",
+					Ports: []WorkloadPort{{Name: "pg", Port: "5432"}},
+					Secrets: map[string]WorkloadSecretSpec{
+						"password": {Generate: SecretGenerateAlphanumeric, Length: 24},
+					},
+				},
 			},
 			{
 				ID:            "b",
 				DisplayName:   "Component B",
 				SchemaVersion: 2,
-				Chart:         "charts/b.tgz",
+				Workload: WorkloadSpec{
+					Kind:  WorkloadKindStateless,
+					Image: "nginx:1.27",
+				},
 			},
 		},
 		Panels: []PanelManifest{
@@ -880,12 +834,8 @@ func sampleManifest(apiVersion string) *Manifest {
 				Mutating:       true,
 			},
 		},
-		Permissions: []v1alpha1.PluginPolicyRule{
-			{
-				APIGroups: []string{"apps"},
-				Resources: []string{"deployments"},
-				Verbs:     []string{"get", "list"},
-			},
+		Capabilities: []v1alpha1.PluginCapability{
+			v1alpha1.PluginCapabilityComponentRead,
 		},
 		Backend: &BackendManifest{
 			Image:      "ghcr.io/moonrakeproject/plugin-suite-backend:1.2.0",

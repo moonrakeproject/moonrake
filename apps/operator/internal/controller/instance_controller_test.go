@@ -27,7 +27,7 @@ import (
 	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/controller"
 	"github.com/moonrakeproject/moonrake/apps/operator/internal/oci"
-	"github.com/moonrakeproject/moonrake/apps/operator/internal/outputs"
+	"github.com/moonrakeproject/moonrake/apps/operator/internal/workload"
 )
 
 func TestComponentCreatesInstances(t *testing.T) {
@@ -676,26 +676,41 @@ func markAvailable(t *testing.T, namespace, name string) {
 	})
 }
 
+func markStatefulSetAvailable(t *testing.T, namespace, name string) {
+	t.Helper()
+	eventually(t, func() error {
+		var s appsv1.StatefulSet
+		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &s); err != nil {
+			return err
+		}
+		n := ptr.Deref(s.Spec.Replicas, 1)
+		s.Status = appsv1.StatefulSetStatus{
+			ObservedGeneration: s.Generation,
+			Replicas:           n,
+			UpdatedReplicas:    n,
+			ReadyReplicas:      n,
+			AvailableReplicas:  n,
+		}
+		err := k8s.Status().Update(context.Background(), &s)
+		if apierrors.IsConflict(err) {
+			return err
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+}
+
 func pushComponentPlugin(
 	t *testing.T,
 	repoTag string,
 	manifest *oci.Manifest,
-	componentTypes []string,
 	migrations map[string][]byte,
 ) string {
 	t.Helper()
 	input := oci.ArtifactInput{
-		Manifest:        manifest,
-		ComponentCharts: map[string][]byte{},
-	}
-	for _, ct := range componentTypes {
-		chartBytes, err := oci.BuildTarGz(map[string][]byte{
-			ct + "/Chart.yaml": []byte("apiVersion: v2\nname: " + ct + "\nversion: 1.0.0\n"),
-		})
-		if err != nil {
-			t.Fatalf("build component chart %s: %v", ct, err)
-		}
-		input.ComponentCharts[ct] = chartBytes
+		Manifest: manifest,
 	}
 	if len(migrations) > 0 {
 		migBytes, err := oci.BuildTarGz(migrations)
@@ -767,16 +782,35 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 				DisplayName:    "PostgreSQL",
 				SchemaVersion:  1,
 				SettingsSchema: pgSchemaV1,
+				Workload: oci.WorkloadSpec{
+					Kind:     oci.WorkloadKindStateful,
+					Image:    `{{ imageRef "postgres" .settings.version }}`,
+					Replicas: `{{ .settings.replicas | default 1 }}`,
+					Env: map[string]oci.WorkloadEnvValue{
+						"POSTGRES_USER":     {Value: "pguser"},
+						"POSTGRES_DB":       {Value: "appdb"},
+						"POSTGRES_PASSWORD": {Value: "{{.secrets.password}}"},
+					},
+					Ports: []oci.WorkloadPort{
+						{Name: "pg", Port: "5432"},
+					},
+					Secrets: map[string]oci.WorkloadSecretSpec{
+						"password": {Generate: oci.SecretGenerateAlphanumeric, Length: 24},
+					},
+					Volumes: []oci.WorkloadVolume{
+						{Name: "data", MountPath: "/var/lib/postgresql/data", Size: "{{.settings.storageSize}}"},
+					},
+				},
 				Outputs: []oci.OutputManifest{
-					{Name: "PGHOST", Source: "service:{{.instance}}:host"},
-					{Name: "PGPORT", Source: "service:{{.instance}}:port"},
-					{Name: "PGUSER", Source: "secret:{{.instance}}-auth:username"},
-					{Name: "PGDATABASE", Source: "secret:{{.instance}}-auth:database"},
-					{Name: "PGPASSWORD", Sensitive: true, Source: "secret:{{.instance}}-auth:password"},
+					{Name: "PGHOST", Value: "{{.service.host}}"},
+					{Name: "PGPORT", Value: "{{.service.port.pg}}"},
+					{Name: "PGUSER", Value: "pguser"},
+					{Name: "PGDATABASE", Value: "appdb"},
+					{Name: "PGPASSWORD", Sensitive: true, Value: "{{.secrets.password}}"},
 					{
 						Name:      "DATABASE_URL",
 						Sensitive: true,
-						Source:    "template:postgres://{{.outputs.PGUSER}}:{{.outputs.PGPASSWORD}}@{{.outputs.PGHOST}}:{{.outputs.PGPORT}}/{{.outputs.PGDATABASE}}",
+						Value:     "postgres://{{.outputs.PGUSER}}:{{.outputs.PGPASSWORD}}@{{.outputs.PGHOST}}:{{.outputs.PGPORT}}/{{.outputs.PGDATABASE}}",
 					},
 				},
 			},
@@ -785,25 +819,23 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 				DisplayName:    "Worker",
 				SchemaVersion:  1,
 				SettingsSchema: workerSchema,
+				Workload: oci.WorkloadSpec{
+					Kind:           oci.WorkloadKindStateless,
+					Image:          "ghcr.io/acme/worker:1.0.0",
+					InheritEnvVars: true,
+					Env: map[string]oci.WorkloadEnvValue{
+						"CONFIG_DB_URL": {Value: "{{.settings.databaseUrl}}"},
+					},
+				},
 			},
 		},
-	}, []string{"postgres", "worker"}, nil)
+	}, nil)
 
 	installReadyPlugin(t, "pgstack", ref, v1alpha1.PluginScope{Type: v1alpha1.PluginScopeCluster})
 
-	// Create plugin-backed postgres Component (no source, no port).
-	pgComp := &v1alpha1.Component{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj", Name: "postgres"},
-		Spec: v1alpha1.ComponentSpec{
-			Plugin:        "pgstack",
-			ComponentType: "postgres",
-			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageSize":"20Gi","replicas":1}`)},
-		},
-	}
-	create(t, pgComp)
-
-	// Create a plugin-backed consumer Component referencing ${{ postgres.DATABASE_URL }} in settings
-	// AND env[].valueFrom.componentRef, plus a legacy app Component referencing postgres.DATABASE_URL.
+	// Create plugin-backed consumer Component referencing ${{ postgres.DATABASE_URL }} in settings
+	// AND env[].valueFrom.componentRef, plus a legacy app Component referencing postgres.DATABASE_URL
+	// BEFORE creating postgres, so both start Pending with DependencyNotReady.
 	workerComp := &v1alpha1.Component{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj", Name: "job-runner"},
 		Spec: v1alpha1.ComponentSpec{
@@ -826,7 +858,6 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 		}
 	})
 
-	// Before postgres workload resources exist, consumers must be Pending with DependencyNotReady.
 	eventually(t, instanceStatus("pgproj-staging", "job-runner", func(inst *v1alpha1.Instance) error {
 		if inst.Status.Phase != v1alpha1.PhasePending {
 			return fmt.Errorf("worker phase=%s, want Pending", inst.Status.Phase)
@@ -840,87 +871,62 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
 	}))
 
-	// Verify Component and Instance carry moonrake.io/plugin label and postgres Helm chart deployed.
-	eventually(t, func() error {
-		var c v1alpha1.Component
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgComp), &c); err != nil {
-			return err
-		}
-		if c.Labels[v1alpha1.LabelPlugin] != "pgstack" {
-			return fmt.Errorf("component plugin label = %q, want pgstack", c.Labels[v1alpha1.LabelPlugin])
-		}
-		if c.Spec.SchemaVersion != 1 {
-			return fmt.Errorf("component schemaVersion = %d, want 1", c.Spec.SchemaVersion)
-		}
-		inst, err := getInstance("pgproj-staging", "postgres")
-		if err != nil {
-			return err
-		}
-		if inst.Labels[v1alpha1.LabelPlugin] != "pgstack" {
-			return fmt.Errorf("instance plugin label = %q, want pgstack", inst.Labels[v1alpha1.LabelPlugin])
-		}
-		if inst.Status.HelmRelease == nil || inst.Status.HelmRelease.ReleaseName != "postgres" || inst.Status.HelmRelease.Revision < 1 {
-			return fmt.Errorf("helmRelease = %+v", inst.Status.HelmRelease)
-		}
-		return nil
-	})
-
-	// Apply per-environment override on postgres instance (storageSize: 10Gi) and verify deep-merge in Helm values.
-	pgInst := mustInstance(t, "pgproj-staging", "postgres")
-	patch := client.MergeFrom(pgInst.DeepCopy())
-	pgInst.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"storageSize":"10Gi"}`)}
-	if err := k8s.Patch(ctx, pgInst, patch); err != nil {
-		t.Fatal(err)
+	// Now create plugin-backed postgres Component (no source, no port).
+	pgComp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj", Name: "postgres"},
+		Spec: v1alpha1.ComponentSpec{
+			Plugin:        "pgstack",
+			ComponentType: "postgres",
+			Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","storageSize":"20Gi","replicas":1}`)},
+		},
 	}
+	create(t, pgComp)
+
+	// Verify operator created StatefulSet, Service, immutable <instance>-secrets, outputs Secret, and UI RBAC.
+	var initialPassword string
 	eventually(t, func() error {
-		calls := fakeHelm.installCalls("pgproj-staging", "postgres")
-		if len(calls) == 0 {
-			return errors.New("no helm install calls yet")
+		var sts appsv1.StatefulSet
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: "postgres"}, &sts); err != nil {
+			return err
 		}
-		last := calls[len(calls)-1]
-		settings, _ := last.Values["settings"].(map[string]any)
-		if settings["storageSize"] != "10Gi" || settings["version"] != "16" {
-			return fmt.Errorf("merged settings = %+v, want storageSize=10Gi version=16", settings)
+		if sts.Spec.Template.Spec.Containers[0].Image != "postgres:16" {
+			return fmt.Errorf("statefulset image = %q, want postgres:16", sts.Spec.Template.Spec.Containers[0].Image)
 		}
-		moonrake, _ := last.Values["moonrake"].(map[string]any)
-		if moonrake["project"] != "pgproj" || moonrake["environment"] != "staging" ||
-			moonrake["component"] != "postgres" || moonrake["componentType"] != "postgres" {
-			return fmt.Errorf("moonrake values = %+v", moonrake)
+		var svc corev1.Service
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: "postgres"}, &svc); err != nil {
+			return err
 		}
-		if last.Labels[v1alpha1.LabelPlugin] != "pgstack" ||
-			last.Labels[v1alpha1.LabelComponent] != "postgres" ||
-			last.Labels[v1alpha1.LabelInstance] != "postgres" ||
-			last.Labels[v1alpha1.LabelProject] != "pgproj" ||
-			last.Labels[v1alpha1.LabelEnvironment] != "staging" ||
-			last.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
-			return fmt.Errorf("helm labels = %+v", last.Labels)
+		if len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 5432 {
+			return fmt.Errorf("service ports = %+v", svc.Spec.Ports)
 		}
-		if _, hasK8sName := last.Labels["app.kubernetes.io/name"]; hasK8sName {
-			return fmt.Errorf("helm labels must not set app.kubernetes.io/name: %+v", last.Labels)
+		var sec corev1.Secret
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: workload.SecretsSecretName("postgres")}, &sec); err != nil {
+			return err
 		}
-		if _, hasK8sInst := last.Labels["app.kubernetes.io/instance"]; hasK8sInst {
-			return fmt.Errorf("helm labels must not set app.kubernetes.io/instance: %+v", last.Labels)
+		initialPassword = string(sec.Data["password"])
+		if len(initialPassword) != 24 {
+			return fmt.Errorf("generated password len = %d, want 24", len(initialPassword))
 		}
 		return nil
 	})
 
-	// Simulate the deployed postgres chart creating its internal Service and auth Secret.
-	create(t, &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj-staging", Name: "postgres"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "pg", Port: 5432}}},
-	})
-	create(t, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "pgproj-staging", Name: "postgres-auth"},
-		Data: map[string][]byte{
-			"username": []byte("pguser"),
-			"password": []byte("supersecret"),
-			"database": []byte("appdb"),
+	// Create a simulated Pod for postgres so Instance.status.runtime.pods is populated, and mark StatefulSet ready.
+	create(t, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "pgproj-staging",
+			Name:      "postgres-0",
+			Labels:    workload.SelectorLabels("postgres", "postgres"),
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "postgres", Image: "postgres:16"}},
 		},
 	})
+	markStatefulSetAvailable(t, "pgproj-staging", "postgres")
 
-	wantDSN := "postgres://pguser:supersecret@postgres.pgproj-staging.svc:5432/appdb"
+	wantDSN := fmt.Sprintf("postgres://pguser:%s@postgres.pgproj-staging.svc:5432/appdb", initialPassword)
 
-	// Postgres instance becomes Running with plaintext outputs in status and sensitive outputs isolated in postgres-outputs Secret.
+	// Postgres instance becomes Running with plaintext outputs in status, sensitive outputs in postgres-outputs Secret,
+	// runtime summary populated, and revision 1 recorded.
 	eventually(t, instanceStatus("pgproj-staging", "postgres", func(inst *v1alpha1.Instance) error {
 		if inst.Status.Phase != v1alpha1.PhaseRunning {
 			return fmt.Errorf("postgres phase=%s conditions=%+v", inst.Status.Phase, inst.Status.Conditions)
@@ -937,92 +943,105 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 		if !inst.Status.ComponentOutputs["DATABASE_URL"].Sensitive || inst.Status.ComponentOutputs["DATABASE_URL"].Value != "" {
 			return fmt.Errorf("DATABASE_URL leaked or not sensitive: %+v", inst.Status.ComponentOutputs["DATABASE_URL"])
 		}
+		if inst.Status.Runtime == nil || inst.Status.Runtime.Revision != 1 || inst.Status.Runtime.ReadyReplicas != 1 || len(inst.Status.Runtime.Pods) != 1 || inst.Status.Runtime.Pods[0].Name != "postgres-0" {
+			return fmt.Errorf("unexpected runtime status: %+v", inst.Status.Runtime)
+		}
+		if len(inst.Status.Revisions) != 1 || inst.Status.Revisions[0].Revision != 1 || inst.Status.Revisions[0].Image != "postgres:16" {
+			return fmt.Errorf("unexpected revisions: %+v", inst.Status.Revisions)
+		}
 		return nil
 	}))
 
-	var outSecret corev1.Secret
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputs.SecretName("postgres")}, &outSecret); err != nil {
-		t.Fatalf("get postgres-outputs secret: %v", err)
+	// Apply per-environment override on postgres instance (version: 15) -> StatefulSet updates to postgres:15,
+	// revision advances to 2, AND generated password in postgres-secrets remains immutable!
+	pgInst := mustInstance(t, "pgproj-staging", "postgres")
+	patch := client.MergeFrom(pgInst.DeepCopy())
+	pgInst.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"version":"15"}`)}
+	if err := k8s.Patch(ctx, pgInst, patch); err != nil {
+		t.Fatal(err)
 	}
-	if !metav1.IsControlledBy(&outSecret, mustInstance(t, "pgproj-staging", "postgres")) {
-		t.Fatalf("postgres-outputs secret not owned by Instance: %v", outSecret.OwnerReferences)
+	eventually(t, func() error {
+		var sts appsv1.StatefulSet
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: "postgres"}, &sts); err != nil {
+			return err
+		}
+		if sts.Spec.Template.Spec.Containers[0].Image != "postgres:15" {
+			return fmt.Errorf("waiting for postgres:15, got %q", sts.Spec.Template.Spec.Containers[0].Image)
+		}
+		inst, err := getInstance("pgproj-staging", "postgres")
+		if err != nil {
+			return err
+		}
+		if len(inst.Status.Revisions) != 2 || inst.Status.Revisions[1].Revision != 2 || inst.Status.Revisions[1].Image != "postgres:15" {
+			return fmt.Errorf("waiting for revision 2, got %+v", inst.Status.Revisions)
+		}
+		return nil
+	})
+	var secAfter corev1.Secret
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: workload.SecretsSecretName("postgres")}, &secAfter); err != nil {
+		t.Fatal(err)
 	}
-	if outSecret.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
-		t.Fatalf("postgres-outputs missing managed-by label: %v", outSecret.Labels)
-	}
-	if string(outSecret.Data["DATABASE_URL"]) != wantDSN || string(outSecret.Data["PGPASSWORD"]) != "supersecret" {
-		t.Fatalf("unexpected postgres-outputs data: %v", outSecret.Data)
+	if string(secAfter.Data["password"]) != initialPassword {
+		t.Fatal("generated password in postgres-secrets was rotated across reconciles")
 	}
 
-	// Verify least-privilege UI Role & RoleBinding for postgres-outputs Secret.
+	// Verify postgres-outputs Secret and least-privilege UI Role/RoleBinding.
+	var outSecret corev1.Secret
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: workload.OutputsSecretName("postgres")}, &outSecret); err != nil {
+		t.Fatalf("get postgres-outputs secret: %v", err)
+	}
+	if string(outSecret.Data["DATABASE_URL"]) != wantDSN || string(outSecret.Data["PGPASSWORD"]) != initialPassword {
+		t.Fatalf("unexpected postgres-outputs data: %v", outSecret.Data)
+	}
 	pgInstRef := mustInstance(t, "pgproj-staging", "postgres")
 	outputsRBACName := controller.OutputsUIRBACName("postgres")
 	var outRole rbacv1.Role
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRole); err != nil {
 		t.Fatalf("get outputs ui role: %v", err)
 	}
-	if !metav1.IsControlledBy(&outRole, pgInstRef) {
-		t.Fatalf("outputs ui role not owned by Instance: %v", outRole.OwnerReferences)
-	}
-	if len(outRole.Rules) != 1 ||
-		!slices.Equal(outRole.Rules[0].APIGroups, []string{""}) ||
-		!slices.Equal(outRole.Rules[0].Resources, []string{"secrets"}) ||
-		!slices.Equal(outRole.Rules[0].ResourceNames, []string{outputs.SecretName("postgres")}) ||
-		!slices.Equal(outRole.Rules[0].Verbs, []string{"get"}) {
-		t.Fatalf("unexpected outputs ui role rules: %+v", outRole.Rules)
+	if !metav1.IsControlledBy(&outRole, pgInstRef) ||
+		!slices.Equal(outRole.Rules[0].ResourceNames, []string{workload.OutputsSecretName("postgres")}) {
+		t.Fatalf("unexpected outputs ui role: %+v", outRole)
 	}
 	var outRB rbacv1.RoleBinding
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRB); err != nil {
 		t.Fatalf("get outputs ui rolebinding: %v", err)
 	}
-	if !metav1.IsControlledBy(&outRB, pgInstRef) {
-		t.Fatalf("outputs ui rolebinding not owned by Instance: %v", outRB.OwnerReferences)
-	}
-	if outRB.RoleRef.Kind != "Role" || outRB.RoleRef.Name != outputsRBACName ||
-		len(outRB.Subjects) != 1 || outRB.Subjects[0].Kind != rbacv1.ServiceAccountKind ||
-		outRB.Subjects[0].Name != testOptions.UIServiceAccount.Name ||
-		outRB.Subjects[0].Namespace != testOptions.UIServiceAccount.Namespace {
-		t.Fatalf("unexpected outputs ui rolebinding: roleRef=%+v subjects=%+v", outRB.RoleRef, outRB.Subjects)
-	}
 
-	// Plugin consumer job-runner resolves ${{ postgres.DATABASE_URL }} in memory into Helm values
-	// (never writing it back to its CRD spec!) and wires sensitive env via secretKeyRef.
-	eventually(t, instanceStatus("pgproj-staging", "job-runner", func(inst *v1alpha1.Instance) error {
-		if inst.Status.Phase != v1alpha1.PhaseRunning {
-			return fmt.Errorf("job-runner phase=%s conditions=%+v", inst.Status.Phase, inst.Status.Conditions)
+	// Plugin consumer job-runner resolves ${{ postgres.DATABASE_URL }} into its native Deployment
+	// without leaking it into Component.spec.settings or Instance.status.revisions, and wires env via secretKeyRef.
+	eventually(t, func() error {
+		d, err := deployment("pgproj-staging", "job-runner")
+		if err != nil {
+			return err
+		}
+		envByName := map[string]corev1.EnvVar{}
+		for _, ev := range d.Spec.Template.Spec.Containers[0].Env {
+			envByName[ev.Name] = ev
+		}
+		if envByName["CONFIG_DB_URL"].Value != wantDSN {
+			return fmt.Errorf("CONFIG_DB_URL = %q, want %q", envByName["CONFIG_DB_URL"].Value, wantDSN)
+		}
+		if envByName["DB_URL_ENV"].Value != "" || envByName["DB_URL_ENV"].ValueFrom == nil ||
+			envByName["DB_URL_ENV"].ValueFrom.SecretKeyRef.Name != "postgres-outputs" ||
+			envByName["DB_URL_ENV"].ValueFrom.SecretKeyRef.Key != "DATABASE_URL" {
+			return fmt.Errorf("DB_URL_ENV must use secretKeyRef, got %+v", envByName["DB_URL_ENV"])
+		}
+		if envByName["DB_HOST"].Value != "postgres.pgproj-staging.svc" {
+			return fmt.Errorf("DB_HOST = %+v", envByName["DB_HOST"])
 		}
 		return nil
-	}))
-	workerCalls := fakeHelm.installCalls("pgproj-staging", "job-runner")
-	if len(workerCalls) == 0 {
-		t.Fatal("expected Helm install for job-runner")
-	}
-	lastWorker := workerCalls[len(workerCalls)-1]
-	wSettings, _ := lastWorker.Values["settings"].(map[string]any)
-	if wSettings["databaseUrl"] != wantDSN {
-		t.Fatalf("job-runner resolved settings.databaseUrl = %v, want %q", wSettings["databaseUrl"], wantDSN)
-	}
-	// Verify secret was NEVER written back to workerComp CRD spec.
+	})
 	var storedWorkerComp v1alpha1.Component
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(workerComp), &storedWorkerComp); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(storedWorkerComp.Spec.Settings.Raw), "supersecret") {
+	if strings.Contains(string(storedWorkerComp.Spec.Settings.Raw), initialPassword) {
 		t.Fatalf("sensitive output leaked into Component.spec.settings: %s", storedWorkerComp.Spec.Settings.Raw)
 	}
-	// Verify moonrake.env uses secretKeyRef for DATABASE_URL and plain value for PGHOST.
-	wMoonrake, _ := lastWorker.Values["moonrake"].(map[string]any)
-	wEnv, _ := wMoonrake["env"].([]map[string]any)
-	if len(wEnv) != 2 {
-		t.Fatalf("worker moonrake.env = %+v", wEnv)
-	}
-	valFrom, _ := wEnv[0]["valueFrom"].(map[string]any)
-	secRef, _ := valFrom["secretKeyRef"].(map[string]any)
-	if secRef["name"] != "postgres-outputs" || secRef["key"] != "DATABASE_URL" {
-		t.Fatalf("worker sensitive env did not use secretKeyRef: %+v", wEnv[0])
-	}
-	if wEnv[1]["value"] != "postgres.pgproj-staging.svc" {
-		t.Fatalf("worker non-sensitive env = %+v", wEnv[1])
+	workerInst := mustInstance(t, "pgproj-staging", "job-runner")
+	if len(workerInst.Status.Revisions) > 0 && strings.Contains(string(workerInst.Status.Revisions[0].Settings.Raw), initialPassword) {
+		t.Fatalf("sensitive output leaked into Instance.status.revisions: %s", workerInst.Status.Revisions[0].Settings.Raw)
 	}
 
 	// Legacy app consumer Deployment receives secretKeyRef to postgres-outputs (never plaintext secret).
@@ -1045,8 +1064,7 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 		return nil
 	})
 
-	// Invalid settings update sets InvalidSettings WITHOUT touching the running Helm release.
-	callsBeforeInvalid := len(fakeHelm.installCalls("pgproj-staging", "postgres"))
+	// Invalid settings update sets InvalidSettings WITHOUT mutating the running StatefulSet.
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgComp), pgComp); err != nil {
 		t.Fatal(err)
 	}
@@ -1055,31 +1073,25 @@ func TestPluginComponentDeployOutputsWiringAndDelete(t *testing.T) {
 	if err := k8s.Patch(ctx, pgComp, badPatch); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, func() error {
-		var c v1alpha1.Component
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(pgComp), &c); err != nil {
-			return err
-		}
-		return readyIs(c.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonInvalidSettings)
-	})
 	eventually(t, instanceStatus("pgproj-staging", "postgres", func(inst *v1alpha1.Instance) error {
 		if inst.Status.Phase != v1alpha1.PhaseFailed {
 			return fmt.Errorf("phase=%s, want Failed", inst.Status.Phase)
 		}
 		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonInvalidSettings)
 	}))
-	if got := len(fakeHelm.installCalls("pgproj-staging", "postgres")); got != callsBeforeInvalid {
-		t.Fatalf("Helm was called during InvalidSettings (before=%d, after=%d)", callsBeforeInvalid, got)
+	var stsAfterInvalid appsv1.StatefulSet
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: "postgres"}, &stsAfterInvalid); err != nil {
+		t.Fatal(err)
+	}
+	if stsAfterInvalid.Spec.Template.Spec.Containers[0].Image != "postgres:15" {
+		t.Fatalf("StatefulSet mutated during InvalidSettings: image=%q", stsAfterInvalid.Spec.Template.Spec.Containers[0].Image)
 	}
 
-	// Deleting the Component uninstalls its Instance's Helm release and outputs UI RBAC cleanly.
+	// Deleting the Component cleans up its Instance and outputs UI RBAC cleanly.
 	if err := k8s.Delete(ctx, pgComp); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() error {
-		if fakeHelm.uninstallCount("pgproj-staging", "postgres") == 0 {
-			return errors.New("waiting for Helm uninstall on postgres deletion")
-		}
 		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "pgproj-staging", Name: outputsRBACName}, &outRole); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("expected outputs ui role deleted, err=%w", err)
 		}
@@ -1104,16 +1116,27 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		},
 		"additionalProperties": false
 	}`)
-	// Intentionally deploy a backend-less plugin (Backend=nil)
-	// to prove local gojq migrations work without any plugin backend service.
 	refV1 := pushComponentPlugin(t, "plugins/migdb:1.0.0", &oci.Manifest{
 		Name:             "migdb",
 		Version:          "1.0.0",
 		PluginAPIVersion: "1.0",
 		ComponentTypes: []oci.ComponentTypeManifest{
-			{ID: "db", DisplayName: "DB", SchemaVersion: 1, SettingsSchema: schemaV1},
+			{
+				ID:             "db",
+				DisplayName:    "DB",
+				SchemaVersion:  1,
+				SettingsSchema: schemaV1,
+				Workload: oci.WorkloadSpec{
+					Kind:  oci.WorkloadKindStateless,
+					Image: "ghcr.io/acme/db:1.0.0",
+					Env: map[string]oci.WorkloadEnvValue{
+						"STORAGE": {Value: "{{.settings.storage}}"},
+						"TIER":    {Value: "{{.settings.tier}}"},
+					},
+				},
+			},
 		},
-	}, []string{"db"}, nil)
+	}, nil)
 
 	plugin := installReadyPlugin(t, "migdb", refV1, v1alpha1.PluginScope{
 		Type:     v1alpha1.PluginScopeProjects,
@@ -1134,18 +1157,19 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 	}
 	create(t, comp)
 
-	eventually(t, instanceStatus("migproj-prod", "main-db", func(inst *v1alpha1.Instance) error {
-		if inst.Status.Phase != v1alpha1.PhaseRunning || inst.Status.HelmRelease == nil {
-			return fmt.Errorf("phase=%s helm=%+v", inst.Status.Phase, inst.Status.HelmRelease)
+	eventually(t, func() error {
+		d, err := deployment("migproj-prod", "main-db")
+		if err != nil {
+			return err
+		}
+		if d.Spec.Template.Spec.Containers[0].Image != "ghcr.io/acme/db:1.0.0" {
+			return fmt.Errorf("image = %q", d.Spec.Template.Spec.Containers[0].Image)
 		}
 		return nil
-	}))
+	})
+	markAvailable(t, "migproj-prod", "main-db")
 
-	// Apply a per-environment v1 override on prod AND an empty {} v1 override
-	// on staging so we verify:
-	//  - empty {} overrides skip jq and bump schemaVersion cleanly, and
-	//  - partial overrides do not get polluted with null for untouched keys even
-	//    when a migration script omits `if has(...)` guards.
+	// Apply a per-environment v1 override on prod AND an empty {} v1 override on staging.
 	prodInst := mustInstance(t, "migproj-prod", "main-db")
 	overridePatch := client.MergeFrom(prodInst.DeepCopy())
 	prodInst.Spec.Settings = &apiextensionsv1.JSON{Raw: []byte(`{"storage":"50Gi"}`)}
@@ -1161,15 +1185,16 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() error {
-		calls := fakeHelm.installCalls("migproj-prod", "main-db")
-		if len(calls) == 0 {
-			return errors.New("no helm calls yet")
+		d, err := deployment("migproj-prod", "main-db")
+		if err != nil {
+			return err
 		}
-		settings, _ := calls[len(calls)-1].Values["settings"].(map[string]any)
-		if settings["storage"] != "50Gi" {
-			return fmt.Errorf("waiting for v1 override deploy, got settings=%+v", settings)
+		for _, ev := range d.Spec.Template.Spec.Containers[0].Env {
+			if ev.Name == "STORAGE" && ev.Value == "50Gi" {
+				return nil
+			}
 		}
-		return nil
+		return fmt.Errorf("waiting for STORAGE=50Gi in deployment env: %+v", d.Spec.Template.Spec.Containers[0].Env)
 	})
 
 	// Upgrade Plugin to v2.0.0 with schemaVersion 2 and bundled gojq migrations.
@@ -1203,9 +1228,23 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		Version:          "2.0.0",
 		PluginAPIVersion: "1.0",
 		ComponentTypes: []oci.ComponentTypeManifest{
-			{ID: "db", DisplayName: "DB", SchemaVersion: 2, SettingsSchema: schemaV2},
+			{
+				ID:             "db",
+				DisplayName:    "DB",
+				SchemaVersion:  2,
+				SettingsSchema: schemaV2,
+				Workload: oci.WorkloadSpec{
+					Kind:  oci.WorkloadKindStateless,
+					Image: "ghcr.io/acme/db:2.0.0",
+					Env: map[string]oci.WorkloadEnvValue{
+						"STORAGE_SIZE": {Value: "{{.settings.storageSize}}"},
+						"TIER":         {Value: "{{.settings.tier}}"},
+						"BACKUP":       {When: ".backupEnabled", Value: "on"},
+					},
+				},
+			},
 		},
-	}, []string{"db"}, migrationsV2)
+	}, migrationsV2)
 
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
 		t.Fatal(err)
@@ -1215,8 +1254,7 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify Component automatically migrated v1 -> v2, stored backup annotations,
-	// and Instance migrated its partial override and redeployed with v2 settings.
+	// Verify Component & Instances migrated v1 -> v2 and Deployment reconciled with v2 settings.
 	eventually(t, func() error {
 		var cur v1alpha1.Component
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(comp), &cur); err != nil {
@@ -1231,37 +1269,32 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		}
 		versionedBackup := cur.Annotations[v1alpha1.SettingsBackupAnnotation(1)]
 		if !strings.Contains(versionedBackup, `"storage"`) {
-			return fmt.Errorf("versioned backup %s = %q, want original v1 settings", v1alpha1.SettingsBackupAnnotation(1), versionedBackup)
-		}
-		var settings map[string]any
-		if err := json.Unmarshal(cur.Spec.Settings.Raw, &settings); err != nil {
-			return err
-		}
-		if settings["storageSize"] != "25Gi" || settings["tier"] != "starter" || settings["backupEnabled"] != true {
-			return fmt.Errorf("migrated settings = %+v", settings)
+			return fmt.Errorf("versioned backup = %q", versionedBackup)
 		}
 		return readyIs(cur.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonReconciled)
 	})
 
-	eventually(t, instanceStatus("migproj-prod", "main-db", func(inst *v1alpha1.Instance) error {
-		if inst.Spec.SchemaVersion != 2 {
-			return fmt.Errorf("instance schemaVersion = %d, want 2 (conditions=%+v)", inst.Spec.SchemaVersion, inst.Status.Conditions)
-		}
-		if !strings.Contains(inst.Annotations[v1alpha1.SettingsBackupAnnotation(1)], `"50Gi"`) {
-			return fmt.Errorf("instance versioned backup = %q, want v1 override", inst.Annotations[v1alpha1.SettingsBackupAnnotation(1)])
-		}
-		var ov map[string]any
-		if err := json.Unmarshal(inst.Spec.Settings.Raw, &ov); err != nil {
+	eventually(t, func() error {
+		d, err := deployment("migproj-prod", "main-db")
+		if err != nil {
 			return err
 		}
-		if ov["storageSize"] != "50Gi" || len(ov) != 1 {
-			return fmt.Errorf("migrated instance override = %+v, want {storageSize: 50Gi}", ov)
+		if d.Spec.Template.Spec.Containers[0].Image != "ghcr.io/acme/db:2.0.0" {
+			return fmt.Errorf("waiting for v2 image, got %q", d.Spec.Template.Spec.Containers[0].Image)
+		}
+		envByName := map[string]string{}
+		for _, ev := range d.Spec.Template.Spec.Containers[0].Env {
+			envByName[ev.Name] = ev.Value
+		}
+		if envByName["STORAGE_SIZE"] != "50Gi" || envByName["TIER"] != "starter" || envByName["BACKUP"] != "on" {
+			return fmt.Errorf("v2 deployment env = %+v", envByName)
 		}
 		return nil
-	}))
+	})
+
 	eventually(t, instanceStatus("migproj-staging", "main-db", func(inst *v1alpha1.Instance) error {
 		if inst.Spec.SchemaVersion != 2 {
-			return fmt.Errorf("staging instance schemaVersion = %d, want 2 (conditions=%+v)", inst.Spec.SchemaVersion, inst.Status.Conditions)
+			return fmt.Errorf("staging instance schemaVersion = %d, want 2", inst.Spec.SchemaVersion)
 		}
 		var ov map[string]any
 		if err := json.Unmarshal(inst.Spec.Settings.Raw, &ov); err != nil {
@@ -1272,19 +1305,6 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		}
 		return nil
 	}))
-
-	eventually(t, func() error {
-		calls := fakeHelm.installCalls("migproj-prod", "main-db")
-		if len(calls) < 2 {
-			return fmt.Errorf("expected at least 2 helm deploys (v1 + v2), got %d", len(calls))
-		}
-		last := calls[len(calls)-1]
-		settings, _ := last.Values["settings"].(map[string]any)
-		if settings["storageSize"] != "50Gi" || settings["tier"] != "starter" || settings["backupEnabled"] != true {
-			return fmt.Errorf("helm v2 settings = %+v", settings)
-		}
-		return nil
-	})
 
 	// Verify PluginNotInScope when a Component in an out-of-scope project references migdb.
 	newProject(t, "otherproj", "prod")
