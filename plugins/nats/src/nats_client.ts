@@ -7,8 +7,7 @@ export interface NatsConnectionConfig {
 }
 
 export interface ResolveNatsConnectionArgs {
-  readonly component: string;
-  readonly namespace: string;
+  readonly serviceHost: string;
   readonly settings: {
     readonly username?: string;
   };
@@ -147,11 +146,7 @@ function resolveConnectionConfig(
     }
   }
 
-  const host =
-    args.outputs["NATS_HOST"] ??
-    (args.component && args.namespace
-      ? `${args.component}.${args.namespace}.svc`
-      : "127.0.0.1");
+  const host = args.outputs["NATS_HOST"] || args.serviceHost || "127.0.0.1";
   const port = args.outputs["NATS_PORT"] ?? "4222";
   const user = args.outputs["NATS_USER"] ?? args.settings.username;
   const password = args.outputs["NATS_PASSWORD"];
@@ -279,134 +274,195 @@ function createDefaultConnector(): NatsConnector {
     const headersFn =
       typeof mod["headers"] === "function" ? mod["headers"] : undefined;
 
-    const ncRaw: unknown = await Reflect.apply(connectFn, undefined, [
-      {
-        servers: config.server,
-        ...(config.user ? { user: config.user } : {}),
-        ...(config.password ? { pass: config.password } : {}),
-      },
-    ]);
+    let ncRaw: unknown;
+    try {
+      ncRaw = await Reflect.apply(connectFn, undefined, [
+        {
+          servers: config.server,
+          ...(config.user ? { user: config.user } : {}),
+          ...(config.password ? { pass: config.password } : {}),
+        },
+      ]);
+    } catch (err) {
+      throw PluginError.fromError(err, "Failed to connect to NATS");
+    }
 
     if (!isPlainRecord(ncRaw)) {
-      throw new Error("NATS connect() returned an invalid connection object");
+      throw new PluginError(
+        "INTERNAL",
+        "NATS connect() returned an invalid connection object",
+      );
     }
 
     const getJsm = async (): Promise<Record<string, unknown>> => {
       const fn = ncRaw["jetstreamManager"];
       if (typeof fn !== "function") {
-        throw new Error("NATS connection does not support jetstreamManager()");
+        throw new PluginError(
+          "INTERNAL",
+          "NATS connection does not support jetstreamManager()",
+        );
       }
       const jsm: unknown = await Reflect.apply(fn, ncRaw, []);
       if (!isPlainRecord(jsm)) {
-        throw new Error("Invalid JetStreamManager returned by NATS client");
+        throw new PluginError(
+          "INTERNAL",
+          "Invalid JetStreamManager returned by NATS client",
+        );
       }
       return jsm;
     };
 
     const listStreams = async (): Promise<readonly NatsStreamSummary[]> => {
-      const jsm = await getJsm();
-      const streamsApi = jsm["streams"];
-      if (
-        !isPlainRecord(streamsApi) ||
-        typeof streamsApi["list"] !== "function"
-      ) {
-        return [];
-      }
-      const lister: unknown = Reflect.apply(streamsApi["list"], streamsApi, []);
-      const results: NatsStreamSummary[] = [];
-      if (isAsyncIterable(lister)) {
-        for await (const info of lister) {
-          results.push(parseStreamInfo(info));
+      try {
+        const jsm = await getJsm();
+        const streamsApi = jsm["streams"];
+        if (
+          !isPlainRecord(streamsApi) ||
+          typeof streamsApi["list"] !== "function"
+        ) {
+          return [];
         }
+        const lister: unknown = Reflect.apply(
+          streamsApi["list"],
+          streamsApi,
+          [],
+        );
+        const results: NatsStreamSummary[] = [];
+        if (isAsyncIterable(lister)) {
+          for await (const info of lister) {
+            results.push(parseStreamInfo(info));
+          }
+        }
+        results.sort((a, b) =>
+          a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+        );
+        return results;
+      } catch (err) {
+        throw PluginError.fromError(err, "Failed to list NATS streams");
       }
-      results.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      return results;
     };
 
     const listConsumers = async (
       stream: string,
     ): Promise<readonly NatsConsumerSummary[]> => {
-      const jsm = await getJsm();
-      const consumersApi = jsm["consumers"];
-      if (
-        !isPlainRecord(consumersApi) ||
-        typeof consumersApi["list"] !== "function"
-      ) {
-        return [];
-      }
-      const lister: unknown = Reflect.apply(
-        consumersApi["list"],
-        consumersApi,
-        [stream],
-      );
-      const results: NatsConsumerSummary[] = [];
-      if (isAsyncIterable(lister)) {
-        for await (const info of lister) {
-          results.push(parseConsumerInfo(info, stream));
+      try {
+        const jsm = await getJsm();
+        const consumersApi = jsm["consumers"];
+        if (
+          !isPlainRecord(consumersApi) ||
+          typeof consumersApi["list"] !== "function"
+        ) {
+          return [];
         }
+        const lister: unknown = Reflect.apply(
+          consumersApi["list"],
+          consumersApi,
+          [stream],
+        );
+        const results: NatsConsumerSummary[] = [];
+        if (isAsyncIterable(lister)) {
+          for await (const info of lister) {
+            results.push(parseConsumerInfo(info, stream));
+          }
+        }
+        results.sort((a, b) =>
+          a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+        );
+        return results;
+      } catch (err) {
+        throw PluginError.fromError(
+          err,
+          `Failed to list consumers for stream "${stream}"`,
+        );
       }
-      results.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      return results;
     };
 
     const createStream = async (
       args: CreateNatsStreamArgs,
     ): Promise<NatsStreamSummary> => {
-      const jsm = await getJsm();
-      const streamsApi = jsm["streams"];
-      if (
-        !isPlainRecord(streamsApi) ||
-        typeof streamsApi["add"] !== "function"
-      ) {
-        throw new Error("JetStream streams.add() is unavailable");
+      try {
+        const jsm = await getJsm();
+        const streamsApi = jsm["streams"];
+        if (
+          !isPlainRecord(streamsApi) ||
+          typeof streamsApi["add"] !== "function"
+        ) {
+          throw new PluginError(
+            "INTERNAL",
+            "JetStream streams.add() is unavailable",
+          );
+        }
+        const payload: Record<string, unknown> = {
+          name: args.name,
+          subjects: [...args.subjects],
+          retention: args.retention,
+          storage: args.storage,
+          ...(args.maxMsgs !== undefined ? { max_msgs: args.maxMsgs } : {}),
+          ...(args.maxBytes !== undefined ? { max_bytes: args.maxBytes } : {}),
+        };
+        const created: unknown = await Reflect.apply(
+          streamsApi["add"],
+          streamsApi,
+          [payload],
+        );
+        return parseStreamInfo(created);
+      } catch (err) {
+        throw PluginError.fromError(
+          err,
+          `Failed to create stream "${args.name}"`,
+        );
       }
-      const payload: Record<string, unknown> = {
-        name: args.name,
-        subjects: [...args.subjects],
-        retention: args.retention,
-        storage: args.storage,
-        ...(args.maxMsgs !== undefined ? { max_msgs: args.maxMsgs } : {}),
-        ...(args.maxBytes !== undefined ? { max_bytes: args.maxBytes } : {}),
-      };
-      const created: unknown = await Reflect.apply(
-        streamsApi["add"],
-        streamsApi,
-        [payload],
-      );
-      return parseStreamInfo(created);
     };
 
     const publish = async (
       args: PublishNatsMessageArgs,
     ): Promise<{ readonly bytes: number }> => {
-      const publishFn = ncRaw["publish"];
-      if (typeof publishFn !== "function") {
-        throw new Error("NATS connection does not support publish()");
-      }
-      const bytes = encoder.encode(args.payload);
-      let opts: Record<string, unknown> | undefined;
-      if (args.headers && Object.keys(args.headers).length > 0 && headersFn) {
-        const hdrs: unknown = Reflect.apply(headersFn, undefined, []);
-        if (isPlainRecord(hdrs) && typeof hdrs["set"] === "function") {
-          for (const [k, v] of Object.entries(args.headers)) {
-            Reflect.apply(hdrs["set"], hdrs, [k, v]);
-          }
-          opts = { headers: hdrs };
+      try {
+        const publishFn = ncRaw["publish"];
+        if (typeof publishFn !== "function") {
+          throw new PluginError(
+            "INTERNAL",
+            "NATS connection does not support publish()",
+          );
         }
+        const bytes = encoder.encode(args.payload);
+        let opts: Record<string, unknown> | undefined;
+        if (args.headers && Object.keys(args.headers).length > 0 && headersFn) {
+          const hdrs: unknown = Reflect.apply(headersFn, undefined, []);
+          if (isPlainRecord(hdrs) && typeof hdrs["set"] === "function") {
+            for (const [k, v] of Object.entries(args.headers)) {
+              Reflect.apply(hdrs["set"], hdrs, [k, v]);
+            }
+            opts = { headers: hdrs };
+          }
+        }
+        Reflect.apply(publishFn, ncRaw, [args.subject, bytes, opts]);
+        if (typeof ncRaw["flush"] === "function") {
+          await Reflect.apply(ncRaw["flush"], ncRaw, []);
+        }
+        return { bytes: bytes.byteLength };
+      } catch (err) {
+        throw PluginError.fromError(
+          err,
+          `Failed to publish message to "${args.subject}"`,
+        );
       }
-      Reflect.apply(publishFn, ncRaw, [args.subject, bytes, opts]);
-      if (typeof ncRaw["flush"] === "function") {
-        await Reflect.apply(ncRaw["flush"], ncRaw, []);
-      }
-      return { bytes: bytes.byteLength };
     };
 
     const subscribe = (subject: string): NatsSubscriptionHandle => {
       const subscribeFn = ncRaw["subscribe"];
       if (typeof subscribeFn !== "function") {
-        throw new Error("NATS connection does not support subscribe()");
+        throw new PluginError(
+          "INTERNAL",
+          "NATS connection does not support subscribe()",
+        );
       }
-      const subRaw: unknown = Reflect.apply(subscribeFn, ncRaw, [subject]);
+      let subRaw: unknown;
+      try {
+        subRaw = Reflect.apply(subscribeFn, ncRaw, [subject]);
+      } catch (err) {
+        throw PluginError.fromError(err, `Failed to subscribe to "${subject}"`);
+      }
       const unsubscribe = (): void => {
         if (
           isPlainRecord(subRaw) &&

@@ -1,18 +1,39 @@
 {
   "name": "@moonrake/plugin-clickhouse",
   "version": "0.1.0",
+  "description": "Official Moonrake plugin for managed ClickHouse OLAP analytics databases",
   "private": true,
   "type": "module",
-  "repository": "https://github.com/moonrakeproject/plugin-clickhouse",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/moonrakeproject/plugin-clickhouse#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moonrakeproject/plugin-clickhouse.git"
+  },
+  "bugs": {
+    "url": "https://github.com/moonrakeproject/moonrake/issues"
+  },
+  "keywords": [
+    "moonrake",
+    "moonrake-plugin",
+    "kubernetes",
+    "helm",
+    "clickhouse",
+    "olap",
+    "sql",
+    "analytics"
+  ],
   "scripts": {
     "dev": "moonrake dev",
     "serve": "moonrake serve",
     "build": "moonrake build",
     "migrate": "moonrake migrate",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/**/*.test.ts"
+    "test": "node --test src/plugin.test.ts",
+    "test:integration": "node --test --test-timeout=240000 src/integration.test.ts"
   },
   "dependencies": {
+    "@clickhouse/client": "^1.26.0",
     "@moonrake/plugin": "^0.1.0",
     "@moonrake/ui": "^0.1.0",
     "react": "^19.0.0",
@@ -25,6 +46,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
+    "testcontainers": "^12.2.2",
     "typescript": "^6.0.0",
     "vite": "^8.0.0"
   }

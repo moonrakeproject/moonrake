@@ -4,18 +4,37 @@
   "description": "Moonrake plugin for managed Meilisearch full-text search instances",
   "private": true,
   "type": "module",
-  "repository": "https://github.com/moonrakeproject/plugin-meilisearch",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/moonrakeproject/plugin-meilisearch#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moonrakeproject/plugin-meilisearch.git"
+  },
+  "bugs": {
+    "url": "https://github.com/moonrakeproject/moonrake/issues"
+  },
+  "keywords": [
+    "moonrake",
+    "moonrake-plugin",
+    "kubernetes",
+    "helm",
+    "meilisearch",
+    "search",
+    "full-text-search"
+  ],
   "scripts": {
     "dev": "moonrake dev",
     "serve": "moonrake serve",
     "build": "moonrake build",
     "migrate": "moonrake migrate",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/**/*.test.ts"
+    "test": "node --test src/plugin.test.ts",
+    "test:integration": "node --test --test-timeout=240000 src/integration.test.ts"
   },
   "dependencies": {
     "@moonrake/plugin": "^0.1.0",
     "@moonrake/ui": "^0.1.0",
+    "meilisearch": "^0.64.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zod": "^4.0.0"
@@ -26,6 +45,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
+    "testcontainers": "^12.2.2",
     "typescript": "^6.0.0",
     "vite": "^8.0.0"
   }

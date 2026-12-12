@@ -4,14 +4,16 @@ import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { NetworkError } from "@keycloak/keycloak-admin-client";
 import {
   createCanProxy,
+  PluginError,
   serializeManifest,
   toManifestPanels,
 } from "@moonrake/plugin";
 import { PLUGIN_TOKEN_HEADER } from "@moonrake/plugin/server";
 import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
-import { keycloakClient } from "./keycloak_client.ts";
+import { type KeycloakAdminApi, keycloakClient } from "./keycloak_client.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 
@@ -94,6 +96,145 @@ function strArray(obj: Record<string, unknown>, key: string): string[] {
   return val.filter((item): item is string => typeof item === "string");
 }
 
+function makeNetworkError(status: number, message: string): NetworkError {
+  return new NetworkError(message, {
+    response: new Response(JSON.stringify({ errorMessage: message }), {
+      status,
+      headers: { "content-type": "application/json" },
+    }),
+    responseData: { errorMessage: message },
+  });
+}
+
+function createInMemoryAdminApi(): KeycloakAdminApi {
+  let idSeq = 1;
+  const realms = new Map<string, MockRealm>([
+    [
+      "master",
+      {
+        id: "master",
+        realm: "master",
+        displayName: "Keycloak",
+        enabled: true,
+        registrationAllowed: false,
+        loginWithEmailAllowed: true,
+      },
+    ],
+  ]);
+  const usersByRealm = new Map<string, MockUser[]>([["master", []]]);
+  const clientsByRealm = new Map<string, MockClient[]>([["master", []]]);
+
+  return {
+    realms: {
+      async find() {
+        return [...realms.values()];
+      },
+      async create(payload) {
+        const realmName = payload.realm ?? "";
+        if (realms.has(realmName)) {
+          throw makeNetworkError(409, "Realm already exists");
+        }
+        realms.set(realmName, {
+          id: realmName,
+          realm: realmName,
+          displayName: payload.displayName ?? "",
+          enabled: payload.enabled ?? true,
+          registrationAllowed: false,
+          loginWithEmailAllowed: true,
+        });
+        usersByRealm.set(realmName, []);
+        clientsByRealm.set(realmName, []);
+        return { realmName };
+      },
+    },
+    users: {
+      async find(payload) {
+        const list = usersByRealm.get(payload.realm);
+        if (!list) {
+          throw makeNetworkError(404, "Realm not found");
+        }
+        return list;
+      },
+      async create(payload) {
+        const list = usersByRealm.get(payload.realm);
+        if (!list) {
+          throw makeNetworkError(404, "Realm not found");
+        }
+        const id = `usr-${idSeq++}`;
+        list.push({
+          id,
+          username: payload.username ?? "",
+          email: payload.email ?? "",
+          firstName: payload.firstName ?? "",
+          lastName: payload.lastName ?? "",
+          enabled: payload.enabled ?? true,
+          emailVerified: payload.emailVerified ?? false,
+          createdTimestamp: 1700000000000,
+        });
+        return { id };
+      },
+      async del(payload) {
+        const list = usersByRealm.get(payload.realm);
+        if (!list) {
+          throw makeNetworkError(404, "Realm not found");
+        }
+        const idx = list.findIndex((u) => u.id === payload.id);
+        if (idx === -1) {
+          throw makeNetworkError(404, "User not found");
+        }
+        list.splice(idx, 1);
+      },
+    },
+    clients: {
+      async find(payload) {
+        const list = clientsByRealm.get(payload.realm);
+        if (!list) {
+          throw makeNetworkError(404, "Realm not found");
+        }
+        return list;
+      },
+      async create(payload) {
+        const list = clientsByRealm.get(payload.realm);
+        if (!list) {
+          throw makeNetworkError(404, "Realm not found");
+        }
+        const id = `cli-${idSeq++}`;
+        list.push({
+          id,
+          clientId: payload.clientId ?? "",
+          name: payload.name ?? "",
+          enabled: payload.enabled ?? true,
+          protocol: payload.protocol ?? "openid-connect",
+          publicClient: payload.publicClient ?? false,
+          serviceAccountsEnabled: payload.serviceAccountsEnabled ?? false,
+          redirectUris: [...(payload.redirectUris ?? [])],
+          secret: `secret-for-${id}`,
+        });
+        return { id };
+      },
+      async del(payload) {
+        const list = clientsByRealm.get(payload.realm);
+        if (!list) {
+          throw makeNetworkError(404, "Realm not found");
+        }
+        const idx = list.findIndex((c) => c.id === payload.id);
+        if (idx === -1) {
+          throw makeNetworkError(404, "Client not found");
+        }
+        list.splice(idx, 1);
+      },
+      async getClientSecret(payload) {
+        const list = clientsByRealm.get(payload.realm) ?? [];
+        const found = list.find((c) => c.id === payload.id);
+        if (!found) {
+          throw makeNetworkError(404, "Client not found");
+        }
+        return { type: "secret", value: found.secret };
+      },
+    },
+  };
+}
+
 async function startMockKeycloak(): Promise<MockKeycloakServer> {
   const accessToken = "mock-kc-admin-jwt-token";
   let tokenRequestCount = 0;
@@ -125,7 +266,7 @@ async function startMockKeycloak(): Promise<MockKeycloakServer> {
       const rawBody = Buffer.concat(chunks).toString("utf8");
       const method = req.method ?? "GET";
       const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      const pathname = parsedUrl.pathname;
+      const pathname = parsedUrl.pathname.replace(/\/+$/, "");
 
       // 1. OIDC Admin Token Exchange
       if (
@@ -394,7 +535,7 @@ async function callConnectRpc(args: {
 }
 
 describe("keycloak plugin", () => {
-  it("compiles databaseUrl with varRef/password metadata, zero K8s permissions, lazy panel, and matching snapshot", () => {
+  it("compiles databaseUrl with varRef/writeOnly metadata, zero K8s permissions, lazy panel, and matching snapshot", () => {
     const manifest = serializeManifest(plugin, {
       panels: toManifestPanels(panels),
       uiEntry: "entry.js",
@@ -411,14 +552,9 @@ describe("keycloak plugin", () => {
     const dbProp =
       manifest.componentTypes[0]?.settingsSchema.properties["databaseUrl"];
     assert.ok(dbProp !== undefined);
-    assert.equal(dbProp.format, "password");
     assert.equal(dbProp.writeOnly, true);
+    assert.deepEqual(dbProp.examples, ["${{ postgres.DATABASE_URL }}"]);
     assert.equal(dbProp["x-moonrake"]?.varRef, true);
-    assert.equal(dbProp["x-moonrake"]?.secret, true);
-    assert.equal(
-      dbProp["x-moonrake"]?.placeholder,
-      "${{ postgres.DATABASE_URL }}",
-    );
 
     const outputNames = manifest.componentTypes[0]?.outputs.map((o) => o.name);
     assert.deepEqual(outputNames, [
@@ -506,8 +642,9 @@ describe("keycloak plugin", () => {
     );
   });
 
-  it("performs realm/user/client CRUD in-process via createTestCaller", async () => {
-    const mockKc = await startMockKeycloak();
+  it("performs offline realm/user/client CRUD and error mapping via mockable client factory", async () => {
+    const fakeApi = createInMemoryAdminApi();
+    keycloakClient.setClientFactory(async () => fakeApi);
 
     try {
       const caller = createTestCaller(plugin, {
@@ -520,8 +657,8 @@ describe("keycloak plugin", () => {
           adminUser: "kc-admin",
         },
         outputs: {
-          KEYCLOAK_INTERNAL_URL: mockKc.baseUrl,
-          KEYCLOAK_URL: mockKc.baseUrl,
+          KEYCLOAK_INTERNAL_URL: "http://sso.demo-prod.svc:8080",
+          KEYCLOAK_URL: "http://sso.demo-prod.svc:8080",
           KEYCLOAK_ADMIN_USER: "kc-admin",
           KEYCLOAK_ADMIN_PASSWORD: "kc-super-secret",
         },
@@ -536,6 +673,16 @@ describe("keycloak plugin", () => {
         displayName: "Acme Corp",
       });
       assert.deepEqual(createdRealm, { realm: "acme", enabled: true });
+
+      // Duplicate realm maps NetworkError 409 -> CONFLICT
+      await assert.rejects(
+        () => caller.createRealm({ realm: "acme" }),
+        (err: unknown) => {
+          assert.ok(err instanceof PluginError);
+          assert.equal(err.code, "CONFLICT");
+          return true;
+        },
+      );
 
       const createdUser = await caller.createUser({
         realm: "acme",
@@ -555,6 +702,16 @@ describe("keycloak plugin", () => {
       });
       assert.deepEqual(deletedUser, { deleted: true, userId: createdUser.id });
 
+      // Deleting missing user maps NetworkError 404 -> NOT_FOUND
+      await assert.rejects(
+        () => caller.deleteUser({ realm: "acme", userId: createdUser.id }),
+        (err: unknown) => {
+          assert.ok(err instanceof PluginError);
+          assert.equal(err.code, "NOT_FOUND");
+          return true;
+        },
+      );
+
       const createdClient = await caller.createClient({
         realm: "acme",
         clientId: "web-app",
@@ -566,7 +723,7 @@ describe("keycloak plugin", () => {
 
       const secret = await keycloakClient.getClientSecret({
         connection: {
-          baseUrl: mockKc.baseUrl,
+          baseUrl: "http://sso.demo-prod.svc:8080",
           adminUser: "kc-admin",
           adminPassword: "kc-super-secret",
         },
@@ -585,13 +742,28 @@ describe("keycloak plugin", () => {
       });
       assert.deepEqual(deletedClient, { deleted: true, id: createdClient.id });
 
-      assert.ok(mockKc.getTokenRequestCount() >= 8);
+      // Missing required output maps to PRECONDITION_FAILED
+      const unreadyCaller = createTestCaller(plugin, {
+        project: "demo",
+        environment: "prod",
+        component: "sso",
+        componentType: "keycloak",
+        outputs: {},
+      });
+      await assert.rejects(
+        () => unreadyCaller.listRealms(),
+        (err: unknown) => {
+          assert.ok(err instanceof PluginError);
+          assert.equal(err.code, "PRECONDITION_FAILED");
+          return true;
+        },
+      );
     } finally {
-      await mockKc.close();
+      keycloakClient.resetClientFactory();
     }
   });
 
-  it("handles realm/user/client actions and auth over ConnectRPC via createTestServer", async () => {
+  it("handles realm/user/client actions and auth over ConnectRPC via official KcAdminClient", async () => {
     const mockKc = await startMockKeycloak();
     const token = "keycloak-test-token";
     const testServer = await createTestServer(plugin, {
@@ -638,7 +810,7 @@ describe("keycloak plugin", () => {
       });
       assert.equal(unauth.status, 401);
 
-      // 3. Typed ConnectRPC calls via testServer.caller
+      // 3. Typed ConnectRPC calls via testServer.caller using real KcAdminClient
       const realms = await testServer.caller.listRealms();
       assert.equal(realms.realms.length, 1);
 
@@ -670,6 +842,8 @@ describe("keycloak plugin", () => {
         realm: "demo-realm",
       });
       assert.equal(clients.clients.length, 1);
+
+      assert.ok(mockKc.getTokenRequestCount() >= 6);
     } finally {
       await testServer.close();
       await mockKc.close();

@@ -19,8 +19,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Resources",
-        "order": 2,
-        "widget": "select"
+        "order": 2
       }
     },
     "memoryMb": {
@@ -33,8 +32,7 @@
       "x-moonrake": {
         "group": "Resources",
         "order": 1,
-        "unit": "MiB",
-        "widget": "number"
+        "unit": "MiB"
       }
     },
     "passwordSecretRef": {
@@ -45,9 +43,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Security",
-        "order": 5,
-        "placeholder": "my-valkey-secret",
-        "widget": "text"
+        "order": 5
       }
     },
     "persistence": {
@@ -58,8 +54,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage",
-        "order": 3,
-        "widget": "select"
+        "order": 3
       }
     },
     "storageSize": {
@@ -70,9 +65,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage",
-        "order": 4,
-        "placeholder": "1Gi",
-        "widget": "text"
+        "order": 4
       }
     },
     "version": {
@@ -83,8 +76,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Engine",
-        "order": 0,
-        "widget": "select"
+        "order": 0
       }
     }
   },

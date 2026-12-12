@@ -12,10 +12,8 @@
       "type": "string",
       "x-moonrake": {
         "group": "Authentication",
-        "immutable": true,
         "order": 2,
-        "scope": "component",
-        "widget": "text"
+        "scope": "component"
       }
     },
     "cpu": {
@@ -28,27 +26,21 @@
       "x-moonrake": {
         "group": "Resources",
         "order": 6,
-        "placeholder": "500m",
-        "scope": "environment",
-        "widget": "text"
+        "scope": "environment"
       }
     },
     "databaseUrl": {
       "default": "",
       "description": "PostgreSQL connection URL (wire a sibling database via ${{ postgres.DATABASE_URL }})",
       "examples": ["${{ postgres.DATABASE_URL }}"],
-      "format": "password",
       "title": "Database URL",
       "type": "string",
       "writeOnly": true,
       "x-moonrake": {
         "group": "Database",
         "order": 0,
-        "placeholder": "${{ postgres.DATABASE_URL }}",
         "scope": "environment",
-        "secret": true,
-        "varRef": true,
-        "widget": "text"
+        "varRef": true
       }
     },
     "hostname": {
@@ -60,9 +52,7 @@
       "x-moonrake": {
         "group": "Networking",
         "order": 3,
-        "placeholder": "auth.example.com",
-        "scope": "environment",
-        "widget": "text"
+        "scope": "environment"
       }
     },
     "memory": {
@@ -75,9 +65,7 @@
       "x-moonrake": {
         "group": "Resources",
         "order": 7,
-        "placeholder": "1Gi",
-        "scope": "environment",
-        "widget": "text"
+        "scope": "environment"
       }
     },
     "proxyHeaders": {
@@ -89,8 +77,7 @@
       "x-moonrake": {
         "group": "Networking",
         "order": 4,
-        "scope": "environment",
-        "widget": "select"
+        "scope": "environment"
       }
     },
     "replicas": {
@@ -103,8 +90,7 @@
       "x-moonrake": {
         "group": "Scaling",
         "order": 5,
-        "scope": "environment",
-        "widget": "number"
+        "scope": "environment"
       }
     },
     "version": {
@@ -116,8 +102,7 @@
       "x-moonrake": {
         "group": "Engine",
         "order": 1,
-        "scope": "project",
-        "widget": "select"
+        "scope": "project"
       }
     }
   },

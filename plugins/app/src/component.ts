@@ -7,7 +7,6 @@ export const appSettings = z.object({
     title: "Source Type",
     description:
       "Deployment source: container registry image or GitHub repository",
-    widget: "select",
     group: "Source",
   }),
   image: z
@@ -17,9 +16,7 @@ export const appSettings = z.object({
       title: "Container Image",
       description: "Container image repository (or repository:tag)",
       examples: ["ghcr.io/org/app", "nginx:alpine"],
-      widget: "text",
       group: "Source",
-      placeholder: "ghcr.io/org/app",
     }),
   tag: z
     .string()
@@ -28,9 +25,7 @@ export const appSettings = z.object({
       title: "Image Tag",
       description: "Container image tag",
       examples: ["v1.0.0", "latest"],
-      widget: "text",
       group: "Source",
-      placeholder: "v1.0.0",
     }),
   githubRepo: z
     .string()
@@ -39,9 +34,7 @@ export const appSettings = z.object({
       title: "GitHub Repository",
       description: "GitHub repository in owner/repo format",
       examples: ["owner/repo"],
-      widget: "text",
       group: "Source",
-      placeholder: "owner/repo",
     }),
   branch: z
     .string()
@@ -50,9 +43,7 @@ export const appSettings = z.object({
       title: "Git Branch",
       description: "Git branch tracked for GitHub deployments",
       examples: ["main"],
-      widget: "text",
       group: "Source",
-      placeholder: "main",
     }),
   port: z
     .number()
@@ -64,13 +55,11 @@ export const appSettings = z.object({
       title: "Port",
       description: "Container HTTP port",
       examples: [8080, 3000],
-      widget: "number",
       group: "Runtime",
     }),
   replicas: z.number().int().min(0).max(100).default(1).meta({
     title: "Replicas",
     description: "Desired number of running pod replicas",
-    widget: "number",
     group: "Scaling",
   }),
   command: z.array(z.string()).default([]).meta({
@@ -92,9 +81,7 @@ export const appSettings = z.object({
       title: "Health Check Path",
       description: "HTTP readiness and liveness probe path (e.g. /healthz)",
       examples: ["/healthz"],
-      widget: "text",
       group: "Runtime",
-      placeholder: "/healthz",
     }),
   cpu: z
     .string()
@@ -103,9 +90,7 @@ export const appSettings = z.object({
       title: "CPU",
       description: "CPU resource request/limit (e.g. 250m, 1)",
       examples: ["250m", "500m", "1"],
-      widget: "text",
       group: "Resources",
-      placeholder: "250m",
     }),
   memory: z
     .string()
@@ -114,9 +99,7 @@ export const appSettings = z.object({
       title: "Memory",
       description: "Memory resource request/limit (e.g. 256Mi, 1Gi)",
       examples: ["256Mi", "512Mi", "1Gi"],
-      widget: "text",
       group: "Resources",
-      placeholder: "256Mi",
     }),
 });
 

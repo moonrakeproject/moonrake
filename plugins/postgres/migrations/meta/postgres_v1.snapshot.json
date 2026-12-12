@@ -10,9 +10,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage & Resources",
-        "order": 5,
-        "placeholder": "500m",
-        "widget": "text"
+        "order": 4
       }
     },
     "database": {
@@ -26,9 +24,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Database",
-        "immutable": true,
-        "order": 2,
-        "widget": "text"
+        "order": 1
       }
     },
     "maxConnections": {
@@ -40,8 +36,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "Tuning",
-        "order": 7,
-        "widget": "number"
+        "order": 6
       }
     },
     "memory": {
@@ -52,9 +47,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage & Resources",
-        "order": 6,
-        "placeholder": "512Mi",
-        "widget": "text"
+        "order": 5
       }
     },
     "sharedBuffers": {
@@ -65,9 +58,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Tuning",
-        "order": 8,
-        "placeholder": "256MB",
-        "widget": "text"
+        "order": 7
       }
     },
     "storageSize": {
@@ -78,9 +69,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage & Resources",
-        "order": 4,
-        "placeholder": "10Gi",
-        "widget": "text"
+        "order": 3
       }
     },
     "username": {
@@ -94,9 +83,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Database",
-        "immutable": true,
-        "order": 3,
-        "widget": "text"
+        "order": 2
       }
     },
     "version": {
@@ -107,8 +94,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Engine",
-        "order": 1,
-        "widget": "select"
+        "order": 0
       }
     }
   },

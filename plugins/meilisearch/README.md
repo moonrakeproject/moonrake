@@ -1,8 +1,19 @@
-# Meilisearch Moonrake Plugin
+# Moonrake Meilisearch Plugin
 
-Moonrake plugin providing managed Meilisearch full-text search instances (`meilisearch` component type), zero-dependency HTTP API actions, and an interactive **Search Playground** UI panel.
+Official Moonrake plugin providing managed Meilisearch full-text search instances (`meilisearch` component type), zero-dependency HTTP API actions, and an interactive **Search Playground** UI panel.
+
+Licensed under the [Apache License 2.0](LICENSE).
+
+## Installation
+
+```bash
+moonrake plugin install ghcr.io/moonrakeproject/plugin-meilisearch:0.1.0
+```
 
 ## Component Type: `meilisearch`
+
+- **Chart:** `charts/meilisearch`
+- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
 
 ### Settings
 
@@ -11,7 +22,7 @@ Moonrake plugin providing managed Meilisearch full-text search instances (`meili
 | `version`             | `string`                        | `"1.13"`       | Meilisearch container image version (`getmeili/meilisearch:v<version>`) |
 | `env`                 | `"production" \| "development"` | `"production"` | Meilisearch runtime mode (`MEILI_ENV`)                                  |
 | `storageSize`         | `string`                        | `"10Gi"`       | Persistent volume size for Meilisearch data                             |
-| `maxIndexingMemoryMb` | `integer`                       | `1024`         | Maximum RAM in MiB used during indexing                                 |
+| `maxIndexingMemoryMb` | `integer`                       | `1024`         | Maximum RAM in MiB used during indexing (`128`–`65536`)                 |
 | `noAnalytics`         | `boolean`                       | `true`         | Disable Meilisearch anonymous telemetry                                 |
 
 ### Outputs
@@ -22,45 +33,39 @@ Moonrake plugin providing managed Meilisearch full-text search instances (`meili
 
 ### Actions
 
-- `list-indexes` (`viewer`) — List indexes in the Meilisearch instance
-- `search` (`viewer`) — Query an index with optional filter, facets, sort, limit, and offset
-- `get-settings` (`viewer`) — Fetch index settings
-- `add-documents` (`editor`, mutating) — Add or replace documents in an index
-- `delete-document` (`editor`, mutating) — Delete a document from an index by ID
-- `create-index` (`editor`, mutating) — Create a new Meilisearch index
+- `listIndexes` (`viewer`) — List search indexes in the Meilisearch instance
+- `search` (`viewer`) — Run a full-text search query with optional filter, facets, sort, limit, and offset
+- `getSettings` (`viewer`) — Inspect configuration settings for a Meilisearch index
+- `addDocuments` (`editor`, mutating) — Add or replace JSON documents in an index
+- `deleteDocument` (`editor`, mutating) — Delete a document from an index by ID
+- `createIndex` (`editor`, mutating) — Create a new Meilisearch index
 
-### Panel
+### Panels
 
-- **Search Playground** (`playground`) — Browse indexes, run full-text searches with filters/facets/sort, inspect documents, view index settings, and add or delete documents.
+- **Search Playground** (`playground`) — Browse indexes, run full-text searches with filters/facets/sort, inspect documents and index settings, and add or delete documents
 
-## Development
+## Local Development
+
+The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install
-npm run dev
+npm run dev              # Local plugin dev server with hot-reloading UI
+npm run serve            # Serve ConnectRPC backend directly via moonrake serve
+npm run typecheck        # Type-check with tsc --noEmit
+npm test                 # Run unit tests
+npm run test:integration # Run Testcontainers Meilisearch integration tests (requires Docker)
+npm run build            # Bundle UI panels, migrations, and OCI plugin artifact
 ```
 
-## Serving the Backend
-
-`moonrake serve` starts the ConnectRPC backend directly from `src/plugin.ts`:
-
-```bash
-npm run serve
-```
-
-## Schema Migrations
-
-When you change settings in `src/component.ts`, generate a `gojq` (`.jq`) migration and update the Drizzle-style journal under `migrations/`:
+When changing settings in `src/component.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
 
 ```bash
 npm run migrate
 ```
 
-## Building & Publishing
+## Contributing & Security
 
-`moonrake build` bundles `src/panels.ts`, packages `migrations/`, and auto-generates the hardened default backend Helm chart:
-
-```bash
-npm run build
-npm run build -- --push ghcr.io/moonrakeproject/plugin-meilisearch:v0.1.0
-```
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for development conventions and monorepo PR guidelines.
+- Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
+- Licensed under [Apache-2.0](LICENSE).

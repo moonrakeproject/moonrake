@@ -1,10 +1,11 @@
+import { defineComponent, PluginError } from "@moonrake/plugin";
 import {
-  defineComponent,
-  PluginError,
-  type PluginErrorCode,
-} from "@moonrake/plugin";
+  MeilisearchApiError,
+  MeilisearchRequestError,
+  MeilisearchRequestTimeOutError,
+} from "meilisearch";
 import { z } from "zod";
-import { MeiliClientError, meiliClient } from "./meili_client.ts";
+import { meiliClient } from "./meili_client.ts";
 
 export const meilisearchSettings = z.object({
   version: z
@@ -16,14 +17,11 @@ export const meilisearchSettings = z.object({
       description:
         "Meilisearch container image version (getmeili/meilisearch:v<version>)",
       examples: ["1.13"],
-      widget: "text",
       group: "Runtime",
-      placeholder: "1.13",
     }),
   env: z.enum(["production", "development"]).default("production").meta({
     title: "Environment",
     description: "Meilisearch runtime environment mode (MEILI_ENV)",
-    widget: "select",
     group: "Runtime",
   }),
   storageSize: z
@@ -34,43 +32,20 @@ export const meilisearchSettings = z.object({
       title: "Storage Size",
       description: "Persistent volume size for Meilisearch data",
       examples: ["10Gi"],
-      widget: "text",
       group: "Storage",
-      placeholder: "10Gi",
     }),
   maxIndexingMemoryMb: z.number().int().min(128).max(65536).default(1024).meta({
     title: "Max Indexing Memory",
     description: "Maximum memory in MiB allocated for indexing",
-    widget: "number",
     group: "Performance",
     unit: "MiB",
   }),
   noAnalytics: z.boolean().default(true).meta({
     title: "Disable Analytics",
     description: "Disable Meilisearch anonymous telemetry",
-    widget: "switch",
     group: "Privacy",
   }),
 });
-
-function mapMeiliStatusToErrorCode(status: number): PluginErrorCode {
-  switch (status) {
-    case 400:
-      return "BAD_REQUEST";
-    case 401:
-      return "UNAUTHORIZED";
-    case 403:
-      return "FORBIDDEN";
-    case 404:
-      return "NOT_FOUND";
-    case 409:
-      return "CONFLICT";
-    case 503:
-      return "UNAVAILABLE";
-    default:
-      return "INTERNAL";
-  }
-}
 
 export const meilisearch = defineComponent({
   displayName: "Meilisearch",
@@ -93,33 +68,30 @@ export const meilisearch = defineComponent({
     },
   },
   use: async ({ ctx, next }) => {
-    const url =
-      ctx.outputs.MEILI_URL ||
-      (ctx.outputs.MEILI_HOST ? `http://${ctx.outputs.MEILI_HOST}:7700` : "");
-    if (url.length === 0) {
-      throw new PluginError(
-        "PRECONDITION_FAILED",
-        "Meilisearch component is missing MEILI_URL or MEILI_HOST output",
-      );
-    }
+    const url = ctx.requireOutput("MEILI_URL");
+    const masterKey = ctx.requireOutput("MEILI_MASTER_KEY");
 
     const meili = meiliClient.create({
       url,
-      masterKey: ctx.outputs.MEILI_MASTER_KEY ?? "",
+      masterKey,
       signal: ctx.signal,
     });
 
     try {
       return await next({ meili });
     } catch (err) {
-      if (err instanceof MeiliClientError) {
-        throw new PluginError(
-          mapMeiliStatusToErrorCode(err.status),
-          err.message,
-          { cause: err },
-        );
+      if (err instanceof MeilisearchApiError) {
+        throw PluginError.fromHttpStatus(err.response.status, err.message, {
+          cause: err,
+        });
       }
-      throw err;
+      if (
+        err instanceof MeilisearchRequestError ||
+        err instanceof MeilisearchRequestTimeOutError
+      ) {
+        throw new PluginError("UNAVAILABLE", err.message, { cause: err });
+      }
+      throw PluginError.fromError(err);
     }
   },
 });

@@ -10,9 +10,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Networking",
-        "order": 4,
-        "placeholder": "s3.example.com",
-        "widget": "text"
+        "order": 4
       }
     },
     "region": {
@@ -24,9 +22,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "S3 API",
-        "order": 2,
-        "placeholder": "us-east-1",
-        "widget": "text"
+        "order": 2
       }
     },
     "s3Port": {
@@ -38,8 +34,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "S3 API",
-        "order": 3,
-        "widget": "number"
+        "order": 3
       }
     },
     "storageSize": {
@@ -51,9 +46,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage",
-        "order": 1,
-        "placeholder": "20Gi",
-        "widget": "text"
+        "order": 1
       }
     },
     "version": {
@@ -65,9 +58,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Runtime",
-        "order": 0,
-        "placeholder": "3.85",
-        "widget": "text"
+        "order": 0
       }
     },
     "volumeSizeLimitMb": {
@@ -80,8 +71,7 @@
       "x-moonrake": {
         "group": "Storage",
         "order": 5,
-        "unit": "MiB",
-        "widget": "number"
+        "unit": "MiB"
       }
     }
   },

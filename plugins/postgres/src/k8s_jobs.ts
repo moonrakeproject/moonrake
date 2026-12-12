@@ -7,17 +7,7 @@ import {
   type ObservableMiddleware,
   type V1Job,
 } from "@kubernetes/client-node";
-import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
-
-function httpStatusToPluginErrorCode(status: number): PluginErrorCode {
-  if (status === 400 || status === 422) return "BAD_REQUEST";
-  if (status === 401) return "UNAUTHORIZED";
-  if (status === 403) return "FORBIDDEN";
-  if (status === 404) return "NOT_FOUND";
-  if (status === 409) return "CONFLICT";
-  if (status >= 500) return "UNAVAILABLE";
-  return "INTERNAL";
-}
+import { PluginError } from "@moonrake/plugin";
 
 export type BackupFormat = "custom" | "plain";
 
@@ -39,6 +29,7 @@ export interface BackupJobInfo {
 export interface CreateBackupJobArgs {
   readonly namespace: string;
   readonly component: string;
+  readonly serviceHost?: string;
   readonly pgVersion: string;
   readonly format: BackupFormat;
   readonly label?: string;
@@ -55,6 +46,7 @@ export interface BuildBackupJobManifestArgs {
   readonly jobName: string;
   readonly namespace: string;
   readonly component: string;
+  readonly serviceHost?: string;
   readonly pgVersion: string;
   readonly format: BackupFormat;
 }
@@ -122,13 +114,13 @@ function mapK8sError(err: unknown, context: string): never {
   }
   if (err instanceof ApiException) {
     const detail = extractBodyMessage(err.body) ?? err.message;
-    throw new PluginError(
-      httpStatusToPluginErrorCode(err.code),
+    throw PluginError.fromHttpStatus(
+      err.code,
       `${context} (HTTP ${err.code}): ${detail}`,
       { cause: err },
     );
   }
-  throw err;
+  throw PluginError.fromError(err, context);
 }
 
 function buildRequestOptions(
@@ -277,7 +269,9 @@ function buildBackupJobManifest(args: BuildBackupJobManifestArgs): V1Job {
               env: [
                 {
                   name: "PGHOST",
-                  value: `${args.component}.${args.namespace}.svc`,
+                  value:
+                    args.serviceHost ||
+                    `${args.component}.${args.namespace}.svc`,
                 },
                 {
                   name: "PGPORT",
@@ -362,6 +356,7 @@ function createClient(config: CreateK8sJobsClientArgs = {}): K8sJobsClient {
       jobName,
       namespace: args.namespace,
       component: args.component,
+      serviceHost: args.serviceHost,
       pgVersion: args.pgVersion,
       format: args.format,
     });

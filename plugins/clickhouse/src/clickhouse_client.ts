@@ -1,4 +1,12 @@
-import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
+import {
+  type ClickHouseClient,
+  ClickHouseError,
+  ClickHouseLogLevel,
+  type ClickHouseSettings,
+  type ClickHouseSummary,
+  createClient,
+} from "@clickhouse/client";
+import { PluginError } from "@moonrake/plugin";
 
 export interface ClickHouseConnection {
   readonly baseUrl: string;
@@ -10,6 +18,8 @@ export interface ClickHouseConnection {
 export interface ResolveClickHouseConnectionArgs {
   readonly outputs: Readonly<Record<string, string>>;
   readonly settings: Readonly<Record<string, unknown>>;
+  readonly serviceHost?: string;
+  readonly requireOutput?: (key: "CLICKHOUSE_HOST") => string;
 }
 
 export interface ClickHouseColumn {
@@ -49,27 +59,27 @@ export interface ClickHouseTableSizesResult {
 
 export interface ClickHouseQueryArgs {
   readonly connection: ClickHouseConnection;
+  readonly client?: ClickHouseClient;
   readonly sql: string;
   readonly database?: string;
   readonly limit?: number;
   readonly signal?: AbortSignal;
-  readonly fetchFn?: typeof fetch;
 }
 
 export interface ClickHouseExecuteArgs {
   readonly connection: ClickHouseConnection;
+  readonly client?: ClickHouseClient;
   readonly sql: string;
   readonly database?: string;
   readonly signal?: AbortSignal;
-  readonly fetchFn?: typeof fetch;
 }
 
 export interface ClickHouseTableSizesArgs {
   readonly connection: ClickHouseConnection;
+  readonly client?: ClickHouseClient;
   readonly database?: string;
   readonly includeSystem?: boolean;
   readonly signal?: AbortSignal;
-  readonly fetchFn?: typeof fetch;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -101,10 +111,6 @@ function toStringValue(value: unknown, fallback = ""): string {
 
 function stripTrailingSemicolons(sql: string): string {
   return sql.trim().replace(/;+\s*$/, "");
-}
-
-function hasFormatClause(sql: string): boolean {
-  return /\bFORMAT\s+[A-Za-z0-9_]+\s*$/i.test(sql);
 }
 
 function normalizeBaseUrl(rawUrl: string): string {
@@ -151,18 +157,18 @@ function resolveConnection(
   }
 
   if (baseUrl.length === 0) {
-    const host = args.outputs["CLICKHOUSE_HOST"]?.trim() ?? "";
-    const port = args.outputs["CLICKHOUSE_HTTP_PORT"]?.trim() || "8123";
-    if (host.length > 0) {
-      baseUrl = `http://${host}:${port}`;
+    const host =
+      args.outputs["CLICKHOUSE_HOST"]?.trim() ||
+      args.serviceHost?.trim() ||
+      (args.requireOutput ? args.requireOutput("CLICKHOUSE_HOST") : "");
+    if (host.length === 0) {
+      throw new PluginError(
+        "PRECONDITION_FAILED",
+        "ClickHouse connection not configured: missing CLICKHOUSE_URL or CLICKHOUSE_HOST output",
+      );
     }
-  }
-
-  if (baseUrl.length === 0) {
-    throw new PluginError(
-      "PRECONDITION_FAILED",
-      "ClickHouse connection not configured: missing CLICKHOUSE_URL or CLICKHOUSE_HOST output",
-    );
+    const port = args.outputs["CLICKHOUSE_HTTP_PORT"]?.trim() || "8123";
+    baseUrl = `http://${host}:${port}`;
   }
 
   const database =
@@ -185,12 +191,86 @@ function resolveConnection(
   };
 }
 
-function parseSummaryHeader(headerValue: string | null): ClickHouseStatistics {
-  if (!headerValue) {
+function createSdkClient(connection: ClickHouseConnection): ClickHouseClient {
+  return createClient({
+    url: connection.baseUrl,
+    username: connection.username,
+    password: connection.password,
+    database: connection.database,
+    log: { level: ClickHouseLogLevel.OFF },
+  });
+}
+
+function mapClickHouseError(err: unknown): PluginError {
+  if (err instanceof PluginError) {
+    return err;
+  }
+  if (err instanceof ClickHouseError) {
+    const code = err.code;
+    const type = err.type ?? "";
+    if (
+      code === "164" ||
+      type === "READONLY" ||
+      code === "497" ||
+      type === "ACCESS_DENIED"
+    ) {
+      return new PluginError("FORBIDDEN", err.message, { cause: err });
+    }
+    if (code === "516" || type === "AUTHENTICATION_FAILED") {
+      return new PluginError("UNAUTHORIZED", err.message, { cause: err });
+    }
+    if (
+      code === "60" ||
+      code === "81" ||
+      type === "UNKNOWN_TABLE" ||
+      type === "UNKNOWN_DATABASE"
+    ) {
+      return new PluginError("NOT_FOUND", err.message, { cause: err });
+    }
+    if (
+      code === "57" ||
+      code === "82" ||
+      type === "TABLE_ALREADY_EXISTS" ||
+      type === "DATABASE_ALREADY_EXISTS"
+    ) {
+      return new PluginError("CONFLICT", err.message, { cause: err });
+    }
+    if (
+      code === "159" ||
+      code === "202" ||
+      type === "TIMEOUT_EXCEEDED" ||
+      type === "TOO_MANY_SIMULTANEOUS_QUERIES"
+    ) {
+      return new PluginError("UNAVAILABLE", err.message, { cause: err });
+    }
+    return new PluginError("BAD_REQUEST", err.message, { cause: err });
+  }
+  return PluginError.fromError(err, "ClickHouse request failed");
+}
+
+function summaryToStatistics(
+  summary: ClickHouseSummary | undefined,
+): ClickHouseStatistics {
+  if (!summary) {
+    return { elapsed: 0, rows_read: 0, bytes_read: 0 };
+  }
+  const elapsedNs = toNumber(summary.elapsed_ns, 0);
+  return {
+    elapsed: elapsedNs > 0 ? elapsedNs / 1_000_000_000 : 0,
+    rows_read: toNumber(summary.read_rows, 0),
+    bytes_read: toNumber(summary.read_bytes, 0),
+  };
+}
+
+function parseSummaryHeader(
+  headerValue: string | string[] | undefined,
+): ClickHouseStatistics {
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (!raw) {
     return { elapsed: 0, rows_read: 0, bytes_read: 0 };
   }
   try {
-    const parsed: unknown = JSON.parse(headerValue);
+    const parsed: unknown = JSON.parse(raw);
     if (!isPlainRecord(parsed)) {
       return { elapsed: 0, rows_read: 0, bytes_read: 0 };
     }
@@ -205,182 +285,123 @@ function parseSummaryHeader(headerValue: string | null): ClickHouseStatistics {
   }
 }
 
-function parseJsonResult(
-  rawBody: string,
-  summaryHeader: string | null,
-): ClickHouseQueryResult {
-  const trimmed = rawBody.trim();
-  if (trimmed.length === 0) {
-    return {
-      columns: [],
-      rows: [],
-      rowCount: 0,
-      statistics: parseSummaryHeader(summaryHeader),
-    };
+async function withClient<T>(
+  args: {
+    readonly client?: ClickHouseClient;
+    readonly connection: ClickHouseConnection;
+    readonly database?: string;
+  },
+  fn: (client: ClickHouseClient) => Promise<T>,
+): Promise<T> {
+  const targetDatabase = args.database?.trim() || args.connection.database;
+  if (
+    args.client !== undefined &&
+    targetDatabase === args.connection.database
+  ) {
+    return await fn(args.client);
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new PluginError(
-      "INTERNAL",
-      `Invalid JSON response from ClickHouse: ${message}`,
-      { cause: err },
-    );
-  }
-
-  if (!isPlainRecord(parsed)) {
-    throw new PluginError(
-      "INTERNAL",
-      "Unexpected ClickHouse JSON payload: expected an object",
-    );
-  }
-
-  const columns: ClickHouseColumn[] = [];
-  const rawMeta = parsed["meta"];
-  if (Array.isArray(rawMeta)) {
-    for (const item of rawMeta) {
-      if (isPlainRecord(item)) {
-        columns.push({
-          name: toStringValue(item["name"]),
-          type: toStringValue(item["type"]),
-        });
-      }
-    }
-  }
-
-  const rows: Record<string, unknown>[] = [];
-  const rawData = parsed["data"];
-  if (Array.isArray(rawData)) {
-    for (const item of rawData) {
-      if (isPlainRecord(item)) {
-        rows.push(item);
-      }
-    }
-  }
-
-  const rawStats = parsed["statistics"];
-  const statistics: ClickHouseStatistics = isPlainRecord(rawStats)
-    ? {
-        elapsed: toNumber(rawStats["elapsed"], 0),
-        rows_read: toNumber(rawStats["rows_read"], 0),
-        bytes_read: toNumber(rawStats["bytes_read"], 0),
-      }
-    : parseSummaryHeader(summaryHeader);
-
-  const rowCount = toNumber(parsed["rows"], rows.length);
-
-  return {
-    columns,
-    rows,
-    rowCount,
-    statistics,
-  };
-}
-
-function mapHttpStatusToErrorCode(status: number): PluginErrorCode {
-  if (status === 400) return "BAD_REQUEST";
-  if (status === 401) return "UNAUTHORIZED";
-  if (status === 403) return "FORBIDDEN";
-  if (status === 404) return "NOT_FOUND";
-  if (status === 409) return "CONFLICT";
-  if (status === 502 || status === 503 || status === 504) return "UNAVAILABLE";
-  return "INTERNAL";
-}
-
-function buildRequestHeaders(
-  connection: ClickHouseConnection,
-  database: string,
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    "Content-Type": "text/plain; charset=utf-8",
-    "X-ClickHouse-User": connection.username,
-    "X-ClickHouse-Database": database,
-  };
-  if (connection.password.length > 0) {
-    headers["X-ClickHouse-Key"] = connection.password;
-  }
-  return headers;
-}
-
-async function sendRequest(args: {
-  readonly connection: ClickHouseConnection;
-  readonly sql: string;
-  readonly database?: string;
-  readonly readonlyMode: boolean;
-  readonly appendFormatJson: boolean;
-  readonly maxResultRows?: number;
-  readonly signal?: AbortSignal;
-  readonly fetchFn?: typeof fetch;
-}): Promise<ClickHouseQueryResult> {
-  const fetchImpl = args.fetchFn ?? fetch;
-  const database = args.database?.trim() || args.connection.database;
-
-  const url = new URL("/", args.connection.baseUrl);
-  url.searchParams.set("database", database);
-  url.searchParams.set("default_format", "JSON");
-  if (args.readonlyMode) {
-    url.searchParams.set("readonly", "1");
-  }
-  if (args.maxResultRows !== undefined) {
-    url.searchParams.set("max_result_rows", String(args.maxResultRows));
-    url.searchParams.set("result_overflow_mode", "break");
-  }
-
-  const cleanedSql = stripTrailingSemicolons(args.sql);
-  const body =
-    args.appendFormatJson && !hasFormatClause(cleanedSql)
-      ? `${cleanedSql}\nFORMAT JSON`
-      : cleanedSql;
-
-  const response = await fetchImpl(url.toString(), {
-    method: "POST",
-    headers: buildRequestHeaders(args.connection, database),
-    body,
-    signal: args.signal,
+  const scopedClient = createSdkClient({
+    ...args.connection,
+    database: targetDatabase,
   });
-
-  const text = await response.text();
-  if (!response.ok) {
-    const detail = text.trim() || response.statusText || "Request failed";
-    throw new PluginError(
-      mapHttpStatusToErrorCode(response.status),
-      `ClickHouse HTTP ${response.status}: ${detail}`,
-    );
+  try {
+    return await fn(scopedClient);
+  } finally {
+    await scopedClient.close();
   }
-
-  return parseJsonResult(text, response.headers.get("X-ClickHouse-Summary"));
 }
 
 async function query(
   args: ClickHouseQueryArgs,
 ): Promise<ClickHouseQueryResult> {
-  return sendRequest({
-    connection: args.connection,
-    sql: args.sql,
-    database: args.database,
-    readonlyMode: true,
-    appendFormatJson: true,
-    maxResultRows: args.limit,
-    signal: args.signal,
-    fetchFn: args.fetchFn,
-  });
+  const cleanedSql = stripTrailingSemicolons(args.sql);
+  const clickhouseSettings: ClickHouseSettings = {
+    readonly: "1",
+    ...(args.limit !== undefined
+      ? {
+          max_result_rows: String(args.limit),
+          result_overflow_mode: "break",
+        }
+      : {}),
+  };
+
+  try {
+    return await withClient(
+      {
+        client: args.client,
+        connection: args.connection,
+        database: args.database,
+      },
+      async (client) => {
+        const resultSet = await client.query({
+          query: cleanedSql,
+          format: "JSON",
+          clickhouse_settings: clickhouseSettings,
+          abort_signal: args.signal,
+        });
+        const payload = await resultSet.json<Record<string, unknown>>();
+
+        const columns: ClickHouseColumn[] = (payload.meta ?? []).map(
+          (item) => ({
+            name: toStringValue(item.name),
+            type: toStringValue(item.type),
+          }),
+        );
+        const rows: Record<string, unknown>[] = Array.isArray(payload.data)
+          ? payload.data.filter(isPlainRecord)
+          : [];
+        const statistics: ClickHouseStatistics = payload.statistics
+          ? {
+              elapsed: toNumber(payload.statistics.elapsed, 0),
+              rows_read: toNumber(payload.statistics.rows_read, 0),
+              bytes_read: toNumber(payload.statistics.bytes_read, 0),
+            }
+          : parseSummaryHeader(
+              resultSet.response_headers["x-clickhouse-summary"],
+            );
+        const rowCount = toNumber(payload.rows, rows.length);
+
+        return {
+          columns,
+          rows,
+          rowCount,
+          statistics,
+        };
+      },
+    );
+  } catch (err) {
+    throw mapClickHouseError(err);
+  }
 }
 
 async function execute(
   args: ClickHouseExecuteArgs,
 ): Promise<ClickHouseQueryResult> {
-  return sendRequest({
-    connection: args.connection,
-    sql: args.sql,
-    database: args.database,
-    readonlyMode: false,
-    appendFormatJson: false,
-    signal: args.signal,
-    fetchFn: args.fetchFn,
-  });
+  const cleanedSql = stripTrailingSemicolons(args.sql);
+
+  try {
+    return await withClient(
+      {
+        client: args.client,
+        connection: args.connection,
+        database: args.database,
+      },
+      async (client) => {
+        const result = await client.command({
+          query: cleanedSql,
+          abort_signal: args.signal,
+        });
+        return {
+          columns: [],
+          rows: [],
+          rowCount: 0,
+          statistics: summaryToStatistics(result.summary),
+        };
+      },
+    );
+  } catch (err) {
+    throw mapClickHouseError(err);
+  }
 }
 
 function escapeSqlLiteral(value: string): string {
@@ -404,22 +425,31 @@ async function getTableSizes(
     "SELECT",
     "  database,",
     "  table,",
-    "  sum(rows) AS rows,",
-    "  sum(bytes_on_disk) AS bytes_on_disk,",
-    "  sum(data_uncompressed_bytes) AS data_uncompressed_bytes,",
-    "  if(sum(bytes_on_disk) > 0, round(sum(data_uncompressed_bytes) / sum(bytes_on_disk), 2), 0) AS compression_ratio,",
-    "  count() AS parts_count",
-    "FROM system.parts",
-    `WHERE ${filters.join(" AND ")}`,
-    "GROUP BY database, table",
+    "  rows,",
+    "  bytes_on_disk,",
+    "  data_uncompressed_bytes,",
+    "  if(bytes_on_disk > 0, round(data_uncompressed_bytes / bytes_on_disk, 2), 0) AS compression_ratio,",
+    "  parts_count",
+    "FROM (",
+    "  SELECT",
+    "    database,",
+    "    table,",
+    "    sum(rows) AS rows,",
+    "    sum(bytes_on_disk) AS bytes_on_disk,",
+    "    sum(data_uncompressed_bytes) AS data_uncompressed_bytes,",
+    "    count() AS parts_count",
+    "  FROM system.parts",
+    `  WHERE ${filters.join(" AND ")}`,
+    "  GROUP BY database, table",
+    ")",
     "ORDER BY bytes_on_disk DESC",
   ].join("\n");
 
   const result = await query({
+    client: args.client,
     connection: args.connection,
     sql,
     signal: args.signal,
-    fetchFn: args.fetchFn,
   });
 
   const tables: ClickHouseTableSize[] = result.rows.map((row) => ({
@@ -451,6 +481,8 @@ async function getTableSizes(
 
 export const clickhouseClient = {
   resolveConnection,
+  createClient: createSdkClient,
+  mapError: mapClickHouseError,
   query,
   execute,
   getTableSizes,

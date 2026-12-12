@@ -1,37 +1,75 @@
-# ClickHouse Moonrake Plugin
+# Moonrake ClickHouse Plugin
 
-Moonrake plugin providing managed ClickHouse OLAP instances (`clickhouse` component type), read-only and mutating SQL actions over the ClickHouse HTTP JSON interface, and interactive `SQL Console` and `Tables & Sizes` panels.
+Official Moonrake plugin providing managed ClickHouse OLAP databases (`clickhouse` component type), read-only and mutating SQL actions over the ClickHouse HTTP JSON interface, and interactive **SQL Console** and **Tables & Sizes** panels.
 
-## Component Type
+Licensed under the [Apache License 2.0](LICENSE).
 
-- **ID:** `clickhouse`
-- **Chart:** `charts/clickhouse` (StatefulSet + PVC + credentials Secret + ClusterIP Service exposing HTTP `8123` and Native `9000`)
-- **Outputs:**
-  - `CLICKHOUSE_HOST`
-  - `CLICKHOUSE_HTTP_PORT`
-  - `CLICKHOUSE_NATIVE_PORT`
-  - `CLICKHOUSE_DATABASE`
-  - `CLICKHOUSE_USER`
-  - `CLICKHOUSE_PASSWORD` (sensitive)
-  - `CLICKHOUSE_URL` (sensitive)
+## Installation
 
-## Actions
+```bash
+moonrake plugin install ghcr.io/moonrakeproject/plugin-clickhouse:0.1.0
+```
 
-- `query` (`viewer`, read-only): executes SQL with `readonly=1` enforced on the HTTP query string and returns columns, rows, and query telemetry (`elapsed`, `rows_read`, `bytes_read`).
-- `execute` (`editor`, mutating): executes DDL/DML SQL statements against ClickHouse.
-- `table-sizes` (`viewer`, read-only): inspects `system.parts` for row counts, compressed bytes on disk, uncompressed bytes, compression ratios, and active part counts.
+## Component Type: `clickhouse`
 
-## Panels
+- **Chart:** `charts/clickhouse` (StatefulSet + PersistentVolumeClaim + credentials Secret + ClusterIP Service exposing HTTP `8123` and Native `9000`)
+- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
 
-- `sql-console` (**SQL Console**): SQL editor with telemetry badges and tabular result viewer.
-- `tables` (**Tables & Sizes**): Bar chart comparing compressed vs. uncompressed bytes per table and sortable table metrics.
+### Settings
 
-## Development
+| Field              | Type                                    | Default     | Description                                          |
+| ------------------ | --------------------------------------- | ----------- | ---------------------------------------------------- |
+| `version`          | `"24.8" \| "24.12" \| "25.1" \| "25.3"` | `"25.3"`    | ClickHouse server image version                      |
+| `database`         | `string`                                | `"default"` | Default database name created at startup (immutable) |
+| `username`         | `string`                                | `"default"` | ClickHouse user name (immutable)                     |
+| `storageSize`      | `string`                                | `"20Gi"`    | Persistent volume size for table data                |
+| `maxMemoryUsageGb` | `integer`                               | `4`         | Maximum memory usage per query in GiB (`1`–`512`)    |
+| `cpu`              | `string`                                | `"1000m"`   | CPU request and limit (e.g. `1000m`, `2`)            |
+| `memory`           | `string`                                | `"2Gi"`     | Memory request and limit (e.g. `2Gi`, `8Gi`)         |
+
+### Outputs
+
+- `CLICKHOUSE_HOST` — Cluster-internal DNS hostname for ClickHouse
+- `CLICKHOUSE_HTTP_PORT` — ClickHouse HTTP interface port
+- `CLICKHOUSE_NATIVE_PORT` — ClickHouse native TCP protocol port
+- `CLICKHOUSE_DATABASE` — Default ClickHouse database name
+- `CLICKHOUSE_USER` — ClickHouse username
+- `CLICKHOUSE_PASSWORD` _(sensitive)_ — ClickHouse user password
+- `CLICKHOUSE_URL` _(sensitive)_ — Full ClickHouse HTTP connection URL with credentials
+
+### Actions
+
+- `query` (`viewer`) — Execute a read-only SQL query with `readonly=1` enforced, returning columns, rows, and telemetry (`elapsed`, `rows_read`, `bytes_read`)
+- `execute` (`editor`, mutating) — Execute DDL or DML SQL statements against ClickHouse
+- `tableSizes` (`viewer`) — Inspect `system.parts` for row counts, compressed bytes on disk, uncompressed bytes, compression ratios, and active part counts
+
+### Panels
+
+- **SQL Console** (`sql-console`) — SQL editor with query telemetry badges and tabular result viewer
+- **Tables & Sizes** (`tables`) — Storage analytics bar chart comparing compressed vs. uncompressed bytes per table and sortable table metrics
+
+## Local Development
+
+The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install
-npm run dev
-npm run typecheck
-npm test
-npm run build
+npm run dev              # Local plugin dev server with hot-reloading UI
+npm run serve            # Serve ConnectRPC backend directly via moonrake serve
+npm run typecheck        # Type-check with tsc --noEmit
+npm test                 # Run unit tests
+npm run test:integration # Run Testcontainers ClickHouse integration tests (requires Docker)
+npm run build            # Bundle UI panels, migrations, and OCI plugin artifact
 ```
+
+When changing settings in `src/component.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
+
+```bash
+npm run migrate
+```
+
+## Contributing & Security
+
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for development conventions and monorepo PR guidelines.
+- Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
+- Licensed under [Apache-2.0](LICENSE).

@@ -5,6 +5,7 @@ import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { S3ServiceException } from "@aws-sdk/client-s3";
 import {
   createCanProxy,
   PluginError,
@@ -14,7 +15,7 @@ import {
 import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
-import { S3ClientError, s3Client } from "./s3_client.ts";
+import { s3Client } from "./s3_client.ts";
 
 interface StoredObject {
   key: string;
@@ -58,12 +59,6 @@ function escapeXml(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-}
-
-function parseAmzDate(amzDate: string): Date {
-  // YYYYMMDDTHHMMSSZ -> YYYY-MM-DDTHH:MM:SSZ
-  const iso = `${amzDate.slice(0, 4)}-${amzDate.slice(4, 6)}-${amzDate.slice(6, 8)}T${amzDate.slice(9, 11)}:${amzDate.slice(11, 13)}:${amzDate.slice(13, 15)}Z`;
-  return new Date(iso);
 }
 
 async function readRequestBytes(req: http.IncomingMessage): Promise<Buffer> {
@@ -116,28 +111,15 @@ function createMockS3Server(args: {
         return;
       }
 
-      // Verify SigV4 signature matches expected credentials.
+      // Verify AWS SDK SigV4 Authorization header carries expected access key and region.
       const reqUrl = new URL(req.url ?? "/", `http://${host}`);
-      const extraHeaders: Record<string, string> = {};
-      if (typeof req.headers["content-type"] === "string") {
-        extraHeaders["content-type"] = req.headers["content-type"];
-      }
-      const expected = s3Client.signRequest({
-        method: req.method ?? "GET",
-        url: reqUrl,
-        region: args.region,
-        accessKeyId: args.accessKeyId,
-        secretAccessKey: args.secretAccessKey,
-        headers: extraHeaders,
-        body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
-        now: parseAmzDate(amzDate),
-      });
-
-      if (authHeader !== expected.headers["authorization"]) {
+      const dateStamp = amzDate.slice(0, 8);
+      const expectedPrefix = `AWS4-HMAC-SHA256 Credential=${args.accessKeyId}/${dateStamp}/${args.region}/s3/aws4_request, SignedHeaders=`;
+      if (!authHeader.startsWith(expectedPrefix)) {
         sendXml(
           res,
           403,
-          "<Error><Code>SignatureDoesNotMatch</Code><Message>SigV4 signature mismatch</Message></Error>",
+          "<Error><Code>InvalidAccessKeyId</Code><Message>SigV4 credential mismatch</Message></Error>",
         );
         return;
       }
@@ -485,35 +467,6 @@ describe("@moonrake/plugin-seaweedfs", () => {
     );
   });
 
-  it("produces deterministic AWS SigV4 headers and canonical requests", () => {
-    const signed = s3Client.signRequest({
-      method: "GET",
-      url: new URL(
-        "http://s3.local:8333/my-bucket?prefix=docs%2F&list-type=2&delimiter=%2F",
-      ),
-      region: "us-east-1",
-      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-      now: new Date("2026-05-15T12:30:00Z"),
-    });
-
-    assert.equal(signed.headers["x-amz-date"], "20260515T123000Z");
-    assert.equal(
-      signed.headers["x-amz-content-sha256"],
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    );
-    assert.match(
-      signed.headers["authorization"] ?? "",
-      /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/20260515\/us-east-1\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[a-f0-9]{64}$/,
-    );
-    // Query parameters must be sorted lexicographically by key.
-    assert.ok(
-      signed.canonicalRequest.includes(
-        "delimiter=%2F&list-type=2&prefix=docs%2F",
-      ),
-    );
-  });
-
   it("performs bucket/object CRUD and streamed downloads via s3Client", async () => {
     const creds = {
       region: "us-east-1",
@@ -523,9 +476,15 @@ describe("@moonrake/plugin-seaweedfs", () => {
     const mockS3 = createMockS3Server(creds);
     const endpoint = await listenHttp(mockS3);
 
-    try {
-      const client = s3Client.create({ endpoint, ...creds });
+    const client = s3Client.create({ endpoint, ...creds });
+    const badClient = s3Client.create({
+      endpoint,
+      region: creds.region,
+      accessKeyId: "WRONGACCESSKEY000000",
+      secretAccessKey: "wrong-secret",
+    });
 
+    try {
       await client.createBucket({ bucket: "assets" });
       const bucketsRes = await client.listBuckets();
       assert.deepEqual(
@@ -585,20 +544,16 @@ describe("@moonrake/plugin-seaweedfs", () => {
       await client.deleteBucket({ bucket: "assets" });
 
       // Bad credentials rejected by SigV4 check.
-      const badClient = s3Client.create({
-        endpoint,
-        region: creds.region,
-        accessKeyId: creds.accessKeyId,
-        secretAccessKey: "wrong-secret",
-      });
       await assert.rejects(
         () => badClient.listBuckets(),
         (err: unknown) =>
-          err instanceof S3ClientError &&
-          err.status === 403 &&
-          err.code === "SignatureDoesNotMatch",
+          err instanceof S3ServiceException &&
+          err.$metadata.httpStatusCode === 403 &&
+          err.name === "InvalidAccessKeyId",
       );
     } finally {
+      client.destroy();
+      badClient.destroy();
       await closeHttp(mockS3);
     }
   });
@@ -665,7 +620,7 @@ describe("@moonrake/plugin-seaweedfs", () => {
           err instanceof PluginError && err.code === "PRECONDITION_FAILED",
       );
 
-      // Bad secret -> PluginError(FORBIDDEN)
+      // Bad credentials -> PluginError(FORBIDDEN)
       const badCaller = createTestCaller(plugin, {
         component: "storage",
         componentType: "seaweedfs",
@@ -673,7 +628,7 @@ describe("@moonrake/plugin-seaweedfs", () => {
           S3_ENDPOINT: endpoint,
           S3_REGION: creds.region,
           S3_PUBLIC_URL: endpoint,
-          S3_ACCESS_KEY_ID: creds.accessKeyId,
+          S3_ACCESS_KEY_ID: "WRONGACCESSKEY000000",
           S3_SECRET_ACCESS_KEY: "wrong-secret",
         },
       });

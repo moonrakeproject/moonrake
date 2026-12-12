@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a bug or unexpected behavior in @moonrake/plugin-keycloak
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is a read-only subtree mirror of plugins/keycloak in [moonrakeproject/moonrake](https://github.com/moonrakeproject/moonrake). You can report bugs here or directly in the monorepo.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Steps to reproduce the behavior.
+      placeholder: |
+        1. Install @moonrake/plugin-keycloak
+        2. Configure component settings
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Plugin version, Moonrake version, and Kubernetes cluster details.
+      value: |
+        - Plugin version (@moonrake/plugin-keycloak):
+        - Moonrake version:
+        - Kubernetes version / cluster:
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Any relevant logs, Helm values, or screenshots.

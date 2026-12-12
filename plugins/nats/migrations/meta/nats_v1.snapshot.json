@@ -9,8 +9,7 @@
       "type": "boolean",
       "x-moonrake": {
         "group": "JetStream",
-        "order": 3,
-        "widget": "switch"
+        "order": 2
       }
     },
     "maxMemoryMb": {
@@ -22,9 +21,8 @@
       "type": "integer",
       "x-moonrake": {
         "group": "JetStream",
-        "order": 4,
-        "unit": "MB",
-        "widget": "number"
+        "order": 3,
+        "unit": "MB"
       }
     },
     "maxPayloadKb": {
@@ -36,9 +34,8 @@
       "type": "integer",
       "x-moonrake": {
         "group": "Limits",
-        "order": 7,
-        "unit": "KB",
-        "widget": "number"
+        "order": 6,
+        "unit": "KB"
       }
     },
     "maxStorageGb": {
@@ -50,9 +47,8 @@
       "type": "integer",
       "x-moonrake": {
         "group": "JetStream",
-        "order": 5,
-        "unit": "GB",
-        "widget": "number"
+        "order": 4,
+        "unit": "GB"
       }
     },
     "storageSize": {
@@ -63,9 +59,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Storage",
-        "order": 6,
-        "placeholder": "10Gi",
-        "widget": "text"
+        "order": 5
       }
     },
     "username": {
@@ -78,8 +72,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Authentication",
-        "order": 2,
-        "widget": "text"
+        "order": 1
       }
     },
     "version": {
@@ -90,8 +83,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Runtime",
-        "order": 1,
-        "widget": "select"
+        "order": 0
       }
     }
   },

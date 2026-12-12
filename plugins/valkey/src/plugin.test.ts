@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import * as net from "node:net";
 import { describe, it } from "node:test";
 import {
   compileSettingsSchema,
@@ -12,30 +11,12 @@ import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
 import { valkeySettings } from "./component.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
-import { type RespClient, RespError, resp } from "./resp.ts";
-
-function encodeSimpleString(str: string): string {
-  return `+${str}\r\n`;
-}
-
-function encodeError(msg: string): string {
-  return `-${msg}\r\n`;
-}
-
-function encodeInt(n: number): string {
-  return `:${n}\r\n`;
-}
-
-function encodeBulk(str: string | null): string {
-  if (str === null) {
-    return "$-1\r\n";
-  }
-  return `$${Buffer.byteLength(str, "utf8")}\r\n${str}\r\n`;
-}
-
-function encodeArray(items: readonly string[]): string {
-  return `*${items.length}\r\n${items.join("")}`;
-}
+import {
+  type ValkeyClient,
+  type ValkeyStreamEntry,
+  type ValkeyZSetMember,
+  valkeyClient,
+} from "./valkey_client.ts";
 
 type StoredEntry =
   | { readonly type: "string"; value: string; ttl: number }
@@ -44,12 +25,12 @@ type StoredEntry =
   | { readonly type: "set"; value: Set<string>; ttl: number }
   | {
       readonly type: "zset";
-      value: { member: string; score: number }[];
+      value: ValkeyZSetMember[];
       ttl: number;
     }
   | {
       readonly type: "stream";
-      value: { id: string; fields: Record<string, string> }[];
+      value: ValkeyStreamEntry[];
       ttl: number;
     };
 
@@ -61,11 +42,11 @@ function globMatch(pattern: string, key: string): boolean {
   return new RegExp(`^${escaped}$`).test(key);
 }
 
-async function startMockRespServer(password: string): Promise<{
-  host: string;
-  port: number;
-  close: () => Promise<void>;
-}> {
+function createInMemoryValkeyClient(overrides?: Partial<ValkeyClient>): {
+  client: ValkeyClient;
+  getCloseCount: () => number;
+} {
+  let closeCount = 0;
   const store = new Map<string, StoredEntry>([
     ["greeting", { type: "string", value: "hello world", ttl: -1 }],
     [
@@ -101,329 +82,122 @@ async function startMockRespServer(password: string): Promise<{
     ],
   ]);
 
-  const server = net.createServer((socket) => {
-    const parser = resp.createParser();
-    let authed = password.length === 0;
-
-    socket.on("data", (chunk: Buffer) => {
-      const frames = parser.push(chunk);
-      for (const frame of frames) {
-        if (!Array.isArray(frame.value) || frame.value.length === 0) {
-          socket.write(encodeError("ERR invalid command"));
-          continue;
-        }
-        const args = frame.value.map((v) => String(v ?? ""));
-        const cmd = (args[0] ?? "").toUpperCase();
-
-        if (cmd === "AUTH") {
-          if (args[1] === password) {
-            authed = true;
-            socket.write(encodeSimpleString("OK"));
-          } else {
-            socket.write(encodeError("WRONGPASS invalid password"));
-          }
-          continue;
-        }
-
-        if (!authed) {
-          socket.write(encodeError("NOAUTH Authentication required."));
-          continue;
-        }
-
-        switch (cmd) {
-          case "PING":
-            socket.write(encodeSimpleString("PONG"));
-            break;
-
-          case "DBSIZE":
-            socket.write(encodeInt(store.size));
-            break;
-
-          case "INFO":
-            socket.write(
-              encodeBulk(
-                [
-                  "# Server",
-                  "valkey_version:8.1.0",
-                  "uptime_in_seconds:420",
-                  "# Clients",
-                  "connected_clients:3",
-                  "# Memory",
-                  "used_memory_human:1.25M",
-                  "maxmemory_human:256.00M",
-                  "# Stats",
-                  "keyspace_hits:120",
-                  "keyspace_misses:30",
-                ].join("\r\n"),
-              ),
-            );
-            break;
-
-          case "SCAN": {
-            let pattern = "*";
-            for (let i = 2; i < args.length; i++) {
-              if ((args[i] ?? "").toUpperCase() === "MATCH" && args[i + 1]) {
-                pattern = args[i + 1] ?? "*";
-              }
-            }
-            const matched = [...store.keys()]
-              .filter((k) => globMatch(pattern, k))
-              .sort();
-            socket.write(
-              encodeArray([
-                encodeBulk("0"),
-                encodeArray(matched.map((k) => encodeBulk(k))),
-              ]),
-            );
-            break;
-          }
-
-          case "TYPE": {
-            const entry = store.get(args[1] ?? "");
-            socket.write(encodeSimpleString(entry ? entry.type : "none"));
-            break;
-          }
-
-          case "TTL": {
-            const entry = store.get(args[1] ?? "");
-            socket.write(encodeInt(entry ? entry.ttl : -2));
-            break;
-          }
-
-          case "GET": {
-            const entry = store.get(args[1] ?? "");
-            socket.write(
-              encodeBulk(entry && entry.type === "string" ? entry.value : null),
-            );
-            break;
-          }
-
-          case "SET": {
-            const key = args[1] ?? "";
-            const val = args[2] ?? "";
-            let ttl = -1;
-            if ((args[3] ?? "").toUpperCase() === "EX" && args[4]) {
-              ttl = Number.parseInt(args[4], 10);
-            }
-            store.set(key, { type: "string", value: val, ttl });
-            socket.write(encodeSimpleString("OK"));
-            break;
-          }
-
-          case "EXPIRE": {
-            const entry = store.get(args[1] ?? "");
-            const ttl = Number.parseInt(args[2] ?? "-1", 10);
-            if (entry) {
-              entry.ttl = ttl;
-              socket.write(encodeInt(1));
-            } else {
-              socket.write(encodeInt(0));
-            }
-            break;
-          }
-
-          case "DEL": {
-            let count = 0;
-            for (const key of args.slice(1)) {
-              if (store.delete(key)) {
-                count += 1;
-              }
-            }
-            socket.write(encodeInt(count));
-            break;
-          }
-
-          case "HGETALL": {
-            const entry = store.get(args[1] ?? "");
-            const flat: string[] = [];
-            if (entry && entry.type === "hash") {
-              for (const [k, v] of Object.entries(entry.value)) {
-                flat.push(encodeBulk(k), encodeBulk(v));
-              }
-            }
-            socket.write(encodeArray(flat));
-            break;
-          }
-
-          case "HSET": {
-            const key = args[1] ?? "";
-            const map: Record<string, string> = {};
-            for (let i = 2; i + 1 < args.length; i += 2) {
-              map[args[i] ?? ""] = args[i + 1] ?? "";
-            }
-            store.set(key, { type: "hash", value: map, ttl: -1 });
-            socket.write(encodeInt(Object.keys(map).length));
-            break;
-          }
-
-          case "LRANGE": {
-            const entry = store.get(args[1] ?? "");
-            const list = entry && entry.type === "list" ? entry.value : [];
-            socket.write(encodeArray(list.map((v) => encodeBulk(v))));
-            break;
-          }
-
-          case "RPUSH": {
-            const key = args[1] ?? "";
-            const vals = args.slice(2);
-            store.set(key, { type: "list", value: vals, ttl: -1 });
-            socket.write(encodeInt(vals.length));
-            break;
-          }
-
-          case "SMEMBERS": {
-            const entry = store.get(args[1] ?? "");
-            const members =
-              entry && entry.type === "set" ? [...entry.value] : [];
-            socket.write(encodeArray(members.map((v) => encodeBulk(v))));
-            break;
-          }
-
-          case "SADD": {
-            const key = args[1] ?? "";
-            const set = new Set(args.slice(2));
-            store.set(key, { type: "set", value: set, ttl: -1 });
-            socket.write(encodeInt(set.size));
-            break;
-          }
-
-          case "ZRANGE": {
-            const entry = store.get(args[1] ?? "");
-            const flat: string[] = [];
-            if (entry && entry.type === "zset") {
-              for (const item of entry.value) {
-                flat.push(
-                  encodeBulk(item.member),
-                  encodeBulk(String(item.score)),
-                );
-              }
-            }
-            socket.write(encodeArray(flat));
-            break;
-          }
-
-          case "ZADD": {
-            const key = args[1] ?? "";
-            const items: { member: string; score: number }[] = [];
-            for (let i = 2; i + 1 < args.length; i += 2) {
-              items.push({
-                score: Number.parseFloat(args[i] ?? "0"),
-                member: args[i + 1] ?? "",
-              });
-            }
-            store.set(key, { type: "zset", value: items, ttl: -1 });
-            socket.write(encodeInt(items.length));
-            break;
-          }
-
-          case "XRANGE": {
-            const entry = store.get(args[1] ?? "");
-            const rows: string[] = [];
-            if (entry && entry.type === "stream") {
-              for (const item of entry.value) {
-                const kv: string[] = [];
-                for (const [k, v] of Object.entries(item.fields)) {
-                  kv.push(encodeBulk(k), encodeBulk(v));
-                }
-                rows.push(encodeArray([encodeBulk(item.id), encodeArray(kv)]));
-              }
-            }
-            socket.write(encodeArray(rows));
-            break;
-          }
-
-          default:
-            socket.write(encodeError(`ERR unknown command '${cmd}'`));
-        }
-      }
-    });
-  });
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const addr = server.address();
-  if (addr === null || typeof addr === "string") {
-    throw new Error("Failed to bind mock RESP server");
-  }
-
-  return {
-    host: "127.0.0.1",
-    port: addr.port,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      }),
-  };
-}
-
-function createStubRespClient(overrides?: Partial<RespClient>): {
-  client: RespClient;
-  getCloseCount: () => number;
-} {
-  let closeCount = 0;
-  const client: RespClient = {
-    async send() {
-      return "OK";
-    },
-    async auth() {},
+  const client: ValkeyClient = {
     async ping() {
       return "PONG";
     },
-    async scan() {
-      return { cursor: "0", keys: [] };
+    async scan(args = {}) {
+      const pattern = args.pattern ?? "*";
+      const matched = [...store.keys()]
+        .filter((k) => globMatch(pattern, k))
+        .sort();
+      return { cursor: "0", keys: matched };
     },
-    async type() {
-      return "none";
+    async type(key) {
+      return store.get(key)?.type ?? "none";
     },
-    async ttl() {
-      return -2;
+    async ttl(key) {
+      return store.get(key)?.ttl ?? -2;
     },
-    async get() {
-      return null;
+    async get(key) {
+      const entry = store.get(key);
+      return entry && entry.type === "string" ? entry.value : null;
     },
-    async set() {},
-    async del() {
-      return 0;
+    async set(args) {
+      store.set(args.key, {
+        type: "string",
+        value: args.value,
+        ttl: args.ttlSeconds ?? -1,
+      });
     },
-    async hgetall() {
-      return {};
+    async expire(key, ttlSeconds) {
+      const entry = store.get(key);
+      if (!entry) {
+        return 0;
+      }
+      entry.ttl = ttlSeconds;
+      return 1;
     },
-    async hset() {
-      return 0;
+    async del(keys) {
+      let deleted = 0;
+      for (const key of keys) {
+        if (store.delete(key)) {
+          deleted += 1;
+        }
+      }
+      return deleted;
     },
-    async lrange() {
-      return [];
+    async hgetall(key) {
+      const entry = store.get(key);
+      return entry && entry.type === "hash" ? { ...entry.value } : {};
     },
-    async rpush() {
-      return 0;
+    async hset(key, entries) {
+      const copy = { ...entries };
+      store.set(key, { type: "hash", value: copy, ttl: -1 });
+      return Object.keys(copy).length;
     },
-    async smembers() {
-      return [];
+    async lrange(key, start = 0, stop = 199) {
+      const entry = store.get(key);
+      if (entry?.type !== "list") {
+        return [];
+      }
+      return entry.value.slice(start, stop + 1);
     },
-    async sadd() {
-      return 0;
+    async rpush(key, values) {
+      store.set(key, { type: "list", value: [...values], ttl: -1 });
+      return values.length;
     },
-    async zrangeWithScores() {
-      return [];
+    async smembers(key) {
+      const entry = store.get(key);
+      return entry && entry.type === "set" ? [...entry.value] : [];
     },
-    async zadd() {
-      return 0;
+    async sadd(key, members) {
+      const next = new Set(members);
+      store.set(key, { type: "set", value: next, ttl: -1 });
+      return next.size;
     },
-    async xrange() {
-      return [];
+    async zrangeWithScores(key, start = 0, stop = 199) {
+      const entry = store.get(key);
+      if (entry?.type !== "zset") {
+        return [];
+      }
+      return entry.value.slice(start, stop + 1);
+    },
+    async zadd(key, members) {
+      store.set(key, { type: "zset", value: [...members], ttl: -1 });
+      return members.length;
+    },
+    async xrange(key, _start = "-", _end = "+", count = 100) {
+      const entry = store.get(key);
+      if (entry?.type !== "stream") {
+        return [];
+      }
+      return entry.value.slice(0, count);
     },
     async dbsize() {
-      return 0;
+      return store.size;
     },
     async info() {
-      return "valkey_version:8.1.0\r\n";
+      return [
+        "# Server",
+        "valkey_version:8.1.0",
+        "uptime_in_seconds:420",
+        "# Clients",
+        "connected_clients:3",
+        "# Memory",
+        "used_memory_human:1.25M",
+        "maxmemory_human:256.00M",
+        "# Stats",
+        "keyspace_hits:120",
+        "keyspace_misses:30",
+      ].join("\r\n");
     },
     async close() {
       closeCount += 1;
     },
     ...overrides,
   };
+
   return { client, getCloseCount: () => closeCount };
 }
 
@@ -432,6 +206,10 @@ describe("@moonrake/plugin-valkey", () => {
     const compiled = compileSettingsSchema(valkeySettings);
     assert.equal(compiled.type, "object");
     assert.equal(compiled.properties["version"]?.title, "Valkey Version");
+    assert.equal(
+      compiled.properties["version"]?.["x-moonrake"]?.widget,
+      undefined,
+    );
     assert.equal(
       compiled.properties["version"]?.["x-moonrake"]?.group,
       "Engine",
@@ -503,9 +281,8 @@ describe("@moonrake/plugin-valkey", () => {
     assert.equal(keysPanel.visible({ ...baseCtx, can: canNone }), false);
   });
 
-  it("connects and closes client via component middleware and maps PluginError via createTestCaller", async () => {
-    const prevFactory = resp.getClientFactory();
-    const stub = createStubRespClient({
+  it("uses ctx.serviceHost, closes client in finally, and maps errors to PluginError", async () => {
+    const stub = createInMemoryValkeyClient({
       async dbsize() {
         return 7;
       },
@@ -513,13 +290,14 @@ describe("@moonrake/plugin-valkey", () => {
     let receivedHost = "";
     let receivedPort = 0;
 
-    resp.setClientFactory(async (args) => {
+    valkeyClient.setClientFactory(async (args) => {
       receivedHost = args.host;
       receivedPort = args.port;
       return stub.client;
     });
 
     try {
+      // Uses ctx.serviceHost when VALKEY_HOST output is omitted
       const caller = createTestCaller(plugin, {
         project: "acme",
         environment: "prod",
@@ -527,7 +305,6 @@ describe("@moonrake/plugin-valkey", () => {
         component: "cache",
         componentType: "valkey",
         outputs: {
-          VALKEY_HOST: "cache.acme-prod.svc",
           VALKEY_PORT: "6379",
         },
       });
@@ -551,23 +328,56 @@ describe("@moonrake/plugin-valkey", () => {
       );
       assert.equal(stub.getCloseCount(), 2);
 
-      // Auth failure from factory maps to PluginError("UNAUTHORIZED")
-      resp.setClientFactory(async () => {
-        throw new RespError("WRONGPASS invalid password");
+      // Auth failure from ioredis maps to PluginError("UNAUTHORIZED")
+      valkeyClient.setClientFactory(async () => {
+        const err = new Error("WRONGPASS invalid password");
+        err.name = "ReplyError";
+        throw err;
       });
       await assert.rejects(
         () => caller.stats(),
         (err: unknown) =>
           err instanceof PluginError && err.code === "UNAUTHORIZED",
       );
+
+      // Network failure maps to PluginError("UNAVAILABLE") via PluginError.fromError
+      valkeyClient.setClientFactory(async () => {
+        const err = Object.assign(
+          new Error("connect ECONNREFUSED 127.0.0.1:6379"),
+          {
+            code: "ECONNREFUSED",
+          },
+        );
+        throw err;
+      });
+      await assert.rejects(
+        () => caller.stats(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "UNAVAILABLE",
+      );
+
+      // Command ReplyError maps to PluginError("BAD_REQUEST")
+      valkeyClient.setClientFactory(async () => {
+        const err = new Error(
+          "WRONGTYPE Operation against a key holding the wrong kind of value",
+        );
+        err.name = "ReplyError";
+        throw err;
+      });
+      await assert.rejects(
+        () => caller.stats(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "BAD_REQUEST",
+      );
     } finally {
-      resp.setClientFactory(prevFactory);
+      valkeyClient.resetClientFactory();
     }
   });
 
-  it("runs scanKeys, getKey across all RESP types, setKey, deleteKey, and stats over ConnectRPC", async () => {
-    const password = "valkey-test-password";
-    const mockResp = await startMockRespServer(password);
+  it("runs scanKeys, getKey across all Valkey types, setKey, deleteKey, and stats over ConnectRPC", async () => {
+    const stub = createInMemoryValkeyClient();
+    valkeyClient.setClientFactory(async () => stub.client);
+
     const token = "valkey-plugin-secret-token";
     const server = await createTestServer(plugin, {
       token,
@@ -579,9 +389,9 @@ describe("@moonrake/plugin-valkey", () => {
         componentType: "valkey",
         actor: { user: "editor", groups: ["moonrake:editors"] },
         outputs: {
-          VALKEY_HOST: mockResp.host,
-          VALKEY_PORT: String(mockResp.port),
-          VALKEY_PASSWORD: password,
+          VALKEY_HOST: "127.0.0.1",
+          VALKEY_PORT: "6379",
+          VALKEY_PASSWORD: "valkey-test-password",
         },
       },
     });
@@ -672,7 +482,7 @@ describe("@moonrake/plugin-valkey", () => {
         ],
       });
 
-      // 5. setKey (string with TTL) and read back
+      // 5. setKey (string + hash with TTL) and read back
       const setRes = await server.caller.setKey({
         key: "session:abc",
         type: "string",
@@ -694,6 +504,21 @@ describe("@moonrake/plugin-valkey", () => {
         value: "active",
       });
 
+      await server.caller.setKey({
+        key: "profile:2",
+        type: "hash",
+        value: { plan: "pro" },
+        ttlSeconds: 60,
+      });
+      const hashBack = await server.caller.getKey({ key: "profile:2" });
+      assert.deepEqual(hashBack, {
+        key: "profile:2",
+        exists: true,
+        type: "hash",
+        ttl: 60,
+        value: { plan: "pro" },
+      });
+
       // 6. deleteKey and confirm missing
       const delRes = await server.caller.deleteKey({ keys: ["session:abc"] });
       assert.deepEqual(delRes, { deleted: 1 });
@@ -707,8 +532,8 @@ describe("@moonrake/plugin-valkey", () => {
         value: null,
       });
     } finally {
+      valkeyClient.resetClientFactory();
       await server.close();
-      await mockResp.close();
     }
   });
 });

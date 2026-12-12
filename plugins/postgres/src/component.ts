@@ -6,9 +6,7 @@ export const postgresSettings = z.object({
   version: z.enum(["15", "16", "17"]).default("17").meta({
     title: "PostgreSQL Version",
     description: "PostgreSQL major version",
-    widget: "select",
     group: "Engine",
-    order: 1,
   }),
   database: z
     .string()
@@ -20,10 +18,7 @@ export const postgresSettings = z.object({
       description: "Default database created on initialization",
       examples: ["app"],
       readOnly: true,
-      widget: "text",
       group: "Database",
-      immutable: true,
-      order: 2,
     }),
   username: z
     .string()
@@ -35,10 +30,7 @@ export const postgresSettings = z.object({
       description: "Primary PostgreSQL superuser role",
       examples: ["postgres"],
       readOnly: true,
-      widget: "text",
       group: "Database",
-      immutable: true,
-      order: 3,
     }),
   storageSize: z
     .string()
@@ -47,10 +39,7 @@ export const postgresSettings = z.object({
       title: "Storage Size",
       description: "Persistent volume size (e.g. 10Gi, 50Gi)",
       examples: ["10Gi", "50Gi"],
-      widget: "text",
       group: "Storage & Resources",
-      placeholder: "10Gi",
-      order: 4,
     }),
   cpu: z
     .string()
@@ -59,10 +48,7 @@ export const postgresSettings = z.object({
       title: "CPU",
       description: "CPU allocation for the PostgreSQL container",
       examples: ["500m", "1000m"],
-      widget: "text",
       group: "Storage & Resources",
-      placeholder: "500m",
-      order: 5,
     }),
   memory: z
     .string()
@@ -71,17 +57,12 @@ export const postgresSettings = z.object({
       title: "Memory",
       description: "Memory allocation for the PostgreSQL container",
       examples: ["512Mi", "2Gi"],
-      widget: "text",
       group: "Storage & Resources",
-      placeholder: "512Mi",
-      order: 6,
     }),
   maxConnections: z.number().int().min(10).max(5000).default(100).meta({
     title: "Max Connections",
     description: "Maximum concurrent client connections",
-    widget: "number",
     group: "Tuning",
-    order: 7,
   }),
   sharedBuffers: z
     .string()
@@ -90,10 +71,7 @@ export const postgresSettings = z.object({
       title: "Shared Buffers",
       description: "Memory allocated to PostgreSQL shared buffers",
       examples: ["256MB", "1GB"],
-      widget: "text",
       group: "Tuning",
-      placeholder: "256MB",
-      order: 8,
     }),
 });
 

@@ -6,7 +6,6 @@ export const clickhouseSettings = z.object({
   version: z.enum(["24.8", "24.12", "25.1", "25.3"]).default("25.3").meta({
     title: "Version",
     description: "ClickHouse server image version",
-    widget: "select",
     scope: "project",
     group: "Engine",
   }),
@@ -14,8 +13,6 @@ export const clickhouseSettings = z.object({
     title: "Database",
     description: "Default database name created at startup",
     readOnly: true,
-    immutable: true,
-    widget: "text",
     scope: "component",
     group: "Database",
   }),
@@ -23,8 +20,6 @@ export const clickhouseSettings = z.object({
     title: "Username",
     description: "ClickHouse user name",
     readOnly: true,
-    immutable: true,
-    widget: "text",
     scope: "component",
     group: "Database",
   }),
@@ -36,15 +31,12 @@ export const clickhouseSettings = z.object({
       title: "Storage Size",
       description: "Persistent volume size for table data",
       examples: ["20Gi"],
-      placeholder: "20Gi",
-      widget: "text",
       scope: "environment",
       group: "Storage",
     }),
   maxMemoryUsageGb: z.number().int().min(1).max(512).default(4).meta({
     title: "Max Memory Usage",
     description: "Maximum memory usage per query in GiB",
-    widget: "number",
     scope: "environment",
     group: "Resources",
     unit: "GiB",
@@ -57,8 +49,6 @@ export const clickhouseSettings = z.object({
       title: "CPU",
       description: "CPU request and limit (e.g. 1000m, 2)",
       examples: ["1000m", "2"],
-      placeholder: "1000m",
-      widget: "text",
       scope: "environment",
       group: "Resources",
     }),
@@ -70,8 +60,6 @@ export const clickhouseSettings = z.object({
       title: "Memory",
       description: "Memory request and limit (e.g. 2Gi, 8Gi)",
       examples: ["2Gi", "8Gi"],
-      placeholder: "2Gi",
-      widget: "text",
       scope: "environment",
       group: "Resources",
     }),
@@ -121,7 +109,14 @@ export const clickhouse = defineComponent({
     const connection = clickhouseClient.resolveConnection({
       outputs: ctx.outputs,
       settings: ctx.settings,
+      serviceHost: ctx.serviceHost,
+      requireOutput: ctx.requireOutput,
     });
-    return next({ connection });
+    const client = clickhouseClient.createClient(connection);
+    try {
+      return await next({ connection, client });
+    } finally {
+      await client.close();
+    }
   },
 });

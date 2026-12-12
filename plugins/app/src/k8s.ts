@@ -13,7 +13,7 @@ import {
   type V1PodList,
   type V1ReplicaSetList,
 } from "@kubernetes/client-node";
-import { PluginError, type PluginErrorCode } from "@moonrake/plugin";
+import { PluginError } from "@moonrake/plugin";
 
 export interface K8sContainerSpec {
   readonly name: string;
@@ -244,16 +244,6 @@ function mapReplicaSetList(list: V1ReplicaSetList): K8sReplicaSetSummary[] {
   return mapped.sort((a, b) => b.revision - a.revision);
 }
 
-function httpStatusToPluginErrorCode(status: number): PluginErrorCode {
-  if (status === 400 || status === 422) return "BAD_REQUEST";
-  if (status === 401) return "UNAUTHORIZED";
-  if (status === 403) return "FORBIDDEN";
-  if (status === 404) return "NOT_FOUND";
-  if (status === 409) return "CONFLICT";
-  if (status >= 500) return "UNAVAILABLE";
-  return "INTERNAL";
-}
-
 function extractBodyMessage(body: unknown): string | undefined {
   if (typeof body === "string" && body.trim().length > 0) {
     try {
@@ -275,19 +265,19 @@ function extractBodyMessage(body: unknown): string | undefined {
   return undefined;
 }
 
-function toPluginError(err: unknown): unknown {
+function toPluginError(err: unknown): PluginError {
   if (err instanceof PluginError) {
     return err;
   }
   if (err instanceof ApiException) {
     const detail = extractBodyMessage(err.body) ?? err.message;
-    return new PluginError(
-      httpStatusToPluginErrorCode(err.code),
+    return PluginError.fromHttpStatus(
+      err.code,
       `Kubernetes API ${err.code}: ${detail}`,
       { cause: err },
     );
   }
-  return err;
+  return PluginError.fromError(err, "Kubernetes API request failed");
 }
 
 function isNotFoundError(err: unknown): boolean {

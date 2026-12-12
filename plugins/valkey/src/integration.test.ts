@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { PluginError } from "@moonrake/plugin";
+import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
+import { GenericContainer, Wait } from "testcontainers";
+import { plugin } from "./plugin.ts";
+
+const CONNECT_CODE_UNAUTHENTICATED = 16;
+
+function isUnauthenticatedConnectError(err: unknown): boolean {
+  if (!(err instanceof Error) || err.name !== "ConnectError") {
+    return false;
+  }
+  const hasCode = "code" in err && err.code === CONNECT_CODE_UNAUTHENTICATED;
+  const upperMsg = err.message.toUpperCase();
+  return (
+    hasCode &&
+    (upperMsg.includes("WRONGPASS") ||
+      upperMsg.includes("NOAUTH") ||
+      upperMsg.includes("UNAUTHENTICATED"))
+  );
+}
+
+describe("@moonrake/plugin-valkey integration (real Valkey container)", () => {
+  it("runs stats, setKey, getKey, scanKeys, deleteKey, and auth errors against live Valkey", async () => {
+    const password = "valkey-it-secret-password";
+    const container = await new GenericContainer("valkey/valkey:8-alpine")
+      .withExposedPorts(6379)
+      .withCommand(["valkey-server", "--requirepass", password])
+      .withWaitStrategy(Wait.forLogMessage("Ready to accept connections"))
+      .start();
+
+    try {
+      const host = container.getHost();
+      const port = String(container.getMappedPort(6379));
+      const baseContext = {
+        project: "acme",
+        environment: "integration",
+        namespace: "acme-integration",
+        component: "cache",
+        componentType: "valkey",
+        actor: { user: "editor", groups: ["moonrake:editors"] },
+        outputs: {
+          VALKEY_HOST: host,
+          VALKEY_PORT: port,
+          VALKEY_PASSWORD: password,
+        },
+      };
+
+      const server = await createTestServer(plugin, {
+        token: "valkey-integration-token",
+        context: baseContext,
+      });
+
+      try {
+        // 1. stats against real Valkey
+        const statsRes = await server.caller.stats();
+        assert.equal(statsRes.pong, "PONG");
+        assert.ok(
+          statsRes.version.length > 0 && statsRes.version !== "unknown",
+          `expected real Valkey version, got "${statsRes.version}"`,
+        );
+        assert.ok(
+          statsRes.uptimeSeconds >= 0,
+          `expected non-negative uptime, got ${statsRes.uptimeSeconds}`,
+        );
+        assert.ok(
+          statsRes.connectedClients >= 1,
+          `expected connectedClients >= 1, got ${statsRes.connectedClients}`,
+        );
+
+        // 2. setKey (string + TTL) -> getKey
+        const key = "integration:session:42";
+        const setRes = await server.caller.setKey({
+          key,
+          type: "string",
+          value: "active-session-payload",
+          ttlSeconds: 120,
+        });
+        assert.deepEqual(setRes, {
+          key,
+          type: "string",
+          ok: true,
+        });
+
+        const getRes = await server.caller.getKey({ key });
+        assert.equal(getRes.key, key);
+        assert.equal(getRes.exists, true);
+        assert.equal(getRes.type, "string");
+        assert.equal(getRes.value, "active-session-payload");
+        assert.ok(
+          getRes.ttl > 0 && getRes.ttl <= 120,
+          `expected TTL in (0, 120], got ${getRes.ttl}`,
+        );
+
+        // 3. scanKeys finds the key matching pattern
+        const scannedKeys: { key: string; type: string; ttl: number }[] = [];
+        let cursor = "0";
+        do {
+          const scanRes = await server.caller.scanKeys({
+            pattern: "integration:*",
+            cursor,
+            count: 50,
+          });
+          scannedKeys.push(...scanRes.keys);
+          cursor = scanRes.cursor;
+        } while (cursor !== "0");
+
+        const found = scannedKeys.find((entry) => entry.key === key);
+        assert.ok(found, `expected scanKeys to find "${key}"`);
+        assert.equal(found.type, "string");
+        assert.ok(found.ttl > 0);
+
+        // 4. deleteKey -> getKey confirms deletion
+        const delRes = await server.caller.deleteKey({ keys: [key] });
+        assert.deepEqual(delRes, { deleted: 1 });
+
+        const missingRes = await server.caller.getKey({ key });
+        assert.deepEqual(missingRes, {
+          key,
+          exists: false,
+          type: "none",
+          ttl: -2,
+          value: null,
+        });
+      } finally {
+        await server.close();
+      }
+
+      // 5. Wrong password maps to PluginError("UNAUTHORIZED") and ConnectError(Unauthenticated)
+      const wrongPasswordContext = {
+        ...baseContext,
+        outputs: {
+          VALKEY_HOST: host,
+          VALKEY_PORT: port,
+          VALKEY_PASSWORD: "definitely-wrong-password",
+        },
+      };
+
+      const badCaller = createTestCaller(plugin, wrongPasswordContext);
+      await assert.rejects(
+        () => badCaller.stats(),
+        (err: unknown) =>
+          err instanceof PluginError && err.code === "UNAUTHORIZED",
+      );
+
+      const badServer = await createTestServer(plugin, {
+        token: "valkey-integration-token",
+        context: wrongPasswordContext,
+      });
+      try {
+        await assert.rejects(
+          () => badServer.caller.stats(),
+          (err: unknown) => isUnauthenticatedConnectError(err),
+        );
+      } finally {
+        await badServer.close();
+      }
+    } finally {
+      await container.stop();
+    }
+  });
+});

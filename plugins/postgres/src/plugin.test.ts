@@ -76,11 +76,13 @@ describe("@moonrake/plugin-postgres", () => {
     assert.equal(dbProp.readOnly, true);
     assert.deepEqual(dbProp.examples, ["app"]);
     assert.equal(dbProp["x-moonrake"]?.group, "Database");
-    assert.equal(dbProp["x-moonrake"]?.immutable, true);
+    assert.equal(dbProp["x-moonrake"]?.immutable, undefined);
+    assert.equal(dbProp["x-moonrake"]?.widget, undefined);
 
     const versionProp = ct.settingsSchema.properties["version"];
     assert.ok(versionProp);
-    assert.equal(versionProp["x-moonrake"]?.widget, "select");
+    assert.deepEqual(versionProp.enum, ["15", "16", "17"]);
+    assert.equal(versionProp["x-moonrake"]?.widget, undefined);
     assert.equal(versionProp["x-moonrake"]?.group, "Engine");
 
     assert.deepEqual(

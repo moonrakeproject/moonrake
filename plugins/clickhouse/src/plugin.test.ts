@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   createCanProxy,
+  PluginError,
   serializeManifest,
   toManifestPanels,
 } from "@moonrake/plugin";
@@ -26,6 +27,8 @@ interface MockClickHouseServer {
   readonly requests: CapturedRequest[];
   readonly close: () => Promise<void>;
 }
+
+const EXPECTED_AUTH_HEADER = `Basic ${Buffer.from("analytics:ch-secret-pass").toString("base64")}`;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -67,11 +70,19 @@ async function startMockClickHouse(): Promise<MockClickHouseServer> {
       });
 
       const parsedUrl = new URL(reqUrl, "http://127.0.0.1");
-      const user = req.headers["x-clickhouse-user"];
-      const key = req.headers["x-clickhouse-key"];
-      if (user !== "analytics" || key !== "ch-secret-pass") {
+      if (req.headers["authorization"] !== EXPECTED_AUTH_HEADER) {
         res.writeHead(401, { "content-type": "text/plain" });
-        res.end("Authentication failed");
+        res.end(
+          "Code: 516. DB::Exception: analytics: Authentication failed. (AUTHENTICATION_FAILED) (version 24.8.1.1)",
+        );
+        return;
+      }
+
+      if (body.trim().toUpperCase().startsWith("BAD SQL")) {
+        res.writeHead(400, { "content-type": "text/plain" });
+        res.end(
+          "Code: 62. DB::Exception: Syntax error: failed at position 1. (SYNTAX_ERROR) (version 24.8.1.1)",
+        );
         return;
       }
 
@@ -81,7 +92,10 @@ async function startMockClickHouse(): Promise<MockClickHouseServer> {
           res.end("Expected readonly=1 for system.parts query");
           return;
         }
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "X-ClickHouse-Format": "JSON",
+        });
         res.end(
           JSON.stringify({
             meta: [
@@ -127,7 +141,9 @@ async function startMockClickHouse(): Promise<MockClickHouseServer> {
       if (body.trim().toUpperCase().startsWith("CREATE TABLE")) {
         if (parsedUrl.searchParams.get("readonly") === "1") {
           res.writeHead(403, { "content-type": "text/plain" });
-          res.end("Cannot execute DDL in readonly mode");
+          res.end(
+            "Code: 164. DB::Exception: Cannot execute query in readonly mode. (READONLY) (version 24.8.1.1)",
+          );
           return;
         }
         res.writeHead(200, {
@@ -142,7 +158,10 @@ async function startMockClickHouse(): Promise<MockClickHouseServer> {
         return;
       }
 
-      res.writeHead(200, { "content-type": "application/json" });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "X-ClickHouse-Format": "JSON",
+      });
       res.end(
         JSON.stringify({
           meta: [
@@ -337,15 +356,16 @@ describe("clickhouse plugin", () => {
       const queryReqUrl = new URL(lastQueryReq.url, mockCh.baseUrl);
       assert.equal(queryReqUrl.searchParams.get("readonly"), "1");
       assert.equal(queryReqUrl.searchParams.get("database"), "analytics");
+      assert.equal(queryReqUrl.searchParams.get("default_format"), "JSON");
       assert.equal(queryReqUrl.searchParams.get("max_result_rows"), "100");
-      assert.equal(lastQueryReq.headers["x-clickhouse-user"], "analytics");
-      assert.equal(lastQueryReq.headers["x-clickhouse-key"], "ch-secret-pass");
-      assert.match(lastQueryReq.body, /FORMAT JSON$/);
+      assert.equal(lastQueryReq.headers["authorization"], EXPECTED_AUTH_HEADER);
+      assert.equal(lastQueryReq.body, "SELECT id, event FROM events");
 
       const execData = await caller.execute({
         sql: "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id",
       });
       assert.equal(execData.rowCount, 0);
+      assert.equal(execData.statistics.elapsed, 0.0042);
       const execReq = mockCh.requests[1];
       assert.ok(execReq !== undefined);
       const execReqUrl = new URL(execReq.url, mockCh.baseUrl);
@@ -356,6 +376,24 @@ describe("clickhouse plugin", () => {
       assert.equal(sizesData.totalBytesOnDisk, 5242880);
       assert.equal(sizesData.totalUncompressedBytes, 24117248);
       assert.equal(sizesData.tables.length, 2);
+
+      await assert.rejects(
+        () => caller.query({ sql: "CREATE TABLE blocked (id UInt64)" }),
+        (err: unknown) => {
+          assert.ok(err instanceof PluginError);
+          assert.equal(err.code, "FORBIDDEN");
+          return true;
+        },
+      );
+
+      await assert.rejects(
+        () => caller.query({ sql: "BAD SQL" }),
+        (err: unknown) => {
+          assert.ok(err instanceof PluginError);
+          assert.equal(err.code, "BAD_REQUEST");
+          return true;
+        },
+      );
     } finally {
       await mockCh.close();
     }

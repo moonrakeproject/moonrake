@@ -11,7 +11,8 @@ import {
   toManifestPanels,
 } from "@moonrake/plugin";
 import { createTestCaller, createTestServer } from "@moonrake/plugin/test";
-import { MeiliClientError, meiliClient } from "./meili_client.ts";
+import { MeilisearchApiError } from "meilisearch";
+import { meiliClient } from "./meili_client.ts";
 import panels from "./panels.ts";
 import { plugin } from "./plugin.ts";
 
@@ -535,16 +536,16 @@ describe("@moonrake/plugin-meilisearch", () => {
         "genre",
       ]);
 
-      await client.deleteDocuments({
+      await client.deleteDocument({
         indexUid: "books",
-        documentIds: ["2"],
+        documentId: "2",
       });
       await assert.rejects(
         () => client.getDocument({ indexUid: "books", documentId: "2" }),
         (err: unknown) =>
-          err instanceof MeiliClientError &&
-          err.status === 404 &&
-          err.code === "document_not_found",
+          err instanceof MeilisearchApiError &&
+          err.response.status === 404 &&
+          err.cause?.code === "document_not_found",
       );
 
       await client.deleteIndex({ uid: "books" });
@@ -559,9 +560,9 @@ describe("@moonrake/plugin-meilisearch", () => {
       await assert.rejects(
         () => badClient.listIndexes(),
         (err: unknown) =>
-          err instanceof MeiliClientError &&
-          err.status === 401 &&
-          err.code === "invalid_api_key",
+          err instanceof MeilisearchApiError &&
+          err.response.status === 401 &&
+          err.cause?.code === "invalid_api_key",
       );
     } finally {
       await closeHttp(mockServer);

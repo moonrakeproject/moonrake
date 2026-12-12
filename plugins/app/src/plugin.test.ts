@@ -248,11 +248,15 @@ describe("@moonrake/plugin-app", () => {
     assert.equal(compiled.properties["sourceType"]?.title, "Source Type");
     assert.equal(
       compiled.properties["sourceType"]?.["x-moonrake"]?.widget,
-      "select",
+      undefined,
     );
     assert.equal(
       compiled.properties["sourceType"]?.["x-moonrake"]?.group,
       "Source",
+    );
+    assert.equal(
+      compiled.properties["command"]?.["x-moonrake"]?.widget,
+      "tags",
     );
     assert.equal(compiled.properties["port"]?.["x-moonrake"]?.group, "Runtime");
     assert.equal(

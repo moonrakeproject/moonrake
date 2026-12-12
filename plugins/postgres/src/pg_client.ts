@@ -10,8 +10,7 @@ export interface PgConnectionConfig {
 }
 
 export interface ResolvePgConnectionArgs {
-  readonly component: string;
-  readonly namespace: string;
+  readonly serviceHost: string;
   readonly settings: {
     readonly database?: string;
     readonly username?: string;
@@ -85,11 +84,7 @@ function resolveConnectionConfig(
     return { connectionString: databaseUrl };
   }
 
-  const host =
-    args.outputs["PGHOST"] ??
-    (args.component && args.namespace
-      ? `${args.component}.${args.namespace}.svc`
-      : "127.0.0.1");
+  const host = args.outputs["PGHOST"] || args.serviceHost || "127.0.0.1";
   const portRaw = args.outputs["PGPORT"] ?? "5432";
   const parsedPort = Number.parseInt(portRaw, 10);
   const port =
@@ -153,7 +148,12 @@ function createDefaultRunner(): PgRunner {
         };
 
     const client = new ClientCtor(clientConfig);
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (err) {
+      await client.end().catch(() => undefined);
+      throw PluginError.fromError(err, "Failed to connect to PostgreSQL");
+    }
 
     const start = performance.now();
     try {
@@ -181,7 +181,7 @@ function createDefaultRunner(): PgRunner {
       if (args.readOnly) {
         await client.query("ROLLBACK").catch(() => undefined);
       }
-      throw err;
+      throw PluginError.fromError(err, "PostgreSQL query failed");
     } finally {
       await client.end().catch(() => undefined);
     }

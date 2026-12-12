@@ -1,44 +1,74 @@
-# NATS Moonrake Plugin
+# Moonrake NATS Plugin
 
-Official Moonrake plugin providing managed NATS & JetStream messaging (`nats` component type), stream/consumer management, message publishing, and live subject watching over ConnectRPC server-streaming.
+Official Moonrake plugin providing managed NATS & JetStream messaging (`nats` component type), stream and consumer management, message publishing, and live subject watching over ConnectRPC server-streaming.
 
-## Features
+Licensed under the [Apache License 2.0](LICENSE).
 
-- **Component Type (`nats`)**: StatefulSet with JetStream (`-js`) + PersistentVolumeClaim + authentication Secret + ClusterIP Service.
-- **Outputs**: `NATS_HOST`, `NATS_PORT`, `NATS_USER`, sensitive `NATS_PASSWORD`, and sensitive `NATS_URL`.
-- **Zero Kubernetes RBAC Permissions**: Runs without any Kubernetes API access.
-- **Actions**:
-  - `streams.list` (`streams-list`, `viewer`): List JetStream streams and message/byte/consumer statistics.
-  - `streams.consumers` (`streams-consumers`, `viewer`): List consumers configured on a JetStream stream.
-  - `streams.create` (`streams-create`, `editor`, mutating): Create a new JetStream stream.
-  - `subjects.publish` (`subjects-publish`, `editor`, mutating): Publish a message (with optional headers) to a subject.
-  - `subjects.watch` (`subjects-watch`, `viewer`, **streaming**): Server-streaming ConnectRPC `StreamAction` subscribing to a NATS subject pattern (e.g. `orders.>`) and yielding live message events until cancelled.
-- **Panels** (`src/panels.ts`):
-  - **Streams & Subjects** (`src/panels/streams.tsx`): JetStream stream/consumer explorer, stream creation, message publisher, and live subject watcher with JSON payload inspector.
+## Installation
 
-## Development
+```bash
+moonrake plugin install ghcr.io/moonrakeproject/plugin-nats:0.1.0
+```
+
+## Component Type: `nats`
+
+- **Chart:** `charts/nats` (StatefulSet with JetStream `-js` + PersistentVolumeClaim + authentication Secret + ClusterIP Service)
+- **Kubernetes RBAC Permissions:** None required (zero Kubernetes API permissions)
+
+### Settings
+
+| Field              | Type               | Default  | Description                                              |
+| ------------------ | ------------------ | -------- | -------------------------------------------------------- |
+| `version`          | `"2.10" \| "2.11"` | `"2.11"` | NATS server version                                      |
+| `username`         | `string`           | `"nats"` | Client authentication username                           |
+| `jetstreamEnabled` | `boolean`          | `true`   | Enable JetStream persistence engine (`-js`)              |
+| `maxMemoryMb`      | `integer`          | `256`    | JetStream maximum in-memory storage in MB (`32`–`65536`) |
+| `maxStorageGb`     | `integer`          | `10`     | JetStream maximum file storage in GB (`1`–`1024`)        |
+| `storageSize`      | `string`           | `"10Gi"` | Persistent volume size for JetStream store               |
+| `maxPayloadKb`     | `integer`          | `1024`   | Maximum NATS message payload size in KB (`64`–`65536`)   |
+
+### Outputs
+
+- `NATS_HOST` — Cluster DNS hostname for NATS
+- `NATS_PORT` — NATS client TCP port
+- `NATS_USER` — NATS client username
+- `NATS_PASSWORD` _(sensitive)_ — NATS client password
+- `NATS_URL` _(sensitive)_ — Authenticated NATS connection URL
+
+### Actions
+
+- `streams.list` (`viewer`) — List JetStream streams and message/byte/consumer statistics
+- `streams.consumers` (`viewer`) — List consumers configured on a JetStream stream
+- `streams.create` (`editor`, mutating) — Create a new JetStream stream
+- `subjects.publish` (`editor`, mutating) — Publish a message (with optional headers) to a subject
+- `subjects.watch` (`viewer`, **streaming**) — Server-streaming ConnectRPC action subscribing to a NATS subject pattern (e.g. `orders.>`) and yielding live message events
+
+### Panels
+
+- **Streams & Subjects** (`streams`) — JetStream stream/consumer explorer, stream creation, message publisher, and live subject watcher with JSON payload inspector
+
+## Local Development
+
+The plugin uses the Moonrake plugin SDK layout: `src/component.ts` (component & Zod settings), `src/plugin.ts` (actions), `src/api.ts` (typed React RPC client), `src/panels.ts` (lazy UI panels), and `migrations/` (Drizzle-style `gojq` schema migrations).
 
 ```bash
 npm install
-npm run dev
-npm run serve
-npm run typecheck
-npm test
+npm run dev              # Local plugin dev server with hot-reloading UI
+npm run serve            # Serve ConnectRPC backend directly via moonrake serve
+npm run typecheck        # Type-check with tsc --noEmit
+npm test                 # Run unit tests
+npm run test:integration # Run Testcontainers NATS JetStream integration tests (requires Docker)
+npm run build            # Bundle UI panels, migrations, and OCI plugin artifact
 ```
 
-## Schema Migrations
-
-When you change settings in `src/component.ts`, generate a `gojq` (`.jq`) migration and update `migrations/meta/_journal.json`:
+When changing settings in `src/component.ts`, generate a `.jq` migration and update `migrations/meta/_journal.json`:
 
 ```bash
 npm run migrate
 ```
 
-## Building & Publishing
+## Contributing & Security
 
-`moonrake build` bundles `src/panels.ts` into a lazy ESM UI bundle, packages `migrations/`, and auto-generates a hardened default backend Helm chart:
-
-```bash
-npm run build
-npm run build -- --push ghcr.io/moonrakeproject/plugin-nats:v0.1.0
-```
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for development conventions and monorepo PR guidelines.
+- Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
+- Licensed under [Apache-2.0](LICENSE).

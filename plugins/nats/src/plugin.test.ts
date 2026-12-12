@@ -118,7 +118,9 @@ describe("@moonrake/plugin-nats", () => {
     const storageProp = ct.settingsSchema.properties["storageSize"];
     assert.ok(storageProp);
     assert.deepEqual(storageProp.examples, ["10Gi", "50Gi"]);
-    assert.equal(storageProp["x-moonrake"]?.placeholder, "10Gi");
+    assert.equal(storageProp["x-moonrake"]?.placeholder, undefined);
+    assert.equal(storageProp["x-moonrake"]?.widget, undefined);
+    assert.equal(storageProp["x-moonrake"]?.group, "Storage");
 
     assert.deepEqual(
       ct.outputs.map((o) => o.name),

@@ -10,20 +10,15 @@ export const keycloakSettings = z.object({
       title: "Database URL",
       description:
         "PostgreSQL connection URL (wire a sibling database via ${{ postgres.DATABASE_URL }})",
-      format: "password",
       writeOnly: true,
       examples: ["${{ postgres.DATABASE_URL }}"],
-      placeholder: "${{ postgres.DATABASE_URL }}",
-      widget: "text",
       varRef: true,
-      secret: true,
       scope: "environment",
       group: "Database",
     }),
   version: z.enum(["25.0", "26.0", "26.1"]).default("26.1").meta({
     title: "Version",
     description: "Keycloak server image version",
-    widget: "select",
     scope: "project",
     group: "Engine",
   }),
@@ -31,8 +26,6 @@ export const keycloakSettings = z.object({
     title: "Admin User",
     description: "Bootstrap administrator username",
     readOnly: true,
-    immutable: true,
-    widget: "text",
     scope: "component",
     group: "Authentication",
   }),
@@ -43,22 +36,18 @@ export const keycloakSettings = z.object({
       title: "Hostname",
       description: "Public hostname for Keycloak (optional)",
       examples: ["auth.example.com"],
-      placeholder: "auth.example.com",
-      widget: "text",
       scope: "environment",
       group: "Networking",
     }),
   proxyHeaders: z.enum(["xforwarded", "forwarded"]).default("xforwarded").meta({
     title: "Proxy Headers",
     description: "Reverse proxy header mode",
-    widget: "select",
     scope: "environment",
     group: "Networking",
   }),
   replicas: z.number().int().min(1).max(10).default(1).meta({
     title: "Replicas",
     description: "Number of Keycloak replicas",
-    widget: "number",
     scope: "environment",
     group: "Scaling",
   }),
@@ -70,8 +59,6 @@ export const keycloakSettings = z.object({
       title: "CPU",
       description: "CPU request and limit (e.g. 500m, 2)",
       examples: ["500m", "2"],
-      placeholder: "500m",
-      widget: "text",
       scope: "environment",
       group: "Resources",
     }),
@@ -83,8 +70,6 @@ export const keycloakSettings = z.object({
       title: "Memory",
       description: "Memory request and limit (e.g. 1Gi, 2Gi)",
       examples: ["1Gi", "2Gi"],
-      placeholder: "1Gi",
-      widget: "text",
       scope: "environment",
       group: "Resources",
     }),
@@ -120,7 +105,9 @@ export const keycloak = defineComponent({
     const connection = keycloakClient.resolveConnection({
       outputs: ctx.outputs,
       settings: ctx.settings,
+      requireOutput: ctx.requireOutput,
     });
-    return next({ connection });
+    const client = await keycloakClient.getClientFactory()(connection);
+    return next({ connection, client });
   },
 });

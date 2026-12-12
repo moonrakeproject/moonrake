@@ -24,9 +24,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Source",
-        "order": 4,
-        "placeholder": "main",
-        "widget": "text"
+        "order": 4
       }
     },
     "command": {
@@ -51,9 +49,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Resources",
-        "order": 10,
-        "placeholder": "250m",
-        "widget": "text"
+        "order": 10
       }
     },
     "githubRepo": {
@@ -64,9 +60,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Source",
-        "order": 3,
-        "placeholder": "owner/repo",
-        "widget": "text"
+        "order": 3
       }
     },
     "healthCheckPath": {
@@ -77,9 +71,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Runtime",
-        "order": 9,
-        "placeholder": "/healthz",
-        "widget": "text"
+        "order": 9
       }
     },
     "image": {
@@ -90,9 +82,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Source",
-        "order": 1,
-        "placeholder": "ghcr.io/org/app",
-        "widget": "text"
+        "order": 1
       }
     },
     "memory": {
@@ -103,9 +93,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Resources",
-        "order": 11,
-        "placeholder": "256Mi",
-        "widget": "text"
+        "order": 11
       }
     },
     "port": {
@@ -118,8 +106,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "Runtime",
-        "order": 5,
-        "widget": "number"
+        "order": 5
       }
     },
     "replicas": {
@@ -131,8 +118,7 @@
       "type": "integer",
       "x-moonrake": {
         "group": "Scaling",
-        "order": 6,
-        "widget": "number"
+        "order": 6
       }
     },
     "sourceType": {
@@ -143,8 +129,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Source",
-        "order": 0,
-        "widget": "select"
+        "order": 0
       }
     },
     "tag": {
@@ -155,9 +140,7 @@
       "type": "string",
       "x-moonrake": {
         "group": "Source",
-        "order": 2,
-        "placeholder": "v1.0.0",
-        "widget": "text"
+        "order": 2
       }
     }
   },

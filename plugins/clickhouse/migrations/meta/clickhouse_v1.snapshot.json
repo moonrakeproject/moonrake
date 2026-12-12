@@ -12,9 +12,7 @@
       "x-moonrake": {
         "group": "Resources",
         "order": 5,
-        "placeholder": "1000m",
-        "scope": "environment",
-        "widget": "text"
+        "scope": "environment"
       }
     },
     "database": {
@@ -27,10 +25,8 @@
       "type": "string",
       "x-moonrake": {
         "group": "Database",
-        "immutable": true,
         "order": 1,
-        "scope": "component",
-        "widget": "text"
+        "scope": "component"
       }
     },
     "maxMemoryUsageGb": {
@@ -44,8 +40,7 @@
         "group": "Resources",
         "order": 4,
         "scope": "environment",
-        "unit": "GiB",
-        "widget": "number"
+        "unit": "GiB"
       }
     },
     "memory": {
@@ -58,9 +53,7 @@
       "x-moonrake": {
         "group": "Resources",
         "order": 6,
-        "placeholder": "2Gi",
-        "scope": "environment",
-        "widget": "text"
+        "scope": "environment"
       }
     },
     "storageSize": {
@@ -73,9 +66,7 @@
       "x-moonrake": {
         "group": "Storage",
         "order": 3,
-        "placeholder": "20Gi",
-        "scope": "environment",
-        "widget": "text"
+        "scope": "environment"
       }
     },
     "username": {
@@ -88,10 +79,8 @@
       "type": "string",
       "x-moonrake": {
         "group": "Database",
-        "immutable": true,
         "order": 2,
-        "scope": "component",
-        "widget": "text"
+        "scope": "component"
       }
     },
     "version": {
@@ -103,8 +92,7 @@
       "x-moonrake": {
         "group": "Engine",
         "order": 0,
-        "scope": "project",
-        "widget": "select"
+        "scope": "project"
       }
     }
   },
