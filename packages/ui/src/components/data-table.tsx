@@ -321,7 +321,7 @@ function DataTable<T>({
     [selectedIds, updateSelection],
   );
 
-  const cellPad = compact ? "px-2.5 py-1.5" : "px-3 py-2";
+  const cellPad = compact ? "px-3 py-2" : "px-3.5 py-2.5";
   const showToolbar = searchable || Boolean(toolbar) || (selectable && selectedIds.size > 0);
   const startItem =
     effectiveTotal === 0 ? 0 : (currentPage - 1) * pageSize + 1;
@@ -349,7 +349,7 @@ function DataTable<T>({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={searchPlaceholder}
                 aria-label={searchPlaceholder}
-                className="h-7.5 w-full rounded-md border border-input bg-background pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                className="h-8 w-full rounded-md border border-input bg-background pr-7 pl-8 text-[13px] text-foreground placeholder:text-muted-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
               />
               {query && (
                 <button
@@ -377,10 +377,10 @@ function DataTable<T>({
       )}
 
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-left text-xs">
+        <table className="w-full border-collapse text-left text-[13px]">
           <thead
             className={cn(
-              "border-b border-border bg-surface text-muted-foreground",
+              "border-b border-border bg-surface text-xs text-muted-foreground",
               stickyHeader && "sticky top-0 z-10",
             )}
           >
@@ -427,7 +427,7 @@ function DataTable<T>({
                         type="button"
                         onClick={() => toggleSort(col.id)}
                         className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 font-medium text-muted-foreground transition-colors hover:text-foreground",
+                          "inline-flex min-h-6 cursor-pointer items-center gap-1 py-0.5 font-medium text-muted-foreground transition-colors hover:text-foreground",
                           align === "right" && "flex-row-reverse",
                         )}
                       >
