@@ -60,6 +60,7 @@ func testPluginManifest(name, version, apiVersion string, perms []moonrakev1alph
 		Description:      "Managed PostgreSQL instances",
 		Version:          version,
 		PluginAPIVersion: apiVersion,
+		UIEntry:          "entry.js",
 		ComponentTypes: []oci.ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
@@ -71,7 +72,6 @@ func testPluginManifest(name, version, apiVersion string, perms []moonrakev1alph
 			ID:             "backups",
 			Title:          "Backups",
 			ComponentTypes: []string{"postgres"},
-			Entrypoint:     "panels/backups.js",
 		}},
 		Actions: []oci.ActionManifest{{
 			ID:             "snapshot",
@@ -438,12 +438,14 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 	ref := regHost + "/moonrake/plugin-pg:1.0.0"
 
 	uiTar, err := oci.BuildTarGz(map[string][]byte{
-		"panels/backups.js":  []byte("export const panel = 'backups';"),
-		"panels/helper.mjs":  []byte("export const helper = true;"),
-		"styles/panel.css":   []byte(".pg { display: block; }"),
-		"icons/logo.svg":     []byte("<svg></svg>"),
-		"meta/manifest.json": []byte(`{"ok":true}`),
-		"bin/engine.wasm":    []byte{0x00, 0x61, 0x73, 0x6d},
+		"entry.js":                 []byte("export default [];"),
+		"assets/backups-abc123.js": []byte("export const panel = 'backups';"),
+		"chunks/shared-xyz.js":     []byte("export const shared = true;"),
+		"assets/panel.css":         []byte(".pg { display: block; }"),
+		"panels/helper.mjs":        []byte("export const helper = true;"),
+		"icons/logo.svg":           []byte("<svg></svg>"),
+		"meta/manifest.json":       []byte(`{"ok":true}`),
+		"bin/engine.wasm":          []byte{0x00, 0x61, 0x73, 0x6d},
 	})
 	if err != nil {
 		t.Fatalf("BuildTarGz: %v", err)
@@ -463,10 +465,41 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		Status: moonrakev1alpha1.PluginStatus{
 			Phase:          moonrakev1alpha1.PluginPhaseReady,
 			ResolvedDigest: digest,
+			UIEntry:        "entry.js",
+			Panels: []moonrakev1alpha1.PluginPanelSummary{{
+				ID:             "backups",
+				Title:          "Backups",
+				ComponentTypes: []string{"postgres"},
+			}},
 		},
 	}
 
 	s := newTestServerWithOpts(t, admin, adminPolicy, []api.Option{api.WithPluginRegistry(puller)}, plugin)
+
+	// GET /api/plugins/{name} exposes uiEntry and slimmed panels without entrypoint/requiredAction.
+	pluginRec := s.do(t, http.MethodGet, "/api/plugins/postgres", nil)
+	if pluginRec.Code != http.StatusOK {
+		t.Fatalf("get plugin = %d %s", pluginRec.Code, pluginRec.Body.String())
+	}
+	var rawPlugin map[string]any
+	if err := json.Unmarshal(pluginRec.Body.Bytes(), &rawPlugin); err != nil {
+		t.Fatalf("decode raw plugin: %v", err)
+	}
+	rawStatus, _ := rawPlugin["status"].(map[string]any)
+	if rawStatus["uiEntry"] != "entry.js" {
+		t.Fatalf("status.uiEntry = %v, want entry.js", rawStatus["uiEntry"])
+	}
+	rawPanels, _ := rawStatus["panels"].([]any)
+	if len(rawPanels) != 1 {
+		t.Fatalf("status.panels = %+v, want 1 panel", rawPanels)
+	}
+	panelObj, _ := rawPanels[0].(map[string]any)
+	if _, hasEP := panelObj["entrypoint"]; hasEP {
+		t.Fatalf("panel summary must not include entrypoint: %+v", panelObj)
+	}
+	if _, hasRA := panelObj["requiredAction"]; hasRA {
+		t.Fatalf("panel summary must not include requiredAction: %+v", panelObj)
+	}
 
 	// Schema endpoint returns raw JSON Schema 2020-12.
 	rec := s.do(t, http.MethodGet, "/api/plugins/postgres/schemas/postgres", nil)
@@ -501,15 +534,17 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		t.Fatalf("schema fallback to spec.ref = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 
-	// UI assets served with correct Content-Type and immutable Cache-Control.
+	// UI assets (entry.js + nested Vite chunks & CSS) served with correct Content-Type and immutable Cache-Control.
 	for _, tc := range []struct {
 		path   string
 		wantCT string
 		substr string
 	}{
-		{"panels/backups.js", "application/javascript; charset=utf-8", "backups"},
+		{"entry.js", "application/javascript; charset=utf-8", "export default"},
+		{"assets/backups-abc123.js", "application/javascript; charset=utf-8", "backups"},
+		{"chunks/shared-xyz.js", "application/javascript; charset=utf-8", "shared"},
+		{"assets/panel.css", "text/css; charset=utf-8", ".pg"},
 		{"panels/helper.mjs", "application/javascript; charset=utf-8", "helper"},
-		{"styles/panel.css", "text/css; charset=utf-8", ".pg"},
 		{"icons/logo.svg", "image/svg+xml", "<svg>"},
 		{"meta/manifest.json", "application/json; charset=utf-8", `"ok":true`},
 		{"bin/engine.wasm", "application/wasm", "asm"},

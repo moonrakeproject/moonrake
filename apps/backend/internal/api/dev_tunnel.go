@@ -75,6 +75,7 @@ type devTunnelFrame struct {
 	Plugin    string          `json:"plugin,omitempty"`
 	Manifest  json.RawMessage `json:"manifest,omitempty"`
 	UIBaseURL string          `json:"uiBaseUrl,omitempty"`
+	UIEntry   string          `json:"uiEntry,omitempty"`
 
 	// Correlation ID for multiplexed requests/responses
 	ID string `json:"id,omitempty"`
@@ -195,6 +196,7 @@ func (s *devTunnelSession) toPluginResponse() PluginResponse {
 			Version:             s.manifest.Version,
 			ResolvedDigest:      "dev",
 			PluginAPIVersion:    s.manifest.PluginAPIVersion,
+			UIEntry:             s.manifest.UIEntry,
 			ComponentTypes:      nonNilSlice(s.summaries.ComponentTypes),
 			Panels:              nonNilSlice(s.summaries.Panels),
 			Actions:             nonNilSlice(s.summaries.Actions),
@@ -505,8 +507,15 @@ func (h *Handler) handleDevPluginTunnel(w http.ResponseWriter, r *http.Request) 
 		return nil
 	}
 
-	manifest, err := oci.ParseManifest(regFrame.Manifest)
-	if err != nil {
+	var manifest oci.Manifest
+	if err := json.Unmarshal(regFrame.Manifest, &manifest); err != nil {
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid plugin manifest: "+err.Error())
+		return nil
+	}
+	if manifest.UIEntry == "" && strings.TrimSpace(regFrame.UIEntry) != "" {
+		manifest.UIEntry = strings.TrimSpace(regFrame.UIEntry)
+	}
+	if err := manifest.Validate(); err != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid plugin manifest: "+err.Error())
 		return nil
 	}
@@ -519,7 +528,7 @@ func (h *Handler) handleDevPluginTunnel(w http.ResponseWriter, r *http.Request) 
 		return nil
 	}
 
-	sess := newDevTunnelSession(id.User, pluginName, manifest, strings.TrimSpace(regFrame.UIBaseURL), conn)
+	sess := newDevTunnelSession(id.User, pluginName, &manifest, strings.TrimSpace(regFrame.UIBaseURL), conn)
 	h.devTunnels.set(id.User, pluginName, sess)
 	defer func() {
 		h.devTunnels.remove(id.User, pluginName, sess)
@@ -551,7 +560,11 @@ func (h *Handler) serveDevPluginUIAsset(w http.ResponseWriter, r *http.Request) 
 	}
 
 	assetPath := r.PathValue("path")
-	if hasUnsafeEscapedPath(r.URL.EscapedPath()) || assetPath == "" || slices.Contains(strings.Split(assetPath, "/"), "..") {
+	if hasUnsafeEscapedPath(r.URL.EscapedPath()) ||
+		assetPath == "" ||
+		strings.ContainsRune(assetPath, '\\') ||
+		strings.ContainsRune(assetPath, '\x00') ||
+		slices.Contains(strings.Split(assetPath, "/"), "..") {
 		return apierr.BadRequest("invalid asset path")
 	}
 
@@ -584,7 +597,7 @@ func (h *Handler) serveDevPluginUIAsset(w http.ResponseWriter, r *http.Request) 
 
 	for k, vals := range resp.Headers {
 		lower := strings.ToLower(k)
-		if lower == "connection" || lower == "transfer-encoding" || lower == "content-length" || lower == "set-cookie" {
+		if lower == "connection" || lower == "transfer-encoding" || lower == "content-length" || lower == "set-cookie" || lower == "cache-control" {
 			continue
 		}
 		for _, v := range vals {
@@ -594,9 +607,7 @@ func (h *Handler) serveDevPluginUIAsset(w http.ResponseWriter, r *http.Request) 
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", uiAssetContentType(assetPath))
 	}
-	if w.Header().Get("Cache-Control") == "" {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	status := resp.Status

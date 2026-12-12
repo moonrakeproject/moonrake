@@ -27,7 +27,8 @@ import { toast } from "sonner";
 import { envLabel } from "@/components/project/env-switcher";
 import { PullSecretSelect } from "@/components/component/pull-secret-select";
 import * as api from "@/lib/api";
-import { type CanChecker, useCan } from "@/lib/auth";
+import { useCan } from "@/lib/auth";
+import { pluginPanels } from "@/lib/plugins/panels";
 import { useUserPreferences } from "@/lib/preferences";
 import { cn } from "@/lib/utils";
 import { LogsPanel } from "../logs/panel";
@@ -38,8 +39,8 @@ import {
 } from "./customize-popover";
 import { EventsTab } from "./events-tab";
 import {
-  matchesPanelComponentTypes,
   PluginPanelHost,
+  useLoadedPluginEntries,
 } from "./plugin-panel-host";
 import {
   collectSiblingOutputs,
@@ -62,22 +63,6 @@ interface ComponentDrawerProps {
 
 function isPluginBackedComponent(component?: api.Component): boolean {
   return Boolean(component?.spec.plugin && component?.spec.componentType);
-}
-
-function hasRequiredPanelAction(
-  can: CanChecker,
-  pluginName: string,
-  requiredAction?: string,
-): boolean {
-  if (!requiredAction) return true;
-  const dotIdx = requiredAction.indexOf(".");
-  if (dotIdx > 0) {
-    return can.canAction(
-      requiredAction.slice(0, dotIdx),
-      requiredAction.slice(dotIdx + 1),
-    );
-  }
-  return can.canAction(pluginName, requiredAction);
 }
 
 export function ComponentDrawer({
@@ -642,13 +627,6 @@ function CreateComponentDrawer({
 
 // ─── Inspect Component Drawer ───────────────────────────────────────
 
-interface MatchedPluginPanel {
-  readonly tabId: string;
-  readonly prefKey: string;
-  readonly plugin: api.Plugin;
-  readonly panel: api.PluginPanelSummary;
-}
-
 function InspectComponentDrawer({
   project,
   env,
@@ -686,6 +664,7 @@ function InspectComponentDrawer({
 
   const can = useCan(project, env);
   const prefs = useUserPreferences();
+  const loadedPluginEntries = useLoadedPluginEntries(plugins);
 
   const pluginBacked = isPluginBackedComponent(component);
   const defaultTab = pluginBacked ? "settings" : "overview";
@@ -717,48 +696,78 @@ function InspectComponentDrawer({
     [otherComponents, instancesByName, plugins],
   );
 
-  const matchingPanels = useMemo<MatchedPluginPanel[]>(() => {
-    if (!component) return [];
-    const matched: MatchedPluginPanel[] = [];
-    for (const plugin of plugins) {
-      if (!plugin.enabled) continue;
-      for (const panel of plugin.status.panels ?? []) {
-        if (!matchesPanelComponentTypes(panel, plugin.name, component))
-          continue;
-        if (!hasRequiredPanelAction(can, plugin.name, panel.requiredAction)) {
-          continue;
-        }
-        matched.push({
-          tabId: `plugin:${plugin.name}:${panel.id}`,
-          prefKey: `${plugin.name}/${panel.id}`,
-          plugin,
-          panel,
-        });
-      }
-    }
-    return matched;
-  }, [component, plugins, can]);
-
-  const visiblePluginPanels = useMemo(
+  const mergedSettings = useMemo(
     () =>
-      matchingPanels.filter(
-        (entry) => !prefs.isPanelHidden(entry.plugin.name, entry.panel.id),
+      pluginPanels.deepMergeSettings(
+        component?.spec.settings,
+        instance?.spec.settings,
       ),
-    [matchingPanels, prefs],
+    [component?.spec.settings, instance?.spec.settings],
   );
 
-  const hiddenPanelCount = matchingPanels.length - visiblePluginPanels.length;
+  const componentVariables = useMemo(
+    () =>
+      pluginPanels.resolveComponentVariables({
+        projectVariables: projectInfo?.spec.variables,
+        envVariables: activeEnv?.spec.variables,
+        componentEnv: component?.spec.env,
+        instanceEnv: instance?.spec.env,
+      }),
+    [
+      projectInfo?.spec.variables,
+      activeEnv?.spec.variables,
+      component?.spec.env,
+      instance?.spec.env,
+    ],
+  );
+
+  const panelResolution = useMemo(() => {
+    if (!component) return null;
+    return pluginPanels.resolveDrawerPluginPanels({
+      plugins,
+      loadedEntries: loadedPluginEntries,
+      component,
+      project,
+      environment: env,
+      settings: mergedSettings,
+      actionCapabilities: can.actions,
+      isPanelHidden: prefs.isPanelHidden,
+    });
+  }, [
+    component,
+    plugins,
+    loadedPluginEntries,
+    project,
+    env,
+    mergedSettings,
+    can.actions,
+    prefs.isPanelHidden,
+  ]);
+
+  const allMatchedPanels = useMemo(
+    () => panelResolution?.allMatchedPanels ?? [],
+    [panelResolution],
+  );
+  const visibleComponentPanels = useMemo(
+    () => panelResolution?.visibleComponentPanels ?? [],
+    [panelResolution],
+  );
+  const visibleSharedPanels = useMemo(
+    () => panelResolution?.visibleSharedPanels ?? [],
+    [panelResolution],
+  );
+  const hiddenPanelCount = panelResolution?.hiddenPanelCount ?? 0;
 
   const customizePanelItems = useMemo<CustomizeVisibilityItem[]>(
     () =>
-      matchingPanels.map((entry) => ({
+      allMatchedPanels.map((entry) => ({
         key: entry.prefKey,
         label: entry.panel.title,
         subtitle: entry.plugin.name,
         hidden: prefs.isPanelHidden(entry.plugin.name, entry.panel.id),
         onToggle: () => prefs.togglePanel(entry.plugin.name, entry.panel.id),
       })),
-    [matchingPanels, prefs],
+    [allMatchedPanels, prefs],
   );
 
   const statusMeta = (
@@ -902,29 +911,53 @@ function InspectComponentDrawer({
         },
       ];
 
-  const pluginTabs: DrawerTab[] = component
-    ? visiblePluginPanels.map((entry) => ({
-        id: entry.tabId,
-        label: entry.panel.title,
-        content: (
-          <PluginPanelHost
-            plugin={entry.plugin}
-            panel={entry.panel}
-            project={project}
-            projectDisplayName={projectInfo?.spec.displayName}
-            env={env}
-            component={component}
-            instance={instance}
-            actionCapabilities={can.actions}
-          />
-        ),
-      }))
+  const allTabIds = [
+    ...visibleComponentPanels.map((entry) => entry.tabId),
+    ...builtinTabs.map((tab) => tab.id),
+    ...visibleSharedPanels.map((entry) => entry.tabId),
+  ];
+  const resolvedActiveTab = allTabIds.includes(activeTab)
+    ? activeTab
+    : (allTabIds[0] ?? defaultTab);
+
+  const toPluginDrawerTab = (
+    entry: (typeof visibleComponentPanels)[number],
+  ): DrawerTab => ({
+    id: entry.tabId,
+    label: entry.panel.title,
+    content: component ? (
+      <PluginPanelHost
+        plugin={entry.plugin}
+        panel={entry.panel}
+        entryCacheKey={entry.entryCacheKey}
+        active={resolvedActiveTab === entry.tabId}
+        project={project}
+        env={env}
+        component={component}
+        instance={instance}
+        settings={mergedSettings}
+        variables={componentVariables}
+        allowedActions={entry.allowedActions}
+      />
+    ) : null,
+  });
+
+  const componentPluginTabs: DrawerTab[] = component
+    ? visibleComponentPanels.map(toPluginDrawerTab)
+    : [];
+  const sharedPluginTabs: DrawerTab[] = component
+    ? visibleSharedPanels.map(toPluginDrawerTab)
     : [];
 
-  const tabs: DrawerTab[] = [...builtinTabs, ...pluginTabs];
-  const resolvedActiveTab = tabs.some((t) => t.id === activeTab)
-    ? activeTab
-    : (tabs[0]?.id ?? defaultTab);
+  const tabs: DrawerTab[] = pluginPanels
+    .buildDrawerTabOrder({
+      componentTabs: componentPluginTabs,
+      coreTabs: builtinTabs,
+      sharedTabs: sharedPluginTabs,
+    })
+    .map(({ tab, dividerBefore }) =>
+      dividerBefore ? { ...tab, dividerBefore: true } : tab,
+    );
 
   return (
     <ComponentDrawerShell
@@ -955,8 +988,9 @@ function InspectComponentDrawer({
         </span>
       }
       tabs={tabs}
+      defaultTab={defaultTab}
       tabBarRight={
-        matchingPanels.length > 0 ? (
+        allMatchedPanels.length > 0 ? (
           <CustomizeVisibilityPopover
             title="Plugin panels"
             items={customizePanelItems}

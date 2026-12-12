@@ -17,8 +17,6 @@ const (
 	MediaTypeManifest = "application/vnd.moonrake.plugin.manifest.v1+json"
 	// MediaTypeUI identifies the gzipped tar archive of the plugin ESM UI bundle.
 	MediaTypeUI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip"
-	// MediaTypeBackendChart identifies the gzipped tar Helm chart for the plugin backend.
-	MediaTypeBackendChart = "application/vnd.moonrake.plugin.backend-chart.v1+tar+gzip"
 	// MediaTypeComponentChart identifies a gzipped tar Helm chart for a single component type.
 	MediaTypeComponentChart = "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip"
 	// MediaTypeMigrations identifies the gzipped tar archive of settings migrations.
@@ -39,6 +37,7 @@ type Manifest struct {
 	Homepage         string                      `json:"homepage,omitempty"`
 	Repository       string                      `json:"repository,omitempty"`
 	PluginAPIVersion string                      `json:"pluginApiVersion"`
+	UIEntry          string                      `json:"uiEntry,omitempty"`
 	ComponentTypes   []ComponentTypeManifest     `json:"componentTypes,omitempty"`
 	Panels           []PanelManifest             `json:"panels,omitempty"`
 	Actions          []ActionManifest            `json:"actions,omitempty"`
@@ -71,8 +70,6 @@ type PanelManifest struct {
 	Title          string   `json:"title,omitempty"`
 	Icon           string   `json:"icon,omitempty"`
 	ComponentTypes []string `json:"componentTypes,omitempty"`
-	Entrypoint     string   `json:"entrypoint,omitempty"`
-	RequiredAction string   `json:"requiredAction,omitempty"`
 }
 
 // ActionManifest describes a ConnectRPC action exposed by a plugin backend.
@@ -88,6 +85,7 @@ type ActionManifest struct {
 
 // BackendManifest describes the optional ConnectRPC backend deployed by a plugin.
 type BackendManifest struct {
+	Image      string `json:"image,omitempty"`
 	Port       int32  `json:"port,omitempty"`
 	HealthPath string `json:"healthPath,omitempty"`
 }
@@ -150,6 +148,15 @@ func (m *Manifest) Validate() error {
 		seenPanels[p.ID] = struct{}{}
 	}
 
+	if len(m.Panels) > 0 && strings.TrimSpace(m.UIEntry) == "" {
+		return fmt.Errorf("plugin manifest missing required field \"uiEntry\" when \"panels\" is non-empty")
+	}
+	if m.UIEntry != "" {
+		if err := validateUIEntry(m.UIEntry); err != nil {
+			return err
+		}
+	}
+
 	seenActions := make(map[string]struct{}, len(m.Actions))
 	for i, a := range m.Actions {
 		if strings.TrimSpace(a.ID) == "" {
@@ -205,8 +212,6 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 				Title:          p.Title,
 				Icon:           p.Icon,
 				ComponentTypes: slices.Clone(p.ComponentTypes),
-				Entrypoint:     p.Entrypoint,
-				RequiredAction: p.RequiredAction,
 			})
 		}
 	}
@@ -239,6 +244,20 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 	}
 
 	return out
+}
+
+func validateUIEntry(entry string) error {
+	if strings.TrimSpace(entry) == "" || strings.TrimSpace(entry) != entry {
+		return fmt.Errorf("%w: invalid uiEntry %q", ErrPathTraversal, entry)
+	}
+	cleaned, err := cleanArchivePath(entry)
+	if err != nil {
+		return fmt.Errorf("invalid uiEntry %q: %w", entry, err)
+	}
+	if cleaned == "." {
+		return fmt.Errorf("%w: uiEntry %q must name a file", ErrPathTraversal, entry)
+	}
+	return nil
 }
 
 func isSafeIdentifier(id string) bool {

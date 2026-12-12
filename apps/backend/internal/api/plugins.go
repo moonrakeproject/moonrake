@@ -43,8 +43,9 @@ type PluginStatusResponse struct {
 	Phase               moonrakev1alpha1.PluginPhase                `json:"phase"`
 	Version             string                                      `json:"version,omitempty"`
 	ResolvedDigest      string                                      `json:"resolvedDigest,omitempty"`
-	PluginAPIVersion    string                                      `json:"pluginApiVersion,omitempty"`
+	PluginAPIVersion    string                                        `json:"pluginApiVersion,omitempty"`
 	BackendEndpoint     string                                        `json:"backendEndpoint,omitempty"`
+	UIEntry             string                                        `json:"uiEntry,omitempty"`
 	ComponentTypes      []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
 	Panels              []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
 	Actions             []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
@@ -73,8 +74,9 @@ type PluginInspectResponse struct {
 	Version                     string                                      `json:"version"`
 	ResolvedDigest              string                                      `json:"resolvedDigest"`
 	PluginAPIVersion            string                                      `json:"pluginApiVersion"`
-	Compatible                  bool                                        `json:"compatible"`
+	Compatible                  bool                                          `json:"compatible"`
 	IncompatibleReason          string                                        `json:"incompatibleReason,omitempty"`
+	UIEntry                     string                                        `json:"uiEntry,omitempty"`
 	ComponentTypes              []moonrakev1alpha1.PluginComponentTypeSummary `json:"componentTypes"`
 	Panels                      []moonrakev1alpha1.PluginPanelSummary         `json:"panels"`
 	Actions                     []moonrakev1alpha1.PluginActionSummary        `json:"actions"`
@@ -202,6 +204,7 @@ func toPluginResponse(p *moonrakev1alpha1.Plugin) PluginResponse {
 			ResolvedDigest:      p.Status.ResolvedDigest,
 			PluginAPIVersion:    p.Status.PluginAPIVersion,
 			BackendEndpoint:     p.Status.BackendEndpoint,
+			UIEntry:             p.Status.UIEntry,
 			ComponentTypes:      nonNilSlice(p.Status.ComponentTypes),
 			Panels:              nonNilSlice(p.Status.Panels),
 			Actions:             nonNilSlice(p.Status.Actions),
@@ -352,6 +355,7 @@ func (h *Handler) inspectPlugin(w http.ResponseWriter, r *http.Request) error {
 		PluginAPIVersion:    res.Manifest.PluginAPIVersion,
 		Compatible:          res.Compatible,
 		IncompatibleReason:  res.IncompatibleReason,
+		UIEntry:             res.Manifest.UIEntry,
 		ComponentTypes:      nonNilSlice(res.Summaries.ComponentTypes),
 		Panels:              nonNilSlice(res.Summaries.Panels),
 		Actions:             nonNilSlice(res.Summaries.Actions),

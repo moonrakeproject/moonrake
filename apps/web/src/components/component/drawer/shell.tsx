@@ -8,11 +8,13 @@ import {
   TabsTrigger,
   useIsMobile,
 } from "@moonrake/ui";
+import { cn } from "@/lib/utils";
 
 export interface DrawerTab {
   id: string;
   label: string;
   content: React.ReactNode;
+  dividerBefore?: boolean;
   onHover?: () => void;
   // Fired on every click of the tab trigger (even when already active) — used
   // to reset a tab's internal drill-in (e.g. close the deployment detail).
@@ -359,9 +361,14 @@ function ComponentDrawerTabs({
                 key={tab.id}
                 id={tab.id}
                 data-testid={`component.drawer.tab.${tab.id}`}
+                data-divider-before={tab.dividerBefore ? "true" : undefined}
                 onHoverStart={tab.onHover}
                 onFocus={tab.onHover}
-                className="text-[12.5px] font-medium px-0 text-muted-foreground data-[selected]:text-foreground after:!bg-primary after:!h-[1.5px]"
+                className={cn(
+                  "text-[12.5px] font-medium px-0 text-muted-foreground data-[selected]:text-foreground after:!bg-primary after:!h-[1.5px]",
+                  tab.dividerBefore &&
+                    "ml-5 before:pointer-events-none before:absolute before:-left-5 before:top-1/2 before:h-3.5 before:w-px before:-translate-y-1/2 before:bg-border/80 before:content-['']",
+                )}
               >
                 {tab.label}
               </TabsTrigger>

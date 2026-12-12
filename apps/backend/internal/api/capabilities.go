@@ -153,8 +153,30 @@ func (h *Handler) evaluatePluginActions(ctx context.Context, id authz.Identity, 
 	}
 	envNS := moonrakev1alpha1.EnvironmentNamespace(project, env)
 	var checks []actionCheck
+	devPlugins := make(map[string]struct{})
+	for _, devSess := range h.devTunnels.listForUser(id.User) {
+		devPlugins[devSess.pluginName] = struct{}{}
+		for _, a := range devSess.summaries.Actions {
+			if a.ID == "" {
+				continue
+			}
+			checks = append(checks, actionCheck{
+				key: devSess.pluginName + "." + a.ID,
+				check: authz.Check{
+					Verb:        "execute",
+					Group:       groupMoonrake,
+					Resource:    "instances",
+					Subresource: pluginActionSubresource(devSess.pluginName, a.ID),
+					Namespace:   envNS,
+				},
+			})
+		}
+	}
 	for i := range list.Items {
 		p := &list.Items[i]
+		if _, overridden := devPlugins[p.Name]; overridden {
+			continue
+		}
 		if !pluginAllowsProject(p.Spec.Scope, project) {
 			continue
 		}

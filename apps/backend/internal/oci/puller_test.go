@@ -45,6 +45,7 @@ func sampleManifest(apiVersion string) *Manifest {
 		Description:      "Managed PostgreSQL databases",
 		Version:          "1.2.0",
 		PluginAPIVersion: apiVersion,
+		UIEntry:          "entry.js",
 		ComponentTypes: []ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
@@ -56,7 +57,6 @@ func sampleManifest(apiVersion string) *Manifest {
 			ID:             "backups",
 			Title:          "Backups",
 			ComponentTypes: []string{"postgres"},
-			Entrypoint:     "panels/backups.js",
 		}},
 		Actions: []ActionManifest{{
 			ID:             "backup",
@@ -383,4 +383,37 @@ func TestPullerWithPullSecret(t *testing.T) {
 	if res.Manifest.Name != "postgres" {
 		t.Fatalf("manifest name = %q, want postgres", res.Manifest.Name)
 	}
+}
+
+func TestManifestUIEntryValidationAndSlimPanels(t *testing.T) {
+	t.Parallel()
+
+	t.Run("panels require uiEntry", func(t *testing.T) {
+		t.Parallel()
+		m := sampleManifest("1.0")
+		m.UIEntry = ""
+		if err := m.Validate(); err == nil {
+			t.Fatalf("expected error when panels is non-empty and uiEntry is empty")
+		}
+	})
+
+	t.Run("rejects traversal in uiEntry", func(t *testing.T) {
+		t.Parallel()
+		for _, bad := range []string{"../entry.js", "/entry.js", "a\\b.js", "."} {
+			m := sampleManifest("1.0")
+			m.UIEntry = bad
+			if err := m.Validate(); err == nil {
+				t.Errorf("expected Validate error for uiEntry=%q", bad)
+			}
+		}
+	})
+
+	t.Run("to status summaries preserves slimmed panels", func(t *testing.T) {
+		t.Parallel()
+		m := sampleManifest("1.0")
+		summaries := m.ToStatusSummaries()
+		if len(summaries.Panels) != 1 || summaries.Panels[0].ID != "backups" || summaries.Panels[0].Title != "Backups" {
+			t.Fatalf("summaries.Panels = %+v", summaries.Panels)
+		}
+	})
 }

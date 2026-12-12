@@ -1,7 +1,8 @@
 import {
+  type DefinedPanel,
   type InvokeActionBridgeArgs,
-  type PluginOutputMeta,
-  PluginProvider,
+  type PluginHostBridge,
+  PluginPanelHostProvider,
   type PluginStreamEvent,
   type StreamActionBridgeArgs,
 } from "@moonrake/plugin/react";
@@ -19,6 +20,7 @@ import {
 import * as api from "@/lib/api";
 import { decodeBase64 } from "@/lib/api/actions";
 import { hostRuntime } from "@/lib/plugins/host-runtime";
+import { pluginPanels } from "@/lib/plugins/panels";
 
 const DEGRADED_PHASES = new Set([
   "Degraded",
@@ -26,88 +28,6 @@ const DEGRADED_PHASES = new Set([
   "Incompatible",
   "Removing",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isPanelComponent(value: unknown): value is ComponentType {
-  if (typeof value === "function") return true;
-  return typeof value === "object" && value !== null && "$$typeof" in value;
-}
-
-function deepMergeSettings(
-  base: Record<string, unknown> | undefined,
-  override: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const result: Record<string, unknown> = base ? { ...base } : {};
-  if (!override) return result;
-  for (const [key, val] of Object.entries(override)) {
-    const existing = result[key];
-    if (isRecord(existing) && isRecord(val)) {
-      result[key] = deepMergeSettings(existing, val);
-    } else {
-      result[key] = val;
-    }
-  }
-  return result;
-}
-
-export function isDevTunnelPlugin(plugin: api.Plugin): boolean {
-  return (
-    plugin.status.resolvedDigest === "dev" ||
-    plugin.ref === "dev" ||
-    plugin.ref.startsWith("dev://")
-  );
-}
-
-export function resolvePluginAssetUrl(
-  plugin: api.Plugin,
-  entrypoint: string,
-): string | null {
-  const cleanEntry = entrypoint.replace(/^\/+/, "");
-  if (!cleanEntry) return null;
-  const isDev = isDevTunnelPlugin(plugin);
-  const segment = isDev ? "dev" : plugin.status.resolvedDigest;
-  if (!segment) return null;
-
-  const encodedDigest = encodeURIComponent(segment).replace(/%3A/gi, ":");
-  const encodedEntry = cleanEntry
-    .split("/")
-    .filter(Boolean)
-    .map((part) => encodeURIComponent(part))
-    .join("/");
-  if (!encodedEntry) return null;
-
-  return `/api/plugins/${encodeURIComponent(plugin.name)}/${encodedDigest}/ui/${encodedEntry}`;
-}
-
-export function matchesPanelComponentTypes(
-  panel: api.PluginPanelSummary,
-  pluginName: string,
-  component: api.Component,
-): boolean {
-  if (!panel.componentTypes || panel.componentTypes.length === 0) return false;
-  const componentPlugin = component.spec.plugin;
-  const componentType = component.spec.componentType ?? "app";
-  const qualified = componentPlugin
-    ? `${componentPlugin}/${componentType}`
-    : null;
-
-  for (const target of panel.componentTypes) {
-    if (target === "*") return true;
-    if (qualified && target === qualified) return true;
-    if (!target.includes("/")) {
-      if (componentPlugin) {
-        if (componentPlugin === pluginName && target === componentType)
-          return true;
-      } else if (target === componentType) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
 
 function degradedPluginMessage(plugin: api.Plugin): string {
   const cond = plugin.status.conditions?.find(
@@ -120,38 +40,74 @@ function degradedPluginMessage(plugin: api.Plugin): string {
   return `Plugin "${plugin.name}" is currently in phase ${plugin.status.phase}.`;
 }
 
-// ─── Dynamic ESM Module Cache ───────────────────────────────────────
+// ─── Plugin Entry Loader Hook ───────────────────────────────────────
 
-const panelModuleCache = new Map<string, Promise<ComponentType>>();
-
-async function fetchPanelComponent(url: string): Promise<ComponentType> {
-  hostRuntime.register();
-  const mod: unknown = await import(/* @vite-ignore */ url);
-  if (isRecord(mod)) {
-    if (isPanelComponent(mod.default)) return mod.default;
-    if (isPanelComponent(mod.Panel)) return mod.Panel;
-  }
-  throw new Error(
-    `Plugin panel module "${url}" did not export a default React component.`,
-  );
+interface ReadyPluginEntry {
+  readonly plugin: api.Plugin;
+  readonly cacheKey: string;
 }
 
-function loadPanelComponent(
-  url: string,
-  useCache: boolean,
-): Promise<ComponentType> {
-  if (!useCache) {
-    return fetchPanelComponent(url);
-  }
-  const existing = panelModuleCache.get(url);
-  if (existing) return existing;
+export function useLoadedPluginEntries(
+  plugins: readonly api.Plugin[],
+): ReadonlyMap<string, readonly DefinedPanel[]> {
+  const readyEntries = useMemo<readonly ReadyPluginEntry[]>(() => {
+    const entries: ReadyPluginEntry[] = [];
+    for (const plugin of plugins) {
+      if (!pluginPanels.isPluginEntryReady(plugin)) continue;
+      const cacheKey = pluginPanels.getPluginEntryCacheKey(plugin);
+      if (!cacheKey) continue;
+      entries.push({ plugin, cacheKey });
+    }
+    return entries;
+  }, [plugins]);
 
-  const promise = fetchPanelComponent(url).catch((err) => {
-    panelModuleCache.delete(url);
-    throw err;
-  });
-  panelModuleCache.set(url, promise);
-  return promise;
+  const [asyncEntries, setAsyncEntries] = useState<
+    ReadonlyMap<string, readonly DefinedPanel[]>
+  >(() => new Map());
+
+  useEffect(() => {
+    if (readyEntries.length === 0) return;
+
+    let cancelled = false;
+    for (const { plugin, cacheKey } of readyEntries) {
+      if (pluginPanels.getResolvedPluginEntry(cacheKey) !== undefined) {
+        continue;
+      }
+      void pluginPanels
+        .loadPluginEntry({
+          plugin,
+          beforeImport: () => {
+            hostRuntime.register();
+          },
+        })
+        .then((panels) => {
+          if (cancelled) return;
+          setAsyncEntries((prev) => {
+            if (prev.get(cacheKey) === panels) return prev;
+            const next = new Map(prev);
+            next.set(cacheKey, panels);
+            return next;
+          });
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [readyEntries]);
+
+  return useMemo(() => {
+    const merged = new Map<string, readonly DefinedPanel[]>();
+    for (const { cacheKey } of readyEntries) {
+      const resolved =
+        pluginPanels.getResolvedPluginEntry(cacheKey) ??
+        asyncEntries.get(cacheKey);
+      if (resolved !== undefined) {
+        merged.set(cacheKey, resolved);
+      }
+    }
+    return merged;
+  }, [readyEntries, asyncEntries]);
 }
 
 // ─── Stream Action AsyncIterable Adapter ────────────────────────────
@@ -279,7 +235,9 @@ export class PluginPanelBoundary extends Component<
     };
   }
 
-  static getDerivedStateFromError(error: unknown): Partial<PluginPanelBoundaryState> {
+  static getDerivedStateFromError(
+    error: unknown,
+  ): Partial<PluginPanelBoundaryState> {
     if (error instanceof Error) {
       return { error };
     }
@@ -332,16 +290,19 @@ export class PluginPanelBoundary extends Component<
 
 export interface PluginPanelHostProps {
   readonly plugin: api.Plugin;
-  readonly panel: api.PluginPanelSummary;
+  readonly panel: DefinedPanel;
+  readonly entryCacheKey: string;
+  readonly active: boolean;
   readonly project: string;
-  readonly projectDisplayName?: string;
   readonly env: string;
   readonly component: api.Component;
   readonly instance?: api.Instance;
-  readonly actionCapabilities: Readonly<Record<string, boolean>>;
+  readonly settings: Readonly<Record<string, unknown>>;
+  readonly variables?: Readonly<Record<string, string>>;
+  readonly allowedActions: ReadonlySet<string>;
 }
 
-interface BundleLoadState {
+interface ChunkLoadState {
   readonly requestKey: string;
   readonly component: ComponentType | null;
   readonly error: Error | null;
@@ -355,46 +316,42 @@ interface ScopedUnavailableState {
 export function PluginPanelHost({
   plugin,
   panel,
+  entryCacheKey,
+  active,
   project,
-  projectDisplayName,
   env,
   component,
   instance,
-  actionCapabilities,
+  settings,
+  variables,
+  allowedActions,
 }: PluginPanelHostProps) {
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [bundleState, setBundleState] = useState<BundleLoadState | null>(null);
+  const [chunkState, setChunkState] = useState<ChunkLoadState | null>(null);
   const [unavailableState, setUnavailableState] =
     useState<ScopedUnavailableState | null>(null);
 
-  const isDev = isDevTunnelPlugin(plugin);
-  const assetUrl = useMemo(
-    () => resolvePluginAssetUrl(plugin, panel.entrypoint),
-    [plugin, panel.entrypoint],
-  );
   const pluginDisabled = !plugin.enabled;
   const pluginDegraded = DEGRADED_PHASES.has(plugin.status.phase);
-  const canLoadBundle = !pluginDisabled && !pluginDegraded && assetUrl !== null;
+  const canLoadChunk = active && !pluginDisabled && !pluginDegraded;
 
+  const panelCacheKey = `${entryCacheKey}:${panel.id}`;
   const panelScopeKey = `${plugin.name}:${panel.id}:${component.name}:${env}:${reloadNonce}`;
-  const requestUrl = useMemo(() => {
-    if (!canLoadBundle || !assetUrl) return null;
-    if (isDev || reloadNonce > 0) {
-      return `${assetUrl}${assetUrl.includes("?") ? "&" : "?"}t=${reloadNonce}`;
-    }
-    return assetUrl;
-  }, [assetUrl, canLoadBundle, isDev, reloadNonce]);
-
-  const requestKey = requestUrl ? `${panelScopeKey}:${requestUrl}` : null;
+  const requestKey = `${panelCacheKey}:${reloadNonce}`;
 
   useEffect(() => {
-    if (!requestUrl || !requestKey) return;
+    if (!canLoadChunk) return;
 
     let cancelled = false;
-    loadPanelComponent(requestUrl, !isDev && reloadNonce === 0)
+    hostRuntime.register();
+    pluginPanels
+      .loadLazyPanelComponent({
+        cacheKey: panelCacheKey,
+        loader: panel.component,
+      })
       .then((PanelComp) => {
         if (!cancelled) {
-          setBundleState({
+          setChunkState({
             requestKey,
             component: PanelComp,
             error: null,
@@ -403,13 +360,13 @@ export function PluginPanelHost({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setBundleState({
+          setChunkState({
             requestKey,
             component: null,
             error:
               err instanceof Error
                 ? err
-                : new Error("Failed to load plugin panel bundle."),
+                : new Error("Failed to load plugin panel chunk."),
           });
         }
       });
@@ -417,16 +374,12 @@ export function PluginPanelHost({
     return () => {
       cancelled = true;
     };
-  }, [isDev, reloadNonce, requestKey, requestUrl]);
+  }, [canLoadChunk, panelCacheKey, panel.component, requestKey]);
 
   const loadedPanel =
-    requestKey && bundleState?.requestKey === requestKey
-      ? bundleState.component
-      : null;
+    chunkState?.requestKey === requestKey ? chunkState.component : null;
   const loadError =
-    requestKey && bundleState?.requestKey === requestKey
-      ? bundleState.error
-      : null;
+    chunkState?.requestKey === requestKey ? chunkState.error : null;
   const unavailableError =
     unavailableState?.scopeKey === panelScopeKey
       ? unavailableState.error
@@ -439,57 +392,10 @@ export function PluginPanelHost({
     [panelScopeKey],
   );
 
-  const mergedSettings = useMemo(
-    () => deepMergeSettings(component.spec.settings, instance?.spec.settings),
-    [component.spec.settings, instance?.spec.settings],
+  const outputs = useMemo(
+    () => pluginPanels.resolveComponentOutputs(instance),
+    [instance],
   );
-
-  const outputs = useMemo<readonly PluginOutputMeta[]>(() => {
-    const declared =
-      plugin.status.componentTypes?.find(
-        (ct) => ct.id === component.spec.componentType,
-      )?.outputs ?? [];
-    const observed = instance?.status.componentOutputs ?? {};
-    const byName = new Map<string, PluginOutputMeta>();
-
-    for (const item of declared) {
-      const obs = observed[item.name];
-      const sensitive = item.sensitive || Boolean(obs?.sensitive);
-      byName.set(item.name, {
-        name: item.name,
-        description: item.description,
-        sensitive,
-        value: sensitive ? undefined : obs?.value,
-      });
-    }
-
-    for (const [name, obs] of Object.entries(observed)) {
-      if (byName.has(name)) continue;
-      const sensitive = Boolean(obs.sensitive);
-      byName.set(name, {
-        name,
-        sensitive,
-        value: sensitive ? undefined : obs.value,
-      });
-    }
-
-    return Array.from(byName.values());
-  }, [
-    plugin.status.componentTypes,
-    component.spec.componentType,
-    instance?.status.componentOutputs,
-  ]);
-
-  const scopedActions = useMemo<Readonly<Record<string, boolean>>>(() => {
-    const prefix = `${plugin.name}.`;
-    const merged: Record<string, boolean> = { ...actionCapabilities };
-    for (const [key, allowed] of Object.entries(actionCapabilities)) {
-      if (key.startsWith(prefix)) {
-        merged[key.slice(prefix.length)] = allowed;
-      }
-    }
-    return merged;
-  }, [actionCapabilities, plugin.name]);
 
   const invokeAction = useCallback(
     async (args: InvokeActionBridgeArgs): Promise<unknown> => {
@@ -526,13 +432,44 @@ export function PluginPanelHost({
     [project, env, component.name, plugin.name, reportUnavailable],
   );
 
+  const bridge = useMemo<PluginHostBridge>(
+    () => ({
+      project,
+      environment: env,
+      namespace: instance?.namespace ?? `${project}-${env}`,
+      component: component.name,
+      componentType: component.spec.componentType ?? "app",
+      settings,
+      outputs,
+      variables,
+      allowedActions,
+      invokeAction,
+      streamAction,
+    }),
+    [
+      project,
+      env,
+      instance?.namespace,
+      component.name,
+      component.spec.componentType,
+      settings,
+      outputs,
+      variables,
+      allowedActions,
+      invokeAction,
+      streamAction,
+    ],
+  );
+
   const handleRetry = useCallback(() => {
-    if (assetUrl) {
-      panelModuleCache.delete(assetUrl);
-    }
+    pluginPanels.deleteCachedPanelComponent(panelCacheKey);
     setUnavailableState(null);
     setReloadNonce((n) => n + 1);
-  }, [assetUrl]);
+  }, [panelCacheKey]);
+
+  if (!active) {
+    return null;
+  }
 
   if (pluginDisabled) {
     return (
@@ -551,17 +488,6 @@ export function PluginPanelHost({
         <ErrorState
           title={`Plugin "${plugin.name}" is unavailable`}
           message={degradedPluginMessage(plugin)}
-        />
-      </div>
-    );
-  }
-
-  if (!assetUrl) {
-    return (
-      <div className="flex h-full items-center justify-center p-6">
-        <ErrorState
-          title={`Panel "${panel.title}" is not ready`}
-          message={`Plugin "${plugin.name}" has not resolved a UI bundle digest yet.`}
         />
       </div>
     );
@@ -612,40 +538,23 @@ export function PluginPanelHost({
       resetKey={resetKey}
       onReset={handleRetry}
     >
-      <PluginProvider
-        project={{ name: project, displayName: projectDisplayName }}
-        environment={{
-          name: env,
-          namespace: instance?.namespace ?? `${project}-${env}`,
-        }}
-        component={{
-          name: component.name,
-          componentType: component.spec.componentType ?? "app",
-          plugin: component.spec.plugin,
-          status: instance?.status.phase,
-          settings: mergedSettings,
-          outputs,
-        }}
-        capabilities={{ actions: scopedActions }}
-        invokeAction={invokeAction}
-        streamAction={streamAction}
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+            <Spinner className="size-3.5" />
+            <span>Loading {panel.title}...</span>
+          </div>
+        }
       >
-        <Suspense
-          fallback={
-            <div className="flex h-full items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
-              <Spinner className="size-3.5" />
-              <span>Loading {panel.title}...</span>
-            </div>
-          }
-        >
+        <PluginPanelHostProvider bridge={bridge}>
           <div
             className="h-full min-h-0 overflow-auto p-5"
             data-testid={`plugin.panel.${plugin.name}.${panel.id}`}
           >
             <PanelComponent />
           </div>
-        </Suspense>
-      </PluginProvider>
+        </PluginPanelHostProvider>
+      </Suspense>
     </PluginPanelBoundary>
   );
 }

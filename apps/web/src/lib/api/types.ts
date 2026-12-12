@@ -408,8 +408,6 @@ export interface PluginPanelSummary {
   title: string;
   icon?: string;
   componentTypes: string[];
-  entrypoint: string;
-  requiredAction?: string;
 }
 
 export type PluginActionRole = "viewer" | "deployer" | "editor" | "admin";
@@ -441,6 +439,7 @@ export interface PluginStatus {
   resolvedDigest?: string;
   pluginApiVersion?: string;
   backendEndpoint?: string;
+  uiEntry?: string;
   componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
@@ -454,6 +453,7 @@ export interface Plugin {
   pullSecretRef?: PluginPullSecretRef;
   scope: PluginScope;
   enabled: boolean;
+  dev?: boolean;
   approvedPermissions: PluginPolicyRule[];
   status: PluginStatus;
 }
@@ -467,6 +467,7 @@ export interface PluginInspectResponse {
   pluginApiVersion: string;
   compatible: boolean;
   incompatibleReason?: string;
+  uiEntry?: string;
   componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];

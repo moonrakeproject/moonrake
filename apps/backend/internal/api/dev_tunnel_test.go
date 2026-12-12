@@ -35,6 +35,7 @@ type tunnelWireFrame struct {
 	Plugin       string              `json:"plugin,omitempty"`
 	Manifest     json.RawMessage     `json:"manifest,omitempty"`
 	UIBaseURL    string              `json:"uiBaseUrl,omitempty"`
+	UIEntry      string              `json:"uiEntry,omitempty"`
 	ID           string              `json:"id,omitempty"`
 	Method       string              `json:"method,omitempty"`
 	Path         string              `json:"path,omitempty"`
@@ -173,6 +174,7 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 		DisplayName:      "Dev Postgres",
 		Version:          "0.0.1-dev",
 		PluginAPIVersion: "1.0",
+		UIEntry:          "entry.js",
 		ComponentTypes: []oci.ComponentTypeManifest{{
 			ID:             "postgres",
 			DisplayName:    "PostgreSQL",
@@ -183,7 +185,6 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 			ID:             "explorer",
 			Title:          "Explorer",
 			ComponentTypes: []string{"postgres"},
-			Entrypoint:     "panels/dev.js",
 		}},
 		Actions: []oci.ActionManifest{
 			{ID: "query", ComponentTypes: []string{"postgres"}, Role: moonrakev1alpha1.PluginActionRoleViewer},
@@ -234,10 +235,13 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 				seenUIPath = frame.Path
 				mu.Unlock()
 				_ = wsjson.Write(ctx, conn, tunnelWireFrame{
-					Type:       "http_response",
-					ID:         frame.ID,
-					Status:     http.StatusOK,
-					Headers:    map[string][]string{"Content-Type": {"application/javascript; charset=utf-8"}},
+					Type:   "http_response",
+					ID:     frame.ID,
+					Status: http.StatusOK,
+					Headers: map[string][]string{
+						"Content-Type":  {"application/javascript; charset=utf-8"},
+						"Cache-Control": {"public, max-age=3600"},
+					},
 					BodyBase64: base64.StdEncoding.EncodeToString([]byte(`export const panel = "dev-hmr-ok";`)),
 				})
 			case "action_request":
@@ -303,7 +307,7 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 		t.Fatalf("decode alice plugins: %v", err)
 	}
 	_ = resp.Body.Close()
-	if len(alicePlugins) != 2 || alicePlugins[0].Name != "dev-pg" || !alicePlugins[0].Dev || alicePlugins[1].Name != "installed-redis" || alicePlugins[1].Dev {
+	if len(alicePlugins) != 2 || alicePlugins[0].Name != "dev-pg" || !alicePlugins[0].Dev || alicePlugins[0].Status.UIEntry != "entry.js" || alicePlugins[1].Name != "installed-redis" || alicePlugins[1].Dev {
 		t.Fatalf("alice plugins = %+v", alicePlugins)
 	}
 
@@ -318,21 +322,39 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 		t.Fatalf("bob should not see alice's dev plugin, got %+v", bobPlugins)
 	}
 
-	// 3. Alice fetches UI asset via tunnel; Bob gets 404.
-	resp = doAs("alice", http.MethodGet, "/api/plugins/dev-pg/dev/ui/panels/dev.js?t=42", "")
-	uiBytes, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(uiBytes) != `export const panel = "dev-hmr-ok";` {
-		t.Fatalf("alice dev ui = %d %q", resp.StatusCode, string(uiBytes))
-	}
-	mu.Lock()
-	gotUIPath := seenUIPath
-	mu.Unlock()
-	if gotUIPath != "/panels/dev.js?t=42" {
-		t.Fatalf("tunnel received ui path %q, want /panels/dev.js?t=42", gotUIPath)
+	// 3. Alice fetches entry.js and nested Vite chunks via tunnel (always Cache-Control: no-store); Bob gets 404.
+	for _, uiTC := range []struct {
+		reqPath  string
+		wantPath string
+	}{
+		{"/api/plugins/dev-pg/dev/ui/entry.js?t=42", "/entry.js?t=42"},
+		{"/api/plugins/dev-pg/dev/ui/assets/explorer-chunk.js", "/assets/explorer-chunk.js"},
+	} {
+		resp = doAs("alice", http.MethodGet, uiTC.reqPath, "")
+		uiBytes, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(uiBytes) != `export const panel = "dev-hmr-ok";` {
+			t.Fatalf("alice dev ui (%s) = %d %q", uiTC.reqPath, resp.StatusCode, string(uiBytes))
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("dev ui (%s) Cache-Control = %q, want no-store", uiTC.reqPath, cc)
+		}
+		mu.Lock()
+		gotUIPath := seenUIPath
+		mu.Unlock()
+		if gotUIPath != uiTC.wantPath {
+			t.Fatalf("tunnel received ui path %q, want %q", gotUIPath, uiTC.wantPath)
+		}
 	}
 
-	bobUIResp := doAs("bob", http.MethodGet, "/api/plugins/dev-pg/dev/ui/panels/dev.js", "")
+	// Path traversal attempts against dev UI proxy are rejected with 400.
+	badDevUI := doAs("alice", http.MethodGet, "/api/plugins/dev-pg/dev/ui/%2e%2e/secret.js", "")
+	_ = badDevUI.Body.Close()
+	if badDevUI.StatusCode != http.StatusBadRequest {
+		t.Fatalf("dev ui traversal = %d, want 400", badDevUI.StatusCode)
+	}
+
+	bobUIResp := doAs("bob", http.MethodGet, "/api/plugins/dev-pg/dev/ui/entry.js", "")
 	_ = bobUIResp.Body.Close()
 	if bobUIResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("bob dev ui = %d, want 404", bobUIResp.StatusCode)
@@ -410,9 +432,82 @@ func TestDevTunnelIsolationUIProxyAndActions(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	afterUI := doAs("alice", http.MethodGet, "/api/plugins/dev-pg/dev/ui/panels/dev.js", "")
+	afterUI := doAs("alice", http.MethodGet, "/api/plugins/dev-pg/dev/ui/entry.js", "")
 	_ = afterUI.Body.Close()
 	if afterUI.StatusCode != http.StatusNotFound {
 		t.Fatalf("dev ui after disconnect = %d, want 404", afterUI.StatusCode)
+	}
+}
+
+func TestDevTunnelRegisterAcceptsTopLevelUIEntryFallback(t *testing.T) {
+	aliceID := authz.Identity{User: "oidc:alice", Groups: []string{authz.GroupAuthenticated}, Method: "oidc"}
+	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).Build()
+	cs := k8sfake.NewClientset()
+	policy := authztest.Policy{
+		{Subject: aliceID.User, Verb: "list", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "get", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+		{Subject: aliceID.User, Verb: "create", Group: "moonrake.io", Resource: "plugins", Namespace: authztest.Any},
+	}
+	authztest.Install(cs, policy)
+	users := kube.UserClientFunc(func(_ context.Context, _ authz.Identity) (*kube.UserClient, error) {
+		return &kube.UserClient{Client: cl, Clientset: cs}, nil
+	})
+	mux := http.NewServeMux()
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(authz.WithIdentity(r.Context(), aliceID)))
+		})
+	}
+	api.New(cl, users, authz.NewSAR(cs, 0), "moonrake").Register(mux, authMW)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/dev/plugins/tunnel"
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() {
+		_ = conn.Close(websocket.StatusNormalClosure, "done")
+	}()
+
+	manifestBytes := json.RawMessage(`{
+		"name": "dev-fallback",
+		"version": "0.1.0-dev",
+		"pluginApiVersion": "1.0",
+		"panels": [{"id": "overview", "title": "Overview", "componentTypes": ["*"]}]
+	}`)
+	if err := wsjson.Write(ctx, conn, tunnelWireFrame{
+		Type:     "register",
+		Plugin:   "dev-fallback",
+		Manifest: manifestBytes,
+		UIEntry:  "entry.js",
+	}); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+
+	var ack tunnelWireFrame
+	if err := wsjson.Read(ctx, conn, &ack); err != nil {
+		t.Fatalf("read ack: %v", err)
+	}
+	if ack.Type != "registered" || ack.Plugin != "dev-fallback" {
+		t.Fatalf("ack = %+v", ack)
+	}
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/plugins/dev-fallback", nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var got api.PluginResponse
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.UIEntry != "entry.js" || len(got.Status.Panels) != 1 || got.Status.Panels[0].ID != "overview" {
+		t.Fatalf("got dev plugin = %+v", got)
 	}
 }
