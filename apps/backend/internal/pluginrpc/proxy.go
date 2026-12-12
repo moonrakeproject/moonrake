@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -319,6 +321,9 @@ func (p *Proxy) handleRPCError(parentCtx context.Context, plugin string, err err
 			return fmt.Errorf("%w: %w", ErrPluginUnavailable, err)
 		case connect.CodeInternal, connect.CodeUnknown:
 			p.breaker.RecordFailure(plugin)
+			if ce.Code() == connect.CodeUnknown && isTransportError(err) {
+				return fmt.Errorf("%w: %w", ErrPluginUnavailable, err)
+			}
 			return err
 		default:
 			// Application-level 4xx responses mean the plugin backend is
@@ -331,4 +336,16 @@ func (p *Proxy) handleRPCError(parentCtx context.Context, plugin string, err err
 	// Non-Connect transport/network/timeout error.
 	p.breaker.RecordFailure(plugin)
 	return fmt.Errorf("%w: %w", ErrPluginUnavailable, err)
+}
+
+func isTransportError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
 }

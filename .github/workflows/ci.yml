@@ -40,6 +40,11 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Build internal SDK/UI/CLI packages and link workspace bins
+        run: |
+          pnpm --filter @moonrake/plugin --filter @moonrake/ui --filter @moonrake/cli build
+          pnpm install --offline --frozen-lockfile
+
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
 
       - run: pnpm nx affected -t lint -t build -t test --parallel=3

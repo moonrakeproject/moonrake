@@ -155,8 +155,10 @@ async function startMockTunnelServer(options?: {
         buffer = buffer.subarray(frame.consumed);
         if (frame.opcode === 0x08) {
           // Close frame
-          socket.write(encodeWsCloseFrame());
-          socket.end();
+          if (!socket.writableEnded && !socket.destroyed) {
+            socket.write(encodeWsCloseFrame());
+            socket.end();
+          }
           return;
         }
         if (frame.opcode === 0x01) {
@@ -166,7 +168,7 @@ async function startMockTunnelServer(options?: {
             if (parsed["type"] === "register") {
               if (options?.onRegister) {
                 options.onRegister(parsed, socket);
-              } else {
+              } else if (!socket.writableEnded && !socket.destroyed) {
                 socket.write(
                   encodeWsTextFrame(
                     JSON.stringify({
