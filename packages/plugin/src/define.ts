@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { PluginPlatformClient } from "./platform.js";
 import {
   compileSettingsSchema,
   formatStandardIssues,
@@ -8,6 +9,110 @@ import {
   type SettingsSchema,
   validateWithStandardSchema,
 } from "./settings.js";
+
+export const PLUGIN_CAPABILITIES = [
+  "component:read",
+  "component:write",
+  "jobs:run",
+] as const;
+
+export type PluginCapability = (typeof PLUGIN_CAPABILITIES)[number];
+
+export type WorkloadKind = "stateless" | "stateful";
+
+export interface ConditionalWorkloadArg {
+  readonly when?: string;
+  readonly value: string | readonly string[];
+}
+
+export type WorkloadArg = string | ConditionalWorkloadArg;
+
+export interface ConditionalWorkloadEnvValue {
+  readonly when?: string;
+  readonly value: string;
+}
+
+export type WorkloadEnvValue = string | ConditionalWorkloadEnvValue;
+
+export interface WorkloadPort {
+  readonly name: string;
+  readonly port: string | number;
+  readonly protocol?: "TCP" | "UDP";
+}
+
+export type WorkloadSecretFormat = "alphanumeric" | "hex" | "base64";
+
+export interface WorkloadSecretSpec {
+  readonly generate: WorkloadSecretFormat;
+  readonly length?: number;
+}
+
+export interface WorkloadFileSpec {
+  readonly path: string;
+  readonly content: string;
+  readonly secret?: boolean;
+  readonly when?: string;
+}
+
+export interface WorkloadVolumeSpec {
+  readonly name: string;
+  readonly mountPath: string;
+  readonly size: string;
+  readonly when?: string;
+}
+
+export interface WorkloadResourcesSpec {
+  readonly cpu?: string;
+  readonly memory?: string;
+  readonly cpuLimit?: string;
+  readonly memoryLimit?: string;
+}
+
+export interface WorkloadHttpGetProbe {
+  readonly path: string;
+  readonly port: string | number;
+}
+
+export interface WorkloadTcpSocketProbe {
+  readonly port: string | number;
+}
+
+export interface WorkloadProbe {
+  readonly httpGet?: WorkloadHttpGetProbe;
+  readonly tcpSocket?: WorkloadTcpSocketProbe;
+  readonly exec?: readonly string[];
+  readonly initialDelaySeconds?: number;
+  readonly periodSeconds?: number;
+}
+
+export interface WorkloadProbesSpec {
+  readonly readiness?: WorkloadProbe;
+  readonly liveness?: WorkloadProbe;
+}
+
+export interface WorkloadRouteSpec {
+  readonly when?: string;
+  readonly host: string;
+  readonly port: string | number;
+  readonly pathPrefix?: string;
+}
+
+export interface WorkloadSpec {
+  readonly kind: WorkloadKind;
+  readonly image: string;
+  readonly replicas?: string | number;
+  readonly command?: readonly WorkloadArg[];
+  readonly args?: readonly WorkloadArg[];
+  readonly env?: Readonly<Record<string, WorkloadEnvValue>>;
+  readonly inheritEnvVars?: boolean;
+  readonly ports?: readonly WorkloadPort[];
+  readonly secrets?: Readonly<Record<string, WorkloadSecretSpec>>;
+  readonly files?: readonly WorkloadFileSpec[];
+  readonly volumes?: readonly WorkloadVolumeSpec[];
+  readonly resources?: WorkloadResourcesSpec;
+  readonly probes?: WorkloadProbesSpec;
+  readonly route?: WorkloadRouteSpec;
+}
 
 export type ActionRole = "viewer" | "deployer" | "editor" | "admin";
 
@@ -410,32 +515,23 @@ function assertDns1035(value: string, label: string, maxLength = 63): void {
   }
 }
 
-export type OutputSource =
-  | string
-  | {
-      readonly kind: "secret" | "service" | "value";
-      readonly name?: string;
-      readonly key?: string;
-      readonly path?: string;
-    };
-
 export interface OutputEntrySpec {
-  readonly source: OutputSource;
+  readonly value: string;
   readonly description?: string;
   readonly sensitive?: boolean;
 }
 
-export type OutputSpec = OutputSource | OutputEntrySpec;
+export type OutputSpec = string | OutputEntrySpec;
 
 export interface OutputDefinition {
   readonly name: string;
+  readonly value: string;
   readonly description?: string;
-  readonly sensitive: boolean;
-  readonly source: OutputSource;
+  readonly sensitive?: boolean;
 }
 
 function isOutputEntrySpec(spec: OutputSpec): spec is OutputEntrySpec {
-  return typeof spec === "object" && spec !== null && "source" in spec;
+  return typeof spec === "object" && spec !== null && "value" in spec;
 }
 
 function normalizeOutputsRecord(
@@ -449,15 +545,16 @@ function normalizeOutputsRecord(
     if (isOutputEntrySpec(spec)) {
       result.push({
         name,
-        description: spec.description,
-        sensitive: spec.sensitive ?? false,
-        source: spec.source,
+        value: spec.value,
+        ...(spec.description !== undefined
+          ? { description: spec.description }
+          : {}),
+        ...(spec.sensitive !== undefined ? { sensitive: spec.sensitive } : {}),
       });
     } else {
       result.push({
         name,
-        sensitive: false,
-        source: spec,
+        value: spec,
       });
     }
   }
@@ -517,6 +614,7 @@ export interface BaseActionContext<
   readonly variables: Readonly<Record<string, string>>;
   readonly outputs: TOutputs;
   readonly requireOutput: (key: Extract<keyof TOutputs, string>) => string;
+  readonly platform: PluginPlatformClient;
   readonly signal: AbortSignal;
 }
 
@@ -1370,7 +1468,7 @@ export interface DefineComponentArgs<
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly chart: string;
+  readonly workload: WorkloadSpec;
   readonly settings?: TSettingsSchema;
   readonly outputs?: TOutputsDef;
   readonly use?: ActionMiddleware<
@@ -1394,7 +1492,7 @@ export interface ComponentHandle<
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly chart: string;
+  readonly workload: WorkloadSpec;
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1428,7 +1526,7 @@ export interface AnyComponentHandle {
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly chart: string;
+  readonly workload: WorkloadSpec;
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1443,7 +1541,7 @@ function buildComponentHandle<
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly chart: string;
+  readonly workload: WorkloadSpec;
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1462,7 +1560,7 @@ function buildComponentHandle<
     displayName: spec.displayName,
     icon: spec.icon,
     description: spec.description,
-    chart: spec.chart,
+    workload: spec.workload,
     settings: spec.settings,
     settingsJsonSchema: spec.settingsJsonSchema,
     outputs: spec.outputs,
@@ -1559,7 +1657,7 @@ export function defineComponent<
     displayName: args.displayName,
     icon: args.icon,
     description: args.description,
-    chart: args.chart,
+    workload: args.workload,
     settings: settingsSchema,
     settingsJsonSchema: compiledSettings,
     outputs: normalizedOutputs,
@@ -1649,13 +1747,6 @@ export type ActionTree = {
 
 export type ComponentsRecord = Readonly<Record<string, AnyComponentHandle>>;
 
-export interface PluginPolicyRule {
-  readonly apiGroups: readonly string[];
-  readonly resources: readonly string[];
-  readonly verbs: readonly string[];
-  readonly resourceNames?: readonly string[];
-}
-
 export interface PluginBackendConfig {
   readonly image?: string;
   readonly port?: number;
@@ -1667,7 +1758,7 @@ export interface ResolvedComponent {
   readonly displayName: string;
   readonly description?: string;
   readonly icon?: string;
-  readonly chart: string;
+  readonly workload: WorkloadSpec;
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1708,7 +1799,7 @@ export interface DefinePluginArgs<
   readonly repository?: string;
   readonly components?: TComponents;
   readonly actions?: TActions;
-  readonly permissions?: readonly PluginPolicyRule[];
+  readonly capabilities?: readonly PluginCapability[];
   readonly backend?: PluginBackendConfig;
 }
 
@@ -1727,7 +1818,7 @@ export interface PluginDefinition<
   readonly actions: TActions;
   readonly resolvedComponents: readonly ResolvedComponent[];
   readonly resolvedActions: readonly ResolvedAction[];
-  readonly permissions: readonly PluginPolicyRule[];
+  readonly capabilities: readonly PluginCapability[];
   readonly backend?: PluginBackendConfig;
 }
 
@@ -1817,7 +1908,7 @@ export function definePlugin<
       displayName: handle.displayName,
       description: handle.description,
       icon: handle.icon,
-      chart: handle.chart,
+      workload: handle.workload,
       settings: handle.settings,
       settingsJsonSchema: handle.settingsJsonSchema,
       outputs: handle.outputs,
@@ -1840,7 +1931,7 @@ export function definePlugin<
     actions,
     resolvedComponents,
     resolvedActions,
-    permissions: [...(args.permissions ?? [])],
+    capabilities: [...(args.capabilities ?? [])],
     backend: args.backend,
   };
 }

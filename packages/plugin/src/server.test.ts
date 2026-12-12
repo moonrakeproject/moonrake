@@ -22,13 +22,13 @@ import { createTestCaller, createTestServer } from "../dist/test.js";
 function buildTestPlugin(eventsLog?: string[]) {
   const database = defineComponent({
     displayName: "Database",
-    chart: "charts/postgres",
+    workload: { kind: "stateful", image: "postgres:16-alpine" },
     settings: z.object({
       poolSize: z.number().int().default(8),
       tls: z.boolean().default(false),
     }),
     outputs: {
-      host: "service:host",
+      host: "{{ .ServiceHost }}",
     },
     async use({ ctx, next }) {
       eventsLog?.push("mw:enter");
@@ -577,7 +577,7 @@ describe("createPluginServer hardening regressions", () => {
   it("passes undefined for empty payloadJson to optional schemas identically across caller and ConnectRPC", async () => {
     const comp = defineComponent({
       displayName: "OptionalInput",
-      chart: "charts/opt",
+      workload: { kind: "stateless", image: "nginx:alpine" },
     });
 
     const plugin = definePlugin({

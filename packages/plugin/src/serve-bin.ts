@@ -92,8 +92,8 @@ function isPluginDefinition(value: unknown): value is AnyPluginDefinition {
     Array.isArray(value.resolvedComponents) &&
     "resolvedActions" in value &&
     Array.isArray(value.resolvedActions) &&
-    "permissions" in value &&
-    Array.isArray(value.permissions)
+    "capabilities" in value &&
+    Array.isArray(value.capabilities)
   );
 }
 

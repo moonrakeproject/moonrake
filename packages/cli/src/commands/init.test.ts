@@ -35,10 +35,6 @@ describe("init command", () => {
         "src/panels.ts",
         "src/panels/overview.tsx",
         "src/plugin.test.ts",
-        "charts/redis/Chart.yaml",
-        "charts/redis/values.yaml",
-        "charts/redis/templates/deployment.yaml",
-        "charts/redis/templates/service.yaml",
         "migrations/meta/_journal.json",
         "migrations/meta/redis_v1.snapshot.json",
         ".github/workflows/release.yml",
@@ -52,7 +48,8 @@ describe("init command", () => {
         );
       }
 
-      // Verify legacy boilerplate files are NOT scaffolded.
+      // Verify legacy boilerplate and Helm charts are NOT scaffolded.
+      assert.equal(existsSync(join(targetDir, "charts")), false);
       assert.equal(existsSync(join(targetDir, "src/server.ts")), false);
       assert.equal(existsSync(join(targetDir, "charts/backend")), false);
       assert.equal(
@@ -95,7 +92,7 @@ describe("init command", () => {
       assert.match(dockerfile, /"\.\/node_modules\/\.bin\/moonrake-serve"/);
       assert.equal(dockerfile.includes("npx"), false);
 
-      // Verify component.ts uses defineComponent, plain Zod .meta (no fieldMeta), and keyed outputs.
+      // Verify component.ts uses defineComponent, declarative workload, plain Zod .meta, and template outputs.
       const componentTs = readFileSync(
         join(targetDir, "src/component.ts"),
         "utf8",
@@ -103,10 +100,18 @@ describe("init command", () => {
       assert.match(componentTs, /defineComponent/);
       assert.match(componentTs, /\.meta\(/);
       assert.equal(componentTs.includes("fieldMeta"), false);
+      assert.equal(componentTs.includes("charts/"), false);
+      assert.match(componentTs, /workload:\s*\{/);
+      assert.match(componentTs, /kind:\s*"stateless"/);
       assert.match(componentTs, /HOST:/);
+      assert.match(componentTs, /value:\s*"\{\{ \.ServiceHost \}\}"/);
+
+      const pluginTs = readFileSync(join(targetDir, "src/plugin.ts"), "utf8");
+      assert.match(pluginTs, /capabilities:\s*\[\]/);
 
       const readmeMd = readFileSync(join(targetDir, "README.md"), "utf8");
       assert.equal(readmeMd.includes("charts/backend"), false);
+      assert.equal(/helm/i.test(readmeMd), false);
 
       // Verify api.ts uses createClient<typeof plugin>().
       const apiTs = readFileSync(join(targetDir, "src/api.ts"), "utf8");

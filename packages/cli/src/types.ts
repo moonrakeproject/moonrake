@@ -49,12 +49,10 @@ export interface CliStartResponse {
   interval?: number;
 }
 
-export interface PluginPolicyRule {
-  apiGroups: string[];
-  resources: string[];
-  verbs: string[];
-  resourceNames?: string[];
-}
+export type PluginCapability =
+  | "component:read"
+  | "component:write"
+  | "jobs:run";
 
 export interface PluginScope {
   type: "Cluster" | "Projects";
@@ -95,7 +93,7 @@ export interface PluginStatusResponse {
   componentTypes: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
-  declaredPermissions?: PluginPolicyRule[];
+  declaredCapabilities?: string[];
 }
 
 export interface PluginResponse {
@@ -104,7 +102,7 @@ export interface PluginResponse {
   pullSecretRef?: { name: string };
   scope: PluginScope;
   enabled: boolean;
-  approvedPermissions: PluginPolicyRule[];
+  approvedCapabilities: string[];
   status: PluginStatusResponse;
   createdAt?: string;
 }
@@ -122,9 +120,9 @@ export interface PluginInspectResponse {
   componentTypes: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
-  declaredPermissions: PluginPolicyRule[];
-  addedPermissions?: PluginPolicyRule[];
-  existingApprovedPermissions?: PluginPolicyRule[];
+  declaredCapabilities: string[];
+  addedCapabilities?: string[];
+  existingApprovedCapabilities?: string[];
 }
 
 export interface PluginDependentEnvironment {

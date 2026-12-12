@@ -218,15 +218,25 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
       displayName: "PostgreSQL Database",
       description: "Managed PostgreSQL instance",
       icon: "database",
-      chart: "charts/postgres",
+      workload: {
+        kind: "stateful",
+        image: "postgres:{{ .Settings.version }}-alpine",
+        ports: [{ name: "pg", port: 5432 }],
+        secrets: {
+          password: { generate: "alphanumeric", length: 24 },
+        },
+        volumes: [
+          { name: "data", mountPath: "/var/lib/postgresql/data", size: "10Gi" },
+        ],
+      },
       settings: z.object({
         version: z.enum(["16", "17"]).default("16"),
         poolSize: z.number().int().min(1).default(10),
       }),
       outputs: {
-        host: "service:host",
+        host: "{{ .ServiceHost }}",
         password: {
-          source: { kind: "secret", name: "pg-auth", key: "password" },
+          value: "{{ .Secrets.password }}",
           description: "Superuser password",
           sensitive: true,
         },
@@ -299,14 +309,7 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
             }),
         },
       },
-      permissions: [
-        {
-          apiGroups: [""],
-          resources: ["secrets"],
-          verbs: ["get"],
-          resourceNames: ["pg-auth"],
-        },
-      ],
+      capabilities: ["component:read", "jobs:run"],
       backend: {
         image: "ghcr.io/moonrakeproject/plugin-postgres:1.2.3",
         port: 8080,
@@ -400,25 +403,26 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
     assert.equal(PLUGIN_API_VERSION, "1.0");
     assert.equal(manifest.pluginApiVersion, PLUGIN_API_VERSION);
     assert.equal(manifest.uiEntry, "ui/index.js");
-    assert.deepEqual(manifest.permissions, [
-      {
-        apiGroups: [""],
-        resources: ["secrets"],
-        verbs: ["get"],
-        resourceNames: ["pg-auth"],
-      },
-    ]);
+    assert.deepEqual(manifest.capabilities, ["component:read", "jobs:run"]);
+    assert.equal("permissions" in manifest, false);
     assert.equal("declaredPermissions" in manifest, false);
     assert.equal(manifest.componentTypes.length, 1);
     assert.equal(manifest.componentTypes[0]?.id, "postgres");
     assert.equal(manifest.componentTypes[0]?.schemaVersion, 3);
-    assert.deepEqual(
-      manifest.componentTypes[0]?.outputs.map((o) => [o.name, o.sensitive]),
-      [
-        ["host", false],
-        ["password", true],
-      ],
+    assert.equal(manifest.componentTypes[0]?.workload.kind, "stateful");
+    assert.equal(
+      manifest.componentTypes[0]?.workload.image,
+      "postgres:{{ .Settings.version }}-alpine",
     );
+    assert.deepEqual(manifest.componentTypes[0]?.outputs, [
+      { name: "host", value: "{{ .ServiceHost }}" },
+      {
+        name: "password",
+        value: "{{ .Secrets.password }}",
+        description: "Superuser password",
+        sensitive: true,
+      },
+    ]);
     assert.deepEqual(
       manifest.actions.map((a) => ({
         id: a.id,
@@ -595,7 +599,7 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
     // Unregistered component handle
     const orphan = defineComponent({
       displayName: "Orphan",
-      chart: "charts/orphan",
+      workload: { kind: "stateless", image: "nginx:alpine" },
     });
     assert.throws(
       () =>
@@ -732,23 +736,76 @@ describe("defineComponent, defineTarget, definePlugin, and serializeManifest", (
       "ghcr.io/org/plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     );
 
-    // Forbidden K8s RBAC API group
+    // Invalid & duplicate capabilities rejected
+    const badCapPlugin = definePlugin({
+      name: "dup-cap",
+      version: "1.0.0",
+      capabilities: ["component:read", "component:read"],
+    });
+    assert.throws(
+      () => serializeManifest(badCapPlugin),
+      /Duplicate capability "component:read"/,
+    );
+
+    // Invalid workload specs & empty output values rejected
     assert.throws(
       () =>
         serializeManifest(
           definePlugin({
-            name: "bad-perm",
+            name: "bad-workload-image",
             version: "1.0.0",
-            permissions: [
-              {
-                apiGroups: ["rbac.authorization.k8s.io"],
-                resources: ["roles"],
-                verbs: ["get"],
-              },
-            ],
+            components: {
+              app: defineComponent({
+                displayName: "App",
+                workload: { kind: "stateless", image: "   " },
+              }),
+            },
           }),
         ),
-      /rbac\.authorization\.k8s\.io/,
+      /workload\.image must be non-empty/,
+    );
+
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-probe",
+            version: "1.0.0",
+            components: {
+              app: defineComponent({
+                displayName: "App",
+                workload: {
+                  kind: "stateless",
+                  image: "nginx:alpine",
+                  probes: {
+                    readiness: {},
+                  },
+                },
+              }),
+            },
+          }),
+        ),
+      /must specify exactly one of httpGet, tcpSocket, or exec/,
+    );
+
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "bad-output",
+            version: "1.0.0",
+            components: {
+              app: defineComponent({
+                displayName: "App",
+                workload: { kind: "stateless", image: "nginx:alpine" },
+                outputs: {
+                  HOST: "   ",
+                },
+              }),
+            },
+          }),
+        ),
+      /output "HOST" value must be non-empty/,
     );
   });
 });
@@ -1018,11 +1075,11 @@ describe("action context helpers (serviceHost and requireOutput)", () => {
   const buildPlugin = () => {
     const cache = defineComponent({
       displayName: "Cache",
-      chart: "charts/cache",
+      workload: { kind: "stateful", image: "valkey/valkey:8-alpine" },
       outputs: {
-        endpoint: "service:host",
+        endpoint: "{{ .ServiceHost }}:6379",
         password: {
-          source: { kind: "secret", name: "cache-auth", key: "password" },
+          value: "{{ .Secrets.password }}",
           sensitive: true,
         },
       },
@@ -1185,7 +1242,7 @@ describe("streaming lifecycle, settings validation, and createCanProxy safety", 
   it("rejects invalid component settings instead of silently swallowing schema errors", async () => {
     const comp = defineComponent({
       displayName: "Validated",
-      chart: "charts/validated",
+      workload: { kind: "stateless", image: "nginx:alpine" },
       settings: z.object({
         replicas: z.number().int().min(1).default(1),
       }),

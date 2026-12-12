@@ -28,10 +28,6 @@
     "./test": {
       "types": "./dist/test.d.ts",
       "import": "./dist/test.js"
-    },
-    "./k8s": {
-      "types": "./dist/k8s.d.ts",
-      "import": "./dist/k8s.js"
     }
   },
   "scripts": {
@@ -40,14 +36,10 @@
     "test": "node --test src/*.test.ts"
   },
   "peerDependencies": {
-    "@kubernetes/client-node": "^2.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "peerDependenciesMeta": {
-    "@kubernetes/client-node": {
-      "optional": true
-    },
     "react": {
       "optional": true
     },
@@ -62,7 +54,6 @@
     "@standard-schema/spec": "^1.1.0"
   },
   "devDependencies": {
-    "@kubernetes/client-node": "^2.0.2",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

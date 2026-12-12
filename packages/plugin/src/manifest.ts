@@ -1,9 +1,12 @@
-import type {
-  ActionRole,
-  AnyPluginDefinition,
-  OutputSource,
-  PluginBackendConfig,
-  PluginPolicyRule,
+import {
+  type ActionRole,
+  type AnyPluginDefinition,
+  PLUGIN_CAPABILITIES,
+  type PluginBackendConfig,
+  type PluginCapability,
+  type WorkloadArg,
+  type WorkloadProbe,
+  type WorkloadSpec,
 } from "./define.js";
 import {
   compileSettingsSchema,
@@ -21,17 +24,25 @@ const VALID_ROLES: ReadonlySet<string> = new Set<ActionRole>([
   "editor",
   "admin",
 ]);
-const FORBIDDEN_API_GROUPS: ReadonlySet<string> = new Set([
-  "rbac.authorization.k8s.io",
-  "admissionregistration.k8s.io",
-  "certificates.k8s.io",
+const VALID_CAPABILITIES: ReadonlySet<string> = new Set<PluginCapability>(
+  PLUGIN_CAPABILITIES,
+);
+const VALID_WORKLOAD_KINDS: ReadonlySet<string> = new Set([
+  "stateless",
+  "stateful",
+]);
+const VALID_PORT_PROTOCOLS: ReadonlySet<string> = new Set(["TCP", "UDP"]);
+const VALID_SECRET_FORMATS: ReadonlySet<string> = new Set([
+  "alphanumeric",
+  "hex",
+  "base64",
 ]);
 
 export interface ManifestOutput {
   readonly name: string;
+  readonly value: string;
   readonly description?: string;
-  readonly sensitive: boolean;
-  readonly source: OutputSource;
+  readonly sensitive?: boolean;
 }
 
 export interface ManifestComponentType {
@@ -40,7 +51,7 @@ export interface ManifestComponentType {
   readonly description?: string;
   readonly icon?: string;
   readonly schemaVersion: number;
-  readonly chart: string;
+  readonly workload: WorkloadSpec;
   readonly settingsSchema: JsonSchemaObject;
   readonly outputs: readonly ManifestOutput[];
 }
@@ -78,7 +89,7 @@ export interface PluginManifest {
   readonly componentTypes: readonly ManifestComponentType[];
   readonly panels: readonly ManifestPanel[];
   readonly actions: readonly ManifestAction[];
-  readonly permissions?: readonly PluginPolicyRule[];
+  readonly capabilities?: readonly PluginCapability[];
   readonly backend?: PluginBackendConfig;
 }
 
@@ -147,43 +158,298 @@ function assertComponentTypeTarget(
   }
 }
 
-function assertPolicyRule(rule: PluginPolicyRule, index: number): void {
-  if (rule.apiGroups.length === 0) {
-    throw new Error(`permissions[${index}].apiGroups must be non-empty`);
-  }
-  for (const group of rule.apiGroups) {
-    if (group.includes("*")) {
+function assertPortValue(port: string | number, label: string): void {
+  if (typeof port === "number") {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
       throw new Error(
-        `permissions[${index}].apiGroups must not contain wildcard "*"`,
+        `Invalid ${label} "${port}": must be an integer between 1 and 65535`,
       );
     }
-    if (FORBIDDEN_API_GROUPS.has(group)) {
+    return;
+  }
+  if (typeof port !== "string" || port.trim().length === 0) {
+    throw new Error(
+      `Invalid ${label}: must be a non-empty string or port number`,
+    );
+  }
+}
+
+function assertWorkloadArgs(args: readonly WorkloadArg[], label: string): void {
+  for (let i = 0; i < args.length; i++) {
+    const entry = args[i];
+    if (typeof entry === "string") {
+      continue;
+    }
+    if (typeof entry !== "object" || entry === null) {
       throw new Error(
-        `permissions[${index}].apiGroups must not grant access to "${group}"`,
+        `${label}[${i}] must be a string or conditional arg object`,
+      );
+    }
+    if (typeof entry.value === "string") {
+      continue;
+    }
+    if (
+      !Array.isArray(entry.value) ||
+      entry.value.some((item) => typeof item !== "string")
+    ) {
+      throw new Error(
+        `${label}[${i}].value must be a string or array of strings`,
+      );
+    }
+  }
+}
+
+function assertWorkloadProbe(probe: WorkloadProbe, label: string): void {
+  const configured = [
+    probe.httpGet !== undefined,
+    probe.tcpSocket !== undefined,
+    probe.exec !== undefined,
+  ].filter(Boolean).length;
+
+  if (configured !== 1) {
+    throw new Error(
+      `${label} must specify exactly one of httpGet, tcpSocket, or exec`,
+    );
+  }
+
+  if (probe.httpGet !== undefined) {
+    if (
+      probe.httpGet.path.trim().length === 0 ||
+      !probe.httpGet.path.startsWith("/")
+    ) {
+      throw new Error(`${label}.httpGet.path must start with '/'`);
+    }
+    assertPortValue(probe.httpGet.port, `${label}.httpGet.port`);
+  }
+
+  if (probe.tcpSocket !== undefined) {
+    assertPortValue(probe.tcpSocket.port, `${label}.tcpSocket.port`);
+  }
+
+  if (probe.exec !== undefined) {
+    if (
+      !Array.isArray(probe.exec) ||
+      probe.exec.length === 0 ||
+      probe.exec.some((item) => typeof item !== "string" || item.length === 0)
+    ) {
+      throw new Error(
+        `${label}.exec must be a non-empty array of non-empty strings`,
       );
     }
   }
 
-  if (rule.resources.length === 0) {
-    throw new Error(`permissions[${index}].resources must be non-empty`);
+  if (
+    probe.initialDelaySeconds !== undefined &&
+    (!Number.isInteger(probe.initialDelaySeconds) ||
+      probe.initialDelaySeconds < 0)
+  ) {
+    throw new Error(
+      `${label}.initialDelaySeconds must be a non-negative integer`,
+    );
   }
-  for (const resource of rule.resources) {
-    if (resource.length === 0 || resource.includes("*")) {
+
+  if (
+    probe.periodSeconds !== undefined &&
+    (!Number.isInteger(probe.periodSeconds) || probe.periodSeconds < 1)
+  ) {
+    throw new Error(`${label}.periodSeconds must be a positive integer`);
+  }
+}
+
+function assertWorkloadSpec(
+  workload: WorkloadSpec,
+  componentTypeId: string,
+): void {
+  const prefix = `componentType "${componentTypeId}" workload`;
+
+  if (typeof workload !== "object" || workload === null) {
+    throw new Error(`${prefix} is required`);
+  }
+
+  if (!VALID_WORKLOAD_KINDS.has(workload.kind)) {
+    throw new Error(
+      `Invalid ${prefix}.kind "${String(workload.kind)}": expected "stateless" or "stateful"`,
+    );
+  }
+
+  if (
+    typeof workload.image !== "string" ||
+    workload.image.trim().length === 0
+  ) {
+    throw new Error(`${prefix}.image must be non-empty`);
+  }
+
+  if (workload.replicas !== undefined) {
+    if (typeof workload.replicas === "number") {
+      if (!Number.isInteger(workload.replicas) || workload.replicas < 0) {
+        throw new Error(
+          `Invalid ${prefix}.replicas "${workload.replicas}": must be a non-negative integer`,
+        );
+      }
+    } else if (
+      typeof workload.replicas !== "string" ||
+      workload.replicas.trim().length === 0
+    ) {
       throw new Error(
-        `permissions[${index}].resources must contain non-empty entries without wildcard "*"`,
+        `${prefix}.replicas must be a non-empty string or non-negative integer`,
       );
     }
   }
 
-  if (rule.verbs.length === 0) {
-    throw new Error(`permissions[${index}].verbs must be non-empty`);
+  if (workload.command !== undefined) {
+    assertWorkloadArgs(workload.command, `${prefix}.command`);
   }
-  for (const verb of rule.verbs) {
-    if (verb.length === 0 || verb.includes("*")) {
-      throw new Error(
-        `permissions[${index}].verbs must contain non-empty entries without wildcard "*"`,
+
+  if (workload.args !== undefined) {
+    assertWorkloadArgs(workload.args, `${prefix}.args`);
+  }
+
+  if (workload.env !== undefined) {
+    for (const [key, val] of Object.entries(workload.env)) {
+      if (key.trim().length === 0) {
+        throw new Error(`${prefix}.env keys must be non-empty`);
+      }
+      if (typeof val !== "string") {
+        if (
+          typeof val !== "object" ||
+          val === null ||
+          typeof val.value !== "string"
+        ) {
+          throw new Error(
+            `${prefix}.env["${key}"] must be a string or { when?, value }`,
+          );
+        }
+      }
+    }
+  }
+
+  if (workload.ports !== undefined) {
+    const portNames = new Set<string>();
+    for (let i = 0; i < workload.ports.length; i++) {
+      const p = workload.ports[i];
+      if (p === undefined) {
+        continue;
+      }
+      if (p.name.trim().length === 0) {
+        throw new Error(`${prefix}.ports[${i}].name must be non-empty`);
+      }
+      if (portNames.has(p.name)) {
+        throw new Error(`Duplicate ${prefix}.ports name "${p.name}"`);
+      }
+      portNames.add(p.name);
+      assertPortValue(p.port, `${prefix}.ports[${i}].port`);
+      if (p.protocol !== undefined && !VALID_PORT_PROTOCOLS.has(p.protocol)) {
+        throw new Error(
+          `Invalid ${prefix}.ports[${i}].protocol "${String(p.protocol)}": expected "TCP" or "UDP"`,
+        );
+      }
+    }
+  }
+
+  if (workload.secrets !== undefined) {
+    for (const [key, secret] of Object.entries(workload.secrets)) {
+      if (key.trim().length === 0) {
+        throw new Error(`${prefix}.secrets keys must be non-empty`);
+      }
+      if (!VALID_SECRET_FORMATS.has(secret.generate)) {
+        throw new Error(
+          `Invalid ${prefix}.secrets["${key}"].generate "${String(secret.generate)}": expected "alphanumeric", "hex", or "base64"`,
+        );
+      }
+      if (
+        secret.length !== undefined &&
+        (!Number.isInteger(secret.length) || secret.length < 1)
+      ) {
+        throw new Error(
+          `Invalid ${prefix}.secrets["${key}"].length "${secret.length}": must be a positive integer`,
+        );
+      }
+    }
+  }
+
+  if (workload.files !== undefined) {
+    const filePaths = new Set<string>();
+    for (let i = 0; i < workload.files.length; i++) {
+      const file = workload.files[i];
+      if (file === undefined) {
+        continue;
+      }
+      if (file.path.trim().length === 0 || !file.path.startsWith("/")) {
+        throw new Error(
+          `${prefix}.files[${i}].path "${file.path}" must be a non-empty absolute path`,
+        );
+      }
+      if (filePaths.has(file.path)) {
+        throw new Error(`Duplicate ${prefix}.files path "${file.path}"`);
+      }
+      filePaths.add(file.path);
+      if (typeof file.content !== "string") {
+        throw new Error(`${prefix}.files[${i}].content must be a string`);
+      }
+    }
+  }
+
+  if (workload.volumes !== undefined) {
+    const volNames = new Set<string>();
+    for (let i = 0; i < workload.volumes.length; i++) {
+      const vol = workload.volumes[i];
+      if (vol === undefined) {
+        continue;
+      }
+      if (vol.name.trim().length === 0) {
+        throw new Error(`${prefix}.volumes[${i}].name must be non-empty`);
+      }
+      if (volNames.has(vol.name)) {
+        throw new Error(`Duplicate ${prefix}.volumes name "${vol.name}"`);
+      }
+      volNames.add(vol.name);
+      if (vol.mountPath.trim().length === 0 || !vol.mountPath.startsWith("/")) {
+        throw new Error(
+          `${prefix}.volumes[${i}].mountPath "${vol.mountPath}" must be a non-empty absolute path`,
+        );
+      }
+      if (vol.size.trim().length === 0) {
+        throw new Error(`${prefix}.volumes[${i}].size must be non-empty`);
+      }
+    }
+  }
+
+  if (workload.probes !== undefined) {
+    if (workload.probes.readiness !== undefined) {
+      assertWorkloadProbe(
+        workload.probes.readiness,
+        `${prefix}.probes.readiness`,
       );
     }
+    if (workload.probes.liveness !== undefined) {
+      assertWorkloadProbe(
+        workload.probes.liveness,
+        `${prefix}.probes.liveness`,
+      );
+    }
+  }
+
+  if (workload.route !== undefined) {
+    if (workload.route.host.trim().length === 0) {
+      throw new Error(`${prefix}.route.host must be non-empty`);
+    }
+    assertPortValue(workload.route.port, `${prefix}.route.port`);
+  }
+}
+
+function assertCapabilities(capabilities: readonly PluginCapability[]): void {
+  const seen = new Set<string>();
+  for (let i = 0; i < capabilities.length; i++) {
+    const cap = capabilities[i];
+    if (cap === undefined || !VALID_CAPABILITIES.has(cap)) {
+      throw new Error(
+        `Invalid capability "${String(cap)}" at capabilities[${i}]: expected one of ${PLUGIN_CAPABILITIES.join(", ")}`,
+      );
+    }
+    if (seen.has(cap)) {
+      throw new Error(`Duplicate capability "${cap}" in plugin capabilities`);
+    }
+    seen.add(cap);
   }
 }
 
@@ -299,9 +565,8 @@ export function serializeManifest(
         `componentType "${ct.id}" schemaVersion must be a positive integer`,
       );
     }
-    if (ct.chart.trim().length === 0) {
-      throw new Error(`componentType "${ct.id}" chart must be non-empty`);
-    }
+
+    assertWorkloadSpec(ct.workload, ct.id);
 
     const outputNames = new Set<string>();
     const outputs: ManifestOutput[] = [];
@@ -316,14 +581,19 @@ export function serializeManifest(
           `Duplicate output name "${out.name}" in componentType "${ct.id}"`,
         );
       }
+      if (typeof out.value !== "string" || out.value.trim().length === 0) {
+        throw new Error(
+          `componentType "${ct.id}" output "${out.name}" value must be non-empty`,
+        );
+      }
       outputNames.add(out.name);
       outputs.push({
         name: out.name,
+        value: out.value,
         ...(out.description !== undefined
           ? { description: out.description }
           : {}),
-        sensitive: out.sensitive,
-        source: out.source,
+        ...(out.sensitive !== undefined ? { sensitive: out.sensitive } : {}),
       });
     }
 
@@ -333,7 +603,7 @@ export function serializeManifest(
       ...(ct.description !== undefined ? { description: ct.description } : {}),
       ...(ct.icon !== undefined ? { icon: ct.icon } : {}),
       schemaVersion,
-      chart: ct.chart,
+      workload: ct.workload,
       settingsSchema: compileSettingsSchema(ct.settings),
       outputs,
     });
@@ -431,12 +701,7 @@ export function serializeManifest(
     );
   }
 
-  for (let i = 0; i < plugin.permissions.length; i++) {
-    const rule = plugin.permissions[i];
-    if (rule !== undefined) {
-      assertPolicyRule(rule, i);
-    }
-  }
+  assertCapabilities(plugin.capabilities);
 
   let serializedBackend: PluginBackendConfig | undefined;
   if (plugin.backend !== undefined) {
@@ -486,8 +751,8 @@ export function serializeManifest(
     componentTypes,
     panels,
     actions,
-    ...(plugin.permissions.length > 0
-      ? { permissions: plugin.permissions.map((r) => ({ ...r })) }
+    ...(plugin.capabilities.length > 0
+      ? { capabilities: [...plugin.capabilities] }
       : {}),
     ...(serializedBackend !== undefined ? { backend: serializedBackend } : {}),
   };

@@ -7,7 +7,6 @@ import {
   CliError,
   isRecord,
   type JsonObject,
-  type PluginPolicyRule,
   readBoolean,
   readNumber,
   readString,
@@ -23,10 +22,14 @@ const VALID_ROLES: ReadonlySet<string> = new Set([
   "editor",
   "admin",
 ]);
-const FORBIDDEN_API_GROUPS: ReadonlySet<string> = new Set([
-  "rbac.authorization.k8s.io",
-  "admissionregistration.k8s.io",
-  "certificates.k8s.io",
+const VALID_CAPABILITIES: ReadonlySet<string> = new Set([
+  "component:read",
+  "component:write",
+  "jobs:run",
+]);
+const VALID_WORKLOAD_KINDS: ReadonlySet<string> = new Set([
+  "stateless",
+  "stateful",
 ]);
 
 export const VALID_MOONRAKE_WIDGETS: ReadonlySet<string> = new Set([
@@ -58,9 +61,9 @@ export const VALID_MOONRAKE_LANGUAGES: ReadonlySet<string> = new Set([
 
 export interface LoadedOutputDefinition {
   name: string;
+  value: string;
   description?: string;
-  sensitive: boolean;
-  source: unknown;
+  sensitive?: boolean;
 }
 
 export interface LoadedComponentTypeDefinition {
@@ -69,7 +72,7 @@ export interface LoadedComponentTypeDefinition {
   description?: string;
   icon?: string;
   schemaVersion: number;
-  chart: string;
+  workload?: JsonObject;
   settingsSchema: JsonObject;
   rawSettings?: unknown;
   outputs: LoadedOutputDefinition[];
@@ -111,7 +114,7 @@ export interface LoadedPluginDefinition {
   componentTypes: LoadedComponentTypeDefinition[];
   panels: LoadedPanelDefinition[];
   actions: LoadedActionDefinition[];
-  permissions: PluginPolicyRule[];
+  capabilities: string[];
   backend?: LoadedBackendConfig;
 }
 
@@ -139,10 +142,13 @@ export interface BuiltPluginManifest {
   homepage?: string;
   repository?: string;
   uiEntry?: string;
-  componentTypes: Omit<LoadedComponentTypeDefinition, "rawSettings">[];
+  componentTypes: (Omit<
+    LoadedComponentTypeDefinition,
+    "rawSettings" | "workload"
+  > & { workload: JsonObject })[];
   panels: LoadedPanelDefinition[];
   actions: LoadedActionDefinition[];
-  permissions?: PluginPolicyRule[];
+  capabilities?: string[];
   backend?: LoadedBackendConfig;
 }
 
@@ -605,39 +611,30 @@ function parseOutputs(raw: unknown): LoadedOutputDefinition[] {
     if (!name) {
       continue;
     }
+    const value = readString(item, "value") ?? "";
     const description = readString(item, "description");
-    const sensitive = readBoolean(item, "sensitive") ?? false;
+    const sensitive = readBoolean(item, "sensitive");
     out.push({
       name,
+      value,
       ...(description !== undefined ? { description } : {}),
-      sensitive,
-      source: item["source"],
+      ...(sensitive !== undefined ? { sensitive } : {}),
     });
   }
   return out;
 }
 
-function parsePermissions(raw: unknown): PluginPolicyRule[] {
+function parseCapabilities(raw: unknown): string[] {
   if (!Array.isArray(raw)) {
     return [];
   }
-  const rules: PluginPolicyRule[] = [];
+  const caps: string[] = [];
   for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
+    if (typeof item === "string") {
+      caps.push(item);
     }
-    const apiGroups = readStringArray(item, "apiGroups") ?? [];
-    const resources = readStringArray(item, "resources") ?? [];
-    const verbs = readStringArray(item, "verbs") ?? [];
-    const resourceNames = readStringArray(item, "resourceNames");
-    rules.push({
-      apiGroups,
-      resources,
-      verbs,
-      ...(resourceNames && resourceNames.length > 0 ? { resourceNames } : {}),
-    });
   }
-  return rules;
+  return caps;
 }
 
 function parsePanelsArray(raw: unknown): LoadedPanelDefinition[] {
@@ -708,14 +705,15 @@ function parsePluginObject(
       const description = readString(item, "description");
       const icon = readString(item, "icon");
       const schemaVersion = readNumber(item, "schemaVersion") ?? 1;
-      const chart = readString(item, "chart") ?? "";
+      const rawWorkload = item["workload"];
+      const workload = isRecord(rawWorkload) ? rawWorkload : undefined;
       componentTypes.push({
         id,
         displayName: ctDisplayName,
         ...(description !== undefined ? { description } : {}),
         ...(icon !== undefined ? { icon } : {}),
         schemaVersion,
-        chart,
+        ...(workload !== undefined ? { workload } : {}),
         settingsSchema: parseSettingsSchema(item, compileSettings),
         ...(item["settings"] !== undefined
           ? { rawSettings: item["settings"] }
@@ -765,9 +763,7 @@ function parsePluginObject(
     }
   }
 
-  const permissions = parsePermissions(
-    raw["permissions"] ?? raw["declaredPermissions"],
-  );
+  const capabilities = parseCapabilities(raw["capabilities"]);
 
   let backend: LoadedBackendConfig | undefined;
   const rawBackend = raw["backend"];
@@ -798,7 +794,7 @@ function parsePluginObject(
     componentTypes,
     panels,
     actions,
-    permissions,
+    capabilities,
     ...(backend ? { backend } : {}),
   };
 }
@@ -1061,8 +1057,10 @@ export function buildPluginManifest(
       : undefined;
 
   const componentTypeIds = new Set<string>();
-  const componentTypes: Omit<LoadedComponentTypeDefinition, "rawSettings">[] =
-    [];
+  const componentTypes: (Omit<
+    LoadedComponentTypeDefinition,
+    "rawSettings" | "workload"
+  > & { workload: JsonObject })[] = [];
   for (const ct of plugin.componentTypes) {
     assertDns1035Label(ct.id, "componentType id");
     if (componentTypeIds.has(ct.id)) {
@@ -1076,8 +1074,39 @@ export function buildPluginManifest(
         `componentType "${ct.id}" schemaVersion must be a positive integer.`,
       );
     }
-    if (ct.chart.trim().length === 0) {
-      throw new CliError(`componentType "${ct.id}" chart must be non-empty.`);
+    if (!ct.workload) {
+      throw new CliError(`componentType "${ct.id}" workload is required.`);
+    }
+    const workloadKind = readString(ct.workload, "kind");
+    if (!workloadKind || !VALID_WORKLOAD_KINDS.has(workloadKind)) {
+      throw new CliError(
+        `componentType "${ct.id}" workload.kind must be "stateless" or "stateful".`,
+      );
+    }
+    const workloadImage = readString(ct.workload, "image");
+    if (!workloadImage || workloadImage.trim().length === 0) {
+      throw new CliError(
+        `componentType "${ct.id}" workload.image must be non-empty.`,
+      );
+    }
+    const outputNames = new Set<string>();
+    for (const out of ct.outputs) {
+      if (out.name.trim().length === 0) {
+        throw new CliError(
+          `componentType "${ct.id}" output name must be non-empty.`,
+        );
+      }
+      if (outputNames.has(out.name)) {
+        throw new CliError(
+          `Duplicate output name "${out.name}" in componentType "${ct.id}".`,
+        );
+      }
+      if (out.value.trim().length === 0) {
+        throw new CliError(
+          `componentType "${ct.id}" output "${out.name}" value must be non-empty.`,
+        );
+      }
+      outputNames.add(out.name);
     }
     componentTypes.push({
       id: ct.id,
@@ -1085,7 +1114,7 @@ export function buildPluginManifest(
       ...(ct.description !== undefined ? { description: ct.description } : {}),
       ...(ct.icon !== undefined ? { icon: ct.icon } : {}),
       schemaVersion: resolvedVersion,
-      chart: ct.chart,
+      workload: ct.workload,
       settingsSchema: ct.settingsSchema,
       outputs: ct.outputs.map((o) => ({ ...o })),
     });
@@ -1155,32 +1184,20 @@ export function buildPluginManifest(
     );
   }
 
-  for (let i = 0; i < plugin.permissions.length; i++) {
-    const rule = plugin.permissions[i];
-    if (!rule) {
-      continue;
+  const seenCapabilities = new Set<string>();
+  for (let i = 0; i < plugin.capabilities.length; i++) {
+    const cap = plugin.capabilities[i];
+    if (!cap || !VALID_CAPABILITIES.has(cap)) {
+      throw new CliError(
+        `Invalid capability "${String(cap)}" at capabilities[${i}]: expected one of ${[...VALID_CAPABILITIES].join(", ")}.`,
+      );
     }
-    for (const group of rule.apiGroups) {
-      if (group.includes("*") || FORBIDDEN_API_GROUPS.has(group)) {
-        throw new CliError(
-          `permissions[${i}].apiGroups contains disallowed group "${group}".`,
-        );
-      }
+    if (seenCapabilities.has(cap)) {
+      throw new CliError(
+        `Duplicate capability "${cap}" in plugin capabilities.`,
+      );
     }
-    for (const resource of rule.resources) {
-      if (resource.length === 0 || resource.includes("*")) {
-        throw new CliError(
-          `permissions[${i}].resources contains invalid resource "${resource}".`,
-        );
-      }
-    }
-    for (const verb of rule.verbs) {
-      if (verb.length === 0 || verb.includes("*")) {
-        throw new CliError(
-          `permissions[${i}].verbs contains invalid verb "${verb}".`,
-        );
-      }
-    }
+    seenCapabilities.add(cap);
   }
 
   let normalizedBackend: LoadedBackendConfig | undefined;
@@ -1210,10 +1227,8 @@ export function buildPluginManifest(
     };
   }
 
-  const permissionsCopy =
-    plugin.permissions.length > 0
-      ? plugin.permissions.map((rule) => ({ ...rule }))
-      : undefined;
+  const capabilitiesCopy =
+    plugin.capabilities.length > 0 ? [...plugin.capabilities] : undefined;
 
   return {
     schemaVersion: 1,
@@ -1233,7 +1248,7 @@ export function buildPluginManifest(
     componentTypes,
     panels,
     actions: plugin.actions.map((action) => ({ ...action })),
-    ...(permissionsCopy ? { permissions: permissionsCopy } : {}),
+    ...(capabilitiesCopy ? { capabilities: capabilitiesCopy } : {}),
     ...(normalizedBackend ? { backend: normalizedBackend } : {}),
   };
 }

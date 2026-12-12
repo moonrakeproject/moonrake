@@ -38,7 +38,7 @@ function writePluginFixture(
     {
       id: "cache",
       displayName: "Cache",
-      chart: "charts/cache",
+      workload: { kind: "stateful", image: "valkey/valkey:8-alpine" },
       settings: {
         jsonSchema: ${JSON.stringify(settingsSchema, null, 2)},
       },
@@ -47,7 +47,7 @@ function writePluginFixture(
   ],
   panels: [],
   actions: [],
-  permissions: [],
+  capabilities: [],
 };
 export default plugin;
 `,

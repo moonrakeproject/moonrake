@@ -186,6 +186,8 @@ type ActionContext struct {
 	Settings      *structpb.Struct       `protobuf:"bytes,7,opt,name=settings,proto3" json:"settings,omitempty"`
 	Variables     map[string]string      `protobuf:"bytes,8,rep,name=variables,proto3" json:"variables,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Outputs       map[string]string      `protobuf:"bytes,9,rep,name=outputs,proto3" json:"outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	PlatformUrl   string                 `protobuf:"bytes,10,opt,name=platform_url,json=platformUrl,proto3" json:"platform_url,omitempty"`
+	PlatformToken string                 `protobuf:"bytes,11,opt,name=platform_token,json=platformToken,proto3" json:"platform_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -281,6 +283,20 @@ func (x *ActionContext) GetOutputs() map[string]string {
 		return x.Outputs
 	}
 	return nil
+}
+
+func (x *ActionContext) GetPlatformUrl() string {
+	if x != nil {
+		return x.PlatformUrl
+	}
+	return ""
+}
+
+func (x *ActionContext) GetPlatformToken() string {
+	if x != nil {
+		return x.PlatformToken
+	}
+	return ""
 }
 
 // InvokeActionRequest specifies the action name, context, and JSON payload.
@@ -463,7 +479,7 @@ const file_moonrake_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x12plugin_api_version\x18\x03 \x01(\tR\x10pluginApiVersion\"9\n" +
 	"\vActionActor\x12\x12\n" +
 	"\x04user\x18\x01 \x01(\tR\x04user\x12\x16\n" +
-	"\x06groups\x18\x02 \x03(\tR\x06groups\"\xae\x04\n" +
+	"\x06groups\x18\x02 \x03(\tR\x06groups\"\xf8\x04\n" +
 	"\rActionContext\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12 \n" +
 	"\venvironment\x18\x02 \x01(\tR\venvironment\x12\x1c\n" +
@@ -473,7 +489,10 @@ const file_moonrake_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x05actor\x18\x06 \x01(\v2\x1f.moonrake.plugin.v1.ActionActorR\x05actor\x123\n" +
 	"\bsettings\x18\a \x01(\v2\x17.google.protobuf.StructR\bsettings\x12N\n" +
 	"\tvariables\x18\b \x03(\v20.moonrake.plugin.v1.ActionContext.VariablesEntryR\tvariables\x12H\n" +
-	"\aoutputs\x18\t \x03(\v2..moonrake.plugin.v1.ActionContext.OutputsEntryR\aoutputs\x1a<\n" +
+	"\aoutputs\x18\t \x03(\v2..moonrake.plugin.v1.ActionContext.OutputsEntryR\aoutputs\x12!\n" +
+	"\fplatform_url\x18\n" +
+	" \x01(\tR\vplatformUrl\x12%\n" +
+	"\x0eplatform_token\x18\v \x01(\tR\rplatformToken\x1a<\n" +
 	"\x0eVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +

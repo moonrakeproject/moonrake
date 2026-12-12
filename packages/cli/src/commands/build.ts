@@ -6,11 +6,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { parseCommandArgs } from "../args.ts";
 import {
-  ANNOTATION_COMPONENT_TYPE,
-  MEDIA_TYPE_COMPONENT_CHART,
   MEDIA_TYPE_MIGRATIONS,
   MEDIA_TYPE_UI,
   OCI_MANIFEST_MEDIA_TYPE,
@@ -107,27 +105,6 @@ async function bundleUiEntry(args: {
 
   const uiTarGz = tar.packDirectoryToTarGz({ dir: uiOutDir });
   return { uiEntry: "entry.js", uiTarGz };
-}
-
-function packHelmChart(args: {
-  pluginDir: string;
-  chartRelPath: string;
-  chartLabel: string;
-}): Buffer {
-  const chartDir = resolve(args.pluginDir, args.chartRelPath);
-  if (!existsSync(chartDir)) {
-    throw new CliError(
-      `Helm chart directory for ${args.chartLabel} not found: "${chartDir}".`,
-    );
-  }
-  const chartYaml = join(chartDir, "Chart.yaml");
-  if (!existsSync(chartYaml)) {
-    throw new CliError(
-      `Helm chart for ${args.chartLabel} is missing Chart.yaml in "${chartDir}".`,
-    );
-  }
-  const chartName = basename(chartDir);
-  return tar.packDirectoryToTarGz({ dir: chartDir, prefix: chartName });
 }
 
 function writeOciLayout(args: {
@@ -329,34 +306,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
     rmSync(workDir, { recursive: true, force: true });
   }
 
-  // 7. Package per-component-type Helm charts (sorted deterministically).
-  const sortedComponentTypes = [...plugin.componentTypes].sort((a, b) =>
-    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-  );
-  for (const ct of sortedComponentTypes) {
-    const chartTarGz = packHelmChart({
-      pluginDir,
-      chartRelPath: ct.chart,
-      chartLabel: `component type "${ct.id}"`,
-    });
-    const fileName = `chart-${ct.id}.tar.gz`;
-    writeFileSync(join(outDir, fileName), chartTarGz);
-    const annotations = { [ANNOTATION_COMPONENT_TYPE]: ct.id };
-    layers.push({
-      mediaType: MEDIA_TYPE_COMPONENT_CHART,
-      data: chartTarGz,
-      annotations,
-    });
-    layerFiles.push({
-      file: fileName,
-      mediaType: MEDIA_TYPE_COMPONENT_CHART,
-      digest: ociPush.sha256Digest(chartTarGz),
-      size: chartTarGz.length,
-      annotations,
-    });
-  }
-
-  // 8. Serialize manifest.json + OCI 1.1 artifact layout + artifact.json.
+  // 7. Serialize manifest.json + OCI 1.1 artifact layout + artifact.json.
   const builtManifest = await pluginLoader.serializePluginManifest({
     plugin,
     pluginApiVersion,

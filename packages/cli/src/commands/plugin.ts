@@ -12,7 +12,6 @@ import {
   type PluginDependentsResponse,
   type PluginInspectResponse,
   type PluginPanelSummary,
-  type PluginPolicyRule,
   type PluginResponse,
   type PluginScope,
   readBoolean,
@@ -27,27 +26,17 @@ export interface PluginCommandArgs {
   globalUrl?: string;
 }
 
-function parsePolicyRules(raw: unknown): PluginPolicyRule[] {
+function parseCapabilities(raw: unknown): string[] {
   if (!Array.isArray(raw)) {
     return [];
   }
-  const rules: PluginPolicyRule[] = [];
+  const caps: string[] = [];
   for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
+    if (typeof item === "string" && item.trim().length > 0) {
+      caps.push(item.trim());
     }
-    const apiGroups = readStringArray(item, "apiGroups") ?? [];
-    const resources = readStringArray(item, "resources") ?? [];
-    const verbs = readStringArray(item, "verbs") ?? [];
-    const resourceNames = readStringArray(item, "resourceNames");
-    rules.push({
-      apiGroups,
-      resources,
-      verbs,
-      ...(resourceNames && resourceNames.length > 0 ? { resourceNames } : {}),
-    });
   }
-  return rules;
+  return caps;
 }
 
 function parseComponentTypes(raw: unknown): PluginComponentTypeSummary[] {
@@ -124,7 +113,7 @@ function parsePluginResponse(raw: unknown): PluginResponse {
   const ref = readString(raw, "ref") ?? "";
   const scope = parsePluginScope(raw["scope"]);
   const enabled = readBoolean(raw, "enabled") ?? true;
-  const approvedPermissions = parsePolicyRules(raw["approvedPermissions"]);
+  const approvedCapabilities = parseCapabilities(raw["approvedCapabilities"]);
   const rawStatus = isRecord(raw["status"]) ? raw["status"] : {};
   const phase = readString(rawStatus, "phase") ?? "Pending";
   const version = readString(rawStatus, "version");
@@ -136,8 +125,8 @@ function parsePluginResponse(raw: unknown): PluginResponse {
   const panels = Array.isArray(rawStatus["panels"])
     ? parsePanels(rawStatus["panels"])
     : undefined;
-  const declaredPermissions = parsePolicyRules(
-    rawStatus["declaredPermissions"],
+  const declaredCapabilities = parseCapabilities(
+    rawStatus["declaredCapabilities"],
   );
 
   const rawPullSecret = raw["pullSecretRef"];
@@ -155,7 +144,7 @@ function parsePluginResponse(raw: unknown): PluginResponse {
     ...(pullSecretRef ? { pullSecretRef } : {}),
     scope,
     enabled,
-    approvedPermissions,
+    approvedCapabilities,
     status: {
       phase,
       ...(version ? { version } : {}),
@@ -165,7 +154,7 @@ function parsePluginResponse(raw: unknown): PluginResponse {
       ...(backendEndpoint ? { backendEndpoint } : {}),
       componentTypes,
       ...(panels ? { panels } : {}),
-      declaredPermissions,
+      declaredCapabilities,
     },
     ...(readString(raw, "createdAt")
       ? { createdAt: readString(raw, "createdAt") }
@@ -190,14 +179,14 @@ function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
   const panels = Array.isArray(raw["panels"])
     ? parsePanels(raw["panels"])
     : undefined;
-  const declaredPermissions = parsePolicyRules(raw["declaredPermissions"]);
-  const addedPermissions = Array.isArray(raw["addedPermissions"])
-    ? parsePolicyRules(raw["addedPermissions"])
+  const declaredCapabilities = parseCapabilities(raw["declaredCapabilities"]);
+  const addedCapabilities = Array.isArray(raw["addedCapabilities"])
+    ? parseCapabilities(raw["addedCapabilities"])
     : undefined;
-  const existingApprovedPermissions = Array.isArray(
-    raw["existingApprovedPermissions"],
+  const existingApprovedCapabilities = Array.isArray(
+    raw["existingApprovedCapabilities"],
   )
-    ? parsePolicyRules(raw["existingApprovedPermissions"])
+    ? parseCapabilities(raw["existingApprovedCapabilities"])
     : undefined;
 
   return {
@@ -212,9 +201,9 @@ function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
     ...(incompatibleReason ? { incompatibleReason } : {}),
     componentTypes,
     ...(panels ? { panels } : {}),
-    declaredPermissions,
-    ...(addedPermissions ? { addedPermissions } : {}),
-    ...(existingApprovedPermissions ? { existingApprovedPermissions } : {}),
+    declaredCapabilities,
+    ...(addedCapabilities ? { addedCapabilities } : {}),
+    ...(existingApprovedCapabilities ? { existingApprovedCapabilities } : {}),
   };
 }
 
@@ -428,18 +417,20 @@ async function install(args: PluginCommandArgs): Promise<number> {
     args.runtime.stdout.write(`UI entry:        ${inspect.uiEntry}\n`);
   }
 
-  if (inspect.declaredPermissions.length === 0) {
-    args.runtime.stdout.write("No Kubernetes API permissions requested\n");
+  if (inspect.declaredCapabilities.length === 0) {
+    args.runtime.stdout.write("No platform capabilities requested\n");
   } else {
-    args.runtime.stdout.write("Requested Kubernetes API permissions:\n");
-    for (const rule of inspect.declaredPermissions) {
-      args.runtime.stdout.write(`  - ${formatter.formatPolicyRule(rule)}\n`);
+    args.runtime.stdout.write("Requested platform capabilities:\n");
+    for (const capability of inspect.declaredCapabilities) {
+      args.runtime.stdout.write(
+        `  - ${formatter.formatCapability(capability)}\n`,
+      );
     }
   }
 
   if (!parsed.booleans["yes"]) {
     const approved = await confirmPrompt({
-      question: "Approve permissions and install?",
+      question: "Approve capabilities and install?",
       prompt: args.runtime.prompt,
     });
     if (!approved) {
@@ -455,7 +446,7 @@ async function install(args: PluginCommandArgs): Promise<number> {
       ref: ociRef,
       ...(pullSecret ? { pullSecretRef: pullSecret } : {}),
       ...(scope ? { scope } : {}),
-      approvedPermissions: inspect.declaredPermissions,
+      approvedCapabilities: inspect.declaredCapabilities,
     },
     signal: args.runtime.signal,
   });
@@ -516,18 +507,20 @@ async function update(args: PluginCommandArgs): Promise<number> {
     throw new CliError(`Plugin "${name}" update is incompatible: ${reason}`);
   }
 
-  const addedPermissions = inspect.addedPermissions ?? [];
-  if (addedPermissions.length > 0) {
+  const addedCapabilities = inspect.addedCapabilities ?? [];
+  if (addedCapabilities.length > 0) {
     args.runtime.stdout.write(
-      `Plugin "${name}" (${inspect.version || ociRef}) requests newly added Kubernetes API permissions:\n`,
+      `Plugin "${name}" (${inspect.version || ociRef}) requests newly added platform capabilities:\n`,
     );
-    for (const rule of addedPermissions) {
-      args.runtime.stdout.write(`  + ${formatter.formatPolicyRule(rule)}\n`);
+    for (const capability of addedCapabilities) {
+      args.runtime.stdout.write(
+        `  + ${formatter.formatCapability(capability)}\n`,
+      );
     }
 
     if (!parsed.booleans["yes"]) {
       const approved = await confirmPrompt({
-        question: "Approve newly added permissions and update?",
+        question: "Approve newly added capabilities and update?",
         prompt: args.runtime.prompt,
       });
       if (!approved) {
@@ -542,7 +535,7 @@ async function update(args: PluginCommandArgs): Promise<number> {
     body: {
       ref: ociRef,
       ...(pullSecret ? { pullSecretRef: pullSecret } : {}),
-      approvedPermissions: inspect.declaredPermissions,
+      approvedCapabilities: inspect.declaredCapabilities,
     },
     signal: args.runtime.signal,
   });

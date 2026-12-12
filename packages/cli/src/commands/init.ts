@@ -143,11 +143,7 @@ CMD ["./node_modules/.bin/moonrake-serve"]
 `;
 }
 
-function buildComponentTs(
-  name: string,
-  displayName: string,
-  varName: string,
-): string {
+function buildComponentTs(displayName: string, varName: string): string {
   return `import { defineComponent } from "@moonrake/plugin";
 import { z } from "zod";
 
@@ -187,12 +183,22 @@ export const ${varName}Settings = z.object({
 export const ${varName} = defineComponent({
   displayName: "${displayName}",
   description: "Managed ${displayName} component",
-  chart: "charts/${name}",
   settings: ${varName}Settings,
+  workload: {
+    kind: "stateless",
+    image: "{{ .Settings.image }}",
+    replicas: "{{ .Settings.replicas }}",
+    ports: [
+      {
+        name: "http",
+        port: "{{ .Settings.port }}",
+      },
+    ],
+  },
   outputs: {
     HOST: {
       description: "Cluster DNS hostname for the component",
-      source: "service:{{ .Release.Name }}:host",
+      value: "{{ .ServiceHost }}",
     },
   },
 });
@@ -216,6 +222,7 @@ export const plugin = definePlugin({
   displayName: "${displayName}",
   description: "Moonrake plugin for ${displayName}",
   version: "0.1.0",
+  capabilities: [],
   components: {
 ${componentEntry}
   },
@@ -342,73 +349,6 @@ describe("${name} plugin", () => {
 `;
 }
 
-function buildComponentChartYaml(name: string): string {
-  return `apiVersion: v2
-name: ${name}
-description: Helm chart for ${name} component instances
-type: application
-version: 0.1.0
-appVersion: "0.1.0"
-`;
-}
-
-function buildComponentValuesYaml(): string {
-  return `settings:
-  image: nginx:alpine
-  port: 8080
-  replicas: 1
-`;
-}
-
-function buildComponentDeploymentYaml(name: string): string {
-  return `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ .Release.Name }}
-  labels:
-    app.kubernetes.io/name: ${name}
-    app.kubernetes.io/instance: {{ .Release.Name }}
-spec:
-  replicas: {{ .Values.settings.replicas | default 1 }}
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: ${name}
-      app.kubernetes.io/instance: {{ .Release.Name }}
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: ${name}
-        app.kubernetes.io/instance: {{ .Release.Name }}
-    spec:
-      containers:
-        - name: ${name}
-          image: {{ .Values.settings.image | default "nginx:alpine" | quote }}
-          ports:
-            - name: http
-              containerPort: {{ .Values.settings.port | default 8080 }}
-`;
-}
-
-function buildComponentServiceYaml(name: string): string {
-  return `apiVersion: v1
-kind: Service
-metadata:
-  name: {{ .Release.Name }}
-  labels:
-    app.kubernetes.io/name: ${name}
-    app.kubernetes.io/instance: {{ .Release.Name }}
-spec:
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: ${name}
-    app.kubernetes.io/instance: {{ .Release.Name }}
-  ports:
-    - name: http
-      port: {{ .Values.settings.port | default 8080 }}
-      targetPort: http
-`;
-}
-
 function buildReleaseWorkflowYaml(): string {
   return `name: Release Plugin
 
@@ -513,7 +453,7 @@ Migrations live under \`migrations/${name}/\` with snapshots and \`migrations/me
 
 ## Building & Publishing
 
-\`moonrake build\` bundles \`src/panels.ts\` into a single lazy ESM entry, packages \`migrations/\`, and packages component Helm charts into an OCI 1.1 artifact:
+\`moonrake build\` bundles \`src/panels.ts\` into a single lazy ESM entry and packages the plugin manifest, UI bundle, and \`migrations/\` into an OCI 1.1 artifact:
 
 \`\`\`bash
 npm run build
@@ -587,7 +527,7 @@ async function run(args: InitCommandArgs): Promise<number> {
   writeProjectFile(
     targetDir,
     "src/component.ts",
-    buildComponentTs(name, displayName, varName),
+    buildComponentTs(displayName, varName),
   );
   writeProjectFile(
     targetDir,
@@ -602,27 +542,6 @@ async function run(args: InitCommandArgs): Promise<number> {
     buildOverviewPanelTsx(displayName),
   );
   writeProjectFile(targetDir, "src/plugin.test.ts", buildPluginTestTs(name));
-
-  writeProjectFile(
-    targetDir,
-    `charts/${name}/Chart.yaml`,
-    buildComponentChartYaml(name),
-  );
-  writeProjectFile(
-    targetDir,
-    `charts/${name}/values.yaml`,
-    buildComponentValuesYaml(),
-  );
-  writeProjectFile(
-    targetDir,
-    `charts/${name}/templates/deployment.yaml`,
-    buildComponentDeploymentYaml(name),
-  );
-  writeProjectFile(
-    targetDir,
-    `charts/${name}/templates/service.yaml`,
-    buildComponentServiceYaml(name),
-  );
 
   const initialSnap = schemaSnapshot.writeVersionSnapshot({
     pluginDir: targetDir,

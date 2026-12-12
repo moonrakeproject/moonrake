@@ -33,12 +33,12 @@ describe("plugin commands", () => {
             ref: "ghcr.io/moonrakeproject/plugin-postgres:1.2.0",
             scope: { type: "Cluster", projects: [] },
             enabled: true,
-            approvedPermissions: [],
+            approvedCapabilities: [],
             status: {
               phase: "Ready",
               version: "1.2.0",
               componentTypes: [{ id: "postgresql" }, { id: "pgbouncer" }],
-              declaredPermissions: [],
+              declaredCapabilities: [],
             },
           },
           {
@@ -46,12 +46,12 @@ describe("plugin commands", () => {
             ref: "ghcr.io/moonrakeproject/plugin-redis:0.5.0",
             scope: { type: "Projects", projects: ["shop", "billing"] },
             enabled: true,
-            approvedPermissions: [],
+            approvedCapabilities: [],
             status: {
               phase: "Installing",
               version: "0.5.0",
               componentTypes: [{ id: "redis" }],
-              declaredPermissions: [],
+              declaredCapabilities: [],
             },
           },
         ]);
@@ -96,7 +96,7 @@ describe("plugin commands", () => {
     }
   });
 
-  it("installs a plugin after inspect + permission approval, rejects on decline and incompatibility", async () => {
+  it("installs a plugin after inspect + capability approval, rejects on decline and incompatibility", async () => {
     const temp = createTempConfigDir();
     let createdPayloads: unknown[] = [];
 
@@ -112,19 +112,19 @@ describe("plugin commands", () => {
             compatible: false,
             incompatibleReason: "pluginApiVersion 9.0.0 is unsupported",
             componentTypes: [],
-            declaredPermissions: [],
+            declaredCapabilities: [],
           });
           return;
         }
-        if (body["ref"] === "ghcr.io/moonrakeproject/plugin-noperm:1.0.0") {
+        if (body["ref"] === "ghcr.io/moonrakeproject/plugin-nocap:1.0.0") {
           sendJson(res, 200, {
-            name: "noperm",
+            name: "nocap",
             version: "1.0.0",
             resolvedDigest: "sha256:bbb",
-            pluginApiVersion: "0.1.0",
+            pluginApiVersion: "1.0",
             compatible: true,
             componentTypes: [{ id: "static" }],
-            declaredPermissions: [],
+            declaredCapabilities: [],
           });
           return;
         }
@@ -132,16 +132,10 @@ describe("plugin commands", () => {
           name: "postgres",
           version: "1.2.0",
           resolvedDigest: "sha256:ccc",
-          pluginApiVersion: "0.1.0",
+          pluginApiVersion: "1.0",
           compatible: true,
           componentTypes: [{ id: "postgresql" }],
-          declaredPermissions: [
-            {
-              apiGroups: ["apps"],
-              resources: ["statefulsets"],
-              verbs: ["get", "list", "watch", "create", "update"],
-            },
-          ],
+          declaredCapabilities: ["component:read", "jobs:run"],
         });
         return;
       }
@@ -154,7 +148,7 @@ describe("plugin commands", () => {
           ref: body["ref"] ?? "",
           scope: body["scope"] ?? { type: "Cluster", projects: [] },
           enabled: true,
-          approvedPermissions: body["approvedPermissions"] ?? [],
+          approvedCapabilities: body["approvedCapabilities"] ?? [],
           status: { phase: "Installing", componentTypes: [] },
         });
         return;
@@ -181,7 +175,7 @@ describe("plugin commands", () => {
       assert.match(incompatRun.getStderr(), /incompatible.*9\.0\.0/);
       assert.equal(createdPayloads.length, 0);
 
-      // 2. User declines permission prompt -> cancelled, no POST /api/plugins
+      // 2. User declines capability prompt -> cancelled, no POST /api/plugins
       const rejectRun = createCapturedRuntime({
         configDir: temp.dir,
         promptAnswers: ["n"],
@@ -195,15 +189,16 @@ describe("plugin commands", () => {
         runtime: rejectRun.runtime,
       });
       assert.equal(rejectCode, 1);
-      assert.match(rejectRun.getStdout(), /statefulsets/);
+      assert.match(rejectRun.getStdout(), /component:read/);
+      assert.match(rejectRun.getStdout(), /jobs:run/);
       assert.match(
         rejectRun.prompts[0] ?? "",
-        /Approve permissions and install\?/,
+        /Approve capabilities and install\?/,
       );
       assert.match(rejectRun.getStderr(), /cancelled/i);
       assert.equal(createdPayloads.length, 0);
 
-      // 3. User approves permission prompt -> POST /api/plugins with approvedPermissions + scope + pullSecret
+      // 3. User approves capability prompt -> POST /api/plugins with approvedCapabilities + scope + pullSecret
       const approveRun = createCapturedRuntime({
         configDir: temp.dir,
         promptAnswers: ["y"],
@@ -235,32 +230,26 @@ describe("plugin commands", () => {
         type: "Projects",
         projects: ["shop", "billing"],
       });
-      assert.deepEqual(payload["approvedPermissions"], [
-        {
-          apiGroups: ["apps"],
-          resources: ["statefulsets"],
-          verbs: ["get", "list", "watch", "create", "update"],
-        },
+      assert.deepEqual(payload["approvedCapabilities"], [
+        "component:read",
+        "jobs:run",
       ]);
 
-      // 4. Plugin with no permissions + --yes skips prompt and prints message
+      // 4. Plugin with no capabilities + --yes skips prompt and prints message
       createdPayloads = [];
-      const noPermRun = createCapturedRuntime({ configDir: temp.dir });
-      const noPermCode = await runCli({
+      const noCapRun = createCapturedRuntime({ configDir: temp.dir });
+      const noCapCode = await runCli({
         argv: [
           "plugin",
           "install",
-          "ghcr.io/moonrakeproject/plugin-noperm:1.0.0",
+          "ghcr.io/moonrakeproject/plugin-nocap:1.0.0",
           "--yes",
         ],
-        runtime: noPermRun.runtime,
+        runtime: noCapRun.runtime,
       });
-      assert.equal(noPermCode, 0, noPermRun.getStderr());
-      assert.match(
-        noPermRun.getStdout(),
-        /No Kubernetes API permissions requested/,
-      );
-      assert.equal(noPermRun.prompts.length, 0);
+      assert.equal(noCapCode, 0, noCapRun.getStderr());
+      assert.match(noCapRun.getStdout(), /No platform capabilities requested/);
+      assert.equal(noCapRun.prompts.length, 0);
       assert.equal(createdPayloads.length, 1);
     } finally {
       await server.close();
@@ -268,7 +257,7 @@ describe("plugin commands", () => {
     }
   });
 
-  it("updates a plugin and prompts when newly added permissions are detected", async () => {
+  it("updates a plugin and prompts when newly added capabilities are detected", async () => {
     const temp = createTempConfigDir();
     const patchPayloads: unknown[] = [];
 
@@ -280,20 +269,11 @@ describe("plugin commands", () => {
           name: "postgres",
           version: "2.0.0",
           resolvedDigest: "sha256:ddd",
-          pluginApiVersion: "0.1.0",
+          pluginApiVersion: "1.0",
           compatible: true,
           componentTypes: [{ id: "postgresql" }],
-          declaredPermissions: [
-            {
-              apiGroups: ["apps"],
-              resources: ["statefulsets"],
-              verbs: ["get"],
-            },
-            { apiGroups: [""], resources: ["secrets"], verbs: ["create"] },
-          ],
-          addedPermissions: [
-            { apiGroups: [""], resources: ["secrets"], verbs: ["create"] },
-          ],
+          declaredCapabilities: ["component:read", "component:write"],
+          addedCapabilities: ["component:write"],
         });
         return;
       }
@@ -305,7 +285,7 @@ describe("plugin commands", () => {
           ref: "ghcr.io/moonrakeproject/plugin-postgres:2.0.0",
           scope: { type: "Cluster", projects: [] },
           enabled: true,
-          approvedPermissions: [],
+          approvedCapabilities: [],
           status: { phase: "Installing", componentTypes: [] },
         });
         return;
@@ -317,7 +297,7 @@ describe("plugin commands", () => {
     try {
       seedAuth(temp.dir, server.url);
 
-      // Rejecting expanded permissions aborts update
+      // Rejecting expanded capabilities aborts update
       const rejectRun = createCapturedRuntime({
         configDir: temp.dir,
         promptAnswers: ["n"],
@@ -332,13 +312,10 @@ describe("plugin commands", () => {
         runtime: rejectRun.runtime,
       });
       assert.equal(rejectCode, 1);
-      assert.match(
-        rejectRun.getStdout(),
-        /\+ apiGroups=\[core\] resources=\[secrets\] verbs=\[create\]/,
-      );
+      assert.match(rejectRun.getStdout(), /\+ component:write/);
       assert.equal(patchPayloads.length, 0);
 
-      // Approving expanded permissions sends PATCH
+      // Approving expanded capabilities sends PATCH
       const approveRun = createCapturedRuntime({
         configDir: temp.dir,
         promptAnswers: ["yes"],
@@ -355,6 +332,12 @@ describe("plugin commands", () => {
       assert.equal(approveCode, 0, approveRun.getStderr());
       assert.match(approveRun.getStdout(), /Updated plugin "postgres"/);
       assert.equal(patchPayloads.length, 1);
+      const patch = patchPayloads[0];
+      assert.ok(isRecord(patch));
+      assert.deepEqual(patch["approvedCapabilities"], [
+        "component:read",
+        "component:write",
+      ]);
     } finally {
       await server.close();
       temp.cleanup();

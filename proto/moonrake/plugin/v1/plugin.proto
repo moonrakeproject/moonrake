@@ -46,6 +46,8 @@ message ActionContext {
   google.protobuf.Struct settings = 7;
   map<string, string> variables = 8;
   map<string, string> outputs = 9;
+  string platform_url = 10;
+  string platform_token = 11;
 }
 
 // InvokeActionRequest specifies the action name, context, and JSON payload.

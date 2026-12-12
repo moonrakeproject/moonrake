@@ -20,6 +20,11 @@ import {
 } from "./define.js";
 import { PLUGIN_API_VERSION } from "./manifest.js";
 import {
+  createDisabledPlatformClient,
+  createHttpPlatformClient,
+  type PluginPlatformClient,
+} from "./platform.js";
+import {
   type ActionContext,
   HealthResponseSchema,
   type InvokeActionRequest,
@@ -35,6 +40,7 @@ export interface CreatePluginServerArgs {
   readonly plugin: AnyPluginDefinition;
   readonly token?: string;
   readonly pluginApiVersion?: string;
+  readonly platformOverride?: PluginPlatformClient;
 }
 
 export interface PluginServerAddress {
@@ -95,6 +101,7 @@ function parsePayloadJson(payloadJson: string): unknown {
 function toActionHandlerContext(
   protoCtx: ActionContext | undefined,
   signal: AbortSignal,
+  platformOverride?: PluginPlatformClient,
 ): ActionHandlerContext {
   const settings: Record<string, unknown> = {};
   if (protoCtx?.settings !== undefined) {
@@ -108,6 +115,18 @@ function toActionHandlerContext(
   const outputs: Readonly<Record<string, string>> = {
     ...(protoCtx?.outputs ?? {}),
   };
+
+  const platformUrl = protoCtx?.platformUrl?.trim() ?? "";
+  const platformToken = protoCtx?.platformToken?.trim() ?? "";
+  const platform =
+    platformOverride ??
+    (platformUrl.length > 0 && platformToken.length > 0
+      ? createHttpPlatformClient({
+          baseUrl: platformUrl,
+          token: platformToken,
+          signal,
+        })
+      : createDisabledPlatformClient());
 
   return {
     project: protoCtx?.project ?? "",
@@ -124,6 +143,7 @@ function toActionHandlerContext(
     variables: { ...(protoCtx?.variables ?? {}) },
     outputs,
     requireOutput: createRequireOutput(outputs),
+    platform,
     signal,
   };
 }
@@ -219,6 +239,7 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
         const handlerCtx = toActionHandlerContext(
           request.context,
           context.signal,
+          args.platformOverride,
         );
 
         try {
@@ -258,6 +279,7 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
         const handlerCtx = toActionHandlerContext(
           request.context,
           context.signal,
+          args.platformOverride,
         );
 
         try {

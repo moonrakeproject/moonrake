@@ -79,8 +79,6 @@ export {
   sanitizeSlug,
 } from "./migrate_diff.ts";
 export {
-  ANNOTATION_COMPONENT_TYPE,
-  MEDIA_TYPE_COMPONENT_CHART,
   MEDIA_TYPE_MANIFEST,
   MEDIA_TYPE_MIGRATIONS,
   MEDIA_TYPE_UI,
@@ -193,13 +191,13 @@ export {
   type MeResponse,
   type OutputStream,
   type PluginActionSummary,
+  type PluginCapability,
   type PluginComponentTypeSummary,
   type PluginDependentEnvironment,
   type PluginDependentProject,
   type PluginDependentsResponse,
   type PluginInspectResponse,
   type PluginPanelSummary,
-  type PluginPolicyRule,
   type PluginResponse,
   type PluginScope,
   type PluginStatusResponse,

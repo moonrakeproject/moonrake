@@ -2,7 +2,6 @@ import {
   isRecord,
   type JsonObject,
   type PluginDependentsResponse,
-  type PluginPolicyRule,
 } from "./types.ts";
 
 export interface FormatTableArgs {
@@ -37,15 +36,19 @@ function formatTable(args: FormatTableArgs): string {
   return lines.join("\n");
 }
 
-function formatPolicyRule(rule: PluginPolicyRule): string {
-  const groups = rule.apiGroups.map((g) => (g === "" ? "core" : g)).join(", ");
-  const resources = rule.resources.join(", ");
-  const verbs = rule.verbs.join(", ");
-  const names =
-    rule.resourceNames && rule.resourceNames.length > 0
-      ? ` resourceNames=[${rule.resourceNames.join(", ")}]`
-      : "";
-  return `apiGroups=[${groups}] resources=[${resources}] verbs=[${verbs}]${names}`;
+const CAPABILITY_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "component:read": "Read component status and revision history",
+  "component:write": "Update component settings and roll back revisions",
+  "jobs:run": "Run and inspect one-off jobs in the component environment",
+};
+
+function formatCapability(capability: string): string {
+  const description = Object.hasOwn(CAPABILITY_DESCRIPTIONS, capability)
+    ? CAPABILITY_DESCRIPTIONS[capability]
+    : undefined;
+  return description !== undefined
+    ? `${capability} — ${description}`
+    : capability;
 }
 
 function formatDependentsTree(dependents: PluginDependentsResponse): string {
@@ -153,7 +156,7 @@ function formatActionResult(data: unknown, asJson: boolean): string {
 
 export const formatter = {
   formatTable,
-  formatPolicyRule,
+  formatCapability,
   formatDependentsTree,
   formatActionResult,
 };

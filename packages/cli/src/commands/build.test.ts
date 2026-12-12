@@ -14,8 +14,6 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../cli.ts";
 import {
-  ANNOTATION_COMPONENT_TYPE,
-  MEDIA_TYPE_COMPONENT_CHART,
   MEDIA_TYPE_MANIFEST,
   MEDIA_TYPE_MIGRATIONS,
   MEDIA_TYPE_UI,
@@ -42,9 +40,6 @@ function setupBuildablePlugin(
   const withPanels = options?.withPanels ?? true;
 
   mkdirSync(join(pluginDir, "src", "panels"), { recursive: true });
-  mkdirSync(join(pluginDir, "charts", "cache", "templates"), {
-    recursive: true,
-  });
 
   writeFileSync(
     join(pluginDir, "package.json"),
@@ -99,15 +94,18 @@ function setupBuildablePlugin(
     {
       id: "cache",
       displayName: "Cache",
-      chart: "charts/cache",
+      workload: {
+        kind: "stateful",
+        image: "valkey/valkey:8-alpine",
+        ports: [{ name: "redis", port: 6379 }],
+      },
       settings: {
         jsonSchema: ${JSON.stringify(settingsSchema, null, 2)},
       },
       outputs: [
         {
           name: "HOST",
-          sensitive: false,
-          source: "service:cache:host",
+          value: "{{ .ServiceHost }}",
         },
       ],
     },
@@ -123,26 +121,10 @@ function setupBuildablePlugin(
       streaming: false,
     },
   ],
-  permissions: [],
+  capabilities: ["component:read"],
 ${options?.backend ? `  backend: ${JSON.stringify(options.backend, null, 2)},\n` : ""}};
 export default plugin;
 `,
-    "utf8",
-  );
-
-  writeFileSync(
-    join(pluginDir, "charts", "cache", "Chart.yaml"),
-    "apiVersion: v2\nname: cache\nversion: 0.2.0\n",
-    "utf8",
-  );
-  writeFileSync(
-    join(pluginDir, "charts", "cache", "values.yaml"),
-    "settings:\n  port: 6379\n",
-    "utf8",
-  );
-  writeFileSync(
-    join(pluginDir, "charts", "cache", "templates", "deployment.yaml"),
-    "kind: Deployment\n",
     "utf8",
   );
 }
@@ -291,7 +273,7 @@ async function startMockOciRegistry(expectedAuth: {
 }
 
 describe("build command", () => {
-  it("validates schema drift & hints, bundles single-entry lazy UI + migrations.tar.gz + component charts without backend-chart.tar.gz, writes OCI 1.1 layout, and pushes", async () => {
+  it("validates schema drift & hints, bundles single-entry lazy UI + migrations.tar.gz with no Helm charts, writes OCI 1.1 layout, and pushes", async () => {
     const temp = createTempConfigDir();
     const registry = await startMockOciRegistry({
       username: "ci-bot",
@@ -421,7 +403,7 @@ describe("build command", () => {
       assert.equal(existsSync(join(outDir, "ui.tar.gz")), true);
       assert.equal(existsSync(join(outDir, "migrations.tar.gz")), true);
       assert.equal(existsSync(join(outDir, "backend-chart.tar.gz")), false);
-      assert.equal(existsSync(join(outDir, "chart-cache.tar.gz")), true);
+      assert.equal(existsSync(join(outDir, "chart-cache.tar.gz")), false);
 
       // Verify OCI 1.1 layout structure.
       const ociLayout = JSON.parse(
@@ -447,8 +429,12 @@ describe("build command", () => {
       );
       assert.equal(localManifest.pluginApiVersion, "1.0");
       assert.equal("declaredPermissions" in localManifest, false);
+      assert.equal("permissions" in localManifest, false);
+      assert.deepEqual(localManifest.capabilities, ["component:read"]);
       assert.equal(localManifest.uiEntry, "entry.js");
       assert.equal(localManifest.componentTypes[0].schemaVersion, 2);
+      assert.equal(localManifest.componentTypes[0].workload.kind, "stateful");
+      assert.equal("chart" in localManifest.componentTypes[0], false);
       assert.deepEqual(localManifest.panels, [
         {
           id: "overview",
@@ -491,17 +477,7 @@ describe("build command", () => {
       const layerTypes = ociManifest.layers.map(
         (l: { mediaType: string }) => l.mediaType,
       );
-      assert.deepEqual(layerTypes, [
-        MEDIA_TYPE_UI,
-        MEDIA_TYPE_MIGRATIONS,
-        MEDIA_TYPE_COMPONENT_CHART,
-      ]);
-
-      const chartLayer = ociManifest.layers.find(
-        (l: { mediaType: string }) =>
-          l.mediaType === MEDIA_TYPE_COMPONENT_CHART,
-      );
-      assert.equal(chartLayer.annotations[ANNOTATION_COMPONENT_TYPE], "cache");
+      assert.deepEqual(layerTypes, [MEDIA_TYPE_UI, MEDIA_TYPE_MIGRATIONS]);
 
       for (const layer of ociManifest.layers) {
         assert.ok(

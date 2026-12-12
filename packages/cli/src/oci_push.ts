@@ -9,11 +9,8 @@ export const OCI_MANIFEST_MEDIA_TYPE =
 export const MEDIA_TYPE_MANIFEST =
   "application/vnd.moonrake.plugin.manifest.v1+json";
 export const MEDIA_TYPE_UI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip";
-export const MEDIA_TYPE_COMPONENT_CHART =
-  "application/vnd.moonrake.plugin.component-chart.v1+tar+gzip";
 export const MEDIA_TYPE_MIGRATIONS =
   "application/vnd.moonrake.plugin.migrations.v1+tar+gzip";
-export const ANNOTATION_COMPONENT_TYPE = "dev.moonrake.component-type";
 
 export interface ParsedOciRef {
   raw: string;

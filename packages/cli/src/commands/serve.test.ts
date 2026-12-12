@@ -34,7 +34,7 @@ function writeSdkPluginFixture(pluginDir: string): void {
 
 const pingComp = defineComponent({
   displayName: "Ping",
-  chart: "charts/ping",
+  workload: { kind: "stateless", image: "nginx:alpine" },
   settings: {
     type: "object",
     properties: {

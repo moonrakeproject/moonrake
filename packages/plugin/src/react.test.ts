@@ -20,13 +20,16 @@ import {
 
 const postgres = defineComponent({
   displayName: "PostgreSQL",
-  chart: "charts/postgres",
+  workload: {
+    kind: "stateful",
+    image: "postgres:{{ .Settings.version }}-alpine",
+  },
   settings: z.object({
     version: z.enum(["16", "17"]).default("16"),
     replicas: z.number().int().default(1),
   }),
   outputs: {
-    host: "service:host",
+    host: "{{ .ServiceHost }}",
   },
 });
 
