@@ -235,7 +235,6 @@ export default function SharedVariables() {
           />
           <Button
             type="submit"
-            size="sm"
             isDisabled={!projKey.trim() || updateProject.isPending}
             data-testid="project-var-add"
           >
@@ -319,8 +318,6 @@ export default function SharedVariables() {
             />
             <Button
               type="submit"
-              size="sm"
-              variant="outline"
               isDisabled={!envKey.trim() || updateEnv.isPending}
             >
               {updateEnv.isPending ? (
@@ -410,33 +407,30 @@ export default function SharedVariables() {
               e.preventDefault();
               addSecret();
             }}
-            className="grid grid-cols-12 gap-2"
+            className="flex flex-wrap sm:flex-nowrap gap-2"
           >
             <Input
               ref={secNameRef}
               placeholder="secret-name"
               value={secName}
               onChange={(e) => setSecName(e.target.value)}
-              className="col-span-3 font-mono text-xs"
+              className="font-mono text-xs sm:max-w-48"
             />
             <Input
               placeholder="KEY"
               value={secKey}
               onChange={(e) => setSecKey(e.target.value)}
-              className="col-span-3 font-mono text-xs"
+              className="font-mono text-xs sm:max-w-48"
             />
             <Input
               type="password"
               placeholder="secret value"
               value={secVal}
               onChange={(e) => setSecVal(e.target.value)}
-              className="col-span-4 font-mono text-xs"
+              className="font-mono text-xs flex-1"
             />
             <Button
               type="submit"
-              size="sm"
-              variant="outline"
-              className="col-span-2"
               isDisabled={
                 !secName.trim() ||
                 !secKey.trim() ||

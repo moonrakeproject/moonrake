@@ -123,7 +123,7 @@ export function EnvironmentSwitcher() {
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1 px-1.5 text-[13px] font-normal text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.06]"
+          className="h-8 gap-1.5 px-2 text-[13px] font-normal text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.06]"
           data-testid="env-switcher"
         >
           <span>{active ? envLabel(active) : "No environment"}</span>
@@ -157,7 +157,7 @@ export function EnvironmentSwitcher() {
                   {envLabel(env)}
                 </span>
                 {env.status.phase && (
-                  <span className="text-[10px] text-muted-foreground">
+                  <span className="text-[11px] text-muted-foreground">
                     {env.status.phase}
                   </span>
                 )}

@@ -24,7 +24,7 @@ export function UserMenu() {
         variant="ghost"
         size="sm"
         aria-label="Account"
-        className="h-7 gap-1.5 px-1.5 text-[12.5px] font-normal text-muted-foreground hover:text-foreground"
+        className="h-8 gap-1.5 px-2 text-[13px] font-normal text-muted-foreground hover:text-foreground"
         data-testid="user-menu"
       >
         <UserCircle className="size-4" />

@@ -33,7 +33,7 @@ export function ProjectSwitcher() {
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1 px-1.5 text-[13.5px] font-semibold tracking-[-0.02em] text-foreground hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+          className="h-8 gap-1.5 px-2 text-[13px] font-semibold tracking-[-0.015em] text-foreground hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
         >
           <span>
             {activeProject?.spec.displayName || activeProject?.name || ""}

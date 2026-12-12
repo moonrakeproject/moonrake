@@ -213,7 +213,7 @@ export function ProjectCard({
         />
       ) : (
         <div className="h-28 border-b border-foreground/[0.04] flex items-center justify-center">
-          <p className="text-[10px] text-muted-foreground">No components</p>
+          <p className="text-xs text-muted-foreground">No components</p>
         </div>
       )}
       <div className="p-3 flex items-center justify-between gap-2">
