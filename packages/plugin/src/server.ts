@@ -310,7 +310,15 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
 
   const nodeAdapter = connectNodeAdapter({ routes });
   const handler: http.RequestListener = (req, res) => {
-    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    } catch {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end('{"error":"Invalid request URL"}');
+      return;
+    }
     if (
       pathname === healthPath &&
       (req.method === "GET" || req.method === "HEAD")
@@ -324,7 +332,17 @@ export function createPluginServer(args: CreatePluginServerArgs): PluginServer {
       }
       return;
     }
-    nodeAdapter(req, res);
+    try {
+      nodeAdapter(req, res);
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end('{"error":"Invalid request"}');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
   };
 
   let activeServer: http.Server | null = null;
