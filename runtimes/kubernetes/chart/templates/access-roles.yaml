@@ -34,7 +34,9 @@ metadata:
 rules:
   # Virtual subresources: redeploy and promote, and scaling. Patch on instances
   # allows user-impersonated redeploy/promote/scale patches after SAR checks
-  # instances/deploy or instances/scale; full config edits check instances update.
+  # instances/deploy or instances/scale; the moonrake-instance-deployer-fields
+  # ValidatingAdmissionPolicy enforces the same field restrictions at the API
+  # server so patch-only users cannot mutate editor-only fields directly.
   - apiGroups: [moonrake.io]
     resources: [instances]
     verbs: [patch]
