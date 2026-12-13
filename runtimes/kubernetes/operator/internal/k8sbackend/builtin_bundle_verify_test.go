@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,16 +42,16 @@ func TestBuiltinPluginBundleRendersAndPassesGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open bundle: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		t.Fatalf("gzip: %v", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -152,9 +153,10 @@ func TestBuiltinPluginBundleRendersAndPassesGuard(t *testing.T) {
 			}
 
 			var objs []*unstructured.Unstructured
-			if cfg.Type == TypeManifests {
+			switch cfg.Type {
+			case TypeManifests:
 				objs, err = RenderManifestFiles(artifact, cfg.Manifests, data)
-			} else if cfg.Type == TypeHelm {
+			case TypeHelm:
 				objs, err = RenderHelmChart(artifact, cfg.Helm, "demo", "acme-prod", data)
 			}
 			if err != nil {

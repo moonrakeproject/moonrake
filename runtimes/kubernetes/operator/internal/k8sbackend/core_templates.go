@@ -241,7 +241,7 @@ func reconcileDatabaseResource(
 		},
 	}
 
-	return reconcileWorkloadBackedCoreResource(ctx, args, wSpec, func(secrets map[string]string, routeURL string) (map[string]string, map[string]bool) {
+	return reconcileWorkloadBackedCoreResource(ctx, args, wSpec, func(secrets map[string]string, _ string) (map[string]string, map[string]bool) {
 		pw := secrets["password"]
 		return map[string]string{
 			"host":     serviceHost,

@@ -244,7 +244,7 @@ data:
 		var extra corev1.ConfigMap
 		err := k8s.Get(ctx, client.ObjectKey{Namespace: envNS, Name: "cache-extra"}, &extra)
 		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("expected cache-extra to be pruned, got err=%v", err)
+			return fmt.Errorf("expected cache-extra to be pruned, got err=%w", err)
 		}
 		var cfg corev1.ConfigMap
 		if err := k8s.Get(ctx, client.ObjectKey{Namespace: envNS, Name: "cache-cfg"}, &cfg); err != nil {

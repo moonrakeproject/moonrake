@@ -210,10 +210,9 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 		// Clean status subresource before applying desired spec.
 		unstructured.RemoveNestedField(obj.Object, "status")
 		applyObj := obj.DeepCopy()
-		if err := args.Client.Patch(
+		if err := args.Client.Apply(
 			ctx,
-			applyObj,
-			client.Apply,
+			client.ApplyConfigurationFromUnstructured(applyObj),
 			client.FieldOwner(v1alpha1.FieldManager),
 			client.ForceOwnership,
 		); err != nil {
