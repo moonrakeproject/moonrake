@@ -3,6 +3,7 @@ package migrate_test
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -431,5 +432,70 @@ func TestMigrateSameOrHigherVersionReturnsInputUnchanged(t *testing.T) {
 	})
 	if err != nil || out2["storage"] != "10Gi" {
 		t.Fatalf("fromVersion > toVersion run got (%+v, %v)", out2, err)
+	}
+}
+
+func TestMigrateRejectsNonJSONMarshalableSettings(t *testing.T) {
+	t.Parallel()
+
+	dir := writeMigrationsDir(t, migrate.Journal{
+		Version: "1",
+		Entries: []migrate.JournalEntry{
+			{ComponentType: "pg", SchemaVersion: 2, Tag: "0002_noop", Script: "pg/0002_noop.jq"},
+		},
+	}, map[string]string{
+		"pg/0002_noop.jq": `.`,
+	})
+
+	cases := []struct {
+		name     string
+		settings map[string]any
+	}{
+		{name: "NaN", settings: map[string]any{"x": math.NaN()}},
+		{name: "Inf", settings: map[string]any{"x": math.Inf(1)}},
+		{name: "channel", settings: map[string]any{"ch": make(chan int)}},
+		{name: "func", settings: map[string]any{"fn": func() {}}},
+		{name: "nested NaN", settings: map[string]any{"nested": map[string]any{"x": math.NaN()}}},
+	}
+
+	for _, tc := range cases {
+		t.Run("same_version/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := migrate.Run(t.Context(), migrate.RunArgs{
+				ComponentType: "pg",
+				FromVersion:   2,
+				ToVersion:     2,
+				Settings:      tc.settings,
+			})
+			if err == nil {
+				t.Fatalf("expected error for non-JSON-marshalable settings %s, got output %+v", tc.name, out)
+			}
+			if out != nil {
+				t.Fatalf("expected nil output on error, got %+v", out)
+			}
+			if !strings.Contains(err.Error(), "clone settings") {
+				t.Fatalf("error = %v, want substring %q", err, "clone settings")
+			}
+		})
+
+		t.Run("migrate_step/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := migrate.Run(t.Context(), migrate.RunArgs{
+				MigrationsDir: dir,
+				ComponentType: "pg",
+				FromVersion:   1,
+				ToVersion:     2,
+				Settings:      tc.settings,
+			})
+			if err == nil {
+				t.Fatalf("expected error for non-JSON-marshalable settings %s, got output %+v", tc.name, out)
+			}
+			if out != nil {
+				t.Fatalf("expected nil output on error, got %+v", out)
+			}
+			if !strings.Contains(err.Error(), "clone settings") {
+				t.Fatalf("error = %v, want substring %q", err, "clone settings")
+			}
+		})
 	}
 }

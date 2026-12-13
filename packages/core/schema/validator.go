@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sort"
 	"strings"
@@ -315,6 +316,10 @@ func decodeObject(raw []byte) (map[string]any, error) {
 	var val any
 	if err := dec.Decode(&val); err != nil {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("invalid JSON: unexpected trailing data")
 	}
 	m, ok := val.(map[string]any)
 	if !ok {

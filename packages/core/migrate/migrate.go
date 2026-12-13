@@ -91,7 +91,10 @@ type RunArgs struct {
 // from args.FromVersion to args.ToVersion for args.ComponentType, then
 // validates the resulting JSON object against args.TargetSchema when provided.
 func Run(ctx context.Context, args RunArgs) (map[string]any, error) {
-	current := cloneMap(args.Settings)
+	current, err := cloneMap(args.Settings)
+	if err != nil {
+		return nil, fmt.Errorf("clone settings: %w", err)
+	}
 	if args.FromVersion >= args.ToVersion {
 		return current, nil
 	}
@@ -333,17 +336,20 @@ func normalizeObject(in map[string]any, step JournalEntry) (map[string]any, erro
 	return out, nil
 }
 
-func cloneMap(in map[string]any) map[string]any {
+func cloneMap(in map[string]any) (map[string]any, error) {
 	if len(in) == 0 {
-		return map[string]any{}
+		return map[string]any{}, nil
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
-		return map[string]any{}
+		return nil, err
 	}
 	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
-		return map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
 	}
-	return out
+	if out == nil {
+		return map[string]any{}, nil
+	}
+	return out, nil
 }
