@@ -120,10 +120,12 @@ export interface SchemaFormProps {
   className?: string;
 }
 
-const VAR_REF_RE = /^\$\{\{\s*[^}]+\s*\}\}$/;
-
 function isVarRefValue(value: unknown): boolean {
-  return typeof value === "string" && VAR_REF_RE.test(value.trim());
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("${{") || !trimmed.endsWith("}}")) return false;
+  const inner = trimmed.slice(3, -2);
+  return inner.trim().length > 0 && !inner.includes("}");
 }
 
 function primaryType(prop: JsonSchemaProperty): string | undefined {

@@ -68,9 +68,8 @@ export interface ParseBreadcrumbsArgs {
 }
 
 function parseBreadcrumbs({ prefix }: ParseBreadcrumbsArgs): FileBreadcrumb[] {
-  const cleaned = prefix.replace(/^\/+|\/+$/g, "");
-  if (!cleaned) return [];
-  const parts = cleaned.split("/").filter(Boolean);
+  const parts = prefix.split("/").filter(Boolean);
+  if (parts.length === 0) return [];
   const crumbs: FileBreadcrumb[] = [];
   let acc = "";
   for (const part of parts) {
