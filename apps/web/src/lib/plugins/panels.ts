@@ -444,7 +444,10 @@ function resolveComponentVariables({
   const apply = (list?: readonly EnvVar[]) => {
     if (!list) return;
     for (const item of list) {
-      if (item.name && typeof item.value === "string") {
+      if (!item.name) continue;
+      if (item.valueFrom) {
+        delete vars[item.name];
+      } else if (typeof item.value === "string") {
         vars[item.name] = item.value;
       }
     }
