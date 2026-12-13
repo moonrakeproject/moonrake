@@ -132,6 +132,7 @@ export interface ComponentSpec {
   displayName?: string;
   plugin?: string;
   componentType?: string;
+  provider?: string;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
   source?: Source;
@@ -214,6 +215,7 @@ export interface InstanceRevisionSummary {
 
 export interface InstanceSpec {
   component: string;
+  provider?: string;
   release?: Release;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
@@ -227,6 +229,7 @@ export interface InstanceStatus {
   digest?: string;
   image?: string;
   phase?: InstancePhase;
+  provider?: string;
   url?: string;
   readyReplicas?: number;
   lastDeployedAt?: string;
@@ -430,12 +433,24 @@ export interface PluginComponentTypeOutput {
   sensitive: boolean;
 }
 
+export interface PluginProviderSummary {
+  id: string;
+  displayName?: string;
+  description?: string;
+  runtime?: string;
+  available: boolean;
+  unavailableReason?: string;
+}
+
 export interface PluginComponentTypeSummary {
   id: string;
   displayName: string;
   icon?: string;
   description?: string;
   schemaVersion: number;
+  coreResource?: string;
+  supportedRuntimes?: string[];
+  providers?: PluginProviderSummary[];
   outputs?: PluginComponentTypeOutput[];
 }
 
@@ -482,6 +497,7 @@ export interface PluginStatus {
   panels?: PluginPanelSummary[];
   actions?: PluginActionSummary[];
   declaredCapabilities?: PluginCapability[];
+  declaredRuntimePermissions?: Record<string, string[]>;
   conditions?: PluginCondition[];
 }
 
@@ -493,6 +509,7 @@ export interface Plugin {
   enabled: boolean;
   dev?: boolean;
   approvedCapabilities: PluginCapability[];
+  approvedRuntimePermissions?: Record<string, string[]>;
   status: PluginStatus;
 }
 
@@ -505,6 +522,8 @@ export interface PluginInspectResponse {
   pluginApiVersion: string;
   compatible: boolean;
   incompatibleReason?: string;
+  runtimeName?: string;
+  runtimeCompatible?: boolean;
   uiEntry?: string;
   componentTypes?: PluginComponentTypeSummary[];
   panels?: PluginPanelSummary[];
@@ -512,6 +531,9 @@ export interface PluginInspectResponse {
   declaredCapabilities: PluginCapability[];
   addedCapabilities?: PluginCapability[];
   existingApprovedCapabilities?: PluginCapability[];
+  declaredRuntimePermissions?: Record<string, string[]>;
+  addedRuntimePermissions?: Record<string, string[]>;
+  existingApprovedRuntimePermissions?: Record<string, string[]>;
 }
 
 export interface PluginDependentEnvironment {

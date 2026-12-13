@@ -24,6 +24,7 @@ export interface InstallPluginArgs {
   scope: PluginScope;
   enabled?: boolean;
   approvedCapabilities: PluginCapability[];
+  approvedRuntimePermissions?: Record<string, string[]>;
 }
 
 export interface UpdatePluginArgs {
@@ -34,6 +35,7 @@ export interface UpdatePluginArgs {
   scope?: PluginScope;
   enabled?: boolean;
   approvedCapabilities?: PluginCapability[];
+  approvedRuntimePermissions?: Record<string, string[]>;
 }
 
 export interface RemovePluginArgs {
@@ -91,13 +93,21 @@ export const dependents = (name: string) =>
       ),
   });
 
-export const schema = (plugin: string, componentType: string) =>
+export const schema = (
+  plugin: string,
+  componentType: string,
+  provider?: string,
+) =>
   queryOptions({
-    queryKey: ["plugins", plugin, "schemas", componentType] as const,
-    queryFn: () =>
-      requestJSON<JsonSchemaObject>(
-        `/plugins/${encodeURIComponent(plugin)}/schemas/${encodeURIComponent(componentType)}`,
-      ),
+    queryKey: provider
+      ? (["plugins", plugin, "schemas", componentType, provider] as const)
+      : (["plugins", plugin, "schemas", componentType] as const),
+    queryFn: () => {
+      const qs = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+      return requestJSON<JsonSchemaObject>(
+        `/plugins/${encodeURIComponent(plugin)}/schemas/${encodeURIComponent(componentType)}${qs}`,
+      );
+    },
   });
 
 export const inspect = mutationOptions({

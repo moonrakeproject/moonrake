@@ -32,9 +32,17 @@ const KNOWN_PLUGINS: Record<string, { title: string; summary: string }> = {
     title: "App",
     summary: "Containers from an image or a GitHub repository",
   },
+  database: {
+    title: "Database",
+    summary: "Relational database with SQL console and backups",
+  },
   postgres: {
     title: "PostgreSQL",
     summary: "Relational database with SQL console and backups",
+  },
+  kv: {
+    title: "Key-Value",
+    summary: "In-memory cache and queue store with a key browser",
   },
   valkey: {
     title: "Valkey",
@@ -51,6 +59,10 @@ const KNOWN_PLUGINS: Record<string, { title: string; summary: string }> = {
   meilisearch: {
     title: "Meilisearch",
     summary: "Full-text search with an interactive playground",
+  },
+  "object-storage": {
+    title: "Object Storage",
+    summary: "S3-compatible object storage and bucket browser",
   },
   seaweedfs: {
     title: "SeaweedFS",
@@ -141,11 +153,15 @@ export function PluginIconTile({ name, size = "default" }: PluginIconTileArgs) {
       <Stack weight="regular" className={iconClass} />
     ) : lower.includes("app") ? (
       <AppWindow weight="regular" className={iconClass} />
-    ) : lower.includes("postgres") || lower.includes("sql") ? (
+    ) : lower.includes("postgres") ||
+      lower.includes("database") ||
+      lower.includes("sql") ? (
       <Database weight="regular" className={iconClass} />
     ) : lower.includes("clickhouse") ? (
       <Table weight="regular" className={iconClass} />
-    ) : lower.includes("valkey") || lower.includes("redis") ? (
+    ) : lower === "kv" ||
+      lower.includes("valkey") ||
+      lower.includes("redis") ? (
       <Lightning weight="regular" className={iconClass} />
     ) : lower.includes("nats") || lower.includes("queue") ? (
       <Broadcast weight="regular" className={iconClass} />

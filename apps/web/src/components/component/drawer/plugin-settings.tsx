@@ -348,8 +348,14 @@ export function PluginSettingsTab({
     (ct) => ct.id === componentTypeId,
   );
 
+  const activeProvider =
+    instance?.status.provider ||
+    instance?.spec.provider ||
+    component.spec.provider ||
+    undefined;
+
   const schemaQuery = useQuery({
-    ...api.plugins.schema(pluginName, componentTypeId),
+    ...api.plugins.schema(pluginName, componentTypeId, activeProvider),
     enabled: Boolean(pluginName && componentTypeId),
   });
 

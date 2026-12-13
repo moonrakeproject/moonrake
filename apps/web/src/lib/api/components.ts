@@ -30,6 +30,7 @@ export interface CreatePluginComponentArgs {
   position?: Position;
   plugin: string;
   componentType: string;
+  provider?: string;
   schemaVersion?: number;
   settings?: Record<string, unknown>;
 }
