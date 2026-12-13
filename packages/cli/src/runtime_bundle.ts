@@ -10,10 +10,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type {
-  LoadedComponentTypeDefinition,
-  LoadedProvisionDefinition,
-  LoadedRuntimeAssetSource,
+import {
+  assertDns1035Label,
+  type LoadedComponentTypeDefinition,
+  type LoadedProvisionDefinition,
+  type LoadedRuntimeAssetSource,
 } from "./plugin_loader.ts";
 import { tar } from "./tar.ts";
 import {
@@ -399,6 +400,9 @@ export function stageRuntimeBundles(
       continue;
     }
     for (const prov of ct.provisions) {
+      if (prov.runtime !== undefined) {
+        assertDns1035Label(prov.runtime, "provision runtime");
+      }
       if (!prov.runtime || !prov.assets || prov.assets.length === 0) {
         continue;
       }

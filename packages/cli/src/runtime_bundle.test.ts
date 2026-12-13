@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -590,6 +591,129 @@ metadata:
           }),
         /escapes plugin directory/,
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts valid DNS-1035 provision.runtime labels and rejects traversal or invalid labels", () => {
+    const root = mkdtempSync(join(tmpdir(), "moonrake-rt-label-"));
+    try {
+      const pluginDir = join(root, "plugin");
+      const workDir = join(root, "work");
+      mkdirSync(join(pluginDir, "manifests"), { recursive: true });
+      writeFileSync(
+        join(pluginDir, "manifests", "cm.yaml"),
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok\n",
+        "utf8",
+      );
+
+      for (const validRuntime of ["kubernetes", "k8s-v2", "docker-compose"]) {
+        const staged = stageRuntimeBundles({
+          pluginDir,
+          workDir,
+          componentTypes: [
+            {
+              id: "valid-rt",
+              displayName: "ValidRuntime",
+              schemaVersion: 1,
+              settingsSchema: { type: "object", properties: {} },
+              outputs: [],
+              provisions: [
+                {
+                  runtime: validRuntime,
+                  assets: [
+                    {
+                      kind: "file",
+                      path: "./manifests/cm.yaml",
+                      dest: "manifests/cm.yaml",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        assert.equal(staged.bundles.length, 1);
+        assert.equal(staged.bundles[0]?.runtime, validRuntime);
+      }
+
+      const invalidRuntimes = [
+        "../evil",
+        "../../escape",
+        "a/b",
+        "a\\b",
+        "..",
+        ".",
+        "UPPER",
+        "-leading",
+        "trailing-",
+        "1starts-with-digit",
+        "",
+        "a".repeat(64),
+      ];
+
+      for (const badRuntime of invalidRuntimes) {
+        assert.throws(
+          () =>
+            stageRuntimeBundles({
+              pluginDir,
+              workDir,
+              componentTypes: [
+                {
+                  id: "bad-rt",
+                  displayName: "BadRuntime",
+                  schemaVersion: 1,
+                  settingsSchema: { type: "object", properties: {} },
+                  outputs: [],
+                  provisions: [
+                    {
+                      runtime: badRuntime,
+                      assets: [
+                        {
+                          kind: "file",
+                          path: "./manifests/cm.yaml",
+                          dest: "manifests/cm.yaml",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+          /Invalid provision runtime/,
+          `expected runtime "${badRuntime}" to be rejected`,
+        );
+      }
+
+      // Also rejects invalid provision.runtime even when no assets are declared.
+      assert.throws(
+        () =>
+          stageRuntimeBundles({
+            pluginDir,
+            workDir,
+            componentTypes: [
+              {
+                id: "bad-rt-no-assets",
+                displayName: "BadRuntimeNoAssets",
+                schemaVersion: 1,
+                settingsSchema: { type: "object", properties: {} },
+                outputs: [],
+                provisions: [
+                  {
+                    runtime: "../evil",
+                  },
+                ],
+              },
+            ],
+          }),
+        /Invalid provision runtime/,
+      );
+
+      // Ensure no directory escaped workDir/runtimes into workDir or root.
+      assert.equal(existsSync(join(workDir, "evil")), false);
+      assert.equal(existsSync(join(root, "evil")), false);
+      assert.equal(existsSync(join(root, "escape")), false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
