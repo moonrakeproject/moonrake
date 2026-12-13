@@ -136,8 +136,9 @@ type route struct {
 	handler func(http.ResponseWriter, *http.Request) error
 	// rules must all be allowed.
 	rules []rule
-	// viewer requires read access to the project: list components in its
-	// scope or list instances in one of its environments.
+	// viewer requires read access to the project (list components in its
+	// scope or list instances in one of its environments), or to the specific
+	// environment when the route includes an {env} path parameter.
 	viewer bool
 	// allowProjectQueryViewer lets viewers of ?project=<name> access the route
 	// when the query parameter is present instead of requiring cluster rules.
@@ -343,12 +344,22 @@ func (h *Handler) authorize(r *http.Request, rt route, id spec.Identity) error {
 	}
 	if rt.viewer {
 		project := r.PathValue("project")
-		ok, err := h.canViewProject(r.Context(), project)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return apierr.NotFound(fmt.Sprintf("project %q not found", project))
+		if env := r.PathValue("env"); env != "" {
+			ok, err := h.canViewEnvironment(r.Context(), project, env)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return apierr.NotFound(fmt.Sprintf("environment %q not found in project %q", env, project))
+			}
+		} else {
+			ok, err := h.canViewProject(r.Context(), project)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return apierr.NotFound(fmt.Sprintf("project %q not found", project))
+			}
 		}
 	}
 	return nil

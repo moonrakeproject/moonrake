@@ -236,6 +236,184 @@ func TestProjectVisibility(t *testing.T) {
 	}
 }
 
+type funcAuthorizer struct {
+	driver.Authorizer
+	can func(ctx context.Context, perm driver.Permission) (bool, error)
+}
+
+func (f funcAuthorizer) Can(ctx context.Context, perm driver.Permission) (bool, error) {
+	return f.can(ctx, perm)
+}
+
+func TestGetEnvironmentAuthorization(t *testing.T) {
+	stageVal := "stage-only-value"
+	prodVal := "prod-sensitive-value"
+	staging := spec.Environment{
+		Name:    "staging",
+		Project: "shop",
+		Spec: spec.EnvironmentSpec{
+			DisplayName: "Staging",
+			Variables:   []spec.EnvVar{{Name: "STAGE_FLAG", Value: &stageVal}},
+		},
+	}
+	production := spec.Environment{
+		Name:    "production",
+		Project: "shop",
+		Spec: spec.EnvironmentSpec{
+			DisplayName: "Production",
+			Variables:   []spec.EnvVar{{Name: "PROD_SECRET_VAR", Value: &prodVal}},
+		},
+	}
+	items := []any{project("shop"), staging, production}
+
+	t.Run("project-level ActionComponentsRead viewer can read any environment", func(t *testing.T) {
+		policy := testPolicy{
+			{Subject: "oidc:alice", Action: rbac.ActionComponentsRead, Level: driver.ScopeProject, Project: "shop"},
+		}
+		s := newTestServer(t, alice, policy, items...)
+
+		for _, envName := range []string{"staging", "production"} {
+			rec := s.do(t, http.MethodGet, "/api/projects/shop/environments/"+envName, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d %s, want 200", envName, rec.Code, rec.Body.String())
+			}
+			var got api.EnvironmentResponse
+			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+				t.Fatalf("decode %s: %v", envName, err)
+			}
+			if got.Name != envName {
+				t.Fatalf("got env %q, want %q", got.Name, envName)
+			}
+		}
+
+		if rec := s.do(t, http.MethodGet, "/api/projects/shop/environments/missing", nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("GET missing = %d %s, want 404", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("environment-scoped viewer can read authorized env but gets 404 on sibling", func(t *testing.T) {
+		policy := testPolicy{
+			{Subject: "oidc:alice", Action: rbac.ActionInstancesRead, Level: driver.ScopeEnvironment, Project: "shop", Environment: "staging"},
+		}
+		s := newTestServer(t, alice, policy, items...)
+
+		rec := s.do(t, http.MethodGet, "/api/projects/shop/environments/staging", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET staging = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		var got api.EnvironmentResponse
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatalf("decode staging: %v", err)
+		}
+		if got.Name != "staging" || len(got.Spec.Variables) != 1 || got.Spec.Variables[0].Value == nil || *got.Spec.Variables[0].Value != "stage-only-value" {
+			t.Fatalf("staging response = %+v", got)
+		}
+
+		prodRec := s.do(t, http.MethodGet, "/api/projects/shop/environments/production", nil)
+		if prodRec.Code != http.StatusNotFound {
+			t.Fatalf("GET sibling production = %d %s, want 404", prodRec.Code, prodRec.Body.String())
+		}
+		if strings.Contains(prodRec.Body.String(), "prod-sensitive-value") || strings.Contains(prodRec.Body.String(), "PROD_SECRET_VAR") {
+			t.Fatalf("sibling environment leaked variables: %s", prodRec.Body.String())
+		}
+
+		missingRec := s.do(t, http.MethodGet, "/api/projects/shop/environments/missing", nil)
+		if missingRec.Code != http.StatusNotFound {
+			t.Fatalf("GET missing = %d %s, want 404", missingRec.Code, missingRec.Body.String())
+		}
+		// Unauthorized sibling and non-existent environment return the same 404 shape.
+		var prodErr, missingErr struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(prodRec.Body).Decode(&prodErr); err != nil {
+			t.Fatalf("decode sibling 404: %v", err)
+		}
+		if err := json.NewDecoder(missingRec.Body).Decode(&missingErr); err != nil {
+			t.Fatalf("decode missing 404: %v", err)
+		}
+		wantProdMsg := `environment "production" not found in project "shop"`
+		wantMissingMsg := `environment "missing" not found in project "shop"`
+		if prodErr.Code != "NOT_FOUND" || prodErr.Message != wantProdMsg {
+			t.Fatalf("sibling 404 = %+v, want code=NOT_FOUND message=%q", prodErr, wantProdMsg)
+		}
+		if missingErr.Code != "NOT_FOUND" || missingErr.Message != wantMissingMsg {
+			t.Fatalf("missing 404 = %+v, want code=NOT_FOUND message=%q", missingErr, wantMissingMsg)
+		}
+	})
+
+	t.Run("unauthorized caller gets 404 without leaking variables", func(t *testing.T) {
+		s := newTestServer(t, alice, nil, items...)
+		rec := s.do(t, http.MethodGet, "/api/projects/shop/environments/production", nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET production = %d %s, want 404", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "prod-sensitive-value") {
+			t.Fatalf("response leaked variables: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("authorizer errors fail closed", func(t *testing.T) {
+		cases := []struct {
+			name string
+			opt  api.Option
+			want int
+		}{
+			{
+				name: "nil authorizer returns 500",
+				opt:  api.WithAuthorizer(nil),
+				want: http.StatusInternalServerError,
+			},
+			{
+				name: "project check internal error returns 500",
+				opt: api.WithAuthorizer(funcAuthorizer{
+					can: func(_ context.Context, _ driver.Permission) (bool, error) {
+						return false, errSimulatedInternal
+					},
+				}),
+				want: http.StatusInternalServerError,
+			},
+			{
+				name: "environment check internal error returns 500",
+				opt: api.WithAuthorizer(funcAuthorizer{
+					can: func(_ context.Context, perm driver.Permission) (bool, error) {
+						if perm.Action == rbac.ActionComponentsRead {
+							return false, nil
+						}
+						return false, errSimulatedInternal
+					},
+				}),
+				want: http.StatusInternalServerError,
+			},
+			{
+				name: "environment check unauthorized error returns 401",
+				opt: api.WithAuthorizer(funcAuthorizer{
+					can: func(_ context.Context, perm driver.Permission) (bool, error) {
+						if perm.Action == rbac.ActionComponentsRead {
+							return false, nil
+						}
+						return false, driver.ErrUnauthorized
+					},
+				}),
+				want: http.StatusUnauthorized,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newTestServerWithOpts(t, alice, nil, []api.Option{tc.opt}, items...)
+				rec := s.do(t, http.MethodGet, "/api/projects/shop/environments/production", nil)
+				if rec.Code != tc.want {
+					t.Fatalf("GET production = %d %s, want %d", rec.Code, rec.Body.String(), tc.want)
+				}
+				if strings.Contains(rec.Body.String(), "prod-sensitive-value") {
+					t.Fatalf("error response leaked variables: %s", rec.Body.String())
+				}
+			})
+		}
+	})
+}
+
 func TestComponentsAndInstances(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("b", 64)
 	items := []any{

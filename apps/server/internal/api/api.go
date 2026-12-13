@@ -235,6 +235,26 @@ func (h *Handler) canViewProject(ctx context.Context, project string) (bool, err
 	return len(envs) > 0, err
 }
 
+// canViewEnvironment reports whether the identity in ctx may see env in
+// project: list Components in the project, or list Instances in env.
+func (h *Handler) canViewEnvironment(ctx context.Context, project, env string) (bool, error) {
+	if h.az == nil {
+		return false, apierr.Internal(errors.New("authorizer is not configured"))
+	}
+	all, err := h.az.Can(ctx, driver.Permission{
+		Action: rbac.ActionComponentsRead,
+		Scope:  driver.Scope{Level: driver.ScopeProject, Project: project},
+	})
+	if err != nil || all {
+		return all, wrapAuthz(err)
+	}
+	ok, err := h.az.Can(ctx, driver.Permission{
+		Action: rbac.ActionInstancesRead,
+		Scope:  driver.Scope{Level: driver.ScopeEnvironment, Project: project, Environment: env},
+	})
+	return ok, wrapAuthz(err)
+}
+
 // visibleEnvironments returns the project's Environments the identity in ctx
 // may see: all of them with project-wide read access, else those whose
 // instances it may list.
