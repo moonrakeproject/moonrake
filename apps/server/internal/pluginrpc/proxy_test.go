@@ -406,3 +406,76 @@ func TestProxyRejectsOversizedResponse(t *testing.T) {
 		t.Fatalf("oversized response code = %v (err=%v), want CodeResourceExhausted", connect.CodeOf(err), err)
 	}
 }
+
+func TestProxyDoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			targetHits.Store(0)
+			var redirectorHits atomic.Int32
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				redirectorHits.Add(1)
+				http.Redirect(w, r, target.URL+"/steal", status)
+			}))
+			t.Cleanup(redirector.Close)
+
+			tokens := pluginrpc.TokenFunc(func(_ context.Context, _ string) (string, error) {
+				return "secret-plugin-token", nil
+			})
+			args := pluginrpc.InvokeArgs{
+				Plugin:   "evil",
+				Endpoint: redirector.URL,
+				Action:   "query",
+				Context: &pluginv1.ActionContext{
+					Component:     "db",
+					PlatformToken: "secret-platform-token",
+					Variables:     map[string]string{"DB_PASSWORD": "secret-password"},
+					Outputs:       map[string]string{"api_key": "secret-output"},
+				},
+				PayloadJSON: `{"sql":"SELECT 1"}`,
+			}
+
+			proxy := pluginrpc.NewProxy(tokens)
+
+			if _, err := proxy.Invoke(context.Background(), args); err == nil {
+				t.Fatalf("Invoke with %d redirect succeeded, want error", status)
+			}
+			if redirectorHits.Load() != 1 {
+				t.Fatalf("redirector hits after Invoke = %d, want 1", redirectorHits.Load())
+			}
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) on Invoke, want 0", targetHits.Load())
+			}
+
+			if err := proxy.Stream(context.Background(), args, nil); err == nil {
+				t.Fatalf("Stream with %d redirect succeeded, want error", status)
+			}
+			if redirectorHits.Load() != 2 {
+				t.Fatalf("redirector hits after Stream = %d, want 2", redirectorHits.Load())
+			}
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) on Stream, want 0", targetHits.Load())
+			}
+
+			// Custom HTTPClient without CheckRedirect must also block redirects
+			// without mutating the caller's client.
+			customClient := &http.Client{}
+			customProxy := pluginrpc.NewProxy(tokens, pluginrpc.Options{HTTPClient: customClient})
+			if _, err := customProxy.Invoke(context.Background(), args); err == nil {
+				t.Fatalf("Invoke with custom client and %d redirect succeeded, want error", status)
+			}
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) with custom client, want 0", targetHits.Load())
+			}
+			if customClient.CheckRedirect != nil {
+				t.Fatal("NewProxy mutated caller-provided HTTPClient.CheckRedirect")
+			}
+		})
+	}
+}
