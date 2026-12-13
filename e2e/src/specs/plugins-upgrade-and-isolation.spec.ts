@@ -1,4 +1,3 @@
-import { BASE_URL } from "../../config.ts";
 import { api, expect, k8s, plugins, test } from "../lib/index.ts";
 
 test.describe("plugins: fault isolation", () => {
@@ -313,18 +312,18 @@ test.describe("plugins: schema migration & capability re-approval on upgrade", (
       )
       .toBe("Running");
 
-    const adminAuth = await api.mintCliToken(request);
-    const cli = plugins.createCliWorkspace({
-      serverUrl: BASE_URL,
-      auth: adminAuth,
-    });
-
     try {
-      const updateRes = await plugins.runCli({
-        workspace: cli,
-        args: ["plugin", "update", "echo", v2Ref, "--yes", "--json"],
+      const inspected = await api.plugins.inspect(request, {
+        ref: v2Ref,
+        existingPlugin: "echo",
       });
-      expect(updateRes.exitCode, updateRes.stderr).toBe(0);
+      expect(inspected.ok, JSON.stringify(inspected.body)).toBe(true);
+      const updated = await api.plugins.update(request, {
+        name: "echo",
+        ref: v2Ref,
+        approvedCapabilities: inspected.data?.declaredCapabilities ?? [],
+      });
+      expect(updated.ok, JSON.stringify(updated.body)).toBe(true);
 
       await k8s.plugins.waitForPluginPhase({
         name: "echo",
@@ -361,7 +360,6 @@ test.describe("plugins: schema migration & capability re-approval on upgrade", (
         )
         .toBe("Running");
     } finally {
-      cli.cleanup();
       await api.plugins.remove(request, { name: "echo", force: true });
     }
   });

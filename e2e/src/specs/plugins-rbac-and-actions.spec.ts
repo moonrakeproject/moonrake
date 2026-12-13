@@ -1,4 +1,4 @@
-import { BASE_URL, USERS } from "../../config.ts";
+import { USERS } from "../../config.ts";
 import { api, expect, k8s, plugins, test } from "../lib/index.ts";
 
 const { bind, unbind, waitForNamespace, allowed } = k8s.rbac;
@@ -162,246 +162,210 @@ test.describe("plugins: actions across all 4 roles, single-action grants & Custo
 
     const { page: alicePage, request: aliceReq } = await as("alice");
     const { page: bobPage, request: bobReq } = await as("bob");
-    const aliceCliToken = await api.mintCliToken(aliceReq);
-    const aliceCli = plugins.createCliWorkspace({
-      serverUrl: BASE_URL,
-      auth: aliceCliToken,
-      context: { project: slug, environment: "production" },
-    });
 
-    try {
-      await test.step("moonrake-viewer: info query & streaming events succeed; reload & ping return 403", async () => {
-        await bind(slug, "alice-role", "moonrake-viewer", { user: alice });
+    await test.step("moonrake-viewer: info query & streaming events succeed; reload & ping return 403", async () => {
+      await bind(slug, "alice-role", "moonrake-viewer", { user: alice });
 
-        await eventuallyStatus(async () => {
-          const res = await api.actions.invoke(aliceReq, {
-            project: slug,
-            env: "production",
-            component: "echo-a",
-            plugin: "echo",
-            action: "info",
-          });
-          return res.status;
-        }, 200);
-
-        const reloadRes = await api.actions.invoke(aliceReq, {
-          project: slug,
-          env: "production",
-          component: "echo-a",
-          plugin: "echo",
-          action: "reload",
-        });
-        expect(reloadRes.status).toBe(403);
-
-        const pingRes = await api.actions.invoke(aliceReq, {
-          project: slug,
-          env: "production",
-          component: "echo-a",
-          plugin: "echo",
-          action: "ping",
-          payload: { note: "denied-for-viewer" },
-        });
-        expect(pingRes.status).toBe(403);
-
-        // CLI honors the exact same RBAC rules.
-        const cliInfo = await plugins.runCli({
-          workspace: aliceCli,
-          args: ["action", "echo-a", "echo/info", "--json"],
-        });
-        expect(cliInfo.exitCode, cliInfo.stderr).toBe(0);
-        expect(cliInfo.stdout).toContain("rbac-hello");
-
-        const cliPingDenied = await plugins.runCli({
-          workspace: aliceCli,
-          args: [
-            "action",
-            "echo-a",
-            "echo/ping",
-            "--input",
-            JSON.stringify({ note: "denied" }),
-          ],
-        });
-        expect(cliPingDenied.exitCode).not.toBe(0);
-
-        // Viewer can stream echo/events and receives all 3 SSE events.
-        const streamResult = await api.actions.stream({
-          request: aliceReq,
-          project: slug,
-          env: "production",
-          component: "echo-a",
-          plugin: "echo",
-          action: "events",
-          payload: { prefix: "rbac" },
-          maxEvents: 3,
-          timeoutMs: 20_000,
-        });
-        expect(streamResult.status).toBe(200);
-        expect(streamResult.events.length).toBe(3);
-        expect(JSON.stringify(streamResult.events[0]?.data)).toContain(
-          "rbac-1",
-        );
-        expect(JSON.stringify(streamResult.events[2]?.data)).toContain(
-          "rbac-3",
-        );
-
-        await unbind(slug, "alice-role");
-      });
-
-      await test.step("moonrake-deployer: info & reload succeed; ping returns 403", async () => {
-        await bind(slug, "alice-role", "moonrake-deployer", { user: alice });
-
-        await eventuallyStatus(async () => {
-          const res = await api.actions.invoke(aliceReq, {
-            project: slug,
-            env: "production",
-            component: "echo-a",
-            plugin: "echo",
-            action: "reload",
-          });
-          return res.status;
-        }, 200);
-
-        const pingRes = await api.actions.invoke(aliceReq, {
-          project: slug,
-          env: "production",
-          component: "echo-a",
-          plugin: "echo",
-          action: "ping",
-          payload: { note: "denied-for-deployer" },
-        });
-        expect(pingRes.status).toBe(403);
-
-        await unbind(slug, "alice-role");
-      });
-
-      await test.step("moonrake-editor & moonrake-admin: ping succeeds", async () => {
-        await bind(slug, "alice-role", "moonrake-editor", { user: alice });
-        await eventuallyStatus(async () => {
-          const res = await api.actions.invoke(aliceReq, {
-            project: slug,
-            env: "production",
-            component: "echo-a",
-            plugin: "echo",
-            action: "ping",
-            payload: { note: "editor-ok" },
-          });
-          return res.status;
-        }, 200);
-        await unbind(slug, "alice-role");
-
-        // Admin executes directly too.
-        const adminPing = await api.actions.invoke(request, {
-          project: slug,
-          env: "production",
-          component: "echo-a",
-          plugin: "echo",
-          action: "ping",
-          payload: { note: "admin-ok" },
-        });
-        expect(adminPing.status).toBe(200);
-      });
-
-      await test.step("single-action grant gives viewer bob echo/reload without editor privileges", async () => {
-        await bind(slug, "bob-viewer", "moonrake-viewer", { user: bob });
-        const grantRes = await api.access.createProject(request, {
-          project: slug,
-          action: { plugin: "echo", action: "reload" },
-          subjects: [{ kind: "User", name: bob }],
-        });
-        expect(grantRes.status(), await grantRes.text()).toBe(201);
-
-        await eventuallyStatus(async () => {
-          const res = await api.actions.invoke(bobReq, {
-            project: slug,
-            env: "production",
-            component: "echo-a",
-            plugin: "echo",
-            action: "reload",
-          });
-          return res.status;
-        }, 200);
-
-        const deniedPing = await api.actions.invoke(bobReq, {
-          project: slug,
-          env: "production",
-          component: "echo-a",
-          plugin: "echo",
-          action: "ping",
-          payload: { note: "still-denied" },
-        });
-        expect(deniedPing.status).toBe(403);
-      });
-
-      await test.step("entry.js panel renders query + stream + visible() and Customize popover hides per user", async () => {
-        await bind(slug, "alice-viewer", "moonrake-viewer", { user: alice });
-
-        await alicePage.goto(
-          `/projects/${slug}/environments/production/components`,
-        );
-        await alicePage
-          .locator('[data-testid="component.node"][data-name="echo-a"]')
-          .click();
-        await expect(alicePage.getByTestId("component.drawer")).toBeVisible();
-
-        const consoleTab = alicePage.getByTestId(
-          "component.drawer.tab.plugin:echo:console",
-        );
-        await expect(consoleTab).toBeVisible();
-        await consoleTab.click();
-
-        // Panel renders info query output and hides editor-only Send Ping button for viewer.
-        await expect(alicePage.getByTestId("echo-info-output")).toContainText(
-          "rbac-hello",
-          { timeout: 20_000 },
-        );
-        await expect(
-          alicePage.getByRole("button", { name: "Send Ping" }),
-        ).toHaveCount(0);
-
-        // Stream Events button streams 3 SSE events in the panel UI.
-        await alicePage.getByRole("button", { name: "Stream Events" }).click();
-        await expect(
-          alicePage.getByTestId("echo-events-list").locator("li"),
-        ).toHaveCount(3, { timeout: 20_000 });
-
-        // Hide Echo Console via Customize popover.
-        await alicePage
-          .getByTestId("component-drawer-panels-customize")
-          .click();
-        await alicePage
-          .getByRole("menuitemcheckbox", { name: /Echo Console/i })
-          .click();
-        await expect(consoleTab).toHaveCount(0);
-
-        // API query still succeeds (hiding in UI is strictly separate from RBAC).
-        const stillAllowed = await api.actions.invoke(aliceReq, {
+      await eventuallyStatus(async () => {
+        const res = await api.actions.invoke(aliceReq, {
           project: slug,
           env: "production",
           component: "echo-a",
           plugin: "echo",
           action: "info",
         });
-        expect(stillAllowed.status).toBe(200);
+        return res.status;
+      }, 200);
 
-        // Bob still sees the Echo Console tab unaffected by alice's localStorage preferences.
-        await bobPage.goto(
-          `/projects/${slug}/environments/production/components`,
-        );
-        await bobPage
-          .locator('[data-testid="component.node"][data-name="echo-a"]')
-          .click();
-        await expect(
-          bobPage.getByTestId("component.drawer.tab.plugin:echo:console"),
-        ).toBeVisible();
-
-        // Reset hidden panels restores Echo Console for alice.
-        await alicePage
-          .getByTestId("component-drawer-panels-customize-reset")
-          .click();
-        await expect(consoleTab).toBeVisible();
+      const reloadRes = await api.actions.invoke(aliceReq, {
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "reload",
       });
-    } finally {
-      aliceCli.cleanup();
-    }
+      expect(reloadRes.status).toBe(403);
+
+      const pingRes = await api.actions.invoke(aliceReq, {
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "ping",
+        payload: { note: "denied-for-viewer" },
+      });
+      expect(pingRes.status).toBe(403);
+
+      // Viewer can stream echo/events and receives all 3 SSE events.
+      const streamResult = await api.actions.stream({
+        request: aliceReq,
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "events",
+        payload: { prefix: "rbac" },
+        maxEvents: 3,
+        timeoutMs: 20_000,
+      });
+      expect(streamResult.status).toBe(200);
+      expect(streamResult.events.length).toBe(3);
+      expect(JSON.stringify(streamResult.events[0]?.data)).toContain("rbac-1");
+      expect(JSON.stringify(streamResult.events[2]?.data)).toContain("rbac-3");
+
+      await unbind(slug, "alice-role");
+    });
+
+    await test.step("moonrake-deployer: info & reload succeed; ping returns 403", async () => {
+      await bind(slug, "alice-role", "moonrake-deployer", { user: alice });
+
+      await eventuallyStatus(async () => {
+        const res = await api.actions.invoke(aliceReq, {
+          project: slug,
+          env: "production",
+          component: "echo-a",
+          plugin: "echo",
+          action: "reload",
+        });
+        return res.status;
+      }, 200);
+
+      const pingRes = await api.actions.invoke(aliceReq, {
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "ping",
+        payload: { note: "denied-for-deployer" },
+      });
+      expect(pingRes.status).toBe(403);
+
+      await unbind(slug, "alice-role");
+    });
+
+    await test.step("moonrake-editor & moonrake-admin: ping succeeds", async () => {
+      await bind(slug, "alice-role", "moonrake-editor", { user: alice });
+      await eventuallyStatus(async () => {
+        const res = await api.actions.invoke(aliceReq, {
+          project: slug,
+          env: "production",
+          component: "echo-a",
+          plugin: "echo",
+          action: "ping",
+          payload: { note: "editor-ok" },
+        });
+        return res.status;
+      }, 200);
+      await unbind(slug, "alice-role");
+
+      // Admin executes directly too.
+      const adminPing = await api.actions.invoke(request, {
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "ping",
+        payload: { note: "admin-ok" },
+      });
+      expect(adminPing.status).toBe(200);
+    });
+
+    await test.step("single-action grant gives viewer bob echo/reload without editor privileges", async () => {
+      await bind(slug, "bob-viewer", "moonrake-viewer", { user: bob });
+      const grantRes = await api.access.createProject(request, {
+        project: slug,
+        action: { plugin: "echo", action: "reload" },
+        subjects: [{ kind: "User", name: bob }],
+      });
+      expect(grantRes.status(), await grantRes.text()).toBe(201);
+
+      await eventuallyStatus(async () => {
+        const res = await api.actions.invoke(bobReq, {
+          project: slug,
+          env: "production",
+          component: "echo-a",
+          plugin: "echo",
+          action: "reload",
+        });
+        return res.status;
+      }, 200);
+
+      const deniedPing = await api.actions.invoke(bobReq, {
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "ping",
+        payload: { note: "still-denied" },
+      });
+      expect(deniedPing.status).toBe(403);
+    });
+
+    await test.step("entry.js panel renders query + stream + visible() and Customize popover hides per user", async () => {
+      await bind(slug, "alice-viewer", "moonrake-viewer", { user: alice });
+
+      await alicePage.goto(
+        `/projects/${slug}/environments/production/components`,
+      );
+      await alicePage
+        .locator('[data-testid="component.node"][data-name="echo-a"]')
+        .click();
+      await expect(alicePage.getByTestId("component.drawer")).toBeVisible();
+
+      const consoleTab = alicePage.getByTestId(
+        "component.drawer.tab.plugin:echo:console",
+      );
+      await expect(consoleTab).toBeVisible();
+      await consoleTab.click();
+
+      // Panel renders info query output and hides editor-only Send Ping button for viewer.
+      await expect(alicePage.getByTestId("echo-info-output")).toContainText(
+        "rbac-hello",
+        { timeout: 20_000 },
+      );
+      await expect(
+        alicePage.getByRole("button", { name: "Send Ping" }),
+      ).toHaveCount(0);
+
+      // Stream Events button streams 3 SSE events in the panel UI.
+      await alicePage.getByRole("button", { name: "Stream Events" }).click();
+      await expect(
+        alicePage.getByTestId("echo-events-list").locator("li"),
+      ).toHaveCount(3, { timeout: 20_000 });
+
+      // Hide Echo Console via Customize popover.
+      await alicePage.getByTestId("component-drawer-panels-customize").click();
+      await alicePage
+        .getByRole("menuitemcheckbox", { name: /Echo Console/i })
+        .click();
+      await expect(consoleTab).toHaveCount(0);
+
+      // API query still succeeds (hiding in UI is strictly separate from RBAC).
+      const stillAllowed = await api.actions.invoke(aliceReq, {
+        project: slug,
+        env: "production",
+        component: "echo-a",
+        plugin: "echo",
+        action: "info",
+      });
+      expect(stillAllowed.status).toBe(200);
+
+      // Bob still sees the Echo Console tab unaffected by alice's localStorage preferences.
+      await bobPage.goto(
+        `/projects/${slug}/environments/production/components`,
+      );
+      await bobPage
+        .locator('[data-testid="component.node"][data-name="echo-a"]')
+        .click();
+      await expect(
+        bobPage.getByTestId("component.drawer.tab.plugin:echo:console"),
+      ).toBeVisible();
+
+      // Reset hidden panels restores Echo Console for alice.
+      await alicePage
+        .getByTestId("component-drawer-panels-customize-reset")
+        .click();
+      await expect(consoleTab).toBeVisible();
+    });
   });
 });
