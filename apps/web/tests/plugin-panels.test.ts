@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DefinedPanel } from "@moonrake/plugin";
 import type { ComponentType } from "react";
-import type { Component, Plugin } from "../src/lib/api/types.ts";
+import type { Component, EnvVar, Plugin } from "../src/lib/api/types.ts";
 import { pluginPanels } from "../src/lib/plugins/panels.ts";
 import { preferences, type StorageLike } from "../src/lib/preferences-store.ts";
 
@@ -851,4 +851,133 @@ test("loadPluginEntry skips dynamic import when uiEntry contains traversal segme
   assert.deepEqual(panels, []);
   assert.equal(beforeImportCalled, false);
   assert.equal(importCalled, false);
+});
+
+test("resolveComponentVariables layers scopes in precedence order and supports empty string overrides", () => {
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "APP_NAME", value: "demo" },
+      { name: "LOG_LEVEL", value: "info" },
+      { name: "FEATURE_FLAG", value: "enabled" },
+      { name: "", value: "ignored" },
+    ],
+    envVariables: [
+      { name: "LOG_LEVEL", value: "warn" },
+      { name: "ENV_ONLY", value: "prod" },
+    ],
+    componentEnv: [
+      { name: "LOG_LEVEL", value: "debug" },
+      { name: "FEATURE_FLAG", value: "" },
+      { name: "COMP_ONLY", value: "api" },
+    ],
+    instanceEnv: [
+      { name: "LOG_LEVEL", value: "error" },
+      { name: "INST_ONLY", value: "blue" },
+    ],
+  });
+
+  assert.deepEqual(vars, {
+    APP_NAME: "demo",
+    LOG_LEVEL: "error",
+    FEATURE_FLAG: "",
+    ENV_ONLY: "prod",
+    COMP_ONLY: "api",
+    INST_ONLY: "blue",
+  });
+  assert.equal(Object.hasOwn(vars, ""), false);
+});
+
+test("resolveComponentVariables removes shadowed plain values when overridden by valueFrom", () => {
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "API_KEY", value: "dev-plain-key" },
+      { name: "DB_HOST", value: "localhost" },
+      { name: "KEEP_ME", value: "still-here" },
+    ],
+    envVariables: [{ name: "TOKEN", value: "env-plain-token" }],
+    componentEnv: [
+      {
+        name: "API_KEY",
+        valueFrom: { secretRef: { name: "app-secrets", key: "api-key" } },
+      },
+      {
+        name: "DB_HOST",
+        valueFrom: { componentRef: { name: "postgres", output: "host" } },
+      },
+      {
+        name: "UNSET_REF",
+        valueFrom: { secretRef: { name: "other", key: "k" } },
+      },
+    ],
+    instanceEnv: [
+      {
+        name: "TOKEN",
+        valueFrom: { secretRef: { name: "prod-secrets", key: "token" } },
+      },
+    ],
+  });
+
+  assert.deepEqual(vars, {
+    KEEP_ME: "still-here",
+  });
+  assert.equal(Object.hasOwn(vars, "API_KEY"), false);
+  assert.equal(Object.hasOwn(vars, "DB_HOST"), false);
+  assert.equal(Object.hasOwn(vars, "TOKEN"), false);
+  assert.equal(Object.hasOwn(vars, "UNSET_REF"), false);
+});
+
+test("resolveComponentVariables restores plain value when a higher scope overrides valueFrom", () => {
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "API_KEY", value: "project-default" },
+      { name: "DB_URL", value: "postgres://project" },
+    ],
+    componentEnv: [
+      {
+        name: "API_KEY",
+        valueFrom: { secretRef: { name: "comp-secret", key: "api-key" } },
+      },
+      {
+        name: "DB_URL",
+        valueFrom: { componentRef: { name: "db", output: "internalUrl" } },
+      },
+      {
+        name: "OPTIONAL_FLAG",
+        valueFrom: { secretRef: { name: "comp-secret", key: "flag" } },
+      },
+    ],
+    instanceEnv: [
+      { name: "API_KEY", value: "instance-plain-override" },
+      { name: "OPTIONAL_FLAG", value: "" },
+    ],
+  });
+
+  assert.deepEqual(vars, {
+    API_KEY: "instance-plain-override",
+    OPTIONAL_FLAG: "",
+  });
+  assert.equal(Object.hasOwn(vars, "DB_URL"), false);
+});
+
+test("resolveComponentVariables prefers valueFrom deletion even if value is also present", () => {
+  const malformedEmpty: EnvVar = {
+    name: "SECRET_WITH_EMPTY_VALUE",
+    value: "",
+    valueFrom: { secretRef: { name: "sec", key: "k" } },
+  };
+  const malformedNonEmpty: EnvVar = {
+    name: "REF_WITH_STALE_VALUE",
+    value: "stale",
+    valueFrom: { componentRef: { name: "db", output: "host" } },
+  };
+
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "SECRET_WITH_EMPTY_VALUE", value: "plain-1" },
+      { name: "REF_WITH_STALE_VALUE", value: "plain-2" },
+    ],
+    instanceEnv: [malformedEmpty, malformedNonEmpty],
+  });
+
+  assert.deepEqual(vars, {});
 });
