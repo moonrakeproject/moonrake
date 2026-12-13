@@ -779,6 +779,104 @@ func TestReconcileCoreResources(t *testing.T) {
 	}
 }
 
+func TestReconcileCoreResourceObjectStorageOnlyExposesS3Port(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		port     oci.StringOrInt
+		wantPort int32
+	}{
+		{name: "default s3 port", port: "", wantPort: 8333},
+		{name: "custom s3 port", port: "9000", wantPort: 9000},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			scheme := testScheme(t)
+			mapper := testRESTMapper()
+			inst := &v1alpha1.Instance{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "storage",
+					Namespace: "demo-prod",
+					UID:       types.UID("uid-storage"),
+				},
+				Spec: v1alpha1.InstanceSpec{Component: "storage"},
+			}
+			comp := &v1alpha1.Component{
+				ObjectMeta: metav1.ObjectMeta{Name: "storage", Namespace: "demo"},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst).Build()
+
+			res, err := ReconcileCoreResource(context.Background(), ReconcileCoreResourceArgs{
+				ReconcileArgs: ReconcileArgs{
+					Client:      c,
+					APIReader:   c,
+					Scheme:      scheme,
+					RESTMapper:  mapper,
+					Instance:    inst,
+					Component:   comp,
+					Environment: "prod",
+					Project:     "demo",
+					Plugin:      "moonrake",
+					Outputs: []oci.OutputManifest{
+						{Name: "S3_ENDPOINT", Value: "{{ .resource.endpoint }}"},
+						{Name: "S3_ACCESS_KEY_ID", Value: "{{ .resource.accessKeyId }}", Sensitive: true},
+						{Name: "S3_SECRET_ACCESS_KEY", Value: "{{ .resource.secretAccessKey }}", Sensitive: true},
+					},
+				},
+				CoreSpec: oci.CoreResourceSpec{
+					Kind: oci.CoreResourceObjectStorage,
+					ObjectStorage: &oci.ObjectStorageResourceSpec{
+						Port: tc.port,
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("ReconcileCoreResource(object-storage): %v", err)
+			}
+			if res.Outputs.StatusOutputs["S3_ENDPOINT"].Value == "" {
+				t.Fatalf("expected non-empty S3_ENDPOINT output")
+			}
+
+			var svc corev1.Service
+			if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "storage"}, &svc); err != nil {
+				t.Fatalf("expected Service storage: %v", err)
+			}
+			if len(svc.Spec.Ports) != 1 {
+				t.Fatalf("Service ports = %+v, want exactly 1 port (s3)", svc.Spec.Ports)
+			}
+			svcPort := svc.Spec.Ports[0]
+			if svcPort.Name != "s3" || svcPort.Port != tc.wantPort || svcPort.TargetPort.IntVal != tc.wantPort {
+				t.Errorf("Service port = %+v, want name=s3 port=%d targetPort=%d", svcPort, tc.wantPort, tc.wantPort)
+			}
+
+			var sts appsv1.StatefulSet
+			if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "storage"}, &sts); err != nil {
+				t.Fatalf("expected StatefulSet storage: %v", err)
+			}
+			if len(sts.Spec.Template.Spec.Containers) != 1 {
+				t.Fatalf("expected 1 container, got %d", len(sts.Spec.Template.Spec.Containers))
+			}
+			ctr := sts.Spec.Template.Spec.Containers[0]
+			if len(ctr.Ports) != 1 {
+				t.Fatalf("container ports = %+v, want exactly 1 port (s3)", ctr.Ports)
+			}
+			if ctr.Ports[0].Name != "s3" || ctr.Ports[0].ContainerPort != tc.wantPort {
+				t.Errorf("container port = %+v, want name=s3 containerPort=%d", ctr.Ports[0], tc.wantPort)
+			}
+			if ctr.ReadinessProbe == nil || ctr.ReadinessProbe.TCPSocket == nil || ctr.ReadinessProbe.TCPSocket.Port.IntVal != tc.wantPort {
+				t.Errorf("ReadinessProbe = %+v, want TCPSocket port %d", ctr.ReadinessProbe, tc.wantPort)
+			}
+			if ctr.LivenessProbe == nil || ctr.LivenessProbe.TCPSocket == nil || ctr.LivenessProbe.TCPSocket.Port.IntVal != tc.wantPort {
+				t.Errorf("LivenessProbe = %+v, want TCPSocket port %d", ctr.LivenessProbe, tc.wantPort)
+			}
+		})
+	}
+}
+
 func TestRenderCNPGClusterJSON(t *testing.T) {
 	t.Parallel()
 

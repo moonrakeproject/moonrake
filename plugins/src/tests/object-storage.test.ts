@@ -35,6 +35,9 @@ describe("@moonrake/plugins (object-storage)", () => {
   it("renders s3.json credentials file, optional publicDomain route, and S3_PUBLIC_URL fallback", () => {
     const internal = t.component("object-storage");
     assert.equal(internal.workload.image, "chrislusf/seaweedfs:3.85");
+    assert.deepEqual(internal.workload.ports, [
+      { name: "s3", port: 8333, protocol: "TCP" },
+    ]);
     assert.equal(internal.workload.route, undefined);
     assert.equal(internal.outputs.S3_PUBLIC_URL, internal.outputs.S3_ENDPOINT);
     assert.equal(internal.outputs.S3_REGION, "us-east-1");
@@ -68,6 +71,9 @@ describe("@moonrake/plugins (object-storage)", () => {
       region: "eu-west-1",
       volumeSizeLimitMb: 2048,
     });
+    assert.deepEqual(pub.workload.ports, [
+      { name: "s3", port: 9000, protocol: "TCP" },
+    ]);
     assert.deepEqual(pub.workload.route, {
       host: "s3.example.com",
       port: 9000,

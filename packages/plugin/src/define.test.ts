@@ -1449,6 +1449,9 @@ describe("provision array, core resources, and runtime output refs", () => {
     assert.ok(kv.outputs.VALKEY_URL.startsWith("redis://:"));
 
     const s3 = harness.component("storage");
+    assert.deepEqual(s3.workload.ports, [
+      { name: "s3", port: 8333, protocol: "TCP" },
+    ]);
     assert.equal(s3.outputs.S3_REGION, "eu-central-1");
     assert.ok(s3.outputs.S3_ENDPOINT.includes(":8333"));
     assert.equal(s3.outputs.S3_ACCESS_KEY_ID.length, 20);
