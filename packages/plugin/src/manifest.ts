@@ -1,6 +1,8 @@
 import {
   type ActionRole,
   type AnyPluginDefinition,
+  normalizeOutputsRecord,
+  type OutputDefinition,
   PLUGIN_CAPABILITIES,
   type PluginBackendConfig,
   type PluginCapability,
@@ -8,6 +10,13 @@ import {
   type WorkloadProbe,
   type WorkloadSpec,
 } from "./define.js";
+import {
+  type CoreResourceSpec,
+  isCoreResourceProvision,
+  isRuntimeProvision,
+  isWorkloadProvision,
+  type ProvisionSpec,
+} from "./provision.js";
 import {
   compileSettingsSchema,
   compileStandardJsonSchema,
@@ -37,12 +46,244 @@ const VALID_SECRET_FORMATS: ReadonlySet<string> = new Set([
   "hex",
   "base64",
 ]);
+const VALID_CORE_RESOURCE_KINDS: ReadonlySet<string> = new Set([
+  "database",
+  "kv",
+  "object-storage",
+]);
+const VALID_DATABASE_ENGINES: ReadonlySet<string> = new Set(["postgres"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function serializeOutputs(
+  outputs: readonly OutputDefinition[],
+  ownerLabel: string,
+): ManifestOutput[] {
+  const seen = new Set<string>();
+  const result: ManifestOutput[] = [];
+  for (let i = 0; i < outputs.length; i++) {
+    const out = outputs[i];
+    if (out === undefined) {
+      continue;
+    }
+    if (out.name.trim().length === 0) {
+      throw new Error(`${ownerLabel} outputs[${i}].name must be non-empty`);
+    }
+    if (seen.has(out.name)) {
+      throw new Error(`Duplicate output name "${out.name}" on ${ownerLabel}`);
+    }
+    seen.add(out.name);
+
+    const hasValue =
+      typeof out.value === "string" && out.value.trim().length > 0;
+    const hasBackends =
+      out.backends !== undefined && Object.keys(out.backends).length > 0;
+    if (!hasValue && !hasBackends) {
+      throw new Error(
+        `componentType "${ownerLabel}" output "${out.name}" value must be non-empty (or specify backends)`,
+      );
+    }
+
+    let serializedBackends:
+      | Record<string, Readonly<Record<string, unknown>>>
+      | undefined;
+    if (out.backends !== undefined) {
+      serializedBackends = {};
+      for (const [rt, ref] of Object.entries(out.backends)) {
+        assertDns1035Label(
+          rt,
+          `${ownerLabel} output "${out.name}" backend runtime`,
+        );
+        if (!isPlainObject(ref) || Object.keys(ref).length === 0) {
+          throw new Error(
+            `${ownerLabel} output "${out.name}" backend "${rt}" must be a non-empty object`,
+          );
+        }
+        serializedBackends[rt] = { ...ref };
+      }
+    }
+
+    result.push({
+      name: out.name,
+      ...(out.value !== undefined ? { value: out.value } : {}),
+      ...(serializedBackends !== undefined
+        ? { backends: serializedBackends }
+        : {}),
+      ...(out.description !== undefined
+        ? { description: out.description }
+        : {}),
+      ...(out.sensitive !== undefined ? { sensitive: out.sensitive } : {}),
+    });
+  }
+  return result;
+}
+
+function assertCoreResourceSpec(
+  spec: CoreResourceSpec,
+  label: string,
+): CoreResourceSpec {
+  if (!isPlainObject(spec) || !VALID_CORE_RESOURCE_KINDS.has(spec.kind)) {
+    throw new Error(
+      `Invalid ${label}.kind "${String(spec?.kind)}": expected one of database, kv, object-storage`,
+    );
+  }
+  if (spec.kind === "database") {
+    if (spec.database === undefined) {
+      throw new Error(`${label}.database is required when kind is "database"`);
+    }
+    if (!VALID_DATABASE_ENGINES.has(spec.database.engine)) {
+      throw new Error(
+        `Invalid ${label}.database.engine "${String(spec.database.engine)}": expected "postgres"`,
+      );
+    }
+    return {
+      kind: "database",
+      database: { ...spec.database },
+    };
+  }
+  if (spec.kind === "kv") {
+    return {
+      kind: "kv",
+      ...(spec.kv !== undefined ? { kv: { ...spec.kv } } : {}),
+    };
+  }
+  return {
+    kind: "object-storage",
+    ...(spec.objectStorage !== undefined
+      ? { objectStorage: { ...spec.objectStorage } }
+      : {}),
+  };
+}
+
+function effectiveProvisionId(spec: ProvisionSpec): string {
+  if (spec.id !== undefined && spec.id.trim().length > 0) {
+    return spec.id.trim();
+  }
+  if (isRuntimeProvision(spec)) {
+    return spec.runtime;
+  }
+  if (isCoreResourceProvision(spec)) {
+    return spec.resource.kind;
+  }
+  return "workload";
+}
+
+function serializeProvisions(
+  provisions: readonly ProvisionSpec[],
+  componentTypeId: string,
+): ManifestProvision[] {
+  const seenIds = new Set<string>();
+  const result: ManifestProvision[] = [];
+
+  for (let i = 0; i < provisions.length; i++) {
+    const p = provisions[i];
+    if (p === undefined) {
+      continue;
+    }
+    const label = `componentType "${componentTypeId}" provisions[${i}]`;
+
+    if (p.id !== undefined) {
+      assertDns1035Label(p.id, `${label}.id`);
+    }
+
+    const effId = effectiveProvisionId(p);
+    if (seenIds.has(effId)) {
+      throw new Error(
+        `Duplicate provision id "${effId}" on componentType "${componentTypeId}" (set explicit distinct "id" on each option)`,
+      );
+    }
+    seenIds.add(effId);
+
+    const hasWorkload = isWorkloadProvision(p);
+    const hasResource = isCoreResourceProvision(p);
+    const hasRuntime = isRuntimeProvision(p);
+    const modeCount = [hasWorkload, hasResource, hasRuntime].filter(
+      Boolean,
+    ).length;
+    if (modeCount !== 1) {
+      throw new Error(
+        `${label} must specify exactly one of workload, resource, or runtime+config`,
+      );
+    }
+
+    const provOutputs =
+      p.outputs !== undefined
+        ? serializeOutputs(normalizeOutputsRecord(p.outputs), label)
+        : undefined;
+    const provSettingsSchema =
+      p.settings !== undefined ? compileSettingsSchema(p.settings) : undefined;
+
+    const common = {
+      ...(p.id !== undefined ? { id: p.id } : {}),
+      ...(p.displayName !== undefined ? { displayName: p.displayName } : {}),
+      ...(p.description !== undefined ? { description: p.description } : {}),
+      ...(provSettingsSchema !== undefined
+        ? { settingsSchema: provSettingsSchema }
+        : {}),
+      ...(provOutputs !== undefined && provOutputs.length > 0
+        ? { outputs: provOutputs }
+        : {}),
+    };
+
+    if (hasWorkload) {
+      assertWorkloadSpec(p.workload, componentTypeId);
+      result.push({
+        ...common,
+        workload: p.workload,
+      });
+      continue;
+    }
+
+    if (hasResource) {
+      const resourceSpec = assertCoreResourceSpec(
+        p.resource,
+        `${label}.resource`,
+      );
+      result.push({
+        ...common,
+        resource: resourceSpec,
+      });
+      continue;
+    }
+
+    if (hasRuntime) {
+      assertDns1035Label(p.runtime, `${label}.runtime`);
+      if (!isPlainObject(p.config) || Object.keys(p.config).length === 0) {
+        throw new Error(`${label}.config must be a non-empty object`);
+      }
+      result.push({
+        ...common,
+        runtime: p.runtime,
+        config: { ...p.config },
+      });
+    }
+  }
+
+  return result;
+}
 
 export interface ManifestOutput {
   readonly name: string;
-  readonly value: string;
+  readonly value?: string;
+  readonly backends?: Readonly<
+    Record<string, Readonly<Record<string, unknown>>>
+  >;
   readonly description?: string;
   readonly sensitive?: boolean;
+}
+
+export interface ManifestProvision {
+  readonly id?: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly runtime?: string;
+  readonly workload?: WorkloadSpec;
+  readonly resource?: CoreResourceSpec;
+  readonly config?: Readonly<Record<string, unknown>>;
+  readonly settingsSchema?: JsonSchemaObject;
+  readonly outputs?: readonly ManifestOutput[];
 }
 
 export interface ManifestComponentType {
@@ -51,7 +292,8 @@ export interface ManifestComponentType {
   readonly description?: string;
   readonly icon?: string;
   readonly schemaVersion: number;
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly provisions?: readonly ManifestProvision[];
   readonly settingsSchema: JsonSchemaObject;
   readonly outputs: readonly ManifestOutput[];
 }
@@ -568,36 +810,21 @@ export function serializeManifest(
       );
     }
 
-    assertWorkloadSpec(ct.workload, ct.id);
+    let serializedProvisions: ManifestProvision[] | undefined;
+    let serializedWorkload: WorkloadSpec | undefined;
 
-    const outputNames = new Set<string>();
-    const outputs: ManifestOutput[] = [];
-    for (const out of ct.outputs) {
-      if (out.name.trim().length === 0) {
-        throw new Error(
-          `componentType "${ct.id}" output name must be non-empty`,
-        );
-      }
-      if (outputNames.has(out.name)) {
-        throw new Error(
-          `Duplicate output name "${out.name}" in componentType "${ct.id}"`,
-        );
-      }
-      if (typeof out.value !== "string" || out.value.trim().length === 0) {
-        throw new Error(
-          `componentType "${ct.id}" output "${out.name}" value must be non-empty`,
-        );
-      }
-      outputNames.add(out.name);
-      outputs.push({
-        name: out.name,
-        value: out.value,
-        ...(out.description !== undefined
-          ? { description: out.description }
-          : {}),
-        ...(out.sensitive !== undefined ? { sensitive: out.sensitive } : {}),
-      });
+    if (ct.provisions.length > 0) {
+      serializedProvisions = serializeProvisions(ct.provisions, ct.id);
+    } else if (ct.workload !== undefined) {
+      assertWorkloadSpec(ct.workload, ct.id);
+      serializedWorkload = ct.workload;
+    } else {
+      throw new Error(
+        `componentType "${ct.id}" requires either workload or provisions`,
+      );
     }
+
+    const outputs = serializeOutputs(ct.outputs, ct.id);
 
     componentTypes.push({
       id: ct.id,
@@ -605,7 +832,12 @@ export function serializeManifest(
       ...(ct.description !== undefined ? { description: ct.description } : {}),
       ...(ct.icon !== undefined ? { icon: ct.icon } : {}),
       schemaVersion,
-      workload: ct.workload,
+      ...(serializedWorkload !== undefined
+        ? { workload: serializedWorkload }
+        : {}),
+      ...(serializedProvisions !== undefined
+        ? { provisions: serializedProvisions }
+        : {}),
       settingsSchema: compileSettingsSchema(ct.settings),
       outputs,
     });

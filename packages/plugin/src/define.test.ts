@@ -6,6 +6,7 @@ import {
   ActionValidationError,
   compileSettingsSchema,
   createCanProxy,
+  createRuntimeOutputRef,
   defineComponent,
   definePanels,
   definePlugin,
@@ -15,13 +16,19 @@ import {
   PLUGIN_API_VERSION,
   PluginError,
   type PluginErrorCode,
+  resource,
   type StandardSchemaWithJson,
   serializeManifest,
   toActionId,
   toManifestPanels,
   validateWithStandardSchema,
+  workload,
 } from "../dist/index.js";
-import { createTestCaller, createTestServer } from "../dist/test.js";
+import {
+  createTestCaller,
+  createTestServer,
+  testPlugin,
+} from "../dist/test.js";
 
 describe("settings compilation and Standard Schema support", () => {
   it("compiles a Zod 4 schema via Standard JSON Schema with .meta(), declaration order, and standard keywords", () => {
@@ -1282,5 +1289,168 @@ describe("streaming lifecycle, settings validation, and createCanProxy safety", 
     assert.equal(Reflect.get(can, "catch"), undefined);
     assert.equal(Reflect.get(can, "finally"), undefined);
     assert.equal(Reflect.get(can, "toJSON"), undefined);
+  });
+});
+
+describe("provision array, core resources, and runtime output refs", () => {
+  it("serializes multi-provider provisions and validates duplicate IDs", () => {
+    const db = defineComponent({
+      displayName: "Postgres",
+      settings: z.object({
+        version: z.string().default("17"),
+        database: z.string().default("app"),
+      }),
+      provision: [
+        {
+          id: "cnpg",
+          displayName: "CloudNativePG",
+          runtime: "kubernetes",
+          config: {
+            type: "manifests",
+            manifests: ["cnpg.yaml"],
+          },
+          outputs: {
+            PGPASSWORD: createRuntimeOutputRef({
+              runtime: "kubernetes",
+              ref: {
+                fromSecret: { name: "{{ .instance }}-app", key: "password" },
+              },
+              sensitive: true,
+            }),
+          },
+        },
+        resource.database({
+          id: "core",
+          displayName: "Standard",
+          engine: "postgres",
+          version: "{{ .settings.version }}",
+          database: "{{ .settings.database }}",
+        }),
+        workload({
+          id: "custom",
+          kind: "stateful",
+          image: "postgres:17-alpine",
+        }),
+      ],
+      outputs: {
+        PGHOST: "{{ .resource.host }}",
+        PGPORT: "{{ .resource.port }}",
+        PGPASSWORD: { value: "{{ .resource.password }}", sensitive: true },
+        DATABASE_URL: { value: "{{ .resource.url }}", sensitive: true },
+      },
+    });
+
+    const plugin = definePlugin({
+      name: "multi-pg",
+      version: "1.0.0",
+      components: { postgres: db },
+    });
+
+    const manifest = serializeManifest(plugin);
+    assert.equal(manifest.componentTypes.length, 1);
+    const ct = manifest.componentTypes[0];
+    assert.ok(ct !== undefined);
+    assert.equal(ct.workload, undefined);
+    assert.equal(ct.provisions?.length, 3);
+    assert.equal(ct.provisions?.[0]?.id, "cnpg");
+    assert.equal(ct.provisions?.[0]?.runtime, "kubernetes");
+    assert.deepEqual(ct.provisions?.[0]?.outputs?.[0]?.backends, {
+      kubernetes: {
+        fromSecret: { name: "{{ .instance }}-app", key: "password" },
+      },
+    });
+    assert.equal(ct.provisions?.[1]?.resource?.kind, "database");
+    assert.equal(ct.provisions?.[1]?.resource?.database?.engine, "postgres");
+    assert.equal(ct.provisions?.[2]?.workload?.image, "postgres:17-alpine");
+
+    // Duplicate effective provision IDs are rejected
+    assert.throws(
+      () =>
+        serializeManifest(
+          definePlugin({
+            name: "dup-prov",
+            version: "1.0.0",
+            components: {
+              cache: defineComponent({
+                displayName: "Cache",
+                provision: [resource.kv(), resource.kv()],
+              }),
+            },
+          }),
+        ),
+      /Duplicate provision id "kv"/,
+    );
+  });
+
+  it("renders core resources and .resource.* outputs in testPlugin", () => {
+    const plugin = definePlugin({
+      name: "core-test",
+      version: "1.0.0",
+      components: {
+        postgres: defineComponent({
+          displayName: "PostgreSQL",
+          settings: z.object({
+            version: z.string().default("17"),
+            database: z.string().default("mydb"),
+          }),
+          provision: [
+            resource.database({
+              engine: "postgres",
+              version: "{{ .settings.version }}",
+              database: "{{ .settings.database }}",
+            }),
+          ],
+          outputs: {
+            PGHOST: "{{ .resource.host }}",
+            PGPORT: "{{ .resource.port }}",
+            PGDATABASE: "{{ .resource.database }}",
+            PGPASSWORD: { value: "{{ .resource.password }}", sensitive: true },
+            DATABASE_URL: { value: "{{ .resource.url }}", sensitive: true },
+          },
+        }),
+        cache: defineComponent({
+          displayName: "Cache",
+          provision: [resource.kv({ persistence: "none" })],
+          outputs: {
+            VALKEY_URL: { value: "{{ .resource.url }}", sensitive: true },
+          },
+        }),
+        storage: defineComponent({
+          displayName: "Object Storage",
+          provision: [resource.objectStorage({ region: "eu-central-1" })],
+          outputs: {
+            S3_ENDPOINT: "{{ .resource.endpoint }}",
+            S3_REGION: "{{ .resource.region }}",
+            S3_ACCESS_KEY_ID: {
+              value: "{{ .resource.accessKeyId }}",
+              sensitive: true,
+            },
+          },
+        }),
+      },
+    });
+
+    const harness = testPlugin(plugin);
+    harness.validate();
+
+    const pg = harness.component("postgres");
+    assert.equal(pg.workload.image, "postgres:17-alpine");
+    assert.equal(pg.outputs.PGDATABASE, "mydb");
+    assert.equal(pg.outputs.PGPORT, "5432");
+    assert.ok(pg.outputs.PGPASSWORD.length === 32);
+    assert.ok(
+      pg.outputs.DATABASE_URL.startsWith(
+        `postgresql://postgres:${pg.outputs.PGPASSWORD}@`,
+      ),
+    );
+
+    const kv = harness.component("cache");
+    assert.equal(kv.workload.image, "valkey/valkey:8-alpine");
+    assert.ok(kv.outputs.VALKEY_URL.startsWith("redis://:"));
+
+    const s3 = harness.component("storage");
+    assert.equal(s3.outputs.S3_REGION, "eu-central-1");
+    assert.ok(s3.outputs.S3_ENDPOINT.includes(":8333"));
+    assert.equal(s3.outputs.S3_ACCESS_KEY_ID.length, 20);
   });
 });

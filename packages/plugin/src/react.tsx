@@ -778,7 +778,9 @@ function useInternalUtils(): unknown {
   return useMemo(() => buildUtilsProxy(invalidate, []), [invalidate]);
 }
 
-function useInternalComponent(_componentType?: string): UseComponentContextResult {
+function useInternalComponent(
+  _componentType?: string,
+): UseComponentContextResult {
   const { bridge } = usePluginPanelContext();
   return useMemo(
     () => ({

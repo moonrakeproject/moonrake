@@ -19,6 +19,8 @@ import {
   createRequireOutput,
   formatServiceHost,
   isActionProcedure,
+  normalizeOutputsRecord,
+  type OutputDefinition,
   type PluginCapability,
   PluginError,
   type PluginErrorCode,
@@ -39,8 +41,20 @@ import {
   type RunPlatformJobArgs,
 } from "./platform.js";
 import { PluginService } from "./proto.js";
+import {
+  isCoreResourceProvision,
+  isRuntimeProvision,
+  isWorkloadProvision,
+  type ProvisionSpec,
+} from "./provision.js";
 import { createPluginServer, PLUGIN_TOKEN_HEADER } from "./server.js";
-import { formatStandardIssues, isStandardSchema } from "./settings.js";
+import {
+  compileSettingsSchema,
+  formatStandardIssues,
+  isStandardSchema,
+  type JsonSchemaObject,
+  type SettingsSchema,
+} from "./settings.js";
 import {
   type RenderedProbe,
   type RenderedWorkload,
@@ -823,7 +837,8 @@ export interface TestComponentOverrides<
   readonly environment?: string;
   readonly namespace?: string;
   readonly component?: string;
-  readonly settings?: Partial<TSettings>;
+  readonly provider?: string;
+  readonly settings?: Partial<TSettings> | Readonly<Record<string, unknown>>;
   readonly outputs?: Readonly<Record<string, string>>;
   readonly variables?: Readonly<Record<string, string>>;
   readonly secrets?: Readonly<Record<string, string>>;
@@ -915,34 +930,34 @@ function isMemoryPlatform(value: unknown): value is MemoryPlatform {
   );
 }
 
-function parseComponentSettings(
-  comp: ResolvedComponent,
+function parseSettingsWithSchema(
+  schema: SettingsSchema,
+  jsonSchema: JsonSchemaObject,
+  label: string,
   input: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  if (isStandardSchema(comp.settings)) {
-    const result = comp.settings["~standard"].validate(input);
+  if (isStandardSchema(schema)) {
+    const result = schema["~standard"].validate(input);
     if (result instanceof Promise) {
       throw new Error(
-        `Component "${comp.id}" uses an async settings schema, which is not supported synchronously`,
+        `Component "${label}" uses an async settings schema, which is not supported synchronously`,
       );
     }
     if (result.issues !== undefined) {
       throw new Error(
-        `Invalid settings for component "${comp.id}": ${formatStandardIssues(result.issues)}`,
+        `Invalid settings for component "${label}": ${formatStandardIssues(result.issues)}`,
       );
     }
     if (!isRecord(result.value)) {
       throw new Error(
-        `Parsed settings for component "${comp.id}" must be an object`,
+        `Parsed settings for component "${label}" must be an object`,
       );
     }
     return result.value;
   }
 
   const merged: Record<string, unknown> = {};
-  for (const [key, prop] of Object.entries(
-    comp.settingsJsonSchema.properties,
-  )) {
+  for (const [key, prop] of Object.entries(jsonSchema.properties)) {
     if (prop !== undefined && prop.default !== undefined) {
       merged[key] = prop.default;
     }
@@ -950,6 +965,48 @@ function parseComponentSettings(
   for (const [key, value] of Object.entries(input)) {
     if (value !== undefined) {
       merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function effectiveProvisionId(p: ProvisionSpec): string {
+  if (p.id !== undefined && p.id.trim().length > 0) {
+    return p.id.trim();
+  }
+  if (isRuntimeProvision(p)) {
+    return p.runtime;
+  }
+  if (isCoreResourceProvision(p)) {
+    return p.resource.kind;
+  }
+  return "workload";
+}
+
+function mergeOutputsForProvision(
+  baseOutputs: readonly OutputDefinition[],
+  prov?: ProvisionSpec,
+): readonly OutputDefinition[] {
+  if (prov?.outputs === undefined) {
+    return baseOutputs;
+  }
+  const overrides = normalizeOutputsRecord(prov.outputs);
+  if (overrides.length === 0) {
+    return baseOutputs;
+  }
+  const overrideMap = new Map<string, OutputDefinition>();
+  for (const o of overrides) {
+    overrideMap.set(o.name, o);
+  }
+  const merged: OutputDefinition[] = [];
+  const seen = new Set<string>();
+  for (const base of baseOutputs) {
+    merged.push(overrideMap.get(base.name) ?? base);
+    seen.add(base.name);
+  }
+  for (const o of overrides) {
+    if (!seen.has(o.name)) {
+      merged.push(o);
     }
   }
   return merged;
@@ -1209,6 +1266,7 @@ interface ComponentTestState {
   readonly environment: string;
   readonly namespace: string;
   readonly componentName: string;
+  readonly provider?: string;
   readonly actor: ActionActorInfo;
   readonly role: TestRole;
   readonly allow?: readonly string[];
@@ -1224,6 +1282,50 @@ interface ComponentTestState {
   readonly signal?: AbortSignal;
 }
 
+function selectProvisionForTest(
+  comp: ResolvedComponent,
+  provider?: string,
+): ProvisionSpec | undefined {
+  if (comp.provisions.length === 0) {
+    return undefined;
+  }
+  if (provider !== undefined && provider.trim().length > 0) {
+    const wanted = provider.trim();
+    const matched = comp.provisions.find(
+      (p) => effectiveProvisionId(p) === wanted,
+    );
+    if (matched === undefined) {
+      const ids = comp.provisions
+        .map((p) => effectiveProvisionId(p))
+        .join(", ");
+      throw new Error(
+        `Unknown provider "${wanted}" for component "${comp.id}" (available: ${ids})`,
+      );
+    }
+    return matched;
+  }
+  return (
+    comp.provisions.find(
+      (p) => isCoreResourceProvision(p) || isWorkloadProvision(p),
+    ) ?? comp.provisions[0]
+  );
+}
+
+const EMPTY_RENDERED_WORKLOAD: RenderedWorkload = {
+  kind: "stateful",
+  image: "",
+  replicas: 0,
+  command: [],
+  args: [],
+  env: {},
+  inheritEnvVars: false,
+  ports: [],
+  files: [],
+  volumes: [],
+  resources: {},
+  probes: {},
+};
+
 function buildComponentState(args: {
   readonly plugin: AnyPluginDefinition;
   readonly resolved: ResolvedComponent;
@@ -1232,6 +1334,7 @@ function buildComponentState(args: {
   readonly environment?: string;
   readonly namespace?: string;
   readonly componentName?: string;
+  readonly provider?: string;
   readonly actor?: ActionActorInfo;
   readonly role?: TestRole;
   readonly allow?: readonly string[];
@@ -1249,25 +1352,61 @@ function buildComponentState(args: {
   const namespace = args.namespace ?? `${project}-${environment}`;
   const componentName = args.componentName ?? args.resolved.id;
   const rawSettings = args.rawSettings ?? {};
-  const settings = parseComponentSettings(args.resolved, rawSettings);
-  const knownSettingsKeys = new Set(
-    Object.keys(args.resolved.settingsJsonSchema.properties),
+  const selectedProv = selectProvisionForTest(args.resolved, args.provider);
+  const activeSettingsSchema = selectedProv?.settings ?? args.resolved.settings;
+  const activeJsonSchema =
+    selectedProv?.settings !== undefined
+      ? compileSettingsSchema(selectedProv.settings)
+      : args.resolved.settingsJsonSchema;
+  const settings = parseSettingsWithSchema(
+    activeSettingsSchema,
+    activeJsonSchema,
+    args.resolved.id,
+    rawSettings,
+  );
+  const knownSettingsKeys = new Set(Object.keys(activeJsonSchema.properties));
+  const effectiveOutputs = mergeOutputsForProvision(
+    args.resolved.outputs,
+    selectedProv,
   );
 
-  const rendered = renderComponentWorkload({
-    workload: args.resolved.workload,
-    outputs: args.resolved.outputs,
-    settings,
-    knownSettingsKeys,
-    secrets: args.secrets,
-    instance: componentName,
-    component: componentName,
-    environment,
-    project,
-    namespace,
-    serviceHost: args.serviceHost,
-    servicePorts: args.servicePorts,
-  });
+  const renderWorkloadSpec =
+    selectedProv !== undefined
+      ? isWorkloadProvision(selectedProv)
+        ? selectedProv.workload
+        : undefined
+      : args.resolved.workload;
+  const renderResourceSpec =
+    selectedProv !== undefined && isCoreResourceProvision(selectedProv)
+      ? selectedProv.resource
+      : undefined;
+
+  const rendered =
+    renderWorkloadSpec !== undefined || renderResourceSpec !== undefined
+      ? renderComponentWorkload({
+          ...(renderWorkloadSpec !== undefined
+            ? { workload: renderWorkloadSpec }
+            : {}),
+          ...(renderResourceSpec !== undefined
+            ? { resource: renderResourceSpec }
+            : {}),
+          outputs: effectiveOutputs,
+          settings,
+          knownSettingsKeys,
+          secrets: args.secrets,
+          instance: componentName,
+          component: componentName,
+          environment,
+          project,
+          namespace,
+          serviceHost: args.serviceHost,
+          servicePorts: args.servicePorts,
+        })
+      : {
+          workload: EMPTY_RENDERED_WORKLOAD,
+          outputs: {},
+          secrets: { ...(args.secrets ?? {}) },
+        };
 
   const outputs: Readonly<Record<string, string>> = {
     ...rendered.outputs,
@@ -1308,6 +1447,7 @@ function buildComponentState(args: {
     environment,
     namespace,
     componentName,
+    provider: args.provider,
     actor: args.actor ?? { user: "test-user", groups: [] },
     role: args.role ?? "admin",
     allow: args.allow,
@@ -1417,6 +1557,7 @@ function buildLiveHandle(args: {
         environment: nextEnvironment,
         namespace: nextNamespace,
         componentName: overrides.component ?? state.componentName,
+        provider: overrides.provider ?? state.provider,
         actor: overrides.actor ?? state.actor,
         role: overrides.role ?? state.role,
         allow:
@@ -1522,6 +1663,7 @@ function buildComponentHandle(state: ComponentTestState): unknown {
         environment: nextEnvironment,
         namespace: nextNamespace,
         componentName: overrides.component ?? state.componentName,
+        provider: overrides.provider ?? state.provider,
         actor: overrides.actor ?? state.actor,
         role: overrides.role ?? state.role,
         allow:
@@ -1726,18 +1868,54 @@ export function testPlugin(plugin: AnyPluginDefinition): unknown {
 
       for (const comp of plugin.resolvedComponents) {
         const rawInput = opts?.settings?.[comp.id] ?? {};
-        const parsedSettings = parseComponentSettings(comp, rawInput);
-        const knownSettingsKeys = new Set(
-          Object.keys(comp.settingsJsonSchema.properties),
-        );
-        renderComponentWorkload({
-          workload: comp.workload,
-          outputs: comp.outputs,
-          settings: parsedSettings,
-          knownSettingsKeys,
-          instance: comp.id,
-          component: comp.id,
-        });
+        if (comp.provisions.length > 0) {
+          for (const prov of comp.provisions) {
+            if (!isCoreResourceProvision(prov) && !isWorkloadProvision(prov)) {
+              continue;
+            }
+            const provSchema = prov.settings ?? comp.settings;
+            const provJson =
+              prov.settings !== undefined
+                ? compileSettingsSchema(prov.settings)
+                : comp.settingsJsonSchema;
+            const parsedSettings = parseSettingsWithSchema(
+              provSchema,
+              provJson,
+              comp.id,
+              rawInput,
+            );
+            const knownSettingsKeys = new Set(Object.keys(provJson.properties));
+            renderComponentWorkload({
+              ...(isWorkloadProvision(prov) ? { workload: prov.workload } : {}),
+              ...(isCoreResourceProvision(prov)
+                ? { resource: prov.resource }
+                : {}),
+              outputs: mergeOutputsForProvision(comp.outputs, prov),
+              settings: parsedSettings,
+              knownSettingsKeys,
+              instance: comp.id,
+              component: comp.id,
+            });
+          }
+        } else if (comp.workload !== undefined) {
+          const parsedSettings = parseSettingsWithSchema(
+            comp.settings,
+            comp.settingsJsonSchema,
+            comp.id,
+            rawInput,
+          );
+          const knownSettingsKeys = new Set(
+            Object.keys(comp.settingsJsonSchema.properties),
+          );
+          renderComponentWorkload({
+            workload: comp.workload,
+            outputs: comp.outputs,
+            settings: parsedSettings,
+            knownSettingsKeys,
+            instance: comp.id,
+            component: comp.id,
+          });
+        }
       }
 
       return manifest;

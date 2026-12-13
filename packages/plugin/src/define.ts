@@ -2,6 +2,12 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { AnyDefinedPanel } from "./panels.js";
 import type { PluginPlatformClient } from "./platform.js";
 import {
+  isRuntimeOutputRef,
+  isWorkloadProvision,
+  type ProvisionSpec,
+  type RuntimeOutputRef,
+} from "./provision.js";
+import {
   compileSettingsSchema,
   formatStandardIssues,
   type InferSettingsOutput,
@@ -517,25 +523,36 @@ function assertDns1035(value: string, label: string, maxLength = 63): void {
 }
 
 export interface OutputEntrySpec {
-  readonly value: string;
+  readonly value?: string;
+  readonly backends?: Readonly<
+    Record<string, Readonly<Record<string, unknown>>>
+  >;
   readonly description?: string;
   readonly sensitive?: boolean;
 }
 
-export type OutputSpec = string | OutputEntrySpec;
+export type OutputSpec = string | OutputEntrySpec | RuntimeOutputRef;
 
 export interface OutputDefinition {
   readonly name: string;
-  readonly value: string;
+  readonly value?: string;
+  readonly backends?: Readonly<
+    Record<string, Readonly<Record<string, unknown>>>
+  >;
   readonly description?: string;
   readonly sensitive?: boolean;
 }
 
 function isOutputEntrySpec(spec: OutputSpec): spec is OutputEntrySpec {
-  return typeof spec === "object" && spec !== null && "value" in spec;
+  return (
+    typeof spec === "object" &&
+    spec !== null &&
+    !isRuntimeOutputRef(spec) &&
+    ("value" in spec || "backends" in spec)
+  );
 }
 
-function normalizeOutputsRecord(
+export function normalizeOutputsRecord(
   outputs: Readonly<Record<string, OutputSpec>> | undefined,
 ): readonly OutputDefinition[] {
   if (outputs === undefined) {
@@ -543,10 +560,20 @@ function normalizeOutputsRecord(
   }
   const result: OutputDefinition[] = [];
   for (const [name, spec] of Object.entries(outputs)) {
-    if (isOutputEntrySpec(spec)) {
+    if (isRuntimeOutputRef(spec)) {
       result.push({
         name,
-        value: spec.value,
+        backends: { [spec.runtime]: spec.ref },
+        ...(spec.description !== undefined
+          ? { description: spec.description }
+          : {}),
+        ...(spec.sensitive !== undefined ? { sensitive: spec.sensitive } : {}),
+      });
+    } else if (isOutputEntrySpec(spec)) {
+      result.push({
+        name,
+        ...(spec.value !== undefined ? { value: spec.value } : {}),
+        ...(spec.backends !== undefined ? { backends: spec.backends } : {}),
         ...(spec.description !== undefined
           ? { description: spec.description }
           : {}),
@@ -1469,7 +1496,8 @@ export interface DefineComponentArgs<
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly provision?: readonly ProvisionSpec[];
   readonly settings?: TSettingsSchema;
   readonly outputs?: TOutputsDef;
   readonly use?: ActionMiddleware<
@@ -1493,7 +1521,8 @@ export interface ComponentHandle<
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly provisions: readonly ProvisionSpec[];
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1527,7 +1556,8 @@ export interface AnyComponentHandle {
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly provisions: readonly ProvisionSpec[];
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1542,7 +1572,8 @@ function buildComponentHandle<
   readonly displayName: string;
   readonly icon?: string;
   readonly description?: string;
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly provisions: readonly ProvisionSpec[];
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1561,7 +1592,8 @@ function buildComponentHandle<
     displayName: spec.displayName,
     icon: spec.icon,
     description: spec.description,
-    workload: spec.workload,
+    ...(spec.workload !== undefined ? { workload: spec.workload } : {}),
+    provisions: spec.provisions,
     settings: spec.settings,
     settingsJsonSchema: spec.settingsJsonSchema,
     outputs: spec.outputs,
@@ -1611,6 +1643,25 @@ export function defineComponent<
   InferOutputs<TOutputsDef>,
   TExtra
 > {
+  if (args.workload !== undefined && args.provision !== undefined) {
+    throw new Error(
+      `Component "${args.displayName}" cannot specify both "workload" and "provision"`,
+    );
+  }
+  if (
+    args.workload === undefined &&
+    (args.provision === undefined || args.provision.length === 0)
+  ) {
+    throw new Error(
+      `Component "${args.displayName}" requires either "workload" or a non-empty "provision" array`,
+    );
+  }
+
+  const provisions: readonly ProvisionSpec[] =
+    args.provision !== undefined ? [...args.provision] : [];
+  const firstWorkload =
+    args.workload ?? provisions.find((p) => isWorkloadProvision(p))?.workload;
+
   const settingsSchema: SettingsSchema = args.settings ?? EMPTY_SETTINGS_SCHEMA;
   const compiledSettings = compileSettingsSchema(settingsSchema);
   const normalizedOutputs = normalizeOutputsRecord(args.outputs);
@@ -1658,7 +1709,8 @@ export function defineComponent<
     displayName: args.displayName,
     icon: args.icon,
     description: args.description,
-    workload: args.workload,
+    ...(firstWorkload !== undefined ? { workload: firstWorkload } : {}),
+    provisions,
     settings: settingsSchema,
     settingsJsonSchema: compiledSettings,
     outputs: normalizedOutputs,
@@ -1759,7 +1811,8 @@ export interface ResolvedComponent {
   readonly displayName: string;
   readonly description?: string;
   readonly icon?: string;
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly provisions: readonly ProvisionSpec[];
   readonly settings: SettingsSchema;
   readonly settingsJsonSchema: JsonSchemaObject;
   readonly outputs: readonly OutputDefinition[];
@@ -1911,7 +1964,8 @@ export function definePlugin<
       displayName: handle.displayName,
       description: handle.description,
       icon: handle.icon,
-      workload: handle.workload,
+      ...(handle.workload !== undefined ? { workload: handle.workload } : {}),
+      provisions: handle.provisions,
       settings: handle.settings,
       settingsJsonSchema: handle.settingsJsonSchema,
       outputs: handle.outputs,
