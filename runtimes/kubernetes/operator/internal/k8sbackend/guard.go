@@ -77,13 +77,13 @@ func IsDefaultAllowed(gvk schema.GroupVersionKind) bool {
 // ValidateObjectArgs configures fail-closed validation of one rendered
 // Kubernetes object prior to Server-Side Apply.
 type ValidateObjectArgs struct {
-	Object        *unstructured.Unstructured
-	InstanceName  string
-	Namespace     string
-	RESTMapper    meta.RESTMapper
-	DeclaredCRDs  []ResourceRef
-	ApprovedCRDs  []string
-	AllowBuiltIn  bool // true for Moonrake built-in core-resource templates
+	Object       *unstructured.Unstructured
+	InstanceName string
+	Namespace    string
+	RESTMapper   meta.RESTMapper
+	DeclaredCRDs []ResourceRef
+	ApprovedCRDs []string
+	AllowBuiltIn bool // true for Moonrake built-in core-resource templates
 }
 
 // ValidateObject enforces namespace jailing, GVK allowlist/approval, reserved

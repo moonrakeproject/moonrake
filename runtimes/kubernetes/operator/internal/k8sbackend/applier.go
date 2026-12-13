@@ -55,17 +55,17 @@ func (i InventoryItem) key() string {
 // ReconcileArgs configures one reconciliation pass of the unified Kubernetes
 // manifest / CRD / Helm applier.
 type ReconcileArgs struct {
-	Client       client.Client
-	APIReader    client.Reader
-	Scheme       *runtime.Scheme
-	RESTMapper   meta.RESTMapper
-	Instance     *v1alpha1.Instance
-	Component    *v1alpha1.Component
-	Environment  string
-	Project      string
-	Plugin       string
-	Artifact     *oci.CachedArtifact
-	Config       *Config
+	Client      client.Client
+	APIReader   client.Reader
+	Scheme      *runtime.Scheme
+	RESTMapper  meta.RESTMapper
+	Instance    *v1alpha1.Instance
+	Component   *v1alpha1.Component
+	Environment string
+	Project     string
+	Plugin      string
+	Artifact    *oci.CachedArtifact
+	Config      *Config
 	// InlineYAML optionally supplies inline YAML templates instead of reading
 	// from Artifact (used by Moonrake's built-in core-resource templates).
 	InlineYAML   string
@@ -604,13 +604,9 @@ func extractBackendOutputs(
 				return nil, nil, fmt.Sprintf("waiting for key %q in secret %q for output %s", ref.FromSecret.Key, secName, o.Name), nil
 			}
 			extracted[o.Name] = string(valBytes)
-			// Secret values are sensitive by default unless explicitly non-sensitive?
-			// Treat all Secret-extracted values as sensitive if marked or always taint?
-			// Respect explicit Sensitive flag on OutputManifest (and taint if key name
-			// looks sensitive or OutputManifest.Sensitive is true).
-			if o.Sensitive {
-				sensitive[o.Name] = true
-			}
+			// Always taint values extracted from Kubernetes Secrets so secret
+			// material never leaks into plaintext Instance status.
+			sensitive[o.Name] = true
 
 		case ref.FromObject != nil:
 			objName, err := coreworkload.RenderTemplate(ref.FromObject.Name, data)
