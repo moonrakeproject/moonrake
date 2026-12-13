@@ -23,10 +23,17 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const me = useQuery(api.auth.me());
 
   useEffect(() => {
-    setUnauthorizedHandler(() => {
+    const unregister = setUnauthorizedHandler(() => {
+      unregister();
+      if (window.location.pathname === "/login") {
+        return;
+      }
       queryClient.clear();
-      navigate(loginPath(window.location.pathname, window.location.search), { replace: true });
+      navigate(loginPath(window.location.pathname, window.location.search), {
+        replace: true,
+      });
     });
+    return unregister;
   }, [navigate]);
 
   if (me.isPending) {
