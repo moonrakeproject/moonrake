@@ -156,9 +156,11 @@ func (r *TaskReconciler) buildJob(task *v1alpha1.Task) (*batchv1.Job, error) {
 }
 
 // buildTaskEnv builds deterministic container env vars where SecretEnv entries
-// always resolve strictly from <component>-secrets (never arbitrary Secrets).
+// resolve strictly from <component>-secrets (default) or <component>-outputs
+// (when prefixed with "outputs:") — never arbitrary Secrets.
 func buildTaskEnv(component string, plainEnv, secretEnv map[string]string) []corev1.EnvVar {
-	secretName := workload.SecretsSecretName(component)
+	secretsSecretName := workload.SecretsSecretName(component)
+	outputsSecretName := workload.OutputsSecretName(component)
 	var out []corev1.EnvVar
 
 	plainKeys := make([]string, 0, len(plainEnv))
@@ -182,14 +184,20 @@ func buildTaskEnv(component string, plainEnv, secretEnv map[string]string) []cor
 	}
 	slices.Sort(secretKeys)
 	for _, k := range secretKeys {
+		targetSecret := secretsSecretName
+		key := secretEnv[k]
+		if outKey, ok := strings.CutPrefix(key, "outputs:"); ok && outKey != "" {
+			targetSecret = outputsSecretName
+			key = outKey
+		}
 		out = append(out, corev1.EnvVar{
 			Name: k,
 			ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{
-						Name: secretName,
+						Name: targetSecret,
 					},
-					Key: secretEnv[k],
+					Key: key,
 				},
 			},
 		})

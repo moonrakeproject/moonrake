@@ -643,3 +643,49 @@ API server directly.
   (for database/broker traffic), and the Moonrake UI backend (`8080`) when at
   least one capability is approved.
 
+## 38. Hybrid provisioning: portable core resources and runtime-specific bundles
+
+Moonrake keeps `packages/core` and `apps/server` strictly backend-agnostic while
+supporting both portable core resources and Kubernetes-native ecosystems (CRDs,
+operators, and Helm charts) through an ordered `provisions: [...]` list on each
+component type:
+
+- **Core semantic resources (`resource`):** Three portable resource kinds live
+  in `packages/core/oci` and `packages/core/workload`: `database` (`engine:
+  postgres`), `kv` (RESP-compatible key-value/cache/queue store), and
+  `object-storage` (S3-compatible object storage). Each runtime implements them
+  using its own provider templates (on Kubernetes: StatefulSet or CloudNativePG
+  `Cluster` for `database`, Valkey StatefulSet for `kv`, SeaweedFS StatefulSet
+  for `object-storage`) and projects canonical `.resource.*` facts into
+  component outputs. Built-in `database`, `kv`, and `object-storage` (renamed
+  from `postgres`, `valkey`, and `seaweedfs`) use these core resources.
+- **Opaque runtime-specific provisions (`runtime` + `config` + OCI bundle):**
+  Component types may declare runtime-specific options (e.g., `runtime:
+  "kubernetes"`) whose `config` is stored as opaque JSON in `packages/core` and
+  whose templates or vendored Helm charts are packed into a
+  `application/vnd.moonrake.plugin.runtime.v1+tar+gzip` OCI layer annotated with
+  `org.moonrake.runtime: <runtime>`. Remote OCI and classic-repo Helm charts
+  are vendored offline at `moonrake build` time with pinned semver versions and
+  zero runtime network fetches.
+- **Single guarded Kubernetes applier (`internal/k8sbackend`):** Raw YAML
+  manifests, operator CRDs, offline Helm charts (`lookup` disabled, `crds/`
+  rejected), and Kubernetes core-resource templates all execute through one
+  fail-closed applier: namespace jail, cluster-scope rejection, hard-denied
+  RBAC/ServiceAccount/Namespace/Moonrake CRDs, default allowlist plus
+  declared-and-approved CRD gating (`Plugin.spec.approvedRuntimePermissions`),
+  reserved `<instance>-*` Secret protection, PodSpec security hardening,
+  Server-Side Apply with `<instance>-inventory` pruning, and two-phase output
+  extraction (`fromSecret` / `fromObject`) with sensitivity taint propagation.
+- **Multi-provider selection & immutability:** A component type may declare
+  multiple ordered providers (including multiple options on the same runtime).
+  `PluginReconciler` evaluates each option against cluster `RESTMapper` CRDs and
+  approved runtime permissions and publishes availability plus hints on
+  `Plugin.status.componentTypes[].providers`. Users select an available provider
+  via `Component.spec.provider` / `Instance.spec.provider`; once provisioned,
+  `Instance.status.provider` is pinned and immutable.
+- **`Task` secretEnv from component outputs:** `TaskReconciler` accepts
+  `"outputs:<KEY>"` in `secretEnv`, mounting strictly from the task's own
+  `<component>-outputs` Secret so one-shot jobs (such as `pg_dump`) work
+  identically across StatefulSet and operator-backed providers.
+
+

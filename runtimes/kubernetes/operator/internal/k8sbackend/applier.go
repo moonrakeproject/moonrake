@@ -1,0 +1,821 @@
+package k8sbackend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/jsonpath"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/moonrakeproject/moonrake/packages/core/oci"
+	coreworkload "github.com/moonrakeproject/moonrake/packages/core/workload"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/workload"
+	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
+)
+
+const (
+	inventorySuffix = "-inventory"
+	inventoryKey    = "resources.json"
+
+	// DefaultRequeueAfter is used to re-poll CRD status or async Secrets.
+	DefaultRequeueAfter = 5 * time.Second
+)
+
+// InventoryConfigMapName returns the owned ConfigMap name storing applied
+// resource references for pruning (<instance>-inventory).
+func InventoryConfigMapName(instanceName string) string {
+	return instanceName + inventorySuffix
+}
+
+// InventoryItem identifies one previously applied Kubernetes object for pruning.
+type InventoryItem struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+}
+
+func (i InventoryItem) key() string {
+	return i.APIVersion + "|" + i.Kind + "|" + i.Name
+}
+
+// ReconcileArgs configures one reconciliation pass of the unified Kubernetes
+// manifest / CRD / Helm applier.
+type ReconcileArgs struct {
+	Client       client.Client
+	APIReader    client.Reader
+	Scheme       *runtime.Scheme
+	RESTMapper   meta.RESTMapper
+	Instance     *v1alpha1.Instance
+	Component    *v1alpha1.Component
+	Environment  string
+	Project      string
+	Plugin       string
+	Artifact     *oci.CachedArtifact
+	Config       *Config
+	// InlineYAML optionally supplies inline YAML templates instead of reading
+	// from Artifact (used by Moonrake's built-in core-resource templates).
+	InlineYAML   string
+	InlineName   string
+	AllowBuiltIn bool
+	ApprovedCRDs []string
+	Settings     map[string]any
+	ResourceData map[string]any
+	Outputs      []oci.OutputManifest
+	// ResourceFacts and SensitiveResourceKeys optionally supply canonical
+	// .resource.* values for core-resource templates.
+	ResourceFacts         map[string]string
+	SensitiveResourceKeys map[string]bool
+	GatewayAPI            bool
+	Gateway               workload.GatewayConfig
+}
+
+// ReconcileResult reports the reconciled state, outputs, runtime summary, and
+// optional requeue interval for CRD/async-output polling.
+type ReconcileResult struct {
+	Runtime      *v1alpha1.InstanceRuntimeStatus
+	Outputs      *workload.OutputsResult
+	URL          string
+	Image        string
+	Available    bool
+	AvailReason  string
+	AvailMessage string
+	RequeueAfter time.Duration
+}
+
+// Reconcile runs the unified Render -> Guard -> Label/Own -> SSA Apply -> Prune
+// -> Health -> Output Extract pipeline for one Instance.
+func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error) {
+	if args.Instance == nil || args.Component == nil {
+		return nil, fmt.Errorf("instance and component are required")
+	}
+	if args.Config == nil && strings.TrimSpace(args.InlineYAML) == "" {
+		return nil, fmt.Errorf("kubernetes backend config or inline YAML is required")
+	}
+
+	inst := args.Instance
+	labels := workload.Labels(args.Project, args.Environment, args.Component.Name, inst.Name, args.Plugin)
+	defaultSelector := workload.SelectorLabels(args.Component.Name, inst.Name)
+
+	var secretSpecs map[string]oci.WorkloadSecretSpec
+	if args.Config != nil {
+		secretSpecs = args.Config.Secrets
+	}
+	secretsMap, err := reconcileSecrets(ctx, args, labels, secretSpecs)
+	if err != nil {
+		return nil, err
+	}
+
+	serviceHost := fmt.Sprintf("%s.%s.svc", inst.Name, inst.Namespace)
+	data := map[string]any{
+		"settings":    nonNilMap(args.Settings),
+		"secrets":     secretsMap,
+		"instance":    inst.Name,
+		"component":   args.Component.Name,
+		"environment": args.Environment,
+		"project":     args.Project,
+		"namespace":   inst.Namespace,
+		"domains":     inst.Spec.Domains,
+		"service": map[string]any{
+			"host": serviceHost,
+		},
+		"gateway": map[string]any{
+			"enabled":   args.GatewayAPI && args.Gateway.Name != "",
+			"namespace": args.Gateway.Namespace,
+			"name":      args.Gateway.Name,
+			"listener":  args.Gateway.Listener,
+		},
+	}
+	if len(args.ResourceData) > 0 {
+		data["resource"] = args.ResourceData
+	}
+
+	// 1. Render manifests or Helm chart.
+	var objects []*unstructured.Unstructured
+	switch {
+	case strings.TrimSpace(args.InlineYAML) != "":
+		name := args.InlineName
+		if name == "" {
+			name = "builtin"
+		}
+		objects, err = RenderInlineManifests(name, args.InlineYAML, data)
+	case args.Config.Type == TypeManifests:
+		objects, err = RenderManifestFiles(args.Artifact, args.Config.Manifests, data)
+	case args.Config.Type == TypeHelm:
+		objects, err = RenderHelmChart(args.Artifact, args.Config.Helm, inst.Name, inst.Namespace, data)
+	default:
+		return nil, fmt.Errorf("unsupported kubernetes backend type %q", args.Config.Type)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var declaredCRDs []ResourceRef
+	if args.Config != nil {
+		declaredCRDs = args.Config.RequiredResources
+	}
+
+	// 2. Fail-closed security guard over every rendered object before writing anything.
+	seenObjects := make(map[string]struct{}, len(objects))
+	for _, obj := range objects {
+		if err := ValidateObject(ValidateObjectArgs{
+			Object:       obj,
+			InstanceName: inst.Name,
+			Namespace:    inst.Namespace,
+			RESTMapper:   args.RESTMapper,
+			DeclaredCRDs: declaredCRDs,
+			ApprovedCRDs: args.ApprovedCRDs,
+			AllowBuiltIn: args.AllowBuiltIn,
+		}); err != nil {
+			return nil, err
+		}
+		item := InventoryItem{
+			APIVersion: obj.GetAPIVersion(),
+			Kind:       obj.GetKind(),
+			Name:       obj.GetName(),
+		}
+		if _, dup := seenObjects[item.key()]; dup {
+			return nil, fmt.Errorf("duplicate rendered object %s %q", item.Kind, item.Name)
+		}
+		seenObjects[item.key()] = struct{}{}
+	}
+
+	// 3. Apply every rendered object via SSA with Moonrake labels and OwnerReference.
+	currentInventory := make([]InventoryItem, 0, len(objects))
+	appliedObjects := make([]*unstructured.Unstructured, 0, len(objects))
+	hasCRD := false
+	for _, obj := range objects {
+		if !IsDefaultAllowed(obj.GroupVersionKind()) {
+			hasCRD = true
+		}
+		if err := prepareObjectForApply(obj, inst, args.Scheme, labels); err != nil {
+			return nil, err
+		}
+		if err := verifyOwnershipBeforeApply(ctx, args.Client, inst, obj); err != nil {
+			return nil, err
+		}
+		// Clean status subresource before applying desired spec.
+		unstructured.RemoveNestedField(obj.Object, "status")
+		applyObj := obj.DeepCopy()
+		if err := args.Client.Patch(
+			ctx,
+			applyObj,
+			client.Apply,
+			client.FieldOwner(v1alpha1.FieldManager),
+			client.ForceOwnership,
+		); err != nil {
+			return nil, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), inst.Namespace, obj.GetName(), err)
+		}
+		appliedObjects = append(appliedObjects, applyObj)
+		currentInventory = append(currentInventory, InventoryItem{
+			APIVersion: obj.GetAPIVersion(),
+			Kind:       obj.GetKind(),
+			Name:       obj.GetName(),
+		})
+	}
+
+	// 4. Prune any previously applied owned objects no longer in the rendered set.
+	if err := syncAndPruneInventory(ctx, args, labels, currentInventory); err != nil {
+		return nil, err
+	}
+
+	// 5. Render optional PodSelector override and list live Pods.
+	podSelector := defaultSelector
+	var customPodSelector map[string]string
+	if args.Config != nil && len(args.Config.PodSelector) > 0 {
+		customPodSelector = make(map[string]string, len(args.Config.PodSelector))
+		for k, v := range args.Config.PodSelector {
+			rv, err := coreworkload.RenderTemplate(v, data)
+			if err != nil {
+				return nil, fmt.Errorf("render podSelector[%q]: %w", k, err)
+			}
+			customPodSelector[k] = strings.TrimSpace(rv)
+		}
+		podSelector = customPodSelector
+	}
+
+	pods, err := workload.ListPodSummaries(ctx, args.Client, inst.Namespace, podSelector)
+	if err != nil {
+		return nil, err
+	}
+
+	// 6. Compute aggregate readiness across all applied objects.
+	available, availReason, availMsg, desiredReps, readyReps, image := computeAggregateHealth(appliedObjects, pods)
+
+	// 7. Extract declared Kubernetes backend outputs (fromSecret / fromObject).
+	extracted, sensitiveExtracted, pendingOutputMsg, err := extractBackendOutputs(
+		ctx, args, args.Outputs, data,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Merge any runtime-provided ResourceFacts with extracted values when
+	// building final component outputs.
+	resourceFacts := maps.Clone(args.ResourceFacts)
+	sensitiveResourceKeys := maps.Clone(args.SensitiveResourceKeys)
+	if len(args.ResourceFacts) > 0 {
+		// Allow template-backed core resources (e.g. CNPG) to inject extracted
+		// secret values directly into .resource.* when keys match.
+		for k, v := range extracted {
+			if _, exists := resourceFacts[k]; exists {
+				resourceFacts[k] = v
+			}
+		}
+	}
+
+	var outputsRes *workload.OutputsResult
+	if pendingOutputMsg == "" {
+		coreOuts, err := coreworkload.RenderOutputsWithFacts(coreworkload.RenderOutputsWithFactsArgs{
+			Declared:              args.Outputs,
+			BaseData:              data,
+			Secrets:               secretsMap,
+			ResourceFacts:         resourceFacts,
+			SensitiveResourceKeys: sensitiveResourceKeys,
+			ExtractedOutputs:      extracted,
+			SensitiveExtracted:    sensitiveExtracted,
+		})
+		if err != nil {
+			return nil, err
+		}
+		outputsRes = toV1Alpha1Outputs(coreOuts)
+	} else {
+		outputsRes = &workload.OutputsResult{
+			StatusOutputs: map[string]v1alpha1.OutputValue{},
+			SecretData:    map[string][]byte{},
+		}
+		if available {
+			available = false
+			availReason = v1alpha1.ReasonDeploying
+			availMsg = pendingOutputMsg
+		}
+	}
+
+	var requeueAfter time.Duration
+	if pendingOutputMsg != "" || (!available && hasCRD) {
+		requeueAfter = DefaultRequeueAfter
+	}
+
+	rt := &v1alpha1.InstanceRuntimeStatus{
+		Image:             image,
+		DesiredReplicas:   desiredReps,
+		ReadyReplicas:     readyReps,
+		AvailableReplicas: readyReps,
+		UpdatedReplicas:   readyReps,
+		Pods:              pods,
+		PodSelector:       customPodSelector,
+	}
+
+	return &ReconcileResult{
+		Runtime:      rt,
+		Outputs:      outputsRes,
+		Image:        image,
+		Available:    available,
+		AvailReason:  availReason,
+		AvailMessage: availMsg,
+		RequeueAfter: requeueAfter,
+	}, nil
+}
+
+func prepareObjectForApply(
+	obj *unstructured.Unstructured,
+	inst *v1alpha1.Instance,
+	scheme *runtime.Scheme,
+	labels map[string]string,
+) error {
+	obj.SetNamespace(inst.Namespace)
+	existingLabels := obj.GetLabels()
+	if existingLabels == nil {
+		existingLabels = map[string]string{}
+	}
+	for k, v := range labels {
+		existingLabels[k] = v
+	}
+	obj.SetLabels(existingLabels)
+
+	// Inject Moonrake discovery labels into Pod templates so default logs/events work.
+	switch obj.GetKind() {
+	case "Deployment", "StatefulSet", "Job":
+		mergeNestedLabels(obj, labels, "spec", "template", "metadata", "labels")
+	case "CronJob":
+		mergeNestedLabels(obj, labels, "spec", "jobTemplate", "spec", "template", "metadata", "labels")
+	}
+
+	if err := controllerutil.SetControllerReference(inst, obj, scheme); err != nil {
+		return fmt.Errorf("set owner reference on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return nil
+}
+
+func mergeNestedLabels(obj *unstructured.Unstructured, labels map[string]string, fields ...string) {
+	existing, _, _ := unstructured.NestedStringMap(obj.Object, fields...)
+	if existing == nil {
+		existing = map[string]string{}
+	}
+	for k, v := range labels {
+		existing[k] = v
+	}
+	_ = unstructured.SetNestedStringMap(obj.Object, existing, fields...)
+}
+
+func verifyOwnershipBeforeApply(ctx context.Context, c client.Client, inst *v1alpha1.Instance, want *unstructured.Unstructured) error {
+	existing := &unstructured.Unstructured{}
+	existing.SetGroupVersionKind(want.GroupVersionKind())
+	err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: want.GetName()}, existing)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get existing %s %s/%s: %w", want.GetKind(), inst.Namespace, want.GetName(), err)
+	}
+	if !metav1.IsControlledBy(existing, inst) {
+		return fmt.Errorf("%s %s/%s exists and is not owned by instance %q", want.GetKind(), inst.Namespace, want.GetName(), inst.Name)
+	}
+	return nil
+}
+
+func syncAndPruneInventory(
+	ctx context.Context,
+	args ReconcileArgs,
+	labels map[string]string,
+	current []InventoryItem,
+) error {
+	invName := InventoryConfigMapName(args.Instance.Name)
+	key := client.ObjectKey{Namespace: args.Instance.Namespace, Name: invName}
+
+	var prev []InventoryItem
+	var existingCM corev1.ConfigMap
+	err := args.Client.Get(ctx, key, &existingCM)
+	exists := err == nil
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get inventory configmap %s: %w", key, err)
+	}
+	if exists {
+		if !metav1.IsControlledBy(&existingCM, args.Instance) {
+			return fmt.Errorf("inventory configmap %s exists and is not owned by instance %q", key, args.Instance.Name)
+		}
+		if raw := existingCM.Data[inventoryKey]; raw != "" {
+			_ = json.Unmarshal([]byte(raw), &prev)
+		}
+	}
+
+	currentSet := make(map[string]struct{}, len(current))
+	for _, item := range current {
+		currentSet[item.key()] = struct{}{}
+	}
+
+	// Prune objects that were previously applied by this instance but are no
+	// longer present in the rendered set.
+	for _, old := range prev {
+		if _, stillPresent := currentSet[old.key()]; stillPresent {
+			continue
+		}
+		gv, parseErr := schema.ParseGroupVersion(old.APIVersion)
+		if parseErr != nil {
+			continue
+		}
+		stale := &unstructured.Unstructured{}
+		stale.SetGroupVersionKind(gv.WithKind(old.Kind))
+		getErr := args.Client.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: old.Name}, stale)
+		if apierrors.IsNotFound(getErr) || meta.IsNoMatchError(getErr) {
+			continue
+		}
+		if getErr != nil {
+			return fmt.Errorf("get stale %s %s/%s: %w", old.Kind, args.Instance.Namespace, old.Name, getErr)
+		}
+		if !metav1.IsControlledBy(stale, args.Instance) {
+			continue
+		}
+		if delErr := client.IgnoreNotFound(args.Client.Delete(ctx, stale)); delErr != nil {
+			return fmt.Errorf("prune stale %s %s/%s: %w", old.Kind, args.Instance.Namespace, old.Name, delErr)
+		}
+	}
+
+	// Persist sorted inventory.
+	slices.SortFunc(current, func(a, b InventoryItem) int {
+		return strings.Compare(a.key(), b.key())
+	})
+	rawJSON, err := json.Marshal(current)
+	if err != nil {
+		return fmt.Errorf("marshal inventory: %w", err)
+	}
+
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: invName, Namespace: args.Instance.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, args.Client, cm, func() error {
+		if !cm.CreationTimestamp.IsZero() && !metav1.IsControlledBy(cm, args.Instance) {
+			return fmt.Errorf("inventory configmap %s exists and is not owned by instance %q", key, args.Instance.Name)
+		}
+		cm.Labels = maps.Clone(labels)
+		cm.Data = map[string]string{inventoryKey: string(rawJSON)}
+		return controllerutil.SetControllerReference(args.Instance, cm, args.Scheme)
+	})
+	return err
+}
+
+func reconcileSecrets(
+	ctx context.Context,
+	args ReconcileArgs,
+	labels map[string]string,
+	specs map[string]oci.WorkloadSecretSpec,
+) (map[string]string, error) {
+	secretName := coreworkload.SecretsSecretName(args.Instance.Name)
+	reader := args.APIReader
+	if reader == nil {
+		reader = args.Client
+	}
+
+	var existing corev1.Secret
+	err := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secretName}, &existing)
+	exists := err == nil
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get secrets %s/%s: %w", args.Instance.Namespace, secretName, err)
+	}
+	if len(specs) == 0 && !exists {
+		return map[string]string{}, nil
+	}
+
+	resolved := make(map[string]string, len(specs)+len(existing.Data))
+	data := make(map[string][]byte, len(specs)+len(existing.Data))
+	if exists {
+		for k, v := range existing.Data {
+			resolved[k] = string(v)
+			data[k] = slices.Clone(v)
+		}
+	}
+
+	changed := !exists
+	keys := make([]string, 0, len(specs))
+	for k := range specs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if existingVal, ok := resolved[k]; ok && existingVal != "" {
+			continue
+		}
+		val, genErr := coreworkload.GenerateSecretValue(specs[k])
+		if genErr != nil {
+			return nil, fmt.Errorf("generate secret %q: %w", k, genErr)
+		}
+		resolved[k] = val
+		data[k] = []byte(val)
+		changed = true
+	}
+
+	if !exists {
+		sec := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      secretName,
+				Namespace: args.Instance.Namespace,
+				Labels:    maps.Clone(labels),
+			},
+			Type: corev1.SecretTypeOpaque,
+			Data: data,
+		}
+		if err := controllerutil.SetControllerReference(args.Instance, sec, args.Scheme); err != nil {
+			return nil, fmt.Errorf("set owner reference on secret %s: %w", secretName, err)
+		}
+		if err := args.Client.Create(ctx, sec); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secretName}, &existing); getErr != nil {
+					return nil, getErr
+				}
+				out := make(map[string]string, len(existing.Data))
+				for k, v := range existing.Data {
+					out[k] = string(v)
+				}
+				return out, nil
+			}
+			return nil, fmt.Errorf("create secret %s/%s: %w", args.Instance.Namespace, secretName, err)
+		}
+		return resolved, nil
+	}
+
+	if changed || !maps.Equal(existing.Labels, labels) {
+		if !metav1.IsControlledBy(&existing, args.Instance) {
+			return nil, fmt.Errorf("secret %s/%s exists and is not owned by instance %q", args.Instance.Namespace, secretName, args.Instance.Name)
+		}
+		existing.Labels = maps.Clone(labels)
+		existing.Data = data
+		if err := args.Client.Update(ctx, &existing); err != nil {
+			return nil, fmt.Errorf("update secret %s/%s: %w", args.Instance.Namespace, secretName, err)
+		}
+	}
+	return resolved, nil
+}
+
+func extractBackendOutputs(
+	ctx context.Context,
+	args ReconcileArgs,
+	outputs []oci.OutputManifest,
+	data map[string]any,
+) (extracted map[string]string, sensitive map[string]bool, pendingMsg string, err error) {
+	extracted = make(map[string]string)
+	sensitive = make(map[string]bool)
+	reader := args.APIReader
+	if reader == nil {
+		reader = args.Client
+	}
+
+	for _, o := range outputs {
+		rawRef := o.Backends[RuntimeName]
+		if len(bytes.TrimSpace(rawRef)) == 0 {
+			continue
+		}
+		ref, err := ParseOutputRef(rawRef)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("output %q: %w", o.Name, err)
+		}
+		if ref == nil {
+			continue
+		}
+		switch {
+		case ref.FromSecret != nil:
+			secName, err := coreworkload.RenderTemplate(ref.FromSecret.Name, data)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("output %q secret name: %w", o.Name, err)
+			}
+			secName = strings.TrimSpace(secName)
+			if secName == v1alpha1.EnvironmentVariablesSecret {
+				return nil, nil, "", fmt.Errorf("output %q cannot read reserved secret %q", o.Name, secName)
+			}
+			var sec corev1.Secret
+			if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secName}, &sec); getErr != nil {
+				if apierrors.IsNotFound(getErr) {
+					return nil, nil, fmt.Sprintf("waiting for secret %q for output %s", secName, o.Name), nil
+				}
+				return nil, nil, "", fmt.Errorf("output %q get secret %s/%s: %w", o.Name, args.Instance.Namespace, secName, getErr)
+			}
+			valBytes, ok := sec.Data[ref.FromSecret.Key]
+			if !ok {
+				return nil, nil, fmt.Sprintf("waiting for key %q in secret %q for output %s", ref.FromSecret.Key, secName, o.Name), nil
+			}
+			extracted[o.Name] = string(valBytes)
+			// Secret values are sensitive by default unless explicitly non-sensitive?
+			// Treat all Secret-extracted values as sensitive if marked or always taint?
+			// Respect explicit Sensitive flag on OutputManifest (and taint if key name
+			// looks sensitive or OutputManifest.Sensitive is true).
+			if o.Sensitive {
+				sensitive[o.Name] = true
+			}
+
+		case ref.FromObject != nil:
+			objName, err := coreworkload.RenderTemplate(ref.FromObject.Name, data)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("output %q object name: %w", o.Name, err)
+			}
+			objName = strings.TrimSpace(objName)
+			gv, err := schema.ParseGroupVersion(ref.FromObject.APIVersion)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("output %q apiVersion %q: %w", o.Name, ref.FromObject.APIVersion, err)
+			}
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(gv.WithKind(ref.FromObject.Kind))
+			if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: objName}, u); getErr != nil {
+				if apierrors.IsNotFound(getErr) {
+					return nil, nil, fmt.Sprintf("waiting for %s %q for output %s", ref.FromObject.Kind, objName, o.Name), nil
+				}
+				return nil, nil, "", fmt.Errorf("output %q get %s %s/%s: %w", o.Name, ref.FromObject.Kind, args.Instance.Namespace, objName, getErr)
+			}
+			val, found, err := evalJSONPath(u.Object, ref.FromObject.JSONPath)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("output %q jsonPath %q: %w", o.Name, ref.FromObject.JSONPath, err)
+			}
+			if !found || strings.TrimSpace(val) == "" {
+				return nil, nil, fmt.Sprintf("waiting for %s %q field %s for output %s", ref.FromObject.Kind, objName, ref.FromObject.JSONPath, o.Name), nil
+			}
+			extracted[o.Name] = val
+			if o.Sensitive {
+				sensitive[o.Name] = true
+			}
+		}
+	}
+
+	return extracted, sensitive, "", nil
+}
+
+func evalJSONPath(obj map[string]any, expr string) (string, bool, error) {
+	jp := jsonpath.New("output").AllowMissingKeys(true)
+	if err := jp.Parse(expr); err != nil {
+		return "", false, err
+	}
+	var buf bytes.Buffer
+	if err := jp.Execute(&buf, obj); err != nil {
+		return "", false, err
+	}
+	out := strings.TrimSpace(buf.String())
+	if out == "" {
+		return "", false, nil
+	}
+	return out, true, nil
+}
+
+func computeAggregateHealth(
+	applied []*unstructured.Unstructured,
+	pods []v1alpha1.InstancePodSummary,
+) (available bool, reason, message string, desiredReplicas, readyReplicas int32, image string) {
+	for _, p := range pods {
+		if p.Ready {
+			readyReplicas++
+		}
+		if image == "" && p.Image != "" {
+			image = p.Image
+		}
+	}
+
+	if len(applied) == 0 {
+		return true, v1alpha1.ReasonAvailable, "reconciled", 0, readyReplicas, image
+	}
+
+	allReady := true
+	var pendingMsgs []string
+
+	for _, obj := range applied {
+		kind := obj.GetKind()
+		switch kind {
+		case "Deployment":
+			want, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+			if !ok {
+				want = 1
+			}
+			desiredReplicas += int32(want)
+			if image == "" {
+				image = firstContainerImage(obj, "spec", "template", "spec", "containers")
+			}
+			obsGen, _, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration")
+			avail, _, _ := unstructured.NestedInt64(obj.Object, "status", "availableReplicas")
+			updated, _, _ := unstructured.NestedInt64(obj.Object, "status", "updatedReplicas")
+			if obsGen < obj.GetGeneration() || avail < want || updated < want {
+				allReady = false
+				pendingMsgs = append(pendingMsgs, fmt.Sprintf("Deployment %q: %d/%d replicas available", obj.GetName(), avail, want))
+			}
+
+		case "StatefulSet":
+			want, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+			if !ok {
+				want = 1
+			}
+			desiredReplicas += int32(want)
+			if image == "" {
+				image = firstContainerImage(obj, "spec", "template", "spec", "containers")
+			}
+			obsGen, _, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration")
+			ready, _, _ := unstructured.NestedInt64(obj.Object, "status", "readyReplicas")
+			updated, _, _ := unstructured.NestedInt64(obj.Object, "status", "updatedReplicas")
+			if obsGen < obj.GetGeneration() || ready < want || updated < want {
+				allReady = false
+				pendingMsgs = append(pendingMsgs, fmt.Sprintf("StatefulSet %q: %d/%d replicas ready", obj.GetName(), ready, want))
+			}
+
+		case "Service", "ConfigMap", "Secret", "PersistentVolumeClaim", "PodDisruptionBudget", "HorizontalPodAutoscaler", "HTTPRoute":
+			// Non-workload supporting objects are considered ready once applied.
+
+		default:
+			// Third-party CRD (e.g. CloudNativePG Cluster, Strimzi Kafka, etc.).
+			if reps, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "instances"); ok && reps > 0 {
+				desiredReplicas += int32(reps)
+			}
+			if img, ok, _ := unstructured.NestedString(obj.Object, "spec", "imageName"); ok && image == "" {
+				image = img
+			}
+			crdReady, msg := evaluateCRDReadiness(obj)
+			if !crdReady {
+				allReady = false
+				pendingMsgs = append(pendingMsgs, fmt.Sprintf("%s %q: %s", kind, obj.GetName(), msg))
+			}
+		}
+	}
+
+	if !allReady {
+		return false, v1alpha1.ReasonDeploying, strings.Join(pendingMsgs, "; "), desiredReplicas, readyReplicas, image
+	}
+	return true, v1alpha1.ReasonAvailable, fmt.Sprintf("%d objects reconciled and ready", len(applied)), desiredReplicas, readyReplicas, image
+}
+
+func evaluateCRDReadiness(obj *unstructured.Unstructured) (bool, string) {
+	statusMap, ok, _ := unstructured.NestedMap(obj.Object, "status")
+	if !ok || len(statusMap) == 0 {
+		return false, "waiting for controller status"
+	}
+	if conds, ok := statusMap["conditions"].([]any); ok && len(conds) > 0 {
+		for _, raw := range conds {
+			cm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			cmsg, _ := cm["message"].(string)
+			if ctype == "Ready" || ctype == "Available" || ctype == "Synced" {
+				if cstatus == "True" {
+					return true, ""
+				}
+				if cmsg == "" {
+					cmsg = fmt.Sprintf("%s=%s", ctype, cstatus)
+				}
+				return false, cmsg
+			}
+		}
+	}
+	if phase, ok := statusMap["phase"].(string); ok && phase != "" {
+		lower := strings.ToLower(phase)
+		if lower == "ready" || lower == "running" || lower == "active" || strings.Contains(lower, "healthy") {
+			return true, ""
+		}
+		return false, phase
+	}
+	return true, ""
+}
+
+func firstContainerImage(obj *unstructured.Unstructured, fields ...string) string {
+	containers, ok, _ := unstructured.NestedSlice(obj.Object, fields...)
+	if !ok || len(containers) == 0 {
+		return ""
+	}
+	cm, ok := containers[0].(map[string]any)
+	if !ok {
+		return ""
+	}
+	img, _ := cm["image"].(string)
+	return img
+}
+
+func nonNilMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+func toV1Alpha1Outputs(in *coreworkload.OutputsResult) *workload.OutputsResult {
+	out := &workload.OutputsResult{
+		StatusOutputs: map[string]v1alpha1.OutputValue{},
+		SecretData:    map[string][]byte{},
+	}
+	if in == nil {
+		return out
+	}
+	for k, v := range in.StatusOutputs {
+		out.StatusOutputs[k] = v1alpha1.OutputValue{
+			Value:     v.Value,
+			Sensitive: v.Sensitive,
+		}
+	}
+	for k, v := range in.SecretData {
+		out.SecretData[k] = slices.Clone(v)
+	}
+	return out
+}

@@ -28,6 +28,7 @@ import (
 	"github.com/moonrakeproject/moonrake/packages/core/migrate"
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/k8sbackend"
 	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/workload"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
@@ -308,6 +309,31 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
+	// 1.5 Select provisioning option early so per-option settingsSchema can be
+	// used for settings validation and provider immutability is enforced first.
+	approvedK8sCRDs := resolved.plugin.Spec.ApprovedRuntimePermissions[k8sbackend.RuntimeName]
+	selectedProv, selectedID, provReason, provMsg, err := selectProvision(
+		resolved.componentType,
+		r.RESTMapper(),
+		approvedK8sCRDs,
+		inst.Spec.Provider,
+		comp.Spec.Provider,
+		inst.Status.Provider,
+	)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if provReason != "" {
+		st.fail(provReason, provMsg)
+		return ctrl.Result{}, nil
+	}
+
+	effectiveSchema := resolved.componentType.SettingsSchemaForProvision(selectedProv)
+	schemaCacheKey := comp.Spec.ComponentType
+	if selectedID != "" {
+		schemaCacheKey = comp.Spec.ComponentType + ":" + selectedID
+	}
+
 	// 2. Ensure parent Component has migrated to the plugin's target schema version
 	// before merging and deploying. Never touch a running workload while a
 	// migration or settings validation is failing.
@@ -368,8 +394,8 @@ func (r *InstanceReconciler) reconcilePlugin(
 				candidateMerged := deepMergeMaps(compSettings, migratedOverride)
 				if valErr := validator.Validate(schema.ValidateArgs{
 					Digest:        resolved.artifact.Digest,
-					ComponentType: comp.Spec.ComponentType,
-					Schema:        resolved.componentType.SettingsSchema,
+					ComponentType: schemaCacheKey,
+					Schema:        effectiveSchema,
 					Settings:      candidateMerged,
 				}); valErr != nil {
 					st.fail(v1alpha1.ReasonInvalidSettings, valErr.Error())
@@ -410,8 +436,8 @@ func (r *InstanceReconciler) reconcilePlugin(
 	mergedSettings := deepMergeMaps(compSettings, instSettings)
 	if err := validator.Validate(schema.ValidateArgs{
 		Digest:        resolved.artifact.Digest,
-		ComponentType: comp.Spec.ComponentType,
-		Schema:        resolved.componentType.SettingsSchema,
+		ComponentType: schemaCacheKey,
+		Schema:        effectiveSchema,
 		Settings:      mergedSettings,
 	}); err != nil {
 		st.fail(v1alpha1.ReasonInvalidSettings, err.Error())
@@ -450,55 +476,160 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
+	effectiveOutputs := resolved.componentType.EffectiveOutputs(selectedProv)
+
 	var varsHash string
-	if resolved.componentType.Workload.InheritEnvVars {
+	if selectedProv.Workload != nil && selectedProv.Workload.InheritEnvVars {
 		varsHash, err = r.variablesHash(ctx, inst.Namespace)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	// 6. Reconcile native Kubernetes workload resources & operator-owned outputs.
-	res, err := workload.Reconcile(ctx, workload.ReconcileArgs{
-		Client:        r.Client,
-		APIReader:     r.APIReader,
-		Scheme:        r.Scheme(),
-		Instance:      inst,
-		Component:     comp,
-		Environment:   env.Name,
-		Project:       project,
-		Plugin:        comp.Spec.Plugin,
-		Spec:          resolved.componentType.Workload,
-		Outputs:       resolved.componentType.Outputs,
-		Settings:      resolvedSettings,
-		ExtraEnv:      extraEnv,
-		VariablesHash: varsHash,
-		GatewayAPI:    r.gatewayAPI,
-		Gateway: workload.GatewayConfig{
-			Namespace: r.Gateway.Namespace,
-			Name:      r.Gateway.Name,
-			Listener:  r.Gateway.Listener,
-		},
-	})
-	if err != nil {
-		st.fail(v1alpha1.ReasonRolloutFailed, err.Error())
-		return ctrl.Result{RequeueAfter: retryAfter}, nil
+	// 6. Reconcile using the selected provision option:
+	//    - Kubernetes backend (manifests/CRD/Helm) via k8sbackend.Reconcile
+	//    - Core semantic resource (database/kv/object-storage) via k8sbackend.ReconcileCoreResource
+	//    - Portable container workload via workload.Reconcile
+	var (
+		reconciledOutputs *workload.OutputsResult
+		reconciledRuntime *v1alpha1.InstanceRuntimeStatus
+		reconciledURL     string
+		reconciledImage   string
+		available         bool
+		availReason       string
+		availMessage      string
+		routeReason       string
+		routeMessage      string
+		requeueAfter      time.Duration
+	)
+
+	gwCfg := workload.GatewayConfig{
+		Namespace: r.Gateway.Namespace,
+		Name:      r.Gateway.Name,
+		Listener:  r.Gateway.Listener,
+	}
+
+	switch {
+	case selectedProv.Runtime == k8sbackend.RuntimeName:
+		k8sCfg, cfgErr := k8sbackend.ParseConfig(selectedProv.Config)
+		if cfgErr != nil {
+			st.fail(v1alpha1.ReasonRolloutFailed, cfgErr.Error())
+			return ctrl.Result{}, nil
+		}
+		kRes, kErr := k8sbackend.Reconcile(ctx, k8sbackend.ReconcileArgs{
+			Client:       r.Client,
+			APIReader:    r.APIReader,
+			Scheme:       r.Scheme(),
+			RESTMapper:   r.RESTMapper(),
+			Instance:     inst,
+			Component:    comp,
+			Environment:  env.Name,
+			Project:      project,
+			Plugin:       comp.Spec.Plugin,
+			Artifact:     resolved.artifact,
+			Config:       k8sCfg,
+			ApprovedCRDs: approvedK8sCRDs,
+			Settings:     resolvedSettings,
+			Outputs:      effectiveOutputs,
+			GatewayAPI:   r.gatewayAPI,
+			Gateway:      gwCfg,
+		})
+		if kErr != nil {
+			st.fail(v1alpha1.ReasonRolloutFailed, kErr.Error())
+			return ctrl.Result{RequeueAfter: retryAfter}, nil
+		}
+		reconciledOutputs = kRes.Outputs
+		reconciledRuntime = kRes.Runtime
+		reconciledURL = kRes.URL
+		reconciledImage = kRes.Image
+		available = kRes.Available
+		availReason = kRes.AvailReason
+		availMessage = kRes.AvailMessage
+		requeueAfter = kRes.RequeueAfter
+
+	case selectedProv.Resource != nil:
+		cRes, cErr := k8sbackend.ReconcileCoreResource(ctx, k8sbackend.ReconcileCoreResourceArgs{
+			ReconcileArgs: k8sbackend.ReconcileArgs{
+				Client:       r.Client,
+				APIReader:    r.APIReader,
+				Scheme:       r.Scheme(),
+				RESTMapper:   r.RESTMapper(),
+				Instance:     inst,
+				Component:    comp,
+				Environment:  env.Name,
+				Project:      project,
+				Plugin:       comp.Spec.Plugin,
+				Artifact:     resolved.artifact,
+				ApprovedCRDs: approvedK8sCRDs,
+				Settings:     resolvedSettings,
+				Outputs:      effectiveOutputs,
+				GatewayAPI:   r.gatewayAPI,
+				Gateway:      gwCfg,
+			},
+			CoreSpec:  *selectedProv.Resource,
+			Providers: r.CoreProviders,
+		})
+		if cErr != nil {
+			st.fail(v1alpha1.ReasonRolloutFailed, cErr.Error())
+			return ctrl.Result{RequeueAfter: retryAfter}, nil
+		}
+		reconciledOutputs = cRes.Outputs
+		reconciledRuntime = cRes.Runtime
+		reconciledURL = cRes.URL
+		reconciledImage = cRes.Image
+		available = cRes.Available
+		availReason = cRes.AvailReason
+		availMessage = cRes.AvailMessage
+		requeueAfter = cRes.RequeueAfter
+
+	default:
+		res, wErr := workload.Reconcile(ctx, workload.ReconcileArgs{
+			Client:        r.Client,
+			APIReader:     r.APIReader,
+			Scheme:        r.Scheme(),
+			Instance:      inst,
+			Component:     comp,
+			Environment:   env.Name,
+			Project:       project,
+			Plugin:        comp.Spec.Plugin,
+			Spec:          *selectedProv.Workload,
+			Outputs:       effectiveOutputs,
+			Settings:      resolvedSettings,
+			ExtraEnv:      extraEnv,
+			VariablesHash: varsHash,
+			GatewayAPI:    r.gatewayAPI,
+			Gateway:       gwCfg,
+		})
+		if wErr != nil {
+			st.fail(v1alpha1.ReasonRolloutFailed, wErr.Error())
+			return ctrl.Result{RequeueAfter: retryAfter}, nil
+		}
+		reconciledOutputs = res.Outputs
+		reconciledRuntime = res.Runtime
+		reconciledURL = res.URL
+		reconciledImage = res.Rendered.Image
+		available = res.Available
+		availReason = res.AvailReason
+		availMessage = res.AvailMessage
+		routeReason = res.RouteReason
+		routeMessage = res.RouteMessage
 	}
 
 	// 7. Sync sensitive outputs Secret + least-privilege UI SA RBAC.
 	labels := workload.Labels(project, env.Name, comp.Name, inst.Name, comp.Spec.Plugin)
-	if err := r.syncOutputsSecret(ctx, inst, labels, res.Outputs.SecretData); err != nil {
+	if err := r.syncOutputsSecret(ctx, inst, labels, reconciledOutputs.SecretData); err != nil {
 		return ctrl.Result{}, fmt.Errorf("sync outputs secret: %w", err)
 	}
 
-	if len(res.Outputs.StatusOutputs) > 0 {
-		st.ComponentOutputs = res.Outputs.StatusOutputs
+	if len(reconciledOutputs.StatusOutputs) > 0 {
+		st.ComponentOutputs = reconciledOutputs.StatusOutputs
 	} else {
 		st.ComponentOutputs = nil
 	}
-	st.URL = res.URL
-	st.Image = res.Rendered.Image
-	st.ReadyReplicas = res.Runtime.ReadyReplicas
+	st.Provider = selectedID
+	st.URL = reconciledURL
+	st.Image = reconciledImage
+	st.ReadyReplicas = reconciledRuntime.ReadyReplicas
 
 	// 8. Record revision snapshot (max 10) whenever image or merged CRD settings change.
 	// Snapshot uses un-interpolated mergedSettings so secrets never enter status.revisions.
@@ -506,9 +637,9 @@ func (r *InstanceReconciler) reconcilePlugin(
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("encode revision settings snapshot: %w", err)
 	}
-	revNum, revChanged := recordRevision(st.InstanceStatus, res.Rendered.Image, snapshotJSON)
-	res.Runtime.Revision = revNum
-	st.Runtime = res.Runtime
+	revNum, revChanged := recordRevision(st.InstanceStatus, reconciledImage, snapshotJSON)
+	reconciledRuntime.Revision = revNum
+	st.Runtime = reconciledRuntime
 	if revChanged || st.LastDeployedAt == nil {
 		now := metav1.Now()
 		st.LastDeployedAt = &now
@@ -516,11 +647,11 @@ func (r *InstanceReconciler) reconcilePlugin(
 
 	// 9. Report readiness.
 	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("plugin %s/%s (%s)", comp.Spec.Plugin, comp.Spec.ComponentType, resolved.plugin.Status.Version))
-	st.available(res.Available, res.AvailReason, res.AvailMessage)
-	if res.RouteReason != "" {
-		st.unrouted(res.RouteReason, res.RouteMessage)
+	st.available(available, availReason, availMessage)
+	if routeReason != "" {
+		st.unrouted(routeReason, routeMessage)
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // recordRevision appends a new InstanceRevisionSummary when image or settings
@@ -1045,6 +1176,12 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 		return v1alpha1.ReasonInvalidSettings, err.Error(), 0, nil
 	}
 
+	effectiveCompSchema := resolved.componentType.EffectiveSettingsSchema(comp.Spec.Provider)
+	compSchemaKey := comp.Spec.ComponentType
+	if strings.TrimSpace(comp.Spec.Provider) != "" {
+		compSchemaKey = comp.Spec.ComponentType + ":" + strings.TrimSpace(comp.Spec.Provider)
+	}
+
 	targetVer := resolved.componentType.SchemaVersion
 	if targetVer > 0 {
 		switch {
@@ -1059,7 +1196,7 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 				FromVersion:   comp.Spec.SchemaVersion,
 				ToVersion:     targetVer,
 				Settings:      curSettings,
-				TargetSchema:  resolved.componentType.SettingsSchema,
+				TargetSchema:  effectiveCompSchema,
 				Digest:        resolved.artifact.Digest,
 				Validator:     validator,
 			})
@@ -1090,8 +1227,8 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 		default:
 			if valErr := validator.Validate(schema.ValidateArgs{
 				Digest:        resolved.artifact.Digest,
-				ComponentType: comp.Spec.ComponentType,
-				Schema:        resolved.componentType.SettingsSchema,
+				ComponentType: compSchemaKey,
+				Schema:        effectiveCompSchema,
 				Settings:      curSettings,
 			}); valErr != nil {
 				return v1alpha1.ReasonInvalidSettings, valErr.Error(), 0, nil
@@ -1109,8 +1246,8 @@ func (r *ComponentReconciler) reconcilePluginComponent(
 
 	if valErr := validator.Validate(schema.ValidateArgs{
 		Digest:        resolved.artifact.Digest,
-		ComponentType: comp.Spec.ComponentType,
-		Schema:        resolved.componentType.SettingsSchema,
+		ComponentType: compSchemaKey,
+		Schema:        effectiveCompSchema,
 		Settings:      curSettings,
 	}); valErr != nil {
 		return v1alpha1.ReasonInvalidSettings, valErr.Error(), 0, nil
