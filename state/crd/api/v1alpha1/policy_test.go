@@ -123,6 +123,61 @@ func TestChartAdmissionPolicies(t *testing.T) {
 			cr   *rbacv1.ClusterRole
 		}{
 			{
+				name: "missing plugin label with privileged rules",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "plugin-cr-missing-label-privileged",
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{""},
+						Resources: []string{"secrets"},
+						Verbs:     []string{"get", "list", "watch"},
+					}},
+				},
+			},
+			{
+				name: "missing plugin label with valid rules",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-missing-label-valid-rules",
+						Labels: map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue},
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{"moonrake.io"},
+						Resources: []string{"instances/plugin.postgres.backup"},
+						Verbs:     []string{"execute"},
+					}},
+				},
+			},
+			{
+				name: "empty plugin label",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-empty-label",
+						Labels: map[string]string{v1alpha1.LabelPlugin: ""},
+					},
+					Rules: []rbacv1.PolicyRule{{
+						APIGroups: []string{"moonrake.io"},
+						Resources: []string{"instances/plugin.postgres.backup"},
+						Verbs:     []string{"execute"},
+					}},
+				},
+			},
+			{
+				name: "aggregationRule disallowed",
+				cr: &rbacv1.ClusterRole{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "plugin-cr-aggregation",
+						Labels: map[string]string{v1alpha1.LabelPlugin: "postgres"},
+					},
+					AggregationRule: &rbacv1.AggregationRule{
+						ClusterRoleSelectors: []metav1.LabelSelector{{
+							MatchLabels: map[string]string{"rbac.example.com/aggregate": "true"},
+						}},
+					},
+				},
+			},
+			{
 				name: "wrong apiGroup",
 				cr: &rbacv1.ClusterRole{
 					ObjectMeta: metav1.ObjectMeta{
@@ -184,6 +239,32 @@ func TestChartAdmissionPolicies(t *testing.T) {
 				assertRejected(t, opClient.Create(ctx, tc.cr), "virtual instances/plugin.<plugin>.<action>")
 			})
 		}
+
+		// Operator cannot strip the plugin label on update.
+		var gotCR rbacv1.ClusterRole
+		if err := opClient.Get(ctx, client.ObjectKey{Name: validCR.Name}, &gotCR); err != nil {
+			t.Fatal(err)
+		}
+		delete(gotCR.Labels, v1alpha1.LabelPlugin)
+		assertRejected(t, opClient.Update(ctx, &gotCR), "virtual instances/plugin.<plugin>.<action>")
+
+		// Non-operator (e.g. cluster admin / Helm) can still create arbitrary ClusterRoles.
+		adminCR := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "non-operator-clusterrole",
+			},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps"},
+				Verbs:     []string{"get"},
+			}},
+		}
+		if err := k8s.Create(ctx, adminCR); err != nil {
+			t.Fatalf("non-operator ClusterRole rejected: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = k8s.Delete(context.Background(), adminCR)
+		})
 	})
 
 	t.Run("moonrake-plugin-rbac-bounds", func(t *testing.T) {
@@ -335,6 +416,138 @@ func TestChartAdmissionPolicies(t *testing.T) {
 				assertRejected(t, opClient.Create(ctx, rb), "Moonrake UI ServiceAccount in the release namespace")
 			})
 		}
+
+		// RoleBinding invalid roleRef (cannot escalate to a ClusterRole or another Role).
+		badRoleRefs := []struct {
+			name    string
+			roleRef rbacv1.RoleRef
+		}{
+			{
+				name: "clusterrole escalation",
+				roleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     v1alpha1.RoleAdmin,
+				},
+			},
+			{
+				name: "clusterrole with token role name",
+				roleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     "moonrake-ui-plugin-token",
+				},
+			},
+			{
+				name: "different role name",
+				roleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "Role",
+					Name:     "some-other-role",
+				},
+			},
+		}
+		for _, tc := range badRoleRefs {
+			t.Run(tc.name, func(t *testing.T) {
+				rb := validBinding.DeepCopy()
+				rb.ResourceVersion = ""
+				rb.UID = ""
+				rb.Name = "bad-roleref-" + strings.ReplaceAll(tc.name, " ", "-")
+				rb.RoleRef = tc.roleRef
+				assertRejected(t, opClient.Create(ctx, rb), "Role/moonrake-ui-plugin-token")
+			})
+		}
+
+		// Omitting moonrake.io/plugin inside a plugin namespace must still be rejected.
+		t.Run("unlabelled role in plugin namespace", func(t *testing.T) {
+			r := &rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "unlabelled-role",
+					Namespace: pluginNS,
+				},
+				Rules: []rbacv1.PolicyRule{{
+					APIGroups: []string{""},
+					Resources: []string{"secrets"},
+					Verbs:     []string{"get", "list"},
+				}},
+			}
+			assertRejected(t, opClient.Create(ctx, r), "matching Moonrake plugin namespace")
+		})
+		t.Run("unlabelled rolebinding in plugin namespace", func(t *testing.T) {
+			rb := &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "unlabelled-rb",
+					Namespace: pluginNS,
+				},
+				RoleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     v1alpha1.RoleAdmin,
+				},
+				Subjects: []rbacv1.Subject{{
+					Kind:      rbacv1.ServiceAccountKind,
+					Name:      "plugin-postgres",
+					Namespace: pluginNS,
+				}},
+			}
+			assertRejected(t, opClient.Create(ctx, rb), "matching Moonrake plugin namespace")
+		})
+
+		// Non-plugin RBAC managed by AccessReconciler / InstanceReconciler in
+		// project/environment namespaces must remain allowed.
+		t.Run("operator non-plugin RBAC in environment namespace allowed", func(t *testing.T) {
+			envRole := &rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "moonrake-ui-outputs-api",
+					Namespace: "acme-staging",
+					Labels: map[string]string{
+						v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
+						v1alpha1.LabelProject:     "acme",
+						v1alpha1.LabelEnvironment: "staging",
+					},
+				},
+				Rules: []rbacv1.PolicyRule{{
+					APIGroups:     []string{""},
+					Resources:     []string{"secrets"},
+					ResourceNames: []string{"api-outputs"},
+					Verbs:         []string{"get"},
+				}},
+			}
+			if err := opClient.Create(ctx, envRole); err != nil {
+				t.Fatalf("operator non-plugin Role in env namespace rejected: %v", err)
+			}
+			t.Cleanup(func() {
+				_ = opClient.Delete(context.Background(), envRole)
+			})
+
+			envRB := &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "moonrake-project-alice-viewer",
+					Namespace: "acme-staging",
+					Labels: map[string]string{
+						v1alpha1.LabelManagedBy:  v1alpha1.ManagedByValue,
+						v1alpha1.LabelProject:    "acme",
+						v1alpha1.LabelPropagated: "true",
+					},
+				},
+				RoleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     v1alpha1.RoleViewer,
+				},
+				Subjects: []rbacv1.Subject{{
+					Kind:     rbacv1.UserKind,
+					APIGroup: rbacv1.GroupName,
+					Name:     "alice",
+				}},
+			}
+			if err := opClient.Create(ctx, envRB); err != nil {
+				t.Fatalf("operator non-plugin RoleBinding in env namespace rejected: %v", err)
+			}
+			t.Cleanup(func() {
+				_ = opClient.Delete(context.Background(), envRB)
+			})
+		})
 	})
 
 	t.Run("moonrake-environment-namespace protects Changesets", func(t *testing.T) {
