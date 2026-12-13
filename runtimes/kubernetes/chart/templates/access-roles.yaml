@@ -15,7 +15,7 @@ metadata:
     moonrake.io/aggregate-to-viewer: "true"
 rules:
   - apiGroups: [moonrake.io]
-    resources: [projects, environments, components, instances, plugins, tasks]
+    resources: [projects, environments, components, instances, plugins, tasks, changesets]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [pods, pods/log, events]
@@ -51,7 +51,7 @@ metadata:
     moonrake.io/aggregate-to-editor: "true"
 rules:
   - apiGroups: [moonrake.io]
-    resources: [environments, components, tasks]
+    resources: [environments, components, tasks, changesets]
     verbs: [create, update, patch, delete]
   - apiGroups: [moonrake.io]
     resources: [projects, instances]

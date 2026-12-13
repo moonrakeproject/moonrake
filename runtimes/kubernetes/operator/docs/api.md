@@ -12,6 +12,7 @@ object is applied.
 - [Instance](#instance)
 - [Plugin](#plugin)
 - [Task](#task)
+- [Changeset](#changeset)
 
 ## Project
 
@@ -323,3 +324,22 @@ Namespaced. Plural `tasks`, short name `mr-task`.
 | `status.phase` | string | Phase summarizes the Task execution state. | one of `Pending`, `Running`, `Succeeded`, `Failed` |
 | `status.startedAt` | date-time | StartedAt is when the underlying Job started executing. |  |
 | `status.succeeded` | integer | Succeeded is the number of Pods that reached Succeeded. |  |
+
+## Changeset
+
+Changeset holds pending staged edits for a single Environment prior to deploy. It lives in the Environment's namespace under the singleton name "pending".
+
+Namespaced. Plural `changesets`, short name `mr-cs`.
+
+### spec
+
+| Field | Type | Description | Validation |
+|---|---|---|---|
+| `spec.changes` | []object | Changes lists pending staged edits to apply when the Changeset is deployed. |  |
+| `spec.changes[].actor` | string | Actor is the username that last staged or updated this change. |  |
+| `spec.changes[].kind` | string | Kind is the Moonrake resource kind targeted by this staged edit. | required; one of `component`, `instance`, `secret`, `environment` |
+| `spec.changes[].name` | string | Name is the target resource name. | required; min length 1; max length 63 |
+| `spec.changes[].operation` | string | Operation is the mutation to apply on deploy (create, update, or delete). | required; one of `create`, `update`, `delete` |
+| `spec.changes[].patch` |  | Patch holds non-secret fields to apply on deploy. For secrets, Patch stores key names only and never secret values. |  |
+| `spec.changes[].secretRef` | string | SecretRef references the companion Secret holding staged secret values. |  |
+| `spec.changes[].updatedAt` | date-time | UpdatedAt is when this staged change was last updated. |  |

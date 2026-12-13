@@ -18,6 +18,7 @@ func TestRoleAllowsMatrix(t *testing.T) {
 		rbac.ActionPluginsRead,
 		rbac.ActionTasksRead,
 		rbac.ActionChangesetsRead,
+		rbac.ActionChangesetsWatch,
 		rbac.ActionLogsRead,
 		rbac.ActionEventsRead,
 	}

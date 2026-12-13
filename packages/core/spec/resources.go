@@ -456,6 +456,15 @@ const (
 	StagedChangeDelete StagedChangeOp = "delete"
 )
 
+// StagedChange resource kinds and singleton Changeset name.
+const (
+	StagedKindComponent   = "component"
+	StagedKindInstance    = "instance"
+	StagedKindSecret      = "secret"
+	StagedKindEnvironment = "environment"
+	PendingChangesetName  = "pending"
+)
+
 // StagedChange records one pending edit inside an Environment Changeset before deploy.
 type StagedChange struct {
 	Kind      string          `json:"kind"` // component | instance | secret | environment

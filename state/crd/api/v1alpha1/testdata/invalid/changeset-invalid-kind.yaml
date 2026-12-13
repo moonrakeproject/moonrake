@@ -1,0 +1,11 @@
+# error: Unsupported value: "project"
+apiVersion: moonrake.io/v1alpha1
+kind: Changeset
+metadata:
+  name: bad-kind
+  namespace: acme-staging
+spec:
+  changes:
+    - kind: project
+      name: acme
+      operation: update

@@ -1,0 +1,36 @@
+apiVersion: moonrake.io/v1alpha1
+kind: Changeset
+metadata:
+  name: pending
+  namespace: acme-staging
+spec:
+  changes:
+    - kind: component
+      name: api
+      operation: create
+      patch:
+        port: 8080
+      actor: alice
+      updatedAt: "2026-01-01T00:00:00Z"
+    - kind: instance
+      name: api
+      operation: update
+      patch:
+        replicas: 2
+      actor: bob
+    - kind: secret
+      name: app-secrets
+      operation: create
+      patch:
+        keys:
+          - API_KEY
+      secretRef: changeset-pending-secrets
+      actor: alice
+    - kind: environment
+      name: staging
+      operation: update
+      patch:
+        variables:
+          - name: LOG_LEVEL
+            value: debug
+      actor: alice

@@ -1,0 +1,11 @@
+# error: must be created in a Moonrake environment namespace
+apiVersion: moonrake.io/v1alpha1
+kind: Changeset
+metadata:
+  name: pending
+  namespace: acme
+spec:
+  changes:
+    - kind: component
+      name: api
+      operation: update

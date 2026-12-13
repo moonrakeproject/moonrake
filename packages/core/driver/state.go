@@ -106,7 +106,13 @@ type TaskStore interface {
 // ChangesetStore manages staged per-environment edits prior to deploy.
 type ChangesetStore interface {
 	Get(ctx context.Context, project, env string) (spec.Changeset, error)
-	Upsert(ctx context.Context, changeset spec.Changeset) (spec.Changeset, error)
+	// Upsert creates or updates the pending Changeset for an environment.
+	// stagedSecrets maps <secretName> -> map[key]value:
+	//   - If stagedSecrets == nil, any existing companion Secret is left untouched.
+	//   - If stagedSecrets is non-nil (including an empty map), the companion Secret
+	//     is synced to contain ONLY keys present in stagedSecrets (and deleted if empty).
+	Upsert(ctx context.Context, changeset spec.Changeset, stagedSecrets map[string]map[string]string) (spec.Changeset, error)
+	GetStagedSecrets(ctx context.Context, project, env string) (map[string]map[string]string, error)
 	Delete(ctx context.Context, project, env string) error
 	Watch(ctx context.Context, project, env string) (<-chan WatchEvent[spec.Changeset], error)
 }

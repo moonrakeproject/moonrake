@@ -1,0 +1,11 @@
+# error: Unsupported value: "replace"
+apiVersion: moonrake.io/v1alpha1
+kind: Changeset
+metadata:
+  name: bad-op
+  namespace: acme-staging
+spec:
+  changes:
+    - kind: component
+      name: api
+      operation: replace

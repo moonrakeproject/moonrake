@@ -277,9 +277,15 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "tasks", Namespace: scopeNS, Name: perm.Resource}, nil
 
 	case rbac.ActionChangesetsRead:
-		return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "instances", Namespace: scopeNS}, nil
+		verb := "list"
+		if perm.Resource != "" {
+			verb = "get"
+		}
+		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "changesets", Namespace: scopeNS, Name: perm.Resource}, nil
+	case rbac.ActionChangesetsWatch:
+		return SARCheck{Verb: "watch", Group: groupMoonrake, Resource: "changesets", Namespace: scopeNS}, nil
 	case rbac.ActionChangesetsWrite:
-		return SARCheck{Verb: "update", Group: groupMoonrake, Resource: "instances", Namespace: scopeNS}, nil
+		return SARCheck{Verb: "update", Group: groupMoonrake, Resource: "changesets", Namespace: scopeNS, Name: perm.Resource}, nil
 
 	case rbac.ActionLogsRead:
 		return SARCheck{Verb: "get", Group: groupCore, Resource: "pods", Subresource: "log", Namespace: scopeNS, Name: perm.Resource}, nil

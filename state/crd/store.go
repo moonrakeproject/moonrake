@@ -96,7 +96,7 @@ func (s *Store) Components() driver.ComponentStore     { return &componentStore{
 func (s *Store) Instances() driver.InstanceStore       { return &instanceStore{store: s} }
 func (s *Store) Plugins() driver.PluginStore           { return &pluginStore{store: s} }
 func (s *Store) Tasks() driver.TaskStore               { return &taskStore{store: s} }
-func (s *Store) Changesets() driver.ChangesetStore     { return &changesetStore{} }
+func (s *Store) Changesets() driver.ChangesetStore     { return &changesetStore{store: s} }
 func (s *Store) Secrets() driver.SecretStore           { return &secretStore{store: s} }
 func (s *Store) Registries() driver.RegistryStore      { return &registryStore{store: s} }
 func (s *Store) Access() driver.Authorizer             { return s.authorizer }
