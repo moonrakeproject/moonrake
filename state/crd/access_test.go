@@ -302,3 +302,136 @@ func TestAuthorizerChangesetSARs(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizerProjectClusterScopedSARs(t *testing.T) {
+	t.Parallel()
+
+	var recorded []authorizationv1.ResourceAttributes
+	cs := k8sfake.NewClientset()
+	cs.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		createAction := action.(k8stesting.CreateAction)
+		sar := createAction.GetObject().(*authorizationv1.SubjectAccessReview).DeepCopy()
+		ra := sar.Spec.ResourceAttributes
+		if ra != nil {
+			recorded = append(recorded, *ra)
+			if ra.Group == "moonrake.io" && ra.Resource == "projects" {
+				switch sar.Spec.User {
+				case "namespaced-editor":
+					// Simulates a user who only holds a namespaced RoleBinding in "acme".
+					sar.Status.Allowed = ra.Namespace == "acme" && (ra.Verb == "update" || ra.Verb == "delete")
+				case "cluster-admin":
+					// Simulates a user with cluster-scoped RBAC on projects.
+					sar.Status.Allowed = ra.Namespace == "" && (ra.Verb == "update" || ra.Verb == "delete")
+				}
+			}
+		}
+		return true, sar, nil
+	})
+
+	az := crd.NewAuthorizer(crd.AuthorizerOptions{
+		Clientset:         cs,
+		Discovery:         newTestFakeClient(),
+		OperatorNamespace: "moonrake",
+	})
+
+	projScope := driver.Scope{Level: driver.ScopeProject, Project: "acme"}
+	clusterScope := driver.Scope{Level: driver.ScopeCluster}
+	namespacedCtx := spec.WithIdentity(t.Context(), spec.Identity{User: "namespaced-editor"})
+	clusterCtx := spec.WithIdentity(t.Context(), spec.Identity{User: "cluster-admin"})
+
+	checks := []struct {
+		name     string
+		call     func() (bool, error)
+		wantOK   bool
+		wantVerb string
+		wantName string
+	}{
+		{
+			name: "update project with explicit resource denied for namespaced binding",
+			call: func() (bool, error) {
+				return az.Can(namespacedCtx, driver.Permission{Action: rbac.ActionProjectsUpdate, Scope: projScope, Resource: "acme"})
+			},
+			wantOK:   false,
+			wantVerb: "update",
+			wantName: "acme",
+		},
+		{
+			name: "update project falls back to scope project when resource is empty",
+			call: func() (bool, error) {
+				return az.Can(clusterCtx, driver.Permission{Action: rbac.ActionProjectsUpdate, Scope: projScope})
+			},
+			wantOK:   true,
+			wantVerb: "update",
+			wantName: "acme",
+		},
+		{
+			name: "update project prefers resource over scope project",
+			call: func() (bool, error) {
+				return az.Can(clusterCtx, driver.Permission{Action: rbac.ActionProjectsUpdate, Scope: projScope, Resource: "other"})
+			},
+			wantOK:   true,
+			wantVerb: "update",
+			wantName: "other",
+		},
+		{
+			name: "update project at cluster scope leaves name empty",
+			call: func() (bool, error) {
+				return az.Can(clusterCtx, driver.Permission{Action: rbac.ActionProjectsUpdate, Scope: clusterScope})
+			},
+			wantOK:   true,
+			wantVerb: "update",
+			wantName: "",
+		},
+		{
+			name: "delete project with explicit resource denied for namespaced binding",
+			call: func() (bool, error) {
+				return az.Can(namespacedCtx, driver.Permission{Action: rbac.ActionProjectsDelete, Scope: projScope, Resource: "acme"})
+			},
+			wantOK:   false,
+			wantVerb: "delete",
+			wantName: "acme",
+		},
+		{
+			name: "delete project falls back to scope project when resource is empty",
+			call: func() (bool, error) {
+				return az.Can(clusterCtx, driver.Permission{Action: rbac.ActionProjectsDelete, Scope: projScope})
+			},
+			wantOK:   true,
+			wantVerb: "delete",
+			wantName: "acme",
+		},
+		{
+			name: "delete project prefers resource over scope project",
+			call: func() (bool, error) {
+				return az.Can(clusterCtx, driver.Permission{Action: rbac.ActionProjectsDelete, Scope: projScope, Resource: "other"})
+			},
+			wantOK:   true,
+			wantVerb: "delete",
+			wantName: "other",
+		},
+		{
+			name: "delete project at cluster scope leaves name empty",
+			call: func() (bool, error) {
+				return az.Can(clusterCtx, driver.Permission{Action: rbac.ActionProjectsDelete, Scope: clusterScope})
+			},
+			wantOK:   true,
+			wantVerb: "delete",
+			wantName: "",
+		},
+	}
+
+	for i, tc := range checks {
+		ok, err := tc.call()
+		if err != nil {
+			t.Fatalf("%s: err=%v", tc.name, err)
+		}
+		if ok != tc.wantOK {
+			t.Fatalf("%s: allowed=%v, want %v", tc.name, ok, tc.wantOK)
+		}
+		got := recorded[i]
+		if got.Group != "moonrake.io" || got.Resource != "projects" || got.Namespace != "" || got.Verb != tc.wantVerb || got.Name != tc.wantName {
+			t.Fatalf("%s: SAR ResourceAttributes = %+v, want group=moonrake.io resource=projects ns=\"\" verb=%q name=%q",
+				tc.name, got, tc.wantVerb, tc.wantName)
+		}
+	}
+}
