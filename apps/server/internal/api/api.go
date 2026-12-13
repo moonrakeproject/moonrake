@@ -18,6 +18,7 @@ import (
 
 	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/apierr"
 	"github.com/moonrakeproject/moonrake/apps/server/internal/pluginrpc"
+	"github.com/moonrakeproject/moonrake/packages/core/bus/memory"
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	"github.com/moonrakeproject/moonrake/packages/core/rbac"
@@ -48,6 +49,7 @@ type Handler struct {
 	state           driver.State
 	runtime         driver.Runtime
 	az              driver.Authorizer
+	bus             driver.Bus
 	runtimeSettings driver.RuntimeSettings
 	adminSettings   AdminSettingsConfig
 	plugins         oci.PluginRegistry
@@ -66,6 +68,14 @@ type Option func(*Handler)
 func WithAuthorizer(az driver.Authorizer) Option {
 	return func(h *Handler) {
 		h.az = az
+	}
+}
+
+// WithBus configures the pub/sub Bus used to route live changeset and component
+// event fan-out (defaults to an in-memory bus).
+func WithBus(b driver.Bus) Option {
+	return func(h *Handler) {
+		h.bus = b
 	}
 }
 
@@ -145,6 +155,9 @@ func New(state driver.State, rt driver.Runtime, opts ...Option) *Handler {
 		if opt != nil {
 			opt(h)
 		}
+	}
+	if h.bus == nil {
+		h.bus = memory.New()
 	}
 	if len(h.platformKey) == 0 {
 		h.platformKey = generateRandomPlatformKey()

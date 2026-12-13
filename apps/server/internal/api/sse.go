@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/packages/core/bus"
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 )
@@ -135,9 +136,20 @@ func (h *Handler) streamEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		return apierr.FromDriver(err)
 	}
 
+	var busCh <-chan driver.Message
+	if h.bus != nil {
+		subCh, subErr := h.bus.Subscribe(r.Context(), bus.EnvChangesetSubject(project, env))
+		if subErr == nil {
+			busCh = subCh
+		}
+	}
+
 	watchCh, err := st.Changesets().Watch(r.Context(), project, env)
 	if err != nil {
-		return mapRuntimeError(err)
+		if !errors.Is(err, driver.ErrUnsupported) || busCh == nil {
+			return mapRuntimeError(err)
+		}
+		watchCh = nil
 	}
 
 	rc := initSSE(w)
@@ -184,6 +196,26 @@ func (h *Handler) streamEnvChangeset(w http.ResponseWriter, r *http.Request) err
 			default:
 				continue
 			}
+			if !pending {
+				pending = true
+				debounce.Reset(sseDebounce)
+			}
+		case msg, ok := <-busCh:
+			if !ok {
+				busCh = nil
+				if watchCh == nil {
+					return nil
+				}
+				continue
+			}
+			var next ChangesetResponse
+			if err := json.Unmarshal(msg.Data, &next); err != nil {
+				continue
+			}
+			if next.Changes == nil {
+				next.Changes = []spec.StagedChange{}
+			}
+			current = next
 			if !pending {
 				pending = true
 				debounce.Reset(sseDebounce)
@@ -246,6 +278,9 @@ func (h *Handler) streamComponentEvents(w http.ResponseWriter, r *http.Request) 
 			payload, err := json.Marshal(ev)
 			if err != nil {
 				continue
+			}
+			if h.bus != nil {
+				_ = h.bus.Publish(r.Context(), bus.ComponentEventsSubject(project, env, componentName), payload)
 			}
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
 				return nil
