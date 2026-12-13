@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -109,6 +110,98 @@ func sanitizeInstanceStatus(s spec.InstanceStatus) spec.InstanceStatus {
 		s.ComponentOutputs = safe
 	}
 	return s
+}
+
+// streamEnvChangeset watches the pending Changeset in an Environment and pushes
+// ChangesetResponse snapshots over SSE.
+func (h *Handler) streamEnvChangeset(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if _, err := h.requireEnvironment(r.Context(), project, env); err != nil {
+		return err
+	}
+
+	var current ChangesetResponse
+	cs, err := st.Changesets().Get(r.Context(), project, env)
+	switch {
+	case err == nil:
+		current = toChangesetResponse(cs)
+	case errors.Is(err, driver.ErrNotFound):
+		current = emptyChangesetResponse(project, env)
+	default:
+		return apierr.FromDriver(err)
+	}
+
+	watchCh, err := st.Changesets().Watch(r.Context(), project, env)
+	if err != nil {
+		return mapRuntimeError(err)
+	}
+
+	rc := initSSE(w)
+	send := func() bool {
+		payload, err := json.Marshal(current)
+		if err != nil {
+			return false
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+
+	if !send() {
+		return nil
+	}
+
+	debounce := time.NewTimer(0)
+	if !debounce.Stop() {
+		<-debounce.C
+	}
+	defer debounce.Stop()
+	heartbeat := time.NewTicker(sseHeartbeat)
+	defer heartbeat.Stop()
+	pending := false
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return nil
+		case ev, ok := <-watchCh:
+			if !ok {
+				return nil
+			}
+			if ev.Object.Name != "" && ev.Object.Name != spec.PendingChangesetName {
+				continue
+			}
+			switch ev.Type {
+			case driver.WatchAdded, driver.WatchModified:
+				current = toChangesetResponse(ev.Object)
+			case driver.WatchDeleted:
+				current = emptyChangesetResponse(project, env)
+			default:
+				continue
+			}
+			if !pending {
+				pending = true
+				debounce.Reset(sseDebounce)
+			}
+		case <-debounce.C:
+			pending = false
+			if !send() {
+				return nil
+			}
+		case <-heartbeat.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return nil
+			}
+			if rc.Flush() != nil {
+				return nil
+			}
+		}
+	}
 }
 
 // streamComponentEvents streams canonical runtime Events about the given

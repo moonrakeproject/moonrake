@@ -83,6 +83,10 @@ var (
 	updateEnvSecrets = rule{action: rbac.ActionSecretsUpdate, scope: driver.ScopeEnvironment, nameParam: "name"}
 	deleteEnvSecrets = rule{action: rbac.ActionSecretsDelete, scope: driver.ScopeEnvironment, nameParam: "name"}
 
+	readChangeset  = rule{action: rbac.ActionChangesetsRead, scope: driver.ScopeEnvironment}
+	watchChangeset = rule{action: rbac.ActionChangesetsWatch, scope: driver.ScopeEnvironment}
+	writeChangeset = rule{action: rbac.ActionChangesetsWrite, scope: driver.ScopeEnvironment}
+
 	listProjectSecrets   = rule{action: rbac.ActionRegistriesRead, scope: driver.ScopeProject}
 	createProjectSecrets = rule{action: rbac.ActionRegistriesCreate, scope: driver.ScopeProject}
 	updateProjectSecrets = rule{action: rbac.ActionRegistriesUpdate, scope: driver.ScopeProject}
@@ -182,6 +186,14 @@ func (h *Handler) Routes() []route {
 		{pattern: "GET /api/projects/{project}/environments/{env}/secrets", handler: h.listEnvSecrets, rules: []rule{listEnvSecrets}},
 		{pattern: "PUT /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.upsertEnvSecret, rules: []rule{createEnvSecrets, updateEnvSecrets}, mutating: true},
 		{pattern: "DELETE /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.deleteEnvSecret, rules: []rule{deleteEnvSecrets}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/environments/{env}/changeset", handler: h.getEnvChangeset, rules: []rule{readChangeset}},
+		// Staging a secret also requires secrets.write; the handler enforces it.
+		{pattern: "PUT /api/projects/{project}/environments/{env}/changeset/changes/{kind}/{name}", handler: h.stageEnvChange, rules: []rule{writeChangeset}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}/changeset/changes/{kind}/{name}", handler: h.discardEnvChange, rules: []rule{writeChangeset}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}/changeset", handler: h.discardEnvChangeset, rules: []rule{writeChangeset}, mutating: true},
+		{pattern: "POST /api/projects/{project}/environments/{env}/changeset/deploy", handler: h.deployEnvChangeset, rules: []rule{writeChangeset}, mutating: true},
+		{pattern: "GET /api/sse/projects/{project}/environments/{env}/changeset", handler: h.streamEnvChangeset, rules: []rule{readChangeset, watchChangeset}},
 
 		{pattern: "GET /api/projects/{project}/environments/{env}/components/{component}/logs", handler: h.tailComponentLogs, rules: []rule{readLogs}},
 		{pattern: "GET /api/projects/{project}/environments/{env}/components/{component}/events", handler: h.listComponentEvents, rules: []rule{listEvents}},

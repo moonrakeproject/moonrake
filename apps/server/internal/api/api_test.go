@@ -126,6 +126,7 @@ func TestDeniedRoutesDoNotMutate(t *testing.T) {
 			"{env}", "staging",
 			"{component}", "api",
 			"{instance}", "api",
+			"{kind}", "component",
 			"{name}", "x",
 			"{plugin}", "postgres",
 			"{action}", "query",
