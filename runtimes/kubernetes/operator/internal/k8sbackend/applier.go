@@ -66,15 +66,16 @@ type ReconcileArgs struct {
 	Plugin      string
 	Artifact    *oci.CachedArtifact
 	Config      *Config
-	// InlineYAML optionally supplies inline YAML templates instead of reading
-	// from Artifact (used by Moonrake's built-in core-resource templates).
-	InlineYAML   string
-	InlineName   string
-	AllowBuiltIn bool
-	ApprovedCRDs []string
-	Settings     map[string]any
-	ResourceData map[string]any
-	Outputs      []oci.OutputManifest
+	// InlineYAML optionally supplies pre-rendered inline YAML or JSON manifests
+	// instead of reading from Artifact (used by Moonrake's built-in core-resource
+	// templates). No Go template evaluation is performed on InlineYAML.
+	InlineYAML         string
+	InlineName         string
+	AllowedBuiltInGVKs []string
+	ApprovedCRDs       []string
+	Settings           map[string]any
+	ResourceData       map[string]any
+	Outputs            []oci.OutputManifest
 	// ResourceFacts and SensitiveResourceKeys optionally supply canonical
 	// .resource.* values for core-resource templates.
 	ResourceFacts         map[string]string
@@ -151,7 +152,7 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 		if name == "" {
 			name = "builtin"
 		}
-		objects, err = RenderInlineManifests(name, args.InlineYAML, data)
+		objects, err = DecodeInlineManifests(name, args.InlineYAML)
 	case args.Config.Type == TypeManifests:
 		objects, err = RenderManifestFiles(args.Artifact, args.Config.Manifests, data)
 	case args.Config.Type == TypeHelm:
@@ -172,13 +173,13 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	seenObjects := make(map[string]struct{}, len(objects))
 	for _, obj := range objects {
 		if err := ValidateObject(ValidateObjectArgs{
-			Object:       obj,
-			InstanceName: inst.Name,
-			Namespace:    inst.Namespace,
-			RESTMapper:   args.RESTMapper,
-			DeclaredCRDs: declaredCRDs,
-			ApprovedCRDs: args.ApprovedCRDs,
-			AllowBuiltIn: args.AllowBuiltIn,
+			Object:             obj,
+			InstanceName:       inst.Name,
+			Namespace:          inst.Namespace,
+			RESTMapper:         args.RESTMapper,
+			DeclaredCRDs:       declaredCRDs,
+			ApprovedCRDs:       args.ApprovedCRDs,
+			AllowedBuiltInGVKs: args.AllowedBuiltInGVKs,
 		}); err != nil {
 			return nil, err
 		}

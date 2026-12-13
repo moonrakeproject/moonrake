@@ -77,13 +77,13 @@ func IsDefaultAllowed(gvk schema.GroupVersionKind) bool {
 // ValidateObjectArgs configures fail-closed validation of one rendered
 // Kubernetes object prior to Server-Side Apply.
 type ValidateObjectArgs struct {
-	Object       *unstructured.Unstructured
-	InstanceName string
-	Namespace    string
-	RESTMapper   meta.RESTMapper
-	DeclaredCRDs []ResourceRef
-	ApprovedCRDs []string
-	AllowBuiltIn bool // true for Moonrake built-in core-resource templates
+	Object             *unstructured.Unstructured
+	InstanceName       string
+	Namespace          string
+	RESTMapper         meta.RESTMapper
+	DeclaredCRDs       []ResourceRef
+	ApprovedCRDs       []string
+	AllowedBuiltInGVKs []string // canonical GVKs ("group/version/Kind") explicitly permitted for built-in templates
 }
 
 // ValidateObject enforces namespace jailing, GVK allowlist/approval, reserved
@@ -129,9 +129,9 @@ func ValidateObject(args ValidateObjectArgs) error {
 		}
 	}
 
-	// 3. Default allowlist OR declared + approved third-party CRD.
-	if !IsDefaultAllowed(gvk) && !args.AllowBuiltIn {
-		canonical := FormatGVK(obj.GetAPIVersion(), gvk.Kind)
+	// 3. Default allowlist OR explicitly allowed built-in GVK OR declared + approved third-party CRD.
+	canonical := FormatGVK(obj.GetAPIVersion(), gvk.Kind)
+	if !IsDefaultAllowed(gvk) && !slices.Contains(args.AllowedBuiltInGVKs, canonical) {
 		declared := false
 		for _, rr := range args.DeclaredCRDs {
 			if rr.String() == canonical {
