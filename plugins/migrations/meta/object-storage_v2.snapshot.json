@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "publicDomain": {
+      "default": "",
+      "description": "Optional public hostname to expose S3 via Gateway HTTPRoute",
+      "examples": ["s3.example.com"],
+      "maxLength": 253,
+      "pattern": "^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)?$",
+      "title": "Public Domain",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Networking",
+        "order": 4
+      }
+    },
+    "region": {
+      "default": "us-east-1",
+      "description": "S3 region name used for AWS SigV4 signing",
+      "examples": ["us-east-1"],
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Region",
+      "type": "string",
+      "x-moonrake": {
+        "group": "S3 API",
+        "order": 2
+      }
+    },
+    "s3Port": {
+      "default": 8333,
+      "description": "TCP port exposed by the SeaweedFS S3 gateway",
+      "maximum": 65535,
+      "minimum": 1,
+      "title": "S3 Port",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "S3 API",
+        "order": 3
+      }
+    },
+    "storageSize": {
+      "default": "20Gi",
+      "description": "Persistent volume size for SeaweedFS volumes and filer data",
+      "examples": ["20Gi"],
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Storage Size",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage",
+        "order": 1
+      }
+    },
+    "version": {
+      "default": "3.85",
+      "description": "SeaweedFS container image tag (chrislusf/seaweedfs:<version>)",
+      "examples": ["3.85"],
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "title": "Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 0
+      }
+    },
+    "volumeSizeLimitMb": {
+      "default": 1024,
+      "description": "Maximum size per SeaweedFS volume file in MiB",
+      "maximum": 30000,
+      "minimum": 64,
+      "title": "Volume Size Limit",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Storage",
+        "order": 5,
+        "unit": "MiB"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "storageSize",
+    "region",
+    "s3Port",
+    "publicDomain",
+    "volumeSizeLimitMb"
+  ],
+  "type": "object"
+}

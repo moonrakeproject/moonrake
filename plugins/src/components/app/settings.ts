@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   sourceType: z.enum(["image", "github"]).default("image").meta({
@@ -83,6 +84,7 @@ export const settings = z.object({
     }),
   cpu: z
     .string()
+    .regex(settingPatterns.k8sCpu, "Must be a CPU quantity like 250m or 1")
     .default("250m")
     .meta({
       title: "CPU",
@@ -92,6 +94,7 @@ export const settings = z.object({
     }),
   memory: z
     .string()
+    .regex(settingPatterns.k8sMemory, "Must be a memory quantity like 256Mi")
     .default("256Mi")
     .meta({
       title: "Memory",

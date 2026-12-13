@@ -1,27 +1,24 @@
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ .instance }}-minio-env
+  name: {{ printf "%s-minio-env" .instance | json }}
 type: Opaque
 stringData:
-  config.env: |
-    export MINIO_ROOT_USER="{{ .secrets.accessKeyId }}"
-    export MINIO_ROOT_PASSWORD="{{ .secrets.secretAccessKey }}"
-    export MINIO_REGION_NAME="{{ .settings.region }}"
+  config.env: {{ printf "export MINIO_ROOT_USER='%s'\nexport MINIO_ROOT_PASSWORD='%s'\nexport MINIO_REGION_NAME='%s'\n" .secrets.accessKeyId .secrets.secretAccessKey .settings.region | json }}
 ---
 apiVersion: minio.min.io/v2
 kind: Tenant
 metadata:
-  name: {{ .instance }}
+  name: {{ .instance | json }}
 spec:
-  image: quay.io/minio/minio:{{ .settings.version }}
+  image: {{ printf "quay.io/minio/minio:%s" .settings.version | json }}
   configuration:
-    name: {{ .instance }}-minio-env
+    name: {{ printf "%s-minio-env" .instance | json }}
   requestAutoCert: false
   pools:
     - name: pool-0
-      servers: {{ .settings.servers }}
-      volumesPerServer: {{ .settings.volumesPerServer }}
+      servers: {{ .settings.servers | json }}
+      volumesPerServer: {{ .settings.volumesPerServer | json }}
       volumeClaimTemplate:
         metadata:
           name: data
@@ -30,4 +27,4 @@ spec:
             - ReadWriteOnce
           resources:
             requests:
-              storage: {{ .settings.storageSize }}
+              storage: {{ .settings.storageSize | json }}

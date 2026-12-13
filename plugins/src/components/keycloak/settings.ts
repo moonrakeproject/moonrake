@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   databaseUrl: z
     .string()
+    .regex(settingPatterns.singleLine, "Must be a single-line connection URL")
     .default("")
     .meta({
       title: "Database URL",
@@ -22,15 +24,29 @@ export const settings = z.object({
     scope: "project",
     group: "Engine",
   }),
-  adminUser: z.string().min(1).max(63).default("admin").meta({
-    title: "Admin User",
-    description: "Bootstrap administrator username",
-    readOnly: true,
-    scope: "component",
-    group: "Authentication",
-  }),
+  adminUser: z
+    .string()
+    .min(1)
+    .max(63)
+    .regex(
+      settingPatterns.username,
+      "Must start with an alphanumeric character and contain only letters, digits, dots, underscores, or hyphens",
+    )
+    .default("admin")
+    .meta({
+      title: "Admin User",
+      description: "Bootstrap administrator username",
+      readOnly: true,
+      scope: "component",
+      group: "Authentication",
+    }),
   hostname: z
     .string()
+    .max(253)
+    .regex(
+      settingPatterns.optionalHostname,
+      "Must be a valid DNS hostname like auth.example.com",
+    )
     .default("")
     .meta({
       title: "Hostname",
@@ -54,6 +70,7 @@ export const settings = z.object({
   cpu: z
     .string()
     .min(1)
+    .regex(settingPatterns.k8sCpu, "Must be a CPU quantity like 500m or 2")
     .default("500m")
     .meta({
       title: "CPU",
@@ -65,6 +82,7 @@ export const settings = z.object({
   memory: z
     .string()
     .min(1)
+    .regex(settingPatterns.k8sMemory, "Must be a memory quantity like 1Gi")
     .default("1Gi")
     .meta({
       title: "Memory",

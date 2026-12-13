@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "env": {
+      "default": "production",
+      "description": "Meilisearch runtime environment mode (MEILI_ENV)",
+      "enum": ["production", "development"],
+      "title": "Environment",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 1
+      }
+    },
+    "maxIndexingMemoryMb": {
+      "default": 1024,
+      "description": "Maximum memory in MiB allocated for indexing",
+      "maximum": 65536,
+      "minimum": 128,
+      "title": "Max Indexing Memory",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Performance",
+        "order": 3,
+        "unit": "MiB"
+      }
+    },
+    "noAnalytics": {
+      "default": true,
+      "description": "Disable Meilisearch anonymous telemetry",
+      "title": "Disable Analytics",
+      "type": "boolean",
+      "x-moonrake": {
+        "group": "Privacy",
+        "order": 4
+      }
+    },
+    "storageSize": {
+      "default": "10Gi",
+      "description": "Persistent volume size for Meilisearch data",
+      "examples": ["10Gi"],
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Storage Size",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage",
+        "order": 2
+      }
+    },
+    "version": {
+      "default": "1.13",
+      "description": "Meilisearch container image version (getmeili/meilisearch:v<version>)",
+      "examples": ["1.13"],
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "title": "Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Runtime",
+        "order": 0
+      }
+    }
+  },
+  "required": [
+    "version",
+    "env",
+    "storageSize",
+    "maxIndexingMemoryMb",
+    "noAnalytics"
+  ],
+  "type": "object"
+}
