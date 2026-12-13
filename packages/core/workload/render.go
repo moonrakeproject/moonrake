@@ -655,7 +655,7 @@ func renderReplicas(raw string, override *int32, data map[string]any) (int32, er
 		}
 		return defaultReplicaCount, nil
 	}
-	n, err := strconv.Atoi(rendered)
+	n, err := strconv.ParseInt(rendered, 10, 32)
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("invalid replicas %q (rendered %q)", raw, rendered)
 	}
