@@ -2,12 +2,14 @@ package webhook_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -33,6 +35,7 @@ type memStore struct {
 	mu         sync.Mutex
 	components []spec.Component
 	secrets    map[string]map[string][]byte // "<project>/<name>" -> key -> value
+	secretErrs map[string]error             // "<project>/<name>" -> lookup error override
 	instances  map[string]spec.Instance     // "<project>/<env>/<name>" -> Instance
 	updateErr  error
 }
@@ -104,7 +107,11 @@ func (m *memStore) ListComponents(_ context.Context) ([]spec.Component, error) {
 func (m *memStore) GetWebhookSecret(_ context.Context, project string, ref spec.SecretKeyRef) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sec, ok := m.secrets[project+"/"+ref.Name]
+	secretKey := project + "/" + ref.Name
+	if err, ok := m.secretErrs[secretKey]; ok {
+		return nil, err
+	}
+	sec, ok := m.secrets[secretKey]
 	if !ok {
 		return nil, driver.ErrNotFound
 	}
@@ -398,6 +405,143 @@ func TestReceiverPropagatesUpdateError(t *testing.T) {
 	w := deliver(r, "registry_package", "delivery-err", testPublished, testSecret)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestReceiverIsolatesSecretLookupErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("forbidden secret in one project does not block another project", func(t *testing.T) {
+		t.Parallel()
+		store := newFixturesStore()
+		store.secretErrs = map[string]error{
+			"acme/github-webhook": fmt.Errorf("%w: cannot access operator-managed secret", driver.ErrForbidden),
+		}
+		var logBuf bytes.Buffer
+		r := &webhook.Receiver{
+			Store:  store,
+			Logger: slog.New(slog.NewTextHandler(&logBuf, nil)),
+		}
+
+		w := deliver(r, "registry_package", "delivery-shop", testPublished, testShopSecret)
+		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "requested 1") {
+			t.Fatalf("status = %d (%s), want 202 requested 1", w.Code, strings.TrimSpace(w.Body.String()))
+		}
+		if got := store.annotation("shop/staging/api"); got != "delivery-shop" {
+			t.Errorf("shop/staging/api annotation = %q, want delivery-shop", got)
+		}
+		if got := store.annotation("acme/staging/api"); got != "" {
+			t.Errorf("acme/staging/api annotation = %q, want empty", got)
+		}
+		if strings.Contains(logBuf.String(), "partial webhook secret lookup errors") {
+			t.Errorf("unexpected warning log for ErrForbidden: %s", logBuf.String())
+		}
+	})
+
+	t.Run("invalid secret ref in one project does not block another project", func(t *testing.T) {
+		t.Parallel()
+		store := newFixturesStore()
+		store.secretErrs = map[string]error{
+			"acme/github-webhook": fmt.Errorf("%w: invalid secret name", driver.ErrInvalid),
+		}
+		r := webhook.NewReceiver(store)
+
+		w := deliver(r, "registry_package", "delivery-shop", testPublished, testShopSecret)
+		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "requested 1") {
+			t.Fatalf("status = %d (%s), want 202 requested 1", w.Code, strings.TrimSpace(w.Body.String()))
+		}
+		if got := store.annotation("shop/staging/api"); got != "delivery-shop" {
+			t.Errorf("shop/staging/api annotation = %q, want delivery-shop", got)
+		}
+	})
+
+	t.Run("transient lookup error in one project does not block another project", func(t *testing.T) {
+		t.Parallel()
+		store := newFixturesStore()
+		store.secretErrs = map[string]error{
+			"acme/github-webhook": errors.New("apiserver timeout"),
+		}
+		var logBuf bytes.Buffer
+		r := &webhook.Receiver{
+			Store:  store,
+			Logger: slog.New(slog.NewTextHandler(&logBuf, nil)),
+		}
+
+		w := deliver(r, "registry_package", "delivery-shop", testPublished, testShopSecret)
+		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "requested 1") {
+			t.Fatalf("status = %d (%s), want 202 requested 1", w.Code, strings.TrimSpace(w.Body.String()))
+		}
+		if got := store.annotation("shop/staging/api"); got != "delivery-shop" {
+			t.Errorf("shop/staging/api annotation = %q, want delivery-shop", got)
+		}
+		if !strings.Contains(logBuf.String(), "partial webhook secret lookup errors") || !strings.Contains(logBuf.String(), "acme/api") {
+			t.Errorf("expected warning log for partial transient error, got: %s", logBuf.String())
+		}
+	})
+
+	t.Run("transient lookup error with no verified component returns 500", func(t *testing.T) {
+		t.Parallel()
+		store := newFixturesStore()
+		store.secretErrs = map[string]error{
+			"acme/github-webhook": errors.New("apiserver timeout"),
+		}
+		invalidCalls := 0
+		r := &webhook.Receiver{
+			Store: store,
+			OnInvalidSignature: func(context.Context, spec.Component, string) {
+				invalidCalls++
+			},
+		}
+
+		w := deliver(r, "registry_package", "delivery-err", testPublished, testSecret)
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d (%s), want %d", w.Code, strings.TrimSpace(w.Body.String()), http.StatusInternalServerError)
+		}
+		if invalidCalls != 0 {
+			t.Errorf("OnInvalidSignature calls = %d, want 0", invalidCalls)
+		}
+	})
+
+	t.Run("all components skipped with not found forbidden or invalid returns 401", func(t *testing.T) {
+		t.Parallel()
+		store := newFixturesStore()
+		store.secretErrs = map[string]error{
+			"acme/github-webhook": fmt.Errorf("%w: operator-managed", driver.ErrForbidden),
+			"acme/worker-webhook": driver.ErrNotFound,
+			"shop/github-webhook": fmt.Errorf("%w: empty secret name", driver.ErrInvalid),
+		}
+		invalidCalls := 0
+		r := &webhook.Receiver{
+			Store: store,
+			OnInvalidSignature: func(context.Context, spec.Component, string) {
+				invalidCalls++
+			},
+		}
+
+		w := deliver(r, "registry_package", "delivery-unauth", testPublished, testSecret)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d (%s), want %d", w.Code, strings.TrimSpace(w.Body.String()), http.StatusUnauthorized)
+		}
+		if invalidCalls != 3 {
+			t.Errorf("OnInvalidSignature calls = %d, want 3", invalidCalls)
+		}
+	})
+}
+
+func TestStateStoreGetWebhookSecretRejectsEmptyRef(t *testing.T) {
+	t.Parallel()
+
+	s := webhook.NewStateStore(nil)
+	for _, ref := range []spec.SecretKeyRef{
+		{Name: "", Key: "secret"},
+		{Name: "   ", Key: "secret"},
+		{Name: "github-webhook", Key: ""},
+		{Name: "github-webhook", Key: "   "},
+	} {
+		_, err := s.GetWebhookSecret(t.Context(), "acme", ref)
+		if !errors.Is(err, driver.ErrInvalid) {
+			t.Errorf("GetWebhookSecret(%+v) err = %v, want driver.ErrInvalid", ref, err)
+		}
 	}
 }
 
