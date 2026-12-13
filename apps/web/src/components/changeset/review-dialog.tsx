@@ -94,211 +94,6 @@ function hasDistinctDisplayName(item: DisplayReviewItem): boolean {
   );
 }
 
-function buildSampleReviewItems(env: string): DisplayReviewItem[] {
-  const now = Date.now();
-  const minsAgo = (m: number) => new Date(now - m * 60_000).toISOString();
-
-  const items: {
-    kind: api.StagedChangeKind;
-    name: string;
-    operation: api.StagedChangeOp;
-    actor: string;
-    updatedAt: string;
-    displayName?: string;
-    rows: DiffRow[];
-  }[] = [
-    {
-      kind: "component",
-      name: "primary-postgres",
-      displayName: "Primary Postgres",
-      operation: "create",
-      actor: "fahad",
-      updatedAt: minsAgo(2),
-      rows: [
-        { field: "plugin", after: "postgres/database" },
-        { field: "provider", after: "cnpg" },
-        { field: "engineVersion", after: "16.4" },
-        { field: "storageGi", after: "50" },
-        { field: "instances", after: "3" },
-        {
-          field: "backupBucket",
-          after: "s3://moonrake-prod-backups/eu-central-1/primary-postgres",
-        },
-        { field: "backupSchedule", after: "0 2 * * *" },
-        { field: "retentionDays", after: "30" },
-        { field: "tlsMode", after: "require" },
-      ],
-    },
-    {
-      kind: "component",
-      name: "api",
-      displayName: "API Gateway",
-      operation: "update",
-      actor: "fahad",
-      updatedAt: minsAgo(4),
-      rows: [
-        { field: "port", before: "8080", after: "3000" },
-        { field: "replicas", before: "1", after: "3" },
-        { field: "source.tag", before: "v1.4.2", after: "v1.5.0" },
-        {
-          field: "source.image",
-          before: "ghcr.io/moonrake/api-gateway:v1.4.2-alpine",
-          after: "ghcr.io/moonrake/api-gateway:v1.5.0-distroless",
-        },
-        {
-          field: "env.DATABASE_URL",
-          after: "primary-postgres.CONNECTION_URI",
-        },
-        { field: "env.LEGACY_RPC_HOST", before: "rpc.internal:9000" },
-      ],
-    },
-    {
-      kind: "component",
-      name: "web",
-      displayName: "Web Frontend",
-      operation: "update",
-      actor: "alice",
-      updatedAt: minsAgo(9),
-      rows: [
-        { field: "name", before: "Frontend", after: "Web Frontend" },
-        { field: "healthCheck.path", before: "/health", after: "/readyz" },
-        { field: "resources.memory", before: "256Mi", after: "512Mi" },
-      ],
-    },
-    {
-      kind: "component",
-      name: "analytics-worker",
-      displayName: "Analytics Worker",
-      operation: "create",
-      actor: "alice",
-      updatedAt: minsAgo(14),
-      rows: [
-        { field: "source.repo", after: "moonrake/analytics-worker" },
-        {
-          field: "source.image",
-          after: "ghcr.io/moonrake/analytics-worker:latest",
-        },
-        { field: "port", after: "9090" },
-        { field: "replicas", after: "2" },
-      ],
-    },
-    {
-      kind: "component",
-      name: "legacy-cron",
-      displayName: "Legacy Cron",
-      operation: "delete",
-      actor: "fahad",
-      updatedAt: minsAgo(18),
-      rows: [],
-    },
-    {
-      kind: "instance",
-      name: "primary-postgres",
-      displayName: "Primary Postgres",
-      operation: "update",
-      actor: "fahad",
-      updatedAt: minsAgo(1),
-      rows: [
-        { field: "instances", before: "3", after: "1" },
-        { field: "storageGi", before: "50", after: "20" },
-      ],
-    },
-    {
-      kind: "instance",
-      name: "api",
-      displayName: "API Gateway",
-      operation: "update",
-      actor: "fahad",
-      updatedAt: minsAgo(3),
-      rows: [
-        { field: "replicas", before: "2", after: "4" },
-        { field: "env.LOG_LEVEL", before: "info", after: "debug" },
-        { field: "env.ENABLE_TRACING", after: "true" },
-        { field: "env.DEBUG_SQL", before: "1" },
-      ],
-    },
-    {
-      kind: "environment",
-      name: env || "staging",
-      displayName: env ? env[0]?.toUpperCase() + env.slice(1) : "Staging",
-      operation: "update",
-      actor: "alice",
-      updatedAt: minsAgo(6),
-      rows: [
-        { field: "NODE_ENV", before: "development", after: "staging" },
-        {
-          field: "PUBLIC_APP_URL",
-          before: "https://old-staging.moonrake.internal/app",
-          after: "https://staging.moonrake.dev",
-        },
-        { field: "FEATURE_FLAGS", after: "selective-deploy,v2-diff" },
-        { field: "OLD_TELEMETRY_ENDPOINT", before: "http://metrics:4318" },
-      ],
-    },
-    {
-      kind: "secret",
-      name: "STRIPE_WEBHOOK_SECRET",
-      operation: "create",
-      actor: "fahad",
-      updatedAt: minsAgo(5),
-      rows: [
-        { field: "STRIPE_WEBHOOK_SECRET", after: "••••••••", masked: true },
-      ],
-    },
-    {
-      kind: "secret",
-      name: "JWT_SIGNING_KEY",
-      operation: "update",
-      actor: "alice",
-      updatedAt: minsAgo(11),
-      rows: [
-        {
-          field: "JWT_SIGNING_KEY",
-          before: "••••••••",
-          after: "••••••••",
-          masked: true,
-        },
-      ],
-    },
-    {
-      kind: "secret",
-      name: "OLD_SENDGRID_KEY",
-      operation: "delete",
-      actor: "fahad",
-      updatedAt: minsAgo(20),
-      rows: [{ field: "OLD_SENDGRID_KEY", before: "••••••••", masked: true }],
-    },
-    {
-      kind: "instanceSecret",
-      name: "primary-postgres:SUPERUSER_PASSWORD",
-      operation: "create",
-      actor: "fahad",
-      updatedAt: minsAgo(1),
-      rows: [
-        {
-          field: "SUPERUSER_PASSWORD",
-          after: "••••••••",
-          masked: true,
-        },
-      ],
-    },
-  ];
-
-  return items.map((entry) => ({
-    key: `${entry.kind}:${entry.name}`,
-    displayName: entry.displayName,
-    change: {
-      kind: entry.kind,
-      name: entry.name,
-      operation: entry.operation,
-      actor: entry.actor,
-      updatedAt: entry.updatedAt,
-    },
-    rows: entry.rows,
-    counts: changesetReview.countDiffRows(entry.rows),
-  }));
-}
-
 // ─── Tri-state Checkbox Helper ──────────────────────────────────────
 
 interface TriStateCheckboxArgs {
@@ -683,12 +478,6 @@ export function ChangesetReviewDialog({
   const discardAll = useMutation(api.changesets.discardAll);
   const deployChangeset = useMutation(api.changesets.deploy);
 
-  // Temporary mock toggle so the user can test with 12 diverse changes.
-  const [useSampleData, setUseSampleData] = useState(true);
-  const [sampleItems, setSampleItems] = useState<DisplayReviewItem[]>(() =>
-    buildSampleReviewItems(env),
-  );
-
   // Focused filter (optional drill-in when clicking a resource/group title).
   const [focusedGroupKind, setFocusedGroupKind] =
     useState<api.StagedChangeKind | null>(null);
@@ -728,10 +517,8 @@ export function ChangesetReviewDialog({
       setExpandedRowKeys(new Set());
       setExcludedKeys(new Set());
       setConfirmDiscardAll(false);
-    } else {
-      setSampleItems(buildSampleReviewItems(env));
     }
-  }, [open, env]);
+  }, [open]);
 
   useEffect(() => {
     if (!confirmDiscardAll) return;
@@ -834,7 +621,7 @@ export function ChangesetReviewDialog({
     secretsByName,
   ]);
 
-  const allItems = useSampleData ? sampleItems : liveItems;
+  const allItems = liveItems;
   const count = allItems.length;
 
   const grouped = useMemo(() => {
@@ -1042,11 +829,6 @@ export function ChangesetReviewDialog({
 
   const handleDiscardItem = async (change: api.StagedChange) => {
     const key = `${change.kind}:${change.name}`;
-    if (useSampleData) {
-      setSampleItems((prev) => prev.filter((item) => item.key !== key));
-      toast.info(`Removed mock change ${change.name}`);
-      return;
-    }
     setDiscardingKey(key);
     try {
       const updated = await discardChange.mutateAsync({
@@ -1068,11 +850,6 @@ export function ChangesetReviewDialog({
   };
 
   const handleDiscardAll = async () => {
-    if (useSampleData) {
-      setSampleItems([]);
-      setConfirmDiscardAll(false);
-      return;
-    }
     try {
       await discardAll.mutateAsync({ project, env });
       setConfirmDiscardAll(false);
@@ -1085,18 +862,6 @@ export function ChangesetReviewDialog({
   };
 
   const handleDeploy = async () => {
-    if (useSampleData) {
-      const deployedKeys = new Set(includedItems.map((i) => i.key));
-      const remaining = sampleItems.length - includedItems.length;
-      setSampleItems((prev) =>
-        prev.filter((item) => !deployedKeys.has(item.key)),
-      );
-      setExcludedKeys(new Set());
-      toast.success(
-        `Mock deployed ${includedItems.length} ${includedItems.length === 1 ? "change" : "changes"}${remaining > 0 ? ` (${remaining} remain staged)` : ""}`,
-      );
-      return;
-    }
     try {
       const res = await deployChangeset.mutateAsync({
         project,
@@ -1123,12 +888,11 @@ export function ChangesetReviewDialog({
   };
 
   const isInitialLoading =
-    !useSampleData &&
-    (changesetQuery.isPending ||
-      (changes.length > 0 &&
-        (componentsQuery.isPending ||
-          instancesQuery.isPending ||
-          environmentsQuery.isPending)));
+    changesetQuery.isPending ||
+    (changes.length > 0 &&
+      (componentsQuery.isPending ||
+        instancesQuery.isPending ||
+        environmentsQuery.isPending));
 
   const busy = discardAll.isPending || deployChangeset.isPending;
   const deployCount = canSelect ? includedCount : count;
@@ -1164,26 +928,6 @@ export function ChangesetReviewDialog({
             <span className="font-mono text-xs text-muted-foreground">
               {env}
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setUseSampleData((prev) => !prev);
-                setExcludedKeys(new Set());
-                setFocusedGroupKind(null);
-                setFocusedItemKey(null);
-                if (!useSampleData) {
-                  setSampleItems(buildSampleReviewItems(env));
-                }
-              }}
-              className={cn(
-                "cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
-                useSampleData
-                  ? "border-severity-info/40 bg-severity-info/12 text-severity-info-text"
-                  : "border-border text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {useSampleData ? "Mock 12" : "Live"}
-            </button>
           </div>
 
           <DialogClose
@@ -1206,17 +950,6 @@ export function ChangesetReviewDialog({
               title="No staged changes"
               description="Everything in this environment is up to date."
             />
-            {useSampleData && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="mt-3"
-                onPress={() => setSampleItems(buildSampleReviewItems(env))}
-              >
-                Reset 12 mock changes
-              </Button>
-            )}
           </div>
         ) : (
           <div

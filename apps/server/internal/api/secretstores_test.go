@@ -75,6 +75,14 @@ func TestSecretStoresLifecyclePreviewAndSharedSecrets(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("providers status = %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// Store-scoped public key endpoint uses cluster secretstores.read (not namespaced secrets.read).
+	if rec := doAs(t, st, rt, admin, http.MethodGet, "/api/secrets/public-key?store=payments-shared", nil); rec.Code != http.StatusOK {
+		t.Fatalf("admin store public-key status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAs(t, st, rt, alice, http.MethodGet, "/api/secrets/public-key?store=payments-shared", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin store public-key status = %d, want 403", rec.Code)
+	}
 	var providers []spec.SecretStoreProviderSummary
 	if err := json.Unmarshal(rec.Body.Bytes(), &providers); err != nil {
 		t.Fatalf("decode providers: %v", err)

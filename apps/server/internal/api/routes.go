@@ -83,8 +83,6 @@ var (
 	updateEnvSecrets = rule{action: rbac.ActionSecretsUpdate, scope: driver.ScopeEnvironment}
 	deleteEnvSecrets = rule{action: rbac.ActionSecretsDelete, scope: driver.ScopeEnvironment}
 
-	listClusterSecrets = rule{action: rbac.ActionSecretsRead, scope: driver.ScopeCluster}
-
 	listProjSecrets   = rule{action: rbac.ActionSecretsRead, scope: driver.ScopeProject}
 	createProjSecrets = rule{action: rbac.ActionSecretsCreate, scope: driver.ScopeProject}
 	updateProjSecrets = rule{action: rbac.ActionSecretsUpdate, scope: driver.ScopeProject}
@@ -197,7 +195,7 @@ func (h *Handler) Routes() []route {
 		// Promote also needs to read the source instance; the handler checks.
 		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{instance}/promote", handler: h.promoteInstance, rules: []rule{deployInstances}, mutating: true},
 
-		{pattern: "GET /api/secrets/public-key", handler: h.getSecretPublicKey, rules: []rule{listClusterSecrets}, allowProjectQueryViewer: true},
+		{pattern: "GET /api/secrets/public-key", handler: h.getSecretPublicKey, rules: []rule{listSecretStores}, allowProjectQueryViewer: true},
 
 		{pattern: "GET /api/secret-stores/providers", handler: h.listSecretStoreProviders, rules: []rule{listSecretStores}},
 		{pattern: "POST /api/secret-stores/preview", handler: h.previewSecretStoreAccess, rules: []rule{listSecretStores}},
