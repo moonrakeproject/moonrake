@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -381,11 +382,11 @@ func TestCLIOIDCRefreshAndBearerTokenForwarding(t *testing.T) {
 	// Issue an initial CLI token pair with an OIDC session + refresh token.
 	initialIDToken := signIDToken("alice", now.Add(30*time.Minute))
 	sess := codec.NewSession(spec.Identity{
-		User:   "oidc:alice",
+		User:   "oidc:alice@example.com",
 		Groups: []string{spec.GroupAuthenticated},
 		Method: "oidc",
 	}, "")
-	issued, err := svc.issueCLITokens(sess, initialIDToken, now.Add(30*time.Minute), "oidc-rt-1")
+	issued, err := svc.issueCLITokens(sess, initialIDToken, now.Add(30*time.Minute), "oidc-rt-1", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,5 +421,363 @@ func TestCLIOIDCRefreshAndBearerTokenForwarding(t *testing.T) {
 	mux.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK || seenBearer != refreshedIDToken || refreshedIDToken == "" {
 		t.Fatalf("refreshed bearer check = %d, bearer match=%v", rec2.Code, seenBearer == refreshedIDToken)
+	}
+}
+
+func TestCLIRefreshMaxLifetime(t *testing.T) {
+	svc, mux, _ := newTestCLIService(t)
+	start := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	svc.Codec.now = func() time.Time { return now }
+
+	sess := svc.Codec.NewSession(spec.Identity{
+		User:   spec.AdminUser,
+		Groups: []string{spec.GroupAdmins, spec.GroupAuthenticated},
+		Name:   "admin",
+		Method: "admin",
+	}, svc.Admin.Tag())
+
+	issued, err := svc.issueCLITokens(sess, "", time.Time{}, "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	openRefresh := func(raw string) cliRefreshPayload {
+		t.Helper()
+		var p cliRefreshPayload
+		if err := svc.Codec.open(cliRefreshAAD, raw, &p); err != nil {
+			t.Fatalf("open refresh token: %v", err)
+		}
+		return p
+	}
+	doRefresh := func(rt string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"refreshToken": rt})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/refresh", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	wantMaxExp := start.Add(cliRefreshMaxTTL)
+	p0 := openRefresh(issued.RefreshToken)
+	if !p0.Exp.Equal(start.Add(cliRefreshTTL)) || !p0.MaxExp.Equal(wantMaxExp) {
+		t.Fatalf("initial refresh payload Exp=%v MaxExp=%v, want Exp=%v MaxExp=%v",
+			p0.Exp, p0.MaxExp, start.Add(cliRefreshTTL), wantMaxExp)
+	}
+
+	// Sliding refresh at day 5 extends Exp to day 12 while keeping MaxExp fixed at day 30.
+	currentRT := issued.RefreshToken
+	for _, day := range []int{5, 11, 17, 23} {
+		now = start.Add(time.Duration(day) * 24 * time.Hour)
+		rec := doRefresh(currentRT)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("refresh at day %d = %d %s, want 200", day, rec.Code, rec.Body.String())
+		}
+		var resp cliRefreshResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		p := openRefresh(resp.RefreshToken)
+		if !p.MaxExp.Equal(wantMaxExp) {
+			t.Fatalf("day %d MaxExp = %v, want %v", day, p.MaxExp, wantMaxExp)
+		}
+		wantExp := now.Add(cliRefreshTTL)
+		if wantExp.After(wantMaxExp) {
+			wantExp = wantMaxExp
+		}
+		if !p.Exp.Equal(wantExp) {
+			t.Fatalf("day %d Exp = %v, want %v", day, p.Exp, wantExp)
+		}
+		currentRT = resp.RefreshToken
+	}
+
+	// At day 25, now+7d (day 32) exceeds MaxExp (day 30), so Exp must be capped at MaxExp.
+	now = start.Add(25 * 24 * time.Hour)
+	rec := doRefresh(currentRT)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh at day 25 = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var resp25 cliRefreshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp25); err != nil {
+		t.Fatal(err)
+	}
+	p25 := openRefresh(resp25.RefreshToken)
+	if !p25.Exp.Equal(wantMaxExp) || !p25.MaxExp.Equal(wantMaxExp) {
+		t.Fatalf("day 25 refresh payload Exp=%v MaxExp=%v, want both %v", p25.Exp, p25.MaxExp, wantMaxExp)
+	}
+	currentRT = resp25.RefreshToken
+
+	// At day 29 + 20h (4h before MaxExp), access token expiry is also capped at MaxExp.
+	now = wantMaxExp.Add(-4 * time.Hour)
+	rec = doRefresh(currentRT)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh 4h before maxExp = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var respNear cliRefreshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&respNear); err != nil {
+		t.Fatal(err)
+	}
+	if !respNear.ExpiresAt.Equal(wantMaxExp) {
+		t.Fatalf("access ExpiresAt 4h before maxExp = %v, want %v", respNear.ExpiresAt, wantMaxExp)
+	}
+	currentRT = respNear.RefreshToken
+
+	// At MaxExp (day 30), refresh must fail with 401.
+	now = wantMaxExp
+	if rec := doRefresh(currentRT); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh at maxExp = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+
+	// Even if a token has Exp > MaxExp, reaching MaxExp still rejects with 401.
+	skewedRT, err := svc.Codec.sealRaw(cliRefreshAAD, cliRefreshPayload{
+		Session: sess,
+		Exp:     wantMaxExp.Add(24 * time.Hour),
+		MaxExp:  wantMaxExp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doRefresh(skewedRT); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh past maxExp with longer exp = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+
+	// Legacy token without MaxExp cannot slide past its original Exp.
+	now = start.Add(3 * 24 * time.Hour)
+	legacyExp := start.Add(cliRefreshTTL)
+	legacyRT, err := svc.Codec.sealRaw(cliRefreshAAD, cliRefreshPayload{
+		Session: sess,
+		Exp:     legacyExp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doRefresh(legacyRT)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy refresh before exp = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var legacyResp cliRefreshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&legacyResp); err != nil {
+		t.Fatal(err)
+	}
+	pLegacy := openRefresh(legacyResp.RefreshToken)
+	if !pLegacy.Exp.Equal(legacyExp) || !pLegacy.MaxExp.Equal(legacyExp) {
+		t.Fatalf("legacy rotated payload Exp=%v MaxExp=%v, want both %v", pLegacy.Exp, pLegacy.MaxExp, legacyExp)
+	}
+	now = legacyExp
+	if rec := doRefresh(legacyResp.RefreshToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy refresh at original exp = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCLIOIDCRefreshRequiresRefreshTokenAndProvider(t *testing.T) {
+	codec := newCodec(t, false)
+	oidcClient, err := NewOIDC(OIDCConfig{
+		IssuerURL:   "https://idp.invalid",
+		ClientID:    "moonrake-cli-test",
+		RedirectURL: "http://moonrake.test/api/auth/oidc/callback",
+		Claims: ClaimMapping{
+			UsernameClaim:  "email",
+			GroupsClaim:    "groups",
+			UsernamePrefix: "oidc:",
+			GroupsPrefix:   "oidc:",
+		},
+	}, codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{Codec: codec, OIDC: oidcClient}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+
+	sess := codec.NewSession(spec.Identity{
+		User:   "oidc:alice@example.com",
+		Groups: []string{"oidc:admins", spec.GroupAuthenticated},
+		Method: "oidc",
+	}, "")
+
+	// 1. OIDC CLI refresh token without an upstream OIDC refresh token fails closed with 401.
+	issuedNoRT, err := svc.issueCLITokens(sess, "id-token-1", time.Now().Add(30*time.Minute), "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyNoRT, _ := json.Marshal(map[string]string{"refreshToken": issuedNoRT.RefreshToken})
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/refresh", bytes.NewReader(bodyNoRT))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("OIDC refresh with empty oidcRT = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+
+	// 2. OIDC CLI refresh when s.OIDC == nil fails closed with 401.
+	issuedWithRT, err := svc.issueCLITokens(sess, "id-token-1", time.Now().Add(30*time.Minute), "oidc-rt-1", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.OIDC = nil
+	bodyWithRT, _ := json.Marshal(map[string]string{"refreshToken": issuedWithRT.RefreshToken})
+	req2 := httptest.NewRequest(http.MethodPost, "/api/auth/cli/refresh", bytes.NewReader(bodyWithRT))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("OIDC refresh with nil OIDC provider = %d %s, want 401", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestCLIOIDCRefreshRemapsClaimsAndRejectsSubjectMismatch(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	var idpURL string
+	nextClaims := map[string]any{}
+	nextRT := "oidc-rt-2"
+
+	idp := &oidctest.Server{
+		PublicKeys: []oidctest.PublicKey{{PublicKey: priv.Public(), KeyID: "k1", Algorithm: "RS256"}},
+	}
+	muxIdp := http.NewServeMux()
+	muxIdp.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("grant_type") != "refresh_token" {
+			http.Error(w, "invalid grant", http.StatusBadRequest)
+			return
+		}
+		claims := map[string]any{
+			"iss": idpURL,
+			"aud": "moonrake-cli-test",
+			"sub": "sub-1",
+			"iat": now.Unix(),
+			"exp": now.Add(2 * time.Hour).Unix(),
+		}
+		for k, v := range nextClaims {
+			claims[k] = v
+		}
+		raw, _ := json.Marshal(claims)
+		idTok := oidctest.SignIDToken(priv, "k1", "RS256", string(raw))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "at-next",
+			"token_type":    "Bearer",
+			"id_token":      idTok,
+			"refresh_token": nextRT,
+			"expires_in":    7200,
+		})
+	})
+	muxIdp.Handle("/", idp)
+
+	idpSrv := httptest.NewServer(muxIdp)
+	defer idpSrv.Close()
+	idpURL = idpSrv.URL
+	idp.SetIssuer(idpURL)
+
+	codec := newCodec(t, false)
+	codec.now = func() time.Time { return now }
+	oidcClient, err := NewOIDC(OIDCConfig{
+		IssuerURL:   idpURL,
+		ClientID:    "moonrake-cli-test",
+		RedirectURL: "http://moonrake.test/api/auth/oidc/callback",
+		Claims: ClaimMapping{
+			UsernameClaim:  "email",
+			GroupsClaim:    "groups",
+			UsernamePrefix: "oidc:",
+			GroupsPrefix:   "oidc:",
+		},
+		HTTPClient: idpSrv.Client(),
+	}, codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{Codec: codec, OIDC: oidcClient}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+
+	doRefresh := func(rt string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"refreshToken": rt})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/refresh", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	sess := codec.NewSession(spec.Identity{
+		User:   "oidc:alice@example.com",
+		Groups: []string{"oidc:admins", spec.GroupAuthenticated},
+		Name:   "Alice Original",
+		Email:  "alice@example.com",
+		Method: "oidc",
+	}, "")
+	issued, err := svc.issueCLITokens(sess, "initial-id-token", now.Add(30*time.Minute), "oidc-rt-1", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Refresh updates Groups, Name, and Email from refreshed ID token claims (revoking oidc:admins).
+	nextClaims = map[string]any{
+		"email":          "alice@example.com",
+		"email_verified": true,
+		"name":           "Alice Updated",
+		"groups":         []string{"viewers"},
+	}
+	rec := doRefresh(issued.RefreshToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh with updated claims = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var refResp cliRefreshResponse
+	if err := json.NewDecoder(rec.Body).Decode(&refResp); err != nil {
+		t.Fatal(err)
+	}
+
+	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+refResp.AccessToken)
+	meRec := httptest.NewRecorder()
+	mux.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/me after refresh = %d %s, want 200", meRec.Code, meRec.Body.String())
+	}
+	var me meResponse
+	if err := json.NewDecoder(meRec.Body).Decode(&me); err != nil {
+		t.Fatal(err)
+	}
+	wantGroups := []string{"oidc:viewers", spec.GroupAuthenticated}
+	if me.User != "oidc:alice@example.com" || me.Name != "Alice Updated" || me.Email != "alice@example.com" || !slices.Equal(me.Groups, wantGroups) {
+		t.Fatalf("remapped /me = %+v, want user=oidc:alice@example.com name='Alice Updated' groups=%v", me, wantGroups)
+	}
+
+	// Rotated refresh token also carries the updated groups.
+	var rotatedPayload cliRefreshPayload
+	if err := codec.open(cliRefreshAAD, refResp.RefreshToken, &rotatedPayload); err != nil {
+		t.Fatalf("open rotated refresh token: %v", err)
+	}
+	if !slices.Equal(rotatedPayload.Session.Groups, wantGroups) || rotatedPayload.Session.Name != "Alice Updated" {
+		t.Fatalf("rotated refresh session = %+v, want groups=%v name='Alice Updated'", rotatedPayload.Session, wantGroups)
+	}
+
+	// 2. Refreshed ID token with a different User/subject must be rejected with 401.
+	nextClaims = map[string]any{
+		"email":          "bob@example.com",
+		"email_verified": true,
+		"name":           "Bob",
+		"groups":         []string{"admins"},
+	}
+	if rec := doRefresh(refResp.RefreshToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh with mismatched user = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+
+	// 3. Refreshed ID token failing claim validation (unverified email) must be rejected with 401.
+	nextClaims = map[string]any{
+		"email":          "alice@example.com",
+		"email_verified": false,
+		"groups":         []string{"viewers"},
+	}
+	if rec := doRefresh(refResp.RefreshToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh with unverified email = %d %s, want 401", rec.Code, rec.Body.String())
 	}
 }

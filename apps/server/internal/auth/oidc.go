@@ -15,6 +15,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"github.com/moonrakeproject/moonrake/packages/core/spec"
 )
 
 // flowTTL is how long a login may take at the identity provider.
@@ -218,12 +220,20 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 // Refresh exchanges refreshToken for a fresh, verified ID token (and optional
 // rotated refresh token) from the OIDC provider.
 func (o *OIDC) Refresh(ctx context.Context, sid, refreshToken string) (TokenSet, error) {
+	ts, _, err := o.RefreshWithIdentity(ctx, sid, refreshToken)
+	return ts, err
+}
+
+// RefreshWithIdentity exchanges refreshToken for a fresh, verified ID token
+// (and optional rotated refresh token) from the OIDC provider and re-maps the
+// refreshed ID token claims into a spec.Identity.
+func (o *OIDC) RefreshWithIdentity(ctx context.Context, sid, refreshToken string) (TokenSet, spec.Identity, error) {
 	if refreshToken == "" {
-		return TokenSet{}, errors.New("auth: no refresh token")
+		return TokenSet{}, spec.Identity{}, errors.New("auth: no refresh token")
 	}
 	verifier, conf, err := o.ensure(ctx)
 	if err != nil {
-		return TokenSet{}, err
+		return TokenSet{}, spec.Identity{}, err
 	}
 	reqCtx := o.context(ctx)
 	// Force oauth2.TokenSource to use the refresh token by supplying an
@@ -234,15 +244,23 @@ func (o *OIDC) Refresh(ctx context.Context, sid, refreshToken string) (TokenSet,
 	})
 	tok, err := src.Token()
 	if err != nil {
-		return TokenSet{}, fmt.Errorf("auth: refresh token exchange: %w", err)
+		return TokenSet{}, spec.Identity{}, fmt.Errorf("auth: refresh token exchange: %w", err)
 	}
 	rawID, _ := tok.Extra("id_token").(string)
 	if rawID == "" {
-		return TokenSet{}, errors.New("auth: refresh response did not include an id_token")
+		return TokenSet{}, spec.Identity{}, errors.New("auth: refresh response did not include an id_token")
 	}
 	idToken, err := verifier.Verify(reqCtx, rawID)
 	if err != nil {
-		return TokenSet{}, fmt.Errorf("auth: verify refreshed id token: %w", err)
+		return TokenSet{}, spec.Identity{}, fmt.Errorf("auth: verify refreshed id token: %w", err)
+	}
+	var claims map[string]any
+	if err := idToken.Claims(&claims); err != nil {
+		return TokenSet{}, spec.Identity{}, fmt.Errorf("auth: decode refreshed id token claims: %w", err)
+	}
+	id, err := o.cfg.Claims.Identity(claims)
+	if err != nil {
+		return TokenSet{}, spec.Identity{}, err
 	}
 	nextRT := tok.RefreshToken
 	if nextRT == "" {
@@ -253,7 +271,7 @@ func (o *OIDC) Refresh(ctx context.Context, sid, refreshToken string) (TokenSet,
 		IDToken:       rawID,
 		IDTokenExpiry: idToken.Expiry,
 		RefreshToken:  nextRT,
-	}, nil
+	}, id, nil
 }
 
 // SafeRedirect returns target if it is a path on this site, else "/".
