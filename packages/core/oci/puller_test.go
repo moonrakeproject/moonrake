@@ -675,6 +675,445 @@ func TestPullerConcurrentFetch(t *testing.T) {
 	}
 }
 
+func TestPullerFetchAssetsDoesNotPoisonFetchCache(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		useDigest bool
+	}{
+		{name: "upgrade via digest ref", useDigest: true},
+		{name: "upgrade via tag ref", useDigest: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			regHandler := newTestRegistry()
+
+			var blobGets atomic.Int64
+			countingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+					blobGets.Add(1)
+				}
+				regHandler.ServeHTTP(w, r)
+			})
+
+			srv := httptest.NewServer(countingHandler)
+			defer srv.Close()
+
+			regHost := serverHost(t, srv.URL)
+			tagRef := regHost + "/moonrake/plugin-upgrade:1.0.0"
+
+			uiTar, err := BuildTarGz(map[string][]byte{
+				"entry.js": []byte("export const ui = true;\n"),
+			})
+			if err != nil {
+				t.Fatalf("BuildTarGz ui: %v", err)
+			}
+			migrationsTar, err := BuildTarGz(map[string][]byte{
+				"meta/_journal.json": []byte(`{"version":"1","entries":[]}`),
+				"b/0002_update.jq":   []byte(".\n"),
+			})
+			if err != nil {
+				t.Fatalf("BuildTarGz migrations: %v", err)
+			}
+			k8sTar, err := BuildTarGz(map[string][]byte{
+				"templates/deploy.yaml": []byte("kind: Deployment\n"),
+			})
+			if err != nil {
+				t.Fatalf("BuildTarGz runtime: %v", err)
+			}
+
+			pushedDigest, err := Push(ctx, tagRef, ArtifactInput{
+				Manifest:   sampleManifest("1.0"),
+				UI:         uiTar,
+				Migrations: migrationsTar,
+				RuntimeBundles: map[string][]byte{
+					"kubernetes": k8sTar,
+				},
+			}, PushOptions{Insecure: true})
+			if err != nil {
+				t.Fatalf("Push failed: %v", err)
+			}
+
+			digestRef := regHost + "/moonrake/plugin-upgrade@" + pushedDigest
+			fetchRef := tagRef
+			if tc.useDigest {
+				fetchRef = digestRef
+			}
+
+			cacheDir := t.TempDir()
+			puller := &Puller{CacheDir: cacheDir, Insecure: true}
+
+			// 1. FetchAssets first: pulls only manifest + UI (2 blobs), no .complete marker.
+			blobGets.Store(0)
+			assetsArt, err := puller.FetchAssets(ctx, fetchRef, nil)
+			if err != nil {
+				t.Fatalf("FetchAssets failed: %v", err)
+			}
+			if assetsArt.Digest != pushedDigest {
+				t.Fatalf("FetchAssets digest = %q, want %q", assetsArt.Digest, pushedDigest)
+			}
+			if got := blobGets.Load(); got != 2 {
+				t.Fatalf("FetchAssets performed %d blob GETs, want 2 (manifest + UI only)", got)
+			}
+			if got, err := assetsArt.ReadUIFile("entry.js"); err != nil || string(got) != "export const ui = true;\n" {
+				t.Fatalf("FetchAssets ReadUIFile = %q, err=%v", string(got), err)
+			}
+			if assetsArt.MigrationsDir() != "" {
+				t.Fatalf("FetchAssets unexpectedly extracted migrations: %s", assetsArt.MigrationsDir())
+			}
+			if assetsArt.RuntimeDir("kubernetes") != "" {
+				t.Fatalf("FetchAssets unexpectedly extracted runtime bundle: %s", assetsArt.RuntimeDir("kubernetes"))
+			}
+			if _, err := os.Stat(filepath.Join(assetsArt.Dir, fullCacheMarkerFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no %s marker after FetchAssets, err=%v", fullCacheMarkerFile, err)
+			}
+
+			// GetCached still reports the assets-only entry as cached.
+			if cached, hit, err := puller.GetCached(pushedDigest); err != nil || !hit || cached == nil {
+				t.Fatalf("GetCached after FetchAssets = (%v, %v, %v), want hit", cached, hit, err)
+			}
+
+			// Subsequent FetchAssets hits the assets-only cache with 0 blob GETs.
+			blobGets.Store(0)
+			if _, err := puller.FetchAssets(ctx, fetchRef, nil); err != nil {
+				t.Fatalf("second FetchAssets failed: %v", err)
+			}
+			if got := blobGets.Load(); got != 0 {
+				t.Fatalf("second FetchAssets performed %d blob GETs, want 0", got)
+			}
+
+			// 2. Full Fetch must NOT hit the assets-only cache; it must upgrade the cache dir.
+			blobGets.Store(0)
+			fullArt, err := puller.Fetch(ctx, fetchRef, nil)
+			if err != nil {
+				t.Fatalf("Fetch after FetchAssets failed: %v", err)
+			}
+			if fullArt.Digest != pushedDigest {
+				t.Fatalf("Fetch digest = %q, want %q", fullArt.Digest, pushedDigest)
+			}
+			if got := blobGets.Load(); got != 4 {
+				t.Fatalf("Fetch after FetchAssets performed %d blob GETs, want 4 (manifest + UI + migrations + runtime)", got)
+			}
+			if _, err := os.Stat(filepath.Join(fullArt.Dir, fullCacheMarkerFile)); err != nil {
+				t.Fatalf("expected %s marker after Fetch: %v", fullCacheMarkerFile, err)
+			}
+			if got, err := fullArt.ReadUIFile("entry.js"); err != nil || string(got) != "export const ui = true;\n" {
+				t.Fatalf("Fetch ReadUIFile = %q, err=%v", string(got), err)
+			}
+			if migDir := fullArt.MigrationsDir(); migDir == "" {
+				t.Fatal("Fetch after FetchAssets missing MigrationsDir()")
+			} else if got, err := os.ReadFile(filepath.Join(migDir, "b", "0002_update.jq")); err != nil || string(got) != ".\n" {
+				t.Fatalf("migration file = %q, err=%v", string(got), err)
+			}
+			if got, err := fullArt.ReadRuntimeFile("kubernetes", "templates/deploy.yaml"); err != nil || string(got) != "kind: Deployment\n" {
+				t.Fatalf("ReadRuntimeFile = %q, err=%v", string(got), err)
+			}
+
+			// Ensure no staging or backup directories were left behind.
+			entries, err := os.ReadDir(cacheDir)
+			if err != nil {
+				t.Fatalf("ReadDir(cacheDir): %v", err)
+			}
+			if len(entries) != 1 || entries[0].Name() != strings.TrimPrefix(pushedDigest, "sha256:") {
+				t.Fatalf("unexpected cacheDir entries after upgrade: %v", entries)
+			}
+
+			// 3. Subsequent Fetch and FetchAssets hit the upgraded full cache with 0 blob GETs.
+			blobGets.Store(0)
+			if _, err := puller.Fetch(ctx, tagRef, nil); err != nil {
+				t.Fatalf("cached Fetch failed: %v", err)
+			}
+			if _, err := puller.FetchAssets(ctx, tagRef, nil); err != nil {
+				t.Fatalf("cached FetchAssets after Fetch failed: %v", err)
+			}
+			if got := blobGets.Load(); got != 0 {
+				t.Fatalf("cached Fetch/FetchAssets performed %d blob GETs, want 0", got)
+			}
+
+			// 4. Offline by digest works for both Fetch and FetchAssets after upgrade.
+			srv.Close()
+			offlineFull, err := puller.Fetch(ctx, digestRef, nil)
+			if err != nil {
+				t.Fatalf("offline Fetch after upgrade failed: %v", err)
+			}
+			if offlineFull.MigrationsDir() == "" || offlineFull.RuntimeDir("kubernetes") == "" {
+				t.Fatal("offline Fetch missing migrations or runtime dir after upgrade")
+			}
+			if _, err := puller.FetchAssets(ctx, digestRef, nil); err != nil {
+				t.Fatalf("offline FetchAssets after upgrade failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestPullerFetchOfflineDoesNotHitAssetsOnlyCache(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	srv := httptest.NewServer(newTestRegistry())
+	defer srv.Close()
+
+	regHost := serverHost(t, srv.URL)
+	tagRef := regHost + "/moonrake/plugin-offline:1.0.0"
+
+	uiTar, err := BuildTarGz(map[string][]byte{"entry.js": []byte("export default 1;")})
+	if err != nil {
+		t.Fatalf("BuildTarGz ui: %v", err)
+	}
+	migrationsTar, err := BuildTarGz(map[string][]byte{"b/0002.jq": []byte(".\n")})
+	if err != nil {
+		t.Fatalf("BuildTarGz migrations: %v", err)
+	}
+
+	pushedDigest, err := Push(ctx, tagRef, ArtifactInput{
+		Manifest:   sampleManifest("1.0"),
+		UI:         uiTar,
+		Migrations: migrationsTar,
+	}, PushOptions{Insecure: true})
+	if err != nil {
+		t.Fatalf("Push failed: %v", err)
+	}
+
+	digestRef := regHost + "/moonrake/plugin-offline@" + pushedDigest
+	puller := &Puller{CacheDir: t.TempDir(), Insecure: true}
+
+	if _, err := puller.FetchAssets(ctx, digestRef, nil); err != nil {
+		t.Fatalf("FetchAssets failed: %v", err)
+	}
+
+	// Shut down registry: FetchAssets must still work offline, while Fetch must fail
+	// instead of returning the partial assets-only cache entry.
+	srv.Close()
+
+	if _, err := puller.FetchAssets(ctx, digestRef, nil); err != nil {
+		t.Fatalf("offline FetchAssets failed: %v", err)
+	}
+	if _, err := puller.Fetch(ctx, digestRef, nil); err == nil {
+		t.Fatal("offline Fetch unexpectedly succeeded on assets-only cache")
+	}
+}
+
+func TestPullerFetchFollowedByFetchAssets(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	regHandler := newTestRegistry()
+
+	var blobGets atomic.Int64
+	countingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+			blobGets.Add(1)
+		}
+		regHandler.ServeHTTP(w, r)
+	})
+
+	srv := httptest.NewServer(countingHandler)
+	t.Cleanup(srv.Close)
+
+	regHost := serverHost(t, srv.URL)
+	tagRef := regHost + "/moonrake/plugin-full-first:1.0.0"
+
+	uiTar, err := BuildTarGz(map[string][]byte{"entry.js": []byte("export default 1;")})
+	if err != nil {
+		t.Fatalf("BuildTarGz ui: %v", err)
+	}
+	migrationsTar, err := BuildTarGz(map[string][]byte{"b/0002.jq": []byte(".\n")})
+	if err != nil {
+		t.Fatalf("BuildTarGz migrations: %v", err)
+	}
+	k8sTar, err := BuildTarGz(map[string][]byte{"templates/deploy.yaml": []byte("kind: Deployment\n")})
+	if err != nil {
+		t.Fatalf("BuildTarGz runtime: %v", err)
+	}
+
+	pushedDigest, err := Push(ctx, tagRef, ArtifactInput{
+		Manifest:       sampleManifest("1.0"),
+		UI:             uiTar,
+		Migrations:     migrationsTar,
+		RuntimeBundles: map[string][]byte{"kubernetes": k8sTar},
+	}, PushOptions{Insecure: true})
+	if err != nil {
+		t.Fatalf("Push failed: %v", err)
+	}
+
+	puller := &Puller{CacheDir: t.TempDir(), Insecure: true}
+
+	fullArt, err := puller.Fetch(ctx, tagRef, nil)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if fullArt.MigrationsDir() == "" || fullArt.RuntimeDir("kubernetes") == "" {
+		t.Fatal("Fetch missing migrations or runtime dir")
+	}
+
+	blobGets.Store(0)
+	assetsArt, err := puller.FetchAssets(ctx, tagRef, nil)
+	if err != nil {
+		t.Fatalf("FetchAssets after Fetch failed: %v", err)
+	}
+	if got := blobGets.Load(); got != 0 {
+		t.Fatalf("FetchAssets after Fetch performed %d blob GETs, want 0", got)
+	}
+	if assetsArt.Digest != pushedDigest {
+		t.Fatalf("FetchAssets digest = %q, want %q", assetsArt.Digest, pushedDigest)
+	}
+	if _, err := os.Stat(filepath.Join(assetsArt.Dir, fullCacheMarkerFile)); err != nil {
+		t.Fatalf("expected %s marker to remain after FetchAssets: %v", fullCacheMarkerFile, err)
+	}
+	if assetsArt.MigrationsDir() == "" || assetsArt.RuntimeDir("kubernetes") == "" {
+		t.Fatal("full cache contents lost after FetchAssets")
+	}
+}
+
+func TestPullerConcurrentFetchAndFetchAssets(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		sharedInstance bool
+	}{
+		{name: "shared puller instance", sharedInstance: true},
+		{name: "distinct puller instances sharing cacheDir", sharedInstance: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			srv := httptest.NewServer(newTestRegistry())
+			t.Cleanup(srv.Close)
+
+			regHost := serverHost(t, srv.URL)
+			ref := regHost + "/moonrake/concurrent-mixed:1.0.0"
+
+			uiTar, err := BuildTarGz(map[string][]byte{"entry.js": []byte("export default 1;")})
+			if err != nil {
+				t.Fatalf("BuildTarGz ui: %v", err)
+			}
+			migrationsTar, err := BuildTarGz(map[string][]byte{"b/0002.jq": []byte(".\n")})
+			if err != nil {
+				t.Fatalf("BuildTarGz migrations: %v", err)
+			}
+			k8sTar, err := BuildTarGz(map[string][]byte{"templates/deploy.yaml": []byte("kind: Deployment\n")})
+			if err != nil {
+				t.Fatalf("BuildTarGz runtime: %v", err)
+			}
+
+			digest, err := Push(ctx, ref, ArtifactInput{
+				Manifest:       sampleManifest("1.0"),
+				UI:             uiTar,
+				Migrations:     migrationsTar,
+				RuntimeBundles: map[string][]byte{"kubernetes": k8sTar},
+			}, PushOptions{Insecure: true})
+			if err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+
+			cacheDir := t.TempDir()
+			sharedPuller := &Puller{CacheDir: cacheDir, Insecure: true}
+			getPuller := func() *Puller {
+				if tc.sharedInstance {
+					return sharedPuller
+				}
+				return &Puller{CacheDir: cacheDir, Insecure: true}
+			}
+
+			const workers = 8
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			errs := make(chan error, workers)
+
+			for i := range workers {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					p := getPuller()
+					<-start
+					if idx%2 == 0 {
+						art, fetchErr := p.Fetch(ctx, ref, nil)
+						if fetchErr != nil {
+							errs <- fetchErr
+							return
+						}
+						if art.Digest != digest || art.UIDir() == "" || art.MigrationsDir() == "" || art.RuntimeDir("kubernetes") == "" {
+							errs <- errors.New("concurrent Fetch returned incomplete artifact")
+						}
+					} else {
+						art, fetchErr := p.FetchAssets(ctx, ref, nil)
+						if fetchErr != nil {
+							errs <- fetchErr
+							return
+						}
+						if art.Digest != digest || art.UIDir() == "" {
+							errs <- errors.New("concurrent FetchAssets returned incomplete artifact")
+						}
+					}
+				}(i)
+			}
+
+			close(start)
+			wg.Wait()
+			close(errs)
+
+			for err := range errs {
+				t.Fatalf("concurrent Fetch/FetchAssets failed: %v", err)
+			}
+
+			// Final cache state must be complete with no leaked temp/backup dirs.
+			hexPart := strings.TrimPrefix(digest, "sha256:")
+			finalDir := filepath.Join(cacheDir, hexPart)
+			if _, err := os.Stat(filepath.Join(finalDir, fullCacheMarkerFile)); err != nil {
+				t.Fatalf("final cache dir missing %s marker: %v", fullCacheMarkerFile, err)
+			}
+			entries, err := os.ReadDir(cacheDir)
+			if err != nil {
+				t.Fatalf("ReadDir(cacheDir): %v", err)
+			}
+			if len(entries) != 1 || entries[0].Name() != hexPart {
+				t.Fatalf("unexpected cacheDir entries after concurrent mixed fetches: %v", entries)
+			}
+		})
+	}
+}
+
+func TestPullerUpgradeCacheDirRestoresBackupOnFailure(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	hexDigest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	finalDir := filepath.Join(cacheDir, hexDigest)
+	if err := os.MkdirAll(filepath.Join(finalDir, uiDirName), 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(finalDir, manifestFileName), []byte(`{"name":"suite"}`), 0o640); err != nil {
+		t.Fatalf("WriteFile manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(finalDir, uiDirName, "entry.js"), []byte("keep-me"), 0o640); err != nil {
+		t.Fatalf("WriteFile ui: %v", err)
+	}
+
+	puller := &Puller{CacheDir: cacheDir}
+	missingTmpDir := filepath.Join(cacheDir, ".tmp-does-not-exist")
+
+	if err := puller.upgradeCacheDir(missingTmpDir, finalDir, hexDigest); err == nil {
+		t.Fatal("upgradeCacheDir succeeded with missing tmpDir, want error")
+	}
+
+	// Original assets-only cache entry must be restored intact.
+	if got, err := os.ReadFile(filepath.Join(finalDir, uiDirName, "entry.js")); err != nil || string(got) != "keep-me" {
+		t.Fatalf("restored UI file = %q, err=%v, want keep-me", string(got), err)
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir(cacheDir): %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != hexDigest {
+		t.Fatalf("unexpected cacheDir entries after failed upgrade: %v", entries)
+	}
+}
+
 func TestManifestValidateUIEntry(t *testing.T) {
 	t.Parallel()
 
