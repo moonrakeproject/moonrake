@@ -346,3 +346,83 @@ func TestDeepMergeObjects(t *testing.T) {
 		t.Fatalf("merged backup = %+v", got["backup"])
 	}
 }
+
+func TestNormalizeAndMergeRejectTrailingJSON(t *testing.T) {
+	t.Parallel()
+
+	rejected := []struct {
+		name string
+		raw  string
+	}{
+		{name: "trailing object", raw: `{"a":1}{"b":2}`},
+		{name: "trailing object with space", raw: `{"a":1} {"b":2}`},
+		{name: "trailing number", raw: `{"a":1} 123`},
+		{name: "trailing string", raw: `{"a":1} "extra"`},
+		{name: "trailing boolean", raw: `{"a":1} true`},
+		{name: "trailing null", raw: `{"a":1} null`},
+		{name: "trailing garbage", raw: `{"a":1} xyz`},
+		{name: "null with trailing object", raw: `null {"a":1}`},
+	}
+
+	for _, tc := range rejected {
+		t.Run("NormalizeObject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := schema.NormalizeObject([]byte(tc.raw))
+			if err == nil {
+				t.Fatalf("NormalizeObject(%q) succeeded, want trailing JSON error", tc.raw)
+			}
+			if !strings.Contains(err.Error(), "unexpected trailing data") {
+				t.Fatalf("NormalizeObject(%q) error = %v, want substring %q", tc.raw, err, "unexpected trailing data")
+			}
+		})
+
+		t.Run("DeepMergeObjects/base/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := schema.DeepMergeObjects([]byte(tc.raw), []byte(`{"b":2}`))
+			if err == nil || !strings.Contains(err.Error(), "unexpected trailing data") {
+				t.Fatalf("DeepMergeObjects(base=%q) error = %v, want trailing JSON error", tc.raw, err)
+			}
+		})
+
+		t.Run("DeepMergeObjects/override/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := schema.DeepMergeObjects([]byte(`{"a":1}`), []byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), "unexpected trailing data") {
+				t.Fatalf("DeepMergeObjects(override=%q) error = %v, want trailing JSON error", tc.raw, err)
+			}
+		})
+	}
+
+	t.Run("accepts trailing whitespace", func(t *testing.T) {
+		t.Parallel()
+		got, err := schema.NormalizeObject([]byte("{\"a\":1}  \n\t "))
+		if err != nil {
+			t.Fatalf("NormalizeObject with trailing whitespace failed: %v", err)
+		}
+		if string(got) != `{"a":1}` {
+			t.Fatalf("NormalizeObject = %s, want %s", got, `{"a":1}`)
+		}
+
+		merged, err := schema.DeepMergeObjects([]byte("{\"a\":1}  \n\t "), []byte("{\"b\":2}\r\n\t "))
+		if err != nil {
+			t.Fatalf("DeepMergeObjects with trailing whitespace failed: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(merged, &m); err != nil {
+			t.Fatalf("unmarshal merged: %v", err)
+		}
+		if m["a"] != float64(1) || m["b"] != float64(2) {
+			t.Fatalf("merged = %+v, want a=1 b=2", m)
+		}
+	})
+
+	t.Run("rejects non-object JSON", func(t *testing.T) {
+		t.Parallel()
+		for _, raw := range []string{`[1,2]`, `"hello"`, `42`, `true`} {
+			_, err := schema.NormalizeObject([]byte(raw))
+			if err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+				t.Fatalf("NormalizeObject(%q) error = %v, want must be a JSON object", raw, err)
+			}
+		}
+	})
+}
