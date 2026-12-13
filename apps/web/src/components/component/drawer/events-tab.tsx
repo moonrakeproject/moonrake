@@ -11,15 +11,20 @@ import { useMemo, useState } from "react";
 import * as api from "@/lib/api";
 import { useComponentEventsStream } from "@/lib/api/events-stream";
 import { cn } from "@/lib/utils";
-import { isCriticalReason, isWarningReason } from "./events";
+import { componentEvents } from "./events";
 import { timeAgo } from "./timeline";
 
-function isWarningEvent(e: api.ComponentEvent): boolean {
-  return (
-    isCriticalReason(e.reason) ||
-    e.type === "Warning" ||
-    isWarningReason(e.reason)
-  );
+function formatEventTimeTitle(e: api.ComponentEvent): string {
+  const last = e.lastSeen ? new Date(e.lastSeen) : null;
+  const first = e.firstSeen ? new Date(e.firstSeen) : null;
+  const lastValid = last !== null && !Number.isNaN(last.getTime());
+  const firstValid = first !== null && !Number.isNaN(first.getTime());
+  if (e.count > 1 && firstValid && lastValid && e.firstSeen !== e.lastSeen) {
+    return `First seen ${first.toLocaleString()} · Last seen ${last.toLocaleString()}`;
+  }
+  if (lastValid) return last.toLocaleString();
+  if (firstValid) return first.toLocaleString();
+  return "";
 }
 
 function EventListSkeleton() {
@@ -55,12 +60,12 @@ export function EventList({
   const [warningsOnly, setWarningsOnly] = useState(false);
 
   const warningCount = useMemo(
-    () => events.filter(isWarningEvent).length,
+    () => events.filter(componentEvents.isAlert).length,
     [events],
   );
 
   const visibleEvents = useMemo(
-    () => (warningsOnly ? events.filter(isWarningEvent) : events),
+    () => (warningsOnly ? events.filter(componentEvents.isAlert) : events),
     [events, warningsOnly],
   );
 
@@ -148,31 +153,24 @@ export function EventList({
         <ScrollArea className="-mr-5 min-h-0 flex-1">
           <div className="divide-y divide-border/70 pr-5 [&>*:first-child]:pt-0">
             {visibleEvents.map((e) => {
-              const critical = isCriticalReason(e.reason);
-              const warning =
-                !critical &&
-                (e.type === "Warning" || isWarningReason(e.reason));
-              const badgeTone = critical
-                ? "critical"
-                : warning
-                  ? "warning"
-                  : "neutral";
-              const badgeLabel = e.type === "Warning" ? "Warning" : "Normal";
+              const title = componentEvents.title(e);
+              const ts = componentEvents.timestamp(e);
               return (
                 <div key={e.id} className="py-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={cn(
                         "text-[13px] font-medium tracking-[-0.01em]",
-                        critical && "text-severity-critical-text",
-                        warning && "text-severity-warning-text",
-                        !critical && !warning && "text-foreground",
+                        componentEvents.severityTextClass(e.severity),
                       )}
                     >
-                      {e.reason}
+                      {title}
                     </span>
-                    <StatusBadge tone={badgeTone} size="sm">
-                      {badgeLabel}
+                    <StatusBadge
+                      tone={componentEvents.severityTone(e.severity)}
+                      size="sm"
+                    >
+                      {componentEvents.severityLabel(e.severity)}
                     </StatusBadge>
                     {e.count > 1 && (
                       <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
@@ -180,13 +178,29 @@ export function EventList({
                       </span>
                     )}
                     <span className="font-mono text-[10.5px] text-muted-foreground/75">
-                      {e.involvedKind}
+                      {componentEvents.categoryLabel(e.category)}
                     </span>
+                    {e.rawReason && e.rawReason !== title && (
+                      <span
+                        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                        title={`Runtime reason: ${e.rawReason}`}
+                      >
+                        {e.rawReason}
+                      </span>
+                    )}
+                    {e.replica && (
+                      <span
+                        className="max-w-44 truncate font-mono text-[10.5px] text-muted-foreground/80"
+                        title={`Replica: ${e.replica}`}
+                      >
+                        {e.replica}
+                      </span>
+                    )}
                     <span
                       className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums"
-                      title={new Date(e.timestamp).toLocaleString()}
+                      title={formatEventTimeTitle(e)}
                     >
-                      {timeAgo(e.timestamp)}
+                      {timeAgo(ts)}
                     </span>
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-muted-foreground break-words">
@@ -217,7 +231,7 @@ export function EventsTab({
     enabled: !!project && !!env && !!component,
   });
   const ordered = useMemo(
-    () => [...(query.data ?? [])].reverse(),
+    () => [...(query.data ?? [])].sort(componentEvents.compareNewestFirst),
     [query.data],
   );
 

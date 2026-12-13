@@ -377,21 +377,37 @@ export interface EnvSecret {
 
 export interface LogLine {
   timestamp: string;
-  level: string;
+  level?: string;
   message: string;
-  pod: string;
-  container: string;
+  replica: string;
+  container?: string;
+  stream?: string;
 }
+
+export type EventCategory =
+  | "deploy"
+  | "image"
+  | "replica"
+  | "health"
+  | "scaling"
+  | "storage"
+  | "network"
+  | "runtime";
+
+export type EventSeverity = "info" | "warning" | "error";
 
 export interface ComponentEvent {
   id: string;
-  type: string;
-  reason: string;
+  kind: string;
+  category: EventCategory;
+  severity: EventSeverity;
+  title: string;
   message: string;
-  timestamp: string;
-  involvedKind: string;
-  involvedName: string;
+  replica?: string;
+  rawReason?: string;
   count: number;
+  firstSeen: string;
+  lastSeen: string;
 }
 
 export type PluginCapability =

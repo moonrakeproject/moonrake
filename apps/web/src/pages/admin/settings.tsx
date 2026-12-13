@@ -2,6 +2,7 @@ import {
   ActionButton,
   Button,
   CopyButton,
+  EmptyState,
   ErrorState,
   PageHeader,
   Skeleton,
@@ -106,6 +107,15 @@ export default function AdminSettings() {
             </div>
           ))}
         </div>
+      ) : settingsQuery.error instanceof api.ApiError &&
+        settingsQuery.error.status === 501 ? (
+        <EmptyState
+          framed
+          icon={<ShieldCheck weight="regular" />}
+          title="Not supported by this runtime"
+          description="Cluster authentication settings apply only to runtimes that support user authentication configuration."
+          data-testid="admin-settings-unsupported"
+        />
       ) : settingsQuery.isError || !settings ? (
         <ErrorState
           title="Unable to load settings"

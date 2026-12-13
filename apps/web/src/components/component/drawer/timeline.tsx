@@ -17,18 +17,11 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { useState } from "react";
+import type { ComponentEvent, EventCategory, EventSeverity } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { type KubeEventCategory, reasonCategory } from "./events";
+import { componentEvents } from "./events";
 
 // --- Types ---
-
-export interface KubeEvent {
-  id: string;
-  type: "Normal" | "Warning";
-  reason: string;
-  message: string;
-  timestamp: string;
-}
 
 export interface Deployment {
   id: string;
@@ -44,7 +37,7 @@ export interface Deployment {
   completedAt?: string;
   actor?: string;
   commit?: { sha: string; url?: string };
-  events: KubeEvent[];
+  events: ComponentEvent[];
 }
 
 export type ActionType =
@@ -64,13 +57,13 @@ export interface Action {
   message: string;
   timestamp: string;
   actor?: string;
-  events: KubeEvent[];
+  events: ComponentEvent[];
 }
 
 export type TimelineEntry =
   | { kind: "deployment"; deployment: Deployment }
   | { kind: "action"; action: Action }
-  | { kind: "event"; event: KubeEvent };
+  | { kind: "event"; event: ComponentEvent };
 
 export interface EventTimelineProps {
   entries: TimelineEntry[];
@@ -79,9 +72,9 @@ export interface EventTimelineProps {
 // --- Helpers ---
 
 export function timeAgo(timestamp: string): string {
-  const seconds = Math.floor(
-    (Date.now() - new Date(timestamp).getTime()) / 1000,
-  );
+  const ms = new Date(timestamp).getTime();
+  if (Number.isNaN(ms)) return "";
+  const seconds = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   if (seconds < 60) return "just now";
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
@@ -186,87 +179,84 @@ const actionIcon: Record<ActionType, React.ReactNode> = {
 
 // --- Event icons ---
 
+function eventSeverityIconClass(severity: EventSeverity): string {
+  if (severity === "error") return "size-3 text-severity-critical-text";
+  if (severity === "warning") return "size-3 text-severity-warning-text";
+  return "size-3 text-muted-foreground";
+}
+
 const categoryIcon: Record<
-  KubeEventCategory,
-  (warning: boolean) => React.ReactNode
+  EventCategory,
+  (severity: EventSeverity) => React.ReactNode
 > = {
-  container: (w) =>
-    w ? (
+  deploy: (severity) =>
+    severity === "info" ? (
+      <Check className={eventSeverityIconClass(severity)} weight="regular" />
+    ) : (
       <ArrowsClockwise
-        className="size-3 text-severity-warning-text"
-        weight="regular"
-      />
-    ) : (
-      <Check className="size-3 text-muted-foreground" weight="regular" />
-    ),
-  image: (w) =>
-    w ? (
-      <DownloadSimple
-        className="size-3 text-severity-warning-text"
-        weight="regular"
-      />
-    ) : (
-      <DownloadSimple
-        className="size-3 text-muted-foreground"
+        className={eventSeverityIconClass(severity)}
         weight="regular"
       />
     ),
-  probe: () => (
-    <Heartbeat className="size-3 text-severity-warning-text" weight="regular" />
+  image: (severity) => (
+    <DownloadSimple
+      className={eventSeverityIconClass(severity)}
+      weight="regular"
+    />
   ),
-  scheduling: (w) =>
-    w ? (
-      <CloudSlash
-        className="size-3 text-severity-warning-text"
+  replica: (severity) =>
+    severity === "info" ? (
+      <HardDrives
+        className={eventSeverityIconClass(severity)}
         weight="regular"
       />
     ) : (
-      <HardDrives className="size-3 text-muted-foreground" weight="regular" />
+      <ArrowsClockwise
+        className={eventSeverityIconClass(severity)}
+        weight="regular"
+      />
     ),
-  scaling: () => (
-    <ArrowsDownUp className="size-3 text-muted-foreground" weight="regular" />
+  health: (severity) => (
+    <Heartbeat className={eventSeverityIconClass(severity)} weight="regular" />
   ),
-  volume: (w) =>
-    w ? (
-      <HardDrive
-        className="size-3 text-severity-warning-text"
-        weight="regular"
-      />
+  scaling: (severity) => (
+    <ArrowsDownUp
+      className={eventSeverityIconClass(severity)}
+      weight="regular"
+    />
+  ),
+  storage: (severity) => (
+    <HardDrive className={eventSeverityIconClass(severity)} weight="regular" />
+  ),
+  network: (severity) =>
+    severity === "info" ? (
+      <Network className={eventSeverityIconClass(severity)} weight="regular" />
     ) : (
-      <HardDrive className="size-3 text-muted-foreground" weight="regular" />
-    ),
-  node: (w) =>
-    w ? (
-      <CloudSlash
-        className="size-3 text-severity-critical-text"
-        weight="regular"
-      />
-    ) : (
-      <HardDrives className="size-3 text-muted-foreground" weight="regular" />
-    ),
-  network: (w) =>
-    w ? (
       <WifiSlash
-        className="size-3 text-severity-warning-text"
+        className={eventSeverityIconClass(severity)}
+        weight="regular"
+      />
+    ),
+  runtime: (severity) =>
+    severity === "info" ? (
+      <RecordIcon
+        className={eventSeverityIconClass(severity)}
         weight="regular"
       />
     ) : (
-      <Network className="size-3 text-muted-foreground" weight="regular" />
+      <CloudSlash
+        className={eventSeverityIconClass(severity)}
+        weight="regular"
+      />
     ),
-  lifecycle: () => (
-    <RecordIcon className="size-3 text-muted-foreground" weight="regular" />
-  ),
-  unknown: () => (
-    <RecordIcon className="size-3 text-muted-foreground" weight="regular" />
-  ),
 };
 
 function eventIcon(
-  reason: string,
-  type: "Normal" | "Warning",
+  category: EventCategory,
+  severity: EventSeverity,
 ): React.ReactNode {
-  const cat = reasonCategory(reason);
-  return categoryIcon[cat](type === "Warning");
+  const render = categoryIcon[category] ?? categoryIcon.runtime;
+  return render(severity);
 }
 
 // --- Components ---
@@ -366,7 +356,7 @@ function DeploymentEntry({ deployment }: { deployment: Deployment }) {
       {open && hasEvents && (
         <div className="ml-4 pl-3 border-l border-border space-y-0 mb-1">
           {deployment.events.map((ev) => (
-            <KubeEventRow key={ev.id} event={ev} />
+            <EventRow key={ev.id} event={ev} />
           ))}
         </div>
       )}
@@ -423,7 +413,7 @@ function ActionEntry({ action }: { action: Action }) {
       {open && hasEvents && (
         <div className="ml-4 pl-3 border-l border-border space-y-0 mb-1">
           {action.events.map((ev) => (
-            <KubeEventRow key={ev.id} event={ev} />
+            <EventRow key={ev.id} event={ev} />
           ))}
         </div>
       )}
@@ -431,26 +421,37 @@ function ActionEntry({ action }: { action: Action }) {
   );
 }
 
-function KubeEventRow({ event }: { event: KubeEvent }) {
+function EventRow({ event }: { event: ComponentEvent }) {
+  const title = componentEvents.title(event);
+  const ts = componentEvents.timestamp(event);
   return (
     <div className="py-1 flex items-start gap-2">
       <span className="mt-0.5 shrink-0">
-        {eventIcon(event.reason, event.type)}
+        {eventIcon(event.category, event.severity)}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
-          <p
-            className={cn(
-              "text-[11px] font-medium",
-              event.type === "Warning"
-                ? "text-severity-warning-text"
-                : "text-muted-foreground",
+          <div className="flex min-w-0 items-center gap-1.5">
+            <p
+              className={cn(
+                "truncate text-[11px] font-medium",
+                event.severity === "error"
+                  ? "text-severity-critical-text"
+                  : event.severity === "warning"
+                    ? "text-severity-warning-text"
+                    : "text-muted-foreground",
+              )}
+            >
+              {title}
+            </p>
+            {event.replica && (
+              <span className="truncate font-mono text-[10px] text-muted-foreground/75">
+                {event.replica}
+              </span>
             )}
-          >
-            {event.reason}
-          </p>
+          </div>
           <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
-            {timeAgo(event.timestamp)}
+            {timeAgo(ts)}
           </span>
         </div>
         <p className="text-[10px] text-muted-foreground leading-snug">
@@ -478,7 +479,7 @@ export function EventTimeline({ entries }: EventTimelineProps) {
         if (entry.kind === "action") {
           return <ActionEntry key={entry.action.id} action={entry.action} />;
         }
-        return <KubeEventRow key={entry.event.id} event={entry.event} />;
+        return <EventRow key={entry.event.id} event={entry.event} />;
       })}
     </div>
   );

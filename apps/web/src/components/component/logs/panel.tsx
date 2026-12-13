@@ -38,21 +38,21 @@ export function LogsPanel({
   const entries = useMemo<LogEntry[]>(
     () =>
       (tail.data ?? []).map((line, i) => ({
-        id: `${line.timestamp}-${line.pod}-${i}`,
+        id: `${line.timestamp}-${line.replica}-${i}`,
         timestamp: line.timestamp,
         message: line.message,
         level: line.level,
-        source: line.pod,
+        source: line.replica,
       })),
     [tail.data],
   );
 
   const sourceCount = useMemo(() => {
-    const pods = new Set<string>();
+    const replicas = new Set<string>();
     for (const entry of entries) {
-      if (entry.source) pods.add(entry.source);
+      if (entry.source) replicas.add(entry.source);
     }
-    return pods.size;
+    return replicas.size;
   }, [entries]);
 
   const [sourceOverride, setSourceOverride] = useState<boolean | null>(null);

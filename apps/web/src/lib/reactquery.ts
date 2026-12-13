@@ -6,10 +6,11 @@ import { ApiError } from "./api/errors";
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // Missing access and sessions do not fix themselves on retry.
+      // Missing access, unsupported runtime features, and sessions do not fix themselves on retry.
       retry: (count, err) =>
-        !(err instanceof ApiError && [401, 403, 404].includes(err.status)) &&
-        count < 3,
+        !(
+          err instanceof ApiError && [401, 403, 404, 501].includes(err.status)
+        ) && count < 3,
     },
     mutations: {
       onError: (err: Error) => {
