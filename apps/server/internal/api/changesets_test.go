@@ -962,3 +962,405 @@ func TestChangesetCapabilitiesExposed(t *testing.T) {
 			adminCaps.Capabilities["changesets.read"], adminCaps.Capabilities["changesets.write"])
 	}
 }
+
+func TestChangesetDeployEnforcesInstanceSubresourceRBAC(t *testing.T) {
+	base := "/api/projects/demo/environments/staging/changeset"
+	initialReplicas := int32(2)
+
+	seedInstance := func() spec.Instance {
+		r := initialReplicas
+		return spec.Instance{
+			Name:        "api",
+			Project:     "demo",
+			Environment: "staging",
+			Spec: spec.InstanceSpec{
+				Component: "api",
+				Provider:  "k8s",
+				Replicas:  &r,
+				Resources: &spec.Resources{CPU: "100m"},
+				Domains:   []string{"initial.example.com"},
+				Settings:  json.RawMessage(`{"k":"v"}`),
+			},
+		}
+	}
+
+	envRule := func(action string, resource ...string) testRule {
+		res := ""
+		if len(resource) > 0 {
+			res = resource[0]
+		}
+		return testRule{
+			Subject:     alice.User,
+			Action:      action,
+			Level:       driver.ScopeEnvironment,
+			Project:     "demo",
+			Environment: "staging",
+			Resource:    res,
+		}
+	}
+
+	tests := []struct {
+		name   string
+		patch  map[string]any
+		policy testPolicy
+		want   int
+		verify func(t *testing.T, inst spec.Instance)
+	}{
+		{
+			name:  "release denied without instances.deploy even with instances.write and instances.scale",
+			patch: map[string]any{"release": map[string]any{"type": "track"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release != nil {
+					t.Fatalf("expected release untouched, got %+v", inst.Spec.Release)
+				}
+			},
+		},
+		{
+			name:  "release allowed with instances.deploy on matching instance",
+			patch: map[string]any{"release": map[string]any{"type": "track"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release == nil || inst.Spec.Release.Type != spec.ReleaseTrack {
+					t.Fatalf("expected release=track, got %+v", inst.Spec.Release)
+				}
+			},
+		},
+		{
+			name:  "release denied when instances.deploy is scoped to a different instance",
+			patch: map[string]any{"release": map[string]any{"type": "track"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy, "other"),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release != nil {
+					t.Fatalf("expected release untouched, got %+v", inst.Spec.Release)
+				}
+			},
+		},
+		{
+			name:  "replicas denied without instances.scale even with instances.write and instances.deploy",
+			patch: map[string]any{"replicas": 5},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesDeploy),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas == nil || *inst.Spec.Replicas != initialReplicas {
+					t.Fatalf("expected replicas=%d untouched, got %v", initialReplicas, inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "replicas allowed with instances.scale",
+			patch: map[string]any{"replicas": 5},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesScale, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas == nil || *inst.Spec.Replicas != 5 {
+					t.Fatalf("expected replicas=5, got %v", inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "clearReplicas denied without instances.scale",
+			patch: map[string]any{"clearReplicas": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesDeploy),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas == nil || *inst.Spec.Replicas != initialReplicas {
+					t.Fatalf("expected replicas=%d untouched, got %v", initialReplicas, inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "clearReplicas allowed with instances.scale",
+			patch: map[string]any{"clearReplicas": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesScale, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas != nil {
+					t.Fatalf("expected replicas cleared, got %d", *inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "domains denied without instances.write even with deploy and scale",
+			patch: map[string]any{"domains": []string{"evil.example.com"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if !slices.Equal(inst.Spec.Domains, []string{"initial.example.com"}) {
+					t.Fatalf("expected domains untouched, got %v", inst.Spec.Domains)
+				}
+			},
+		},
+		{
+			name:  "env denied without instances.write",
+			patch: map[string]any{"env": []map[string]any{{"name": "A", "value": "1"}}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if len(inst.Spec.Env) != 0 {
+					t.Fatalf("expected env untouched, got %+v", inst.Spec.Env)
+				}
+			},
+		},
+		{
+			name:  "provider denied without instances.write",
+			patch: map[string]any{"provider": "aws"},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Provider != "k8s" {
+					t.Fatalf("expected provider untouched, got %q", inst.Spec.Provider)
+				}
+			},
+		},
+		{
+			name:  "resources denied without instances.write",
+			patch: map[string]any{"resources": map[string]any{"cpu": "500m"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Resources == nil || inst.Spec.Resources.CPU != "100m" {
+					t.Fatalf("expected resources untouched, got %+v", inst.Spec.Resources)
+				}
+			},
+		},
+		{
+			name:  "clearResources denied without instances.write",
+			patch: map[string]any{"clearResources": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Resources == nil || inst.Spec.Resources.CPU != "100m" {
+					t.Fatalf("expected resources untouched, got %+v", inst.Spec.Resources)
+				}
+			},
+		},
+		{
+			name:  "clearSettings denied without instances.write",
+			patch: map[string]any{"clearSettings": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if string(inst.Spec.Settings) != `{"k":"v"}` {
+					t.Fatalf("expected settings untouched, got %s", string(inst.Spec.Settings))
+				}
+			},
+		},
+		{
+			name:  "config fields allowed with instances.write",
+			patch: map[string]any{"domains": []string{"updated.example.com"}, "clearResources": true, "clearSettings": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if !slices.Equal(inst.Spec.Domains, []string{"updated.example.com"}) || inst.Spec.Resources != nil || len(inst.Spec.Settings) != 0 {
+					t.Fatalf("unexpected updated instance spec: %+v", inst.Spec)
+				}
+			},
+		},
+		{
+			name: "combined patch requires all matching permissions",
+			patch: map[string]any{
+				"release":  map[string]any{"type": "track"},
+				"replicas": 4,
+				"domains":  []string{"combo.example.com"},
+			},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				// Missing ActionInstancesScale
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release != nil || *inst.Spec.Replicas != initialReplicas || !slices.Equal(inst.Spec.Domains, []string{"initial.example.com"}) {
+					t.Fatalf("expected instance completely untouched on combined 403, got %+v", inst.Spec)
+				}
+			},
+		},
+		{
+			name: "combined patch succeeds when all matching permissions granted",
+			patch: map[string]any{
+				"release":  map[string]any{"type": "track"},
+				"replicas": 4,
+				"domains":  []string{"combo.example.com"},
+			},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite, "api"),
+				envRule(rbac.ActionInstancesDeploy, "api"),
+				envRule(rbac.ActionInstancesScale, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release == nil || inst.Spec.Release.Type != spec.ReleaseTrack ||
+					inst.Spec.Replicas == nil || *inst.Spec.Replicas != 4 ||
+					!slices.Equal(inst.Spec.Domains, []string{"combo.example.com"}) {
+					t.Fatalf("unexpected combined updated instance: %+v", inst.Spec)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(
+				t,
+				alice,
+				tc.policy,
+				project("demo"),
+				environment("demo", "staging"),
+				component("demo", "api"),
+				seedInstance(),
+			)
+			stageRec := s.do(t, http.MethodPut, base+"/changes/instance/api", map[string]any{
+				"operation": "update",
+				"patch":     tc.patch,
+			})
+			if stageRec.Code != http.StatusOK {
+				t.Fatalf("stage instance change = %d %s", stageRec.Code, stageRec.Body.String())
+			}
+
+			deployRec := s.do(t, http.MethodPost, base+"/deploy", nil)
+			if deployRec.Code != tc.want {
+				t.Fatalf("deploy = %d %s, want %d", deployRec.Code, deployRec.Body.String(), tc.want)
+			}
+
+			inst, err := s.state.Instances().Get(context.Background(), "demo", "staging", "api")
+			if err != nil {
+				t.Fatalf("get instance: %v", err)
+			}
+			tc.verify(t, inst)
+
+			if tc.want == http.StatusForbidden {
+				// Staged changeset must remain intact when deploy is rejected.
+				cs, err := s.state.Changesets().Get(context.Background(), "demo", "staging")
+				if err != nil || len(cs.Changes) != 1 {
+					t.Fatalf("expected changeset preserved on 403, got cs=%+v err=%v", cs, err)
+				}
+			}
+		})
+	}
+
+	// Pre-flight check must reject an unauthorized instance change before applying
+	// earlier-priority changes (like environment updates) in the same changeset.
+	t.Run("preflight blocks earlier changes when instance subresource permission is missing", func(t *testing.T) {
+		policy := testPolicy{
+			envRule(rbac.ActionChangesetsWrite),
+			envRule(rbac.ActionEnvironmentsUpdate),
+			envRule(rbac.ActionInstancesWrite),
+			// Missing ActionInstancesDeploy
+		}
+		s := newTestServer(
+			t,
+			alice,
+			policy,
+			project("demo"),
+			environment("demo", "staging"),
+			component("demo", "api"),
+			seedInstance(),
+		)
+		if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+			"operation": "update",
+			"patch":     map[string]any{"displayName": "Mutated"},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage env = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/instance/api", map[string]any{
+			"operation": "update",
+			"patch":     map[string]any{"release": map[string]any{"type": "track"}},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage instance = %d %s", rec.Code, rec.Body.String())
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("deploy = %d %s, want 403", rec.Code, rec.Body.String())
+		}
+		var errResp struct {
+			Details api.DeployChangesetFailure `json:"details"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("decode error details: %v", err)
+		}
+		if len(errResp.Details.Applied) != 0 ||
+			errResp.Details.Failed.Kind != spec.StagedKindInstance ||
+			errResp.Details.Failed.Name != "api" ||
+			len(errResp.Details.Remaining) != 2 {
+			t.Fatalf("unexpected preflight failure details: %+v", errResp.Details)
+		}
+
+		// Neither environment nor instance was mutated, and both staged changes remain.
+		envObj, err := s.state.Environments().Get(context.Background(), "demo", "staging")
+		if err != nil {
+			t.Fatalf("get env: %v", err)
+		}
+		if envObj.Spec.DisplayName == "Mutated" {
+			t.Fatalf("expected environment not to be mutated when preflight failed")
+		}
+		inst, err := s.state.Instances().Get(context.Background(), "demo", "staging", "api")
+		if err != nil {
+			t.Fatalf("get instance: %v", err)
+		}
+		if inst.Spec.Release != nil {
+			t.Fatalf("expected instance release untouched, got %+v", inst.Spec.Release)
+		}
+		cs, err := s.state.Changesets().Get(context.Background(), "demo", "staging")
+		if err != nil || len(cs.Changes) != 2 {
+			t.Fatalf("expected both staged changes preserved, got cs=%+v err=%v", cs, err)
+		}
+	})
+}

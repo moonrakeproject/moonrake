@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	changesetSecretsName       = "changeset-pending-secrets"
-	legacyEnvVarsSecretName    = "moonrake-env-vars"
+	changesetSecretsName    = "changeset-pending-secrets"
+	legacyEnvVarsSecretName = "moonrake-env-vars"
 )
 
 var (
@@ -1036,6 +1036,25 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 	}
 
 	ordered := sortChangesForDeploy(cs.Changes)
+	for _, ch := range ordered {
+		if ch.Kind != spec.StagedKindInstance {
+			continue
+		}
+		var req patchInstanceRequest
+		err := decodeStrictJSON(ch.Patch, &req)
+		if err == nil {
+			err = h.require(ctx, req.permissionsFor(project, env, ch.Name)...)
+		}
+		if err != nil {
+			ae := apierr.FromDriver(err)
+			ae.Details = DeployChangesetFailure{
+				Applied:   toDeployChangeRefs(nil),
+				Failed:    toDeployChangeRef(ch),
+				Remaining: toDeployChangeRefs(ordered),
+			}
+			return ae
+		}
+	}
 	id := identity(ctx)
 	createdComponents := make(map[string]bool)
 	applied := make([]spec.StagedChange, 0, len(ordered))
@@ -1195,6 +1214,9 @@ func (h *Handler) applyStagedChange(
 	case spec.StagedKindInstance:
 		var req patchInstanceRequest
 		if err := decodeStrictJSON(ch.Patch, &req); err != nil {
+			return err
+		}
+		if err := h.require(ctx, req.permissionsFor(project, env, ch.Name)...); err != nil {
 			return err
 		}
 		var (

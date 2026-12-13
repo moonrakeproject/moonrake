@@ -143,20 +143,27 @@ type patchInstanceRequest struct {
 	Domains        *[]string        `json:"domains,omitempty"`
 }
 
+// permissionsFor returns what the patch needs for a target instance: deploy for
+// the release, scale for replicas, and write for everything else.
+func (req patchInstanceRequest) permissionsFor(project, env, instance string) []driver.Permission {
+	envScope := driver.Scope{Level: driver.ScopeEnvironment, Project: project, Environment: env}
+	var perms []driver.Permission
+	if req.Release != nil {
+		perms = append(perms, driver.Permission{Action: rbac.ActionInstancesDeploy, Scope: envScope, Resource: instance})
+	}
+	if req.Replicas != nil || req.ClearReplicas {
+		perms = append(perms, driver.Permission{Action: rbac.ActionInstancesScale, Scope: envScope, Resource: instance})
+	}
+	if req.Provider != nil || req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
+		perms = append(perms, driver.Permission{Action: rbac.ActionInstancesWrite, Scope: envScope, Resource: instance})
+	}
+	return perms
+}
+
 // permissions returns what the patch needs: deploy for the release, scale for
 // replicas, and write for everything else.
 func (req patchInstanceRequest) permissions(r *http.Request) []driver.Permission {
-	var perms []driver.Permission
-	if req.Release != nil {
-		perms = append(perms, deployInstances.permission(r))
-	}
-	if req.Replicas != nil || req.ClearReplicas {
-		perms = append(perms, scaleInstances.permission(r))
-	}
-	if req.Provider != nil || req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
-		perms = append(perms, patchInstances.permission(r))
-	}
-	return perms
+	return req.permissionsFor(r.PathValue("project"), r.PathValue("env"), r.PathValue("instance"))
 }
 
 func (h *Handler) applyInstancePatch(

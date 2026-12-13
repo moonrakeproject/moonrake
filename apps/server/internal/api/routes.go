@@ -193,6 +193,7 @@ func (h *Handler) Routes() []route {
 		{pattern: "PUT /api/projects/{project}/environments/{env}/changeset/changes/{kind}/{name}", handler: h.stageEnvChange, rules: []rule{writeChangeset}, mutating: true},
 		{pattern: "DELETE /api/projects/{project}/environments/{env}/changeset/changes/{kind}/{name}", handler: h.discardEnvChange, rules: []rule{writeChangeset}, mutating: true},
 		{pattern: "DELETE /api/projects/{project}/environments/{env}/changeset", handler: h.discardEnvChangeset, rules: []rule{writeChangeset}, mutating: true},
+		// Deploying staged instance changes also requires matching instance permissions; the handler enforces them.
 		{pattern: "POST /api/projects/{project}/environments/{env}/changeset/deploy", handler: h.deployEnvChangeset, rules: []rule{writeChangeset}, mutating: true},
 		{pattern: "GET /api/sse/projects/{project}/environments/{env}/changeset", handler: h.streamEnvChangeset, rules: []rule{readChangeset, watchChangeset}},
 
