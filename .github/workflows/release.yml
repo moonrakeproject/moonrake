@@ -48,11 +48,13 @@ jobs:
           go-version-file: runtimes/kubernetes/go.mod
           cache: false
 
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
       - run: pnpm install --frozen-lockfile
 
       - name: Build internal SDK/UI/CLI packages and link workspace bins
         run: |
-          pnpm --filter @moonrake/plugin --filter @moonrake/ui --filter @moonrake/cli build
+          pnpm --filter @moonrake/plugin --filter @moonrake/kubernetes --filter @moonrake/ui --filter @moonrake/cli build
           pnpm install --offline --frozen-lockfile
 
       - run: pnpm nx run-many -t lint -t build -t test --parallel=3
@@ -260,9 +262,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build publishable packages
-        run: pnpm --filter @moonrake/plugin --filter @moonrake/ui --filter @moonrake/cli build
+        run: pnpm --filter @moonrake/plugin --filter @moonrake/kubernetes --filter @moonrake/ui --filter @moonrake/cli build
 
-      - name: Stage @moonrake/plugin, @moonrake/ui, and @moonrake/cli via npm Trusted Publishing
+      - name: Stage @moonrake/plugin, @moonrake/kubernetes, @moonrake/ui, and @moonrake/cli via npm Trusted Publishing
         run: |
           set -euo pipefail
           case "${VERSION}" in
@@ -271,10 +273,10 @@ jobs:
             *-rc.*) npm_tag="rc" ;;
             *) npm_tag="latest" ;;
           esac
-          for pkg in packages/plugin packages/ui packages/cli; do
+          for pkg in packages/plugin packages/kubernetes packages/ui packages/cli; do
             npm stage publish "./${pkg}" --access public --tag "${npm_tag}"
           done
-          echo "::notice::Staged @moonrake/plugin, @moonrake/ui, and @moonrake/cli (${VERSION}) on npm. Approve them with 2FA on npmjs.com (or via 'npm stage list' / 'npm stage approve') to unblock plugin releases."
+          echo "::notice::Staged @moonrake/plugin, @moonrake/kubernetes, @moonrake/ui, and @moonrake/cli (${VERSION}) on npm. Approve them with 2FA on npmjs.com (or via 'npm stage list' / 'npm stage approve') to unblock plugin releases."
 
   wait-for-npm-approval:
     needs: [version, release-packages]
@@ -293,10 +295,10 @@ jobs:
       - name: Wait for staged packages to be approved on npm
         run: |
           set -euo pipefail
-          echo "::notice::Waiting up to 20 minutes for @moonrake/plugin, @moonrake/ui, and @moonrake/cli@${VERSION} to be approved on npm..."
+          echo "::notice::Waiting up to 20 minutes for @moonrake/plugin, @moonrake/kubernetes, @moonrake/ui, and @moonrake/cli@${VERSION} to be approved on npm..."
           for attempt in $(seq 1 80); do
             all_live=true
-            for pkg in @moonrake/plugin @moonrake/ui @moonrake/cli; do
+            for pkg in @moonrake/plugin @moonrake/kubernetes @moonrake/ui @moonrake/cli; do
               if [[ "$(npm view "${pkg}@${VERSION}" version 2>/dev/null || true)" != "${VERSION}" ]]; then
                 all_live=false
                 break
