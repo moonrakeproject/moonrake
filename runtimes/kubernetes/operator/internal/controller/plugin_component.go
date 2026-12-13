@@ -206,7 +206,7 @@ func encodeSettingsJSON(m map[string]any) (*apiextensionsv1.JSON, error) {
 
 // deepMergeMaps returns a new map with override recursively merged over base.
 func deepMergeMaps(base, override map[string]any) map[string]any {
-	out := make(map[string]any, len(base)+len(override))
+	out := make(map[string]any, max(len(base), len(override)))
 	for k, v := range base {
 		out[k] = cloneJSONValue(v)
 	}
