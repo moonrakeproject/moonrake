@@ -7,11 +7,13 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -991,5 +993,189 @@ func TestCLIBearerAuthPreservesRotatingOIDCRefreshToken(t *testing.T) {
 	}
 	if rotatedPayload.OIDCRefreshToken != "oidc-rt-3" {
 		t.Fatalf("second rotated OIDCRefreshToken = %q, want oidc-rt-3", rotatedPayload.OIDCRefreshToken)
+	}
+}
+
+func TestCLIDeviceStoreCapAndExpiry(t *testing.T) {
+	var store cliDeviceStore
+	start := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	_, challenge := makePKCE()
+
+	var first *cliDeviceEntry
+	for i := range maxPendingCLIDevices {
+		entry, err := store.create(challenge, start)
+		if err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+		if i == 0 {
+			first = entry
+		}
+	}
+
+	// Exceeding maxPendingCLIDevices fails with errTooManyPendingDevices.
+	if _, err := store.create(challenge, start); !errors.Is(err, errTooManyPendingDevices) {
+		t.Fatalf("create at cap err = %v, want %v", err, errTooManyPendingDevices)
+	}
+	if len(store.byDevice) != maxPendingCLIDevices || len(store.byUser) != maxPendingCLIDevices {
+		t.Fatalf("store sizes = (%d, %d), want (%d, %d)", len(store.byDevice), len(store.byUser), maxPendingCLIDevices, maxPendingCLIDevices)
+	}
+
+	// Consuming an approved entry frees a slot immediately.
+	if !store.approveByUserCode(first.userCode, Session{User: "admin"}, TokenSet{}, start) {
+		t.Fatal("expected approveByUserCode to succeed")
+	}
+	if _, found, pkceOK, approved := store.poll(first.deviceCode, challenge, start); !found || !pkceOK || !approved {
+		t.Fatalf("poll approved = (%v,%v,%v), want (true,true,true)", found, pkceOK, approved)
+	}
+	if _, err := store.create(challenge, start); err != nil {
+		t.Fatalf("create after poll freed slot: %v", err)
+	}
+	if _, err := store.create(challenge, start); !errors.Is(err, errTooManyPendingDevices) {
+		t.Fatalf("create back at cap err = %v, want %v", err, errTooManyPendingDevices)
+	}
+
+	// Advancing past cliDeviceTTL cleans up expired entries and allows new ones.
+	afterExpiry := start.Add(cliDeviceTTL)
+	if _, err := store.create(challenge, afterExpiry); err != nil {
+		t.Fatalf("create after TTL expiry: %v", err)
+	}
+	if len(store.byDevice) != 1 || len(store.byUser) != 1 {
+		t.Fatalf("store sizes after expiry cleanup = (%d, %d), want (1, 1)", len(store.byDevice), len(store.byUser))
+	}
+}
+
+func TestCLIStartLimiterBoundedMemory(t *testing.T) {
+	var lim cliStartLimiter
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// Per-IP limit allows cliStartRateLimit requests and rejects the next.
+	for i := range cliStartRateLimit {
+		ok, retryAfter := lim.allow("10.0.0.1", now)
+		if !ok || retryAfter != 0 {
+			t.Fatalf("request %d = (%v, %v), want (true, 0)", i+1, ok, retryAfter)
+		}
+	}
+	ok, retryAfter := lim.allow("10.0.0.1", now.Add(15*time.Second))
+	if ok || retryAfter != cliStartRateWindow-15*time.Second {
+		t.Fatalf("over-limit = (%v, %v), want (false, %v)", ok, retryAfter, cliStartRateWindow-15*time.Second)
+	}
+
+	// Filling up to cliStartMaxTrackedIPs caps tracked buckets and rejects new IPs within the window.
+	for i := 0; i < cliStartMaxTrackedIPs-1; i++ {
+		ip := fmt.Sprintf("10.1.%d.%d", (i>>8)&0xff, i&0xff)
+		if allowed, _ := lim.allow(ip, now); !allowed {
+			t.Fatalf("distinct IP %d (%s) unexpectedly rejected", i, ip)
+		}
+	}
+	if len(lim.windows) != cliStartMaxTrackedIPs {
+		t.Fatalf("tracked IPs = %d, want %d", len(lim.windows), cliStartMaxTrackedIPs)
+	}
+	if allowed, retry := lim.allow("192.0.2.1", now.Add(10*time.Second)); allowed || retry <= 0 {
+		t.Fatalf("new IP beyond cliStartMaxTrackedIPs = (%v, %v), want (false, >0)", allowed, retry)
+	}
+	if len(lim.windows) != cliStartMaxTrackedIPs {
+		t.Fatalf("tracked IPs grew past cap: %d", len(lim.windows))
+	}
+
+	// After the rate window elapses, stale entries are pruned and new IPs are admitted again.
+	afterWindow := now.Add(cliStartRateWindow)
+	if allowed, retry := lim.allow("192.0.2.1", afterWindow); !allowed || retry != 0 {
+		t.Fatalf("new IP after window expiry = (%v, %v), want (true, 0)", allowed, retry)
+	}
+	if len(lim.windows) != 1 {
+		t.Fatalf("tracked IPs after prune = %d, want 1", len(lim.windows))
+	}
+}
+
+func TestCLIStartPostRateLimit(t *testing.T) {
+	svc, mux, _ := newTestCLIService(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	svc.Codec.now = func() time.Time { return now }
+
+	_, challenge := makePKCE()
+	validBody, _ := json.Marshal(map[string]string{"challenge": challenge})
+
+	doStart := func(remoteAddr string, body []byte, xff string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/auth/cli/start", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Exhaust per-IP limit across rotating source ports and spoofed X-Forwarded-For values.
+	for i := range cliStartRateLimit {
+		rec := doStart(fmt.Sprintf("10.0.0.1:%d", 10000+i), validBody, fmt.Sprintf("203.0.113.%d", i+1))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d = %d %s, want 200", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Next request from the same IP is rejected with 429 and Retry-After even with invalid JSON
+	// (proving rate limiting runs before decoding).
+	now = now.Add(10 * time.Second)
+	rec := doStart("10.0.0.1:20000", []byte("{invalid-json"), "198.51.100.99")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over-limit status = %d %s, want 429", rec.Code, rec.Body.String())
+	}
+	retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	if err != nil || retryAfter != 50 {
+		t.Fatalf("Retry-After = %q (err=%v), want 50", rec.Header().Get("Retry-After"), err)
+	}
+
+	// A different client IP is unaffected.
+	otherRec := doStart("10.0.0.2:30000", validBody, "")
+	if otherRec.Code != http.StatusOK {
+		t.Fatalf("different IP status = %d %s, want 200", otherRec.Code, otherRec.Body.String())
+	}
+
+	// Advancing past the rate window allows the original IP again.
+	now = now.Add(cliStartRateWindow)
+	recoveredRec := doStart("10.0.0.1:20001", validBody, "")
+	if recoveredRec.Code != http.StatusOK {
+		t.Fatalf("status after window reset = %d %s, want 200", recoveredRec.Code, recoveredRec.Body.String())
+	}
+}
+
+func TestCLIStartPostPendingDeviceCap(t *testing.T) {
+	svc, mux, _ := newTestCLIService(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	svc.Codec.now = func() time.Time { return now }
+
+	_, challenge := makePKCE()
+	for i := range maxPendingCLIDevices {
+		if _, err := svc.cliDevices.create(challenge, now); err != nil {
+			t.Fatalf("seed device %d: %v", i, err)
+		}
+	}
+
+	body, _ := json.Marshal(map[string]string{"challenge": challenge})
+	doStart := func(remoteAddr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/auth/cli/start", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Fresh IP still gets HTTP 429 when global pending device capacity is full.
+	rec := doStart("10.0.1.1:40000")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status at global cap = %d %s, want 429", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header when pending device cap is reached")
+	}
+
+	// Once pending entries expire, POST /api/auth/cli/start succeeds again.
+	now = now.Add(cliDeviceTTL)
+	recAfter := doStart("10.0.1.2:40001")
+	if recAfter.Code != http.StatusOK {
+		t.Fatalf("status after expiry = %d %s, want 200", recAfter.Code, recAfter.Body.String())
 	}
 }

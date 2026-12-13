@@ -34,9 +34,16 @@ const (
 	cliDeviceTTL          = 10 * time.Minute
 	cliDevicePollInterval = 2
 
+	maxPendingCLIDevices  = 1024
+	cliStartRateLimit     = 20
+	cliStartRateWindow    = time.Minute
+	cliStartMaxTrackedIPs = 4096
+
 	cliMinPort = 1024
 	cliMaxPort = 65535
 )
+
+var errTooManyPendingDevices = errors.New("auth: too many pending device authorizations")
 
 const userCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -146,6 +153,9 @@ func (d *cliDeviceStore) create(challenge string, now time.Time) (*cliDeviceEntr
 		d.byUser = make(map[string]string)
 	}
 	d.cleanupLocked(now)
+	if len(d.byDevice) >= maxPendingCLIDevices {
+		return nil, errTooManyPendingDevices
+	}
 
 	dc := base64.RawURLEncoding.EncodeToString(randomBytes(32))
 	var uc string
@@ -370,7 +380,71 @@ func (s *Service) cliStartGet(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+// cliStartLimiter enforces a per-IP fixed-window rate limit for
+// POST /api/auth/cli/start while bounding tracked IPs in memory.
+type cliStartLimiter struct {
+	mu          sync.Mutex
+	windows     map[string]*window
+	lastCleanup time.Time
+}
+
+func (l *cliStartLimiter) pruneLocked(now time.Time) {
+	for ip, w := range l.windows {
+		if !now.Before(w.start.Add(cliStartRateWindow)) {
+			delete(l.windows, ip)
+		}
+	}
+	l.lastCleanup = now
+}
+
+func (l *cliStartLimiter) allow(ip string, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.windows == nil {
+		l.windows = make(map[string]*window)
+		l.lastCleanup = now
+	} else if l.lastCleanup.IsZero() || !now.Before(l.lastCleanup.Add(cliStartRateWindow)) {
+		l.pruneLocked(now)
+	}
+
+	if w, ok := l.windows[ip]; ok {
+		if !now.Before(w.start.Add(cliStartRateWindow)) {
+			w.start = now
+			w.n = 1
+			return true, 0
+		}
+		if w.n >= cliStartRateLimit {
+			return false, w.start.Add(cliStartRateWindow).Sub(now)
+		}
+		w.n++
+		return true, 0
+	}
+
+	if len(l.windows) >= cliStartMaxTrackedIPs {
+		l.pruneLocked(now)
+		if len(l.windows) >= cliStartMaxTrackedIPs {
+			return false, cliStartRateWindow
+		}
+	}
+	l.windows[ip] = &window{start: now, n: 1}
+	return true, 0
+}
+
+func setRetryAfter(w http.ResponseWriter, d time.Duration) {
+	secs := int((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+}
+
 func (s *Service) cliStartPost(w http.ResponseWriter, r *http.Request) {
+	now := s.Codec.now()
+	if ok, retryAfter := s.cliStartLimiter.allow(clientIP(r), now); !ok {
+		setRetryAfter(w, retryAfter)
+		httpx.WriteError(w, r, apierr.TooManyRequests("too many CLI login attempts; try again shortly"))
+		return
+	}
 	var req cliStartPostRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, r, err)
@@ -381,8 +455,13 @@ func (s *Service) cliStartPost(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apierr.BadRequest("invalid or missing PKCE challenge"))
 		return
 	}
-	entry, err := s.cliDevices.create(challenge, s.Codec.now())
+	entry, err := s.cliDevices.create(challenge, now)
 	if err != nil {
+		if errors.Is(err, errTooManyPendingDevices) {
+			setRetryAfter(w, cliStartRateWindow)
+			httpx.WriteError(w, r, apierr.TooManyRequests("too many pending CLI login requests; try again later"))
+			return
+		}
 		httpx.WriteError(w, r, apierr.Internal(err))
 		return
 	}

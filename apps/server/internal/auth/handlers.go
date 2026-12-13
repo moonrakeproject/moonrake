@@ -30,6 +30,7 @@ type Service struct {
 	TokenForwardingActive func(ctx context.Context) bool
 
 	limiter         loginLimiter
+	cliStartLimiter cliStartLimiter
 	refreshFlight   tokenFlightGroup
 	recentRefreshes refreshCache
 	cliSpent        cliSpentCodeStore

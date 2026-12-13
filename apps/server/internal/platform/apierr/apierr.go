@@ -11,12 +11,13 @@ import (
 type ErrorCode string
 
 const (
-	CodeBadRequest   ErrorCode = "BAD_REQUEST"
-	CodeUnauthorized ErrorCode = "UNAUTHORIZED"
-	CodeForbidden    ErrorCode = "FORBIDDEN"
-	CodeNotFound     ErrorCode = "NOT_FOUND"
-	CodeConflict     ErrorCode = "CONFLICT"
-	CodeInternal     ErrorCode = "INTERNAL"
+	CodeBadRequest      ErrorCode = "BAD_REQUEST"
+	CodeUnauthorized    ErrorCode = "UNAUTHORIZED"
+	CodeForbidden       ErrorCode = "FORBIDDEN"
+	CodeNotFound        ErrorCode = "NOT_FOUND"
+	CodeConflict        ErrorCode = "CONFLICT"
+	CodeTooManyRequests ErrorCode = "TOO_MANY_REQUESTS"
+	CodeInternal        ErrorCode = "INTERNAL"
 )
 
 type APIError struct {
@@ -58,6 +59,10 @@ func NotFound(msg string) *APIError {
 
 func Conflict(msg string) *APIError {
 	return &APIError{Status: http.StatusConflict, Code: CodeConflict, Message: msg}
+}
+
+func TooManyRequests(msg string) *APIError {
+	return &APIError{Status: http.StatusTooManyRequests, Code: CodeTooManyRequests, Message: msg}
 }
 
 func ServiceUnavailable(msg string) *APIError {
