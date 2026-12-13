@@ -94,7 +94,7 @@ func TestResolvedWorkloadEnvCompositeSensitiveOutputs(t *testing.T) {
 		},
 	}
 
-	vars, waiting, err := r.resolvedWorkloadEnv(t.Context(), inst, comp)
+	vars, _, _, waiting, err := r.resolvedWorkloadEnv(t.Context(), inst, comp, "proj", "staging")
 	if err != nil {
 		t.Fatalf("resolvedWorkloadEnv: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestResolvedWorkloadEnvCompositeSensitiveOutputs(t *testing.T) {
 	}
 
 	// 6. containerEnv returns apply configurations matching resolvedWorkloadEnv with zero plaintext secret.
-	acVars, waiting, err := r.containerEnv(t.Context(), inst, comp)
+	acVars, _, _, waiting, err := r.containerEnv(t.Context(), inst, comp, "proj", "staging")
 	if err != nil || waiting != "" {
 		t.Fatalf("containerEnv: waiting=%q err=%v", waiting, err)
 	}

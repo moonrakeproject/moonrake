@@ -13,20 +13,37 @@ import {
   EnvironmentGuard,
   EnvironmentRedirect,
 } from "./components/project/env-switcher";
+import {
+  ExtensionProvider,
+  extensionHelpers,
+  type MoonrakeExtension,
+  useExtensions,
+} from "./extensions";
 import { RequireAuth } from "./lib/auth";
 import AdminAccess from "./pages/admin/access";
 import AdminSettings from "./pages/admin/settings";
 import Login from "./pages/login/index";
 import PluginDetail from "./pages/plugins/detail";
 import Plugins from "./pages/plugins/index";
-import Projects from "./pages/projects/index";
 import Components from "./pages/projects/components/index";
+import Projects from "./pages/projects/index";
 import ProjectSettings from "./pages/projects/settings/index";
 import SharedVariables from "./pages/projects/variables/index";
 import Registries from "./pages/registries/index";
+import SecretStoresPage from "./pages/secrets/index";
+
+export interface MoonrakeAppArgs {
+  readonly extensions?: readonly MoonrakeExtension[];
+}
 
 function AppRoutes() {
   const navigate = useNavigate();
+  const extRoutes = extensionHelpers.collectRoutes(useExtensions());
+  const defaultExtRoutes = extRoutes.filter(
+    (r) => (r.container ?? "default") === "default",
+  );
+  const wideExtRoutes = extRoutes.filter((r) => r.container === "wide");
+  const bareExtRoutes = extRoutes.filter((r) => r.container === "none");
 
   return (
     <RouterProvider navigate={navigate} useHref={useHref}>
@@ -43,11 +60,25 @@ function AppRoutes() {
             <Route path="/" element={<Projects />} />
             <Route path="/projects" element={<Projects />} />
             <Route path="/registries" element={<Registries />} />
+            <Route path="/secrets" element={<SecretStoresPage />} />
             <Route path="/plugins" element={<Plugins />} />
             <Route path="/plugins/:name" element={<PluginDetail />} />
             <Route path="/admin/access" element={<AdminAccess />} />
             <Route path="/admin/settings" element={<AdminSettings />} />
+            {defaultExtRoutes.map((r) => (
+              <Route key={r.path} path={r.path} element={r.element} />
+            ))}
           </Route>
+          {wideExtRoutes.length > 0 && (
+            <Route element={<PageContainer wide />}>
+              {wideExtRoutes.map((r) => (
+                <Route key={r.path} path={r.path} element={r.element} />
+              ))}
+            </Route>
+          )}
+          {bareExtRoutes.map((r) => (
+            <Route key={r.path} path={r.path} element={r.element} />
+          ))}
           <Route path="/projects/:project">
             <Route index element={<Navigate to="components" replace />} />
             <Route
@@ -69,7 +100,7 @@ function AppRoutes() {
                 <Route path="variables" element={<SharedVariables />} />
               </Route>
             </Route>
-            <Route element={<PageContainer wide />}>
+            <Route element={<PageContainer />}>
               <Route path="settings" element={<ProjectSettings />} />
             </Route>
           </Route>
@@ -79,10 +110,14 @@ function AppRoutes() {
   );
 }
 
-export default function App() {
+export function MoonrakeApp({ extensions }: MoonrakeAppArgs = {}) {
   return (
-    <BrowserRouter>
-      <AppRoutes />
-    </BrowserRouter>
+    <ExtensionProvider extensions={extensions}>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </ExtensionProvider>
   );
 }
+
+export default MoonrakeApp;

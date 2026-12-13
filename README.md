@@ -1,12 +1,12 @@
 # Moonrake
 
-Open source platform for deploying apps. Connect a GitHub repo and Moonrake deploys it to your own Kubernetes cluster.
+Self-hosted platform for deploying apps. Connect a GitHub repo and Moonrake deploys it to your own Kubernetes cluster.
 
 > **Alpha.** Releases can break things between versions. Not for production yet.
 
 [![CI](https://github.com/moonrakeproject/moonrake/actions/workflows/ci.yml/badge.svg)](https://github.com/moonrakeproject/moonrake/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/moonrakeproject/moonrake?include_prereleases&sort=semver)](https://github.com/moonrakeproject/moonrake/releases)
-[![License](https://img.shields.io/github/license/moonrakeproject/moonrake)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20FSL--1.1-blue)](LICENSE)
 
 ## What it does
 
@@ -57,4 +57,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+Moonrake uses two licenses across this repository (see [LICENSE](LICENSE)):
+
+- **[Apache-2.0](LICENSE-APACHE):** Kubernetes operator and Helm chart (`runtimes/`), CRDs and state store (`state/`), core libraries, plugin SDK, UI kit, CLI (`packages/`), protocol (`proto/`), and official plugins (`plugins/`).
+- **[FSL-1.1-Apache-2.0](LICENSE-FSL):** Control-plane server (`apps/server`) and web dashboard (`apps/web`). Free to self-host, modify, and use internally or for client professional services; prohibits competing commercial hosted services. Each release automatically converts to Apache-2.0 after two years.
+- **Brand & website:** `apps/marketing` and Moonrake trademarks are proprietary (see [apps/marketing/LICENSE](apps/marketing/LICENSE) and [TRADEMARKS.md](TRADEMARKS.md)).

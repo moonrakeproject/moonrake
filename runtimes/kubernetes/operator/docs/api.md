@@ -39,8 +39,10 @@ Rules:
 | `spec.variables[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
 | `spec.variables[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
-| `spec.variables[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
-| `spec.variables[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.variables[].valueFrom.secretRef.key` | string | Key within the scoped secret store or named Secret. | required; min length 1; max length 253 |
+| `spec.variables[].valueFrom.secretRef.name` | string | Name of an external or plugin-managed Secret (for example <component>-outputs). When omitted, Key resolves through Moonrake's scoped secret hierarchy (Instance -> Environment -> Project -> Shared). | max length 253 |
+| `spec.variables[].valueFrom.secretRef.scope` | string | Scope optionally pins resolution to one scope instead of cascading. | one of `instance`, `environment`, `project`, `store` |
+| `spec.variables[].valueFrom.secretRef.store` | string | Store optionally pins resolution to a specific SecretStore name. | max length 63 |
 
 ### status
 
@@ -76,8 +78,10 @@ Rules:
 | `spec.variables[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
 | `spec.variables[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
-| `spec.variables[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
-| `spec.variables[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.variables[].valueFrom.secretRef.key` | string | Key within the scoped secret store or named Secret. | required; min length 1; max length 253 |
+| `spec.variables[].valueFrom.secretRef.name` | string | Name of an external or plugin-managed Secret (for example <component>-outputs). When omitted, Key resolves through Moonrake's scoped secret hierarchy (Instance -> Environment -> Project -> Shared). | max length 253 |
+| `spec.variables[].valueFrom.secretRef.scope` | string | Scope optionally pins resolution to one scope instead of cascading. | one of `instance`, `environment`, `project`, `store` |
+| `spec.variables[].valueFrom.secretRef.store` | string | Store optionally pins resolution to a specific SecretStore name. | max length 63 |
 
 ### status
 
@@ -113,8 +117,10 @@ Rules:
 | `spec.env[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
 | `spec.env[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.env[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
-| `spec.env[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
-| `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.env[].valueFrom.secretRef.key` | string | Key within the scoped secret store or named Secret. | required; min length 1; max length 253 |
+| `spec.env[].valueFrom.secretRef.name` | string | Name of an external or plugin-managed Secret (for example <component>-outputs). When omitted, Key resolves through Moonrake's scoped secret hierarchy (Instance -> Environment -> Project -> Shared). | max length 253 |
+| `spec.env[].valueFrom.secretRef.scope` | string | Scope optionally pins resolution to one scope instead of cascading. | one of `instance`, `environment`, `project`, `store` |
+| `spec.env[].valueFrom.secretRef.store` | string | Store optionally pins resolution to a specific SecretStore name. | max length 63 |
 | `spec.healthCheck` | object | HealthCheck configures HTTP probes. Without it, no probes are set. |  |
 | `spec.healthCheck.path` | string | Path to probe. | required; max length 1024; pattern `^/` |
 | `spec.healthCheck.port` | integer | Port to probe. Defaults to the Component's port. | min 1; max 65535 |
@@ -139,8 +145,10 @@ Rules:
 | `spec.source.trigger.config` | object | Config for the trigger type. | required |
 | `spec.source.trigger.config.events` | []string | Events that trigger a deploy. | default `["registry_package"]`; min items 1; each item: one of `registry_package`, `workflow_run` |
 | `spec.source.trigger.config.secretRef` | object | SecretRef is the webhook secret, a key of a Secret in the Component's namespace. | required |
-| `spec.source.trigger.config.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
-| `spec.source.trigger.config.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.source.trigger.config.secretRef.key` | string | Key within the scoped secret store or named Secret. | required; min length 1; max length 253 |
+| `spec.source.trigger.config.secretRef.name` | string | Name of an external or plugin-managed Secret (for example <component>-outputs). When omitted, Key resolves through Moonrake's scoped secret hierarchy (Instance -> Environment -> Project -> Shared). | max length 253 |
+| `spec.source.trigger.config.secretRef.scope` | string | Scope optionally pins resolution to one scope instead of cascading. | one of `instance`, `environment`, `project`, `store` |
+| `spec.source.trigger.config.secretRef.store` | string | Store optionally pins resolution to a specific SecretStore name. | max length 63 |
 | `spec.source.trigger.type` | string | Type of trigger. Only githubWebhook is supported in v1alpha1. | required; one of `githubWebhook` |
 | `spec.source.type` | string | Type of source. Only github is supported in v1alpha1. | required; one of `github` |
 
@@ -176,8 +184,10 @@ Rules:
 | `spec.env[].valueFrom.componentRef.name` | string | Name of the Component. | required; min length 1; max length 63 |
 | `spec.env[].valueFrom.componentRef.output` | string | Output to read. | required; min length 1; max length 128; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.env[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
-| `spec.env[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
-| `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.env[].valueFrom.secretRef.key` | string | Key within the scoped secret store or named Secret. | required; min length 1; max length 253 |
+| `spec.env[].valueFrom.secretRef.name` | string | Name of an external or plugin-managed Secret (for example <component>-outputs). When omitted, Key resolves through Moonrake's scoped secret hierarchy (Instance -> Environment -> Project -> Shared). | max length 253 |
+| `spec.env[].valueFrom.secretRef.scope` | string | Scope optionally pins resolution to one scope instead of cascading. | one of `instance`, `environment`, `project`, `store` |
+| `spec.env[].valueFrom.secretRef.store` | string | Store optionally pins resolution to a specific SecretStore name. | max length 63 |
 | `spec.provider` | string | Provider optionally overrides the Component's provisioning provider ID for this Environment (for example "core" in dev and "cnpg" in prod). Once an Instance has been provisioned, changing its provider is rejected. | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |
 | `spec.release` | object | Release says which image version to run for legacy app Components. Optional for plugin-backed Components. | `self.type != 'track' \|\| !has(self.config) \|\| !has(self.config.digest)`: digest is not allowed when release type is track; `self.type != 'pin' \|\| (has(self.config) && has(self.config.digest))`: digest is required when release type is pin; `self.type != 'pin' \|\| !has(self.config) \|\| !has(self.config.tag)`: tag is not allowed when release type is pin |
 | `spec.release.config` | object | Config holds the tag to track or the digest to pin. |  |
@@ -352,8 +362,8 @@ Namespaced. Plural `changesets`, short name `mr-cs`.
 |---|---|---|---|
 | `spec.changes` | []object | Changes lists pending staged edits to apply when the Changeset is deployed. |  |
 | `spec.changes[].actor` | string | Actor is the username that last staged or updated this change. |  |
-| `spec.changes[].kind` | string | Kind is the Moonrake resource kind targeted by this staged edit. | required; one of `component`, `instance`, `secret`, `environment` |
-| `spec.changes[].name` | string | Name is the target resource name. | required; min length 1; max length 63 |
+| `spec.changes[].kind` | string | Kind is the Moonrake resource kind targeted by this staged edit. | required; one of `component`, `instance`, `secret`, `instanceSecret`, `environment` |
+| `spec.changes[].name` | string | Name is the target resource or secret key name (for instanceSecret, "<instance>/<KEY>"). | required; min length 1; max length 320 |
 | `spec.changes[].operation` | string | Operation is the mutation to apply on deploy (create, update, or delete). | required; one of `create`, `update`, `delete` |
 | `spec.changes[].patch` |  | Patch holds non-secret fields to apply on deploy. For secrets, Patch stores key names only and never secret values. |  |
 | `spec.changes[].secretRef` | string | SecretRef references the companion Secret holding staged secret values. |  |

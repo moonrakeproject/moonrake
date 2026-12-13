@@ -62,6 +62,12 @@ Run the **Release** workflow from the Actions tab. [Nx Release](https://nx.dev/f
 3. Open a pull request with a clear description of the change
 4. Address any review feedback
 
+## Licensing & Contributor License Agreement
+
+This repository uses [Apache-2.0](LICENSE-APACHE) for the core libraries, operator, CRDs, plugin SDK, CLI, and official plugins, and [FSL-1.1-Apache-2.0](LICENSE-FSL) for the control-plane server (`apps/server`) and web UI (`apps/web`). See [LICENSE](LICENSE) for the full breakdown.
+
+By submitting a pull request or other contribution to Moonrake, you agree to the terms of the [Moonrake Contributor License Agreement](CLA.md).
+
 ## Code of Conduct
 
 This project adheres to the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold its standards.

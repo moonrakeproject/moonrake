@@ -7,6 +7,7 @@ export interface CreateEnvironmentArgs {
   project: string;
   name: string;
   displayName?: string;
+  labels?: Record<string, string>;
   variables?: EnvVar[];
 }
 
@@ -14,6 +15,7 @@ export interface UpdateEnvironmentArgs {
   project: string;
   env: string;
   displayName?: string;
+  labels?: Record<string, string>;
   variables?: EnvVar[];
 }
 

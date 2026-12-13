@@ -21,24 +21,12 @@ function collectSourceFiles(dir: string): string[] {
   return files;
 }
 
-test("ProjectCard renders MiniIcon with local ComponentIcon instead of simpleicons CDN", () => {
+test("ProjectCard does not reference external simpleicons CDN helpers", () => {
   const source = readFileSync(projectCardPath, "utf8");
 
   assert.doesNotMatch(source, /cdn\.simpleicons\.org/);
   assert.doesNotMatch(source, /\bimageSlugMap\b/);
   assert.doesNotMatch(source, /\bgetIconSlug\b/);
-  assert.match(
-    source,
-    /import\s*\{\s*ComponentIcon\s*\}\s*from\s*"@\/components\/component\/node"/,
-  );
-  assert.match(
-    source,
-    /<ComponentIcon\s+image=\{image\}\s+name=\{name\}\s+size="xs"\s*\/>/,
-  );
-  assert.match(
-    source,
-    /<MiniIcon\s+image=\{data\.image\}\s+name=\{data\.label\}\s*\/>/,
-  );
 });
 
 test("apps/web/src contains no CSP-blocked external simpleicons or CSS url() references", () => {

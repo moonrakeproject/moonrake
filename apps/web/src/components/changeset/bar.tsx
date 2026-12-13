@@ -3,9 +3,14 @@ import { Eye, RocketLaunch, Trash } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
+import {
+  LAYOUT_BANNER_PRIORITY,
+  LayoutBanner,
+} from "@/components/layout-banner";
+import { ChangesetBarActionsSlot } from "@/extensions";
 import * as api from "@/lib/api";
+import { useChangesetStream } from "@/lib/api/changeset-stream";
 import { useCan } from "@/lib/auth";
-import { cn } from "@/lib/utils";
 import { ChangesetReviewDialog } from "./review-dialog";
 
 export interface ChangesetBarProps {
@@ -20,9 +25,12 @@ export function ChangesetBar({ project, env, className }: ChangesetBarProps) {
   const canWrite = can("changesets.write");
   const [reviewOpen, setReviewOpen] = useState(false);
 
+  const enabled = Boolean(project && env && canRead);
+  useChangesetStream(project, env, enabled);
+
   const changesetQuery = useQuery({
     ...api.changesets.get(project, env),
-    enabled: Boolean(project && env && canRead),
+    enabled,
   });
 
   const discardAll = useMutation(api.changesets.discardAll);
@@ -33,7 +41,6 @@ export function ChangesetBar({ project, env, className }: ChangesetBarProps) {
   const handleDiscardAll = async () => {
     try {
       await discardAll.mutateAsync({ project, env });
-      toast.success("Discarded all staged changes");
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to discard changeset",
@@ -54,44 +61,33 @@ export function ChangesetBar({ project, env, className }: ChangesetBarProps) {
     }
   };
 
-  if (count === 0) {
-    return (
-      <ChangesetReviewDialog
-        project={project}
-        env={env}
-        open={reviewOpen}
-        onOpenChange={setReviewOpen}
-      />
-    );
-  }
-
   const busy = discardAll.isPending || deployChangeset.isPending;
 
   return (
     <>
-      <div
-        data-testid="changeset-bar"
-        className={cn(
-          "flex items-center gap-2 rounded-[10px] border border-border bg-card/95 px-3 py-1.5 text-xs shadow-[0_8px_28px_-8px_rgba(14,22,23,0.18),0_1px_3px_rgba(14,22,23,0.08)] backdrop-blur-md dark:border-white/[0.1] dark:shadow-[0_12px_36px_-8px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.05)]",
-          className,
-        )}
+      <LayoutBanner
+        id="changeset"
+        priority={LAYOUT_BANNER_PRIORITY.changeset}
+        active={count > 0}
+        tone="warning"
+        testId="changeset-bar"
+        className={className}
       >
-        <div className="flex items-center gap-2 pr-1">
+        <div className="relative flex min-w-0 items-center gap-2">
           <span
             className="size-1.5 shrink-0 rounded-full bg-severity-warning"
             aria-hidden="true"
           />
           <span
             data-testid="changeset-count"
-            className="font-medium whitespace-nowrap text-foreground"
+            className="truncate font-medium text-foreground"
           >
-            {count} staged {count === 1 ? "change" : "changes"}
+            {count} staged {count === 1 ? "change" : "changes"} in{" "}
+            <span className="font-mono">{env}</span>
           </span>
         </div>
 
-        <span className="h-4 w-px bg-border/80" aria-hidden="true" />
-
-        <div className="flex items-center gap-1">
+        <div className="relative flex shrink-0 items-center gap-1">
           <Button
             type="button"
             variant="ghost"
@@ -102,6 +98,12 @@ export function ChangesetBar({ project, env, className }: ChangesetBarProps) {
             <Eye className="size-3.5" weight="regular" />
             Review
           </Button>
+
+          <ChangesetBarActionsSlot
+            project={project}
+            env={env}
+            changeset={changesetQuery.data}
+          />
 
           {canWrite && (
             <>
@@ -140,7 +142,7 @@ export function ChangesetBar({ project, env, className }: ChangesetBarProps) {
             </>
           )}
         </div>
-      </div>
+      </LayoutBanner>
 
       <ChangesetReviewDialog
         project={project}

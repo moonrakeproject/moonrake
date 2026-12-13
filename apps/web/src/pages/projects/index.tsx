@@ -2,13 +2,13 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  MonoChip,
   PageHeader,
+  SearchInput,
   Skeleton,
 } from "@moonrake/ui";
 import { Cube, Plus } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ProjectCard } from "@/components/project/card";
 import { CreateProjectDialog } from "@/components/project/create";
 import * as api from "@/lib/api";
@@ -23,22 +23,45 @@ export default function Projects() {
     refetch,
   } = useQuery(api.projects.list());
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
   const canGlobal = useGlobalCan();
   const canCreate = canGlobal("projects.create");
 
-  const hasItems = !!projectList && projectList.length > 0;
+  const projects = useMemo(() => projectList ?? [], [projectList]);
+  const hasItems = projects.length > 0;
+  const showSearch = projects.length > 5;
+
+  const filteredProjects = useMemo(() => {
+    const normalized = filterQuery.trim().toLowerCase();
+    if (!showSearch || !normalized) return projects;
+    return projects.filter((p) => {
+      if (p.name.toLowerCase().includes(normalized)) return true;
+      if ((p.spec.displayName ?? "").toLowerCase().includes(normalized)) {
+        return true;
+      }
+      if (
+        (p.status.environments ?? []).some((e) =>
+          e.toLowerCase().includes(normalized),
+        )
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [projects, showSearch, filterQuery]);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Workspace"
         title="Projects"
         badge={
           !isLoading && projectList ? (
-            <MonoChip tone="muted">{projectList.length}</MonoChip>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {projectList.length}
+            </span>
           ) : undefined
         }
-        description="Group environments, components, and shared configuration."
+        description="Environments, components, and shared configuration."
         actions={
           canCreate && (isLoading || hasItems) ? (
             <Button
@@ -55,9 +78,9 @@ export default function Projects() {
       />
 
       {isLoading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[172px] w-full rounded-[10px]" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {["sk-1", "sk-2", "sk-3", "sk-4"].map((key) => (
+            <Skeleton key={key} className="h-[88px] w-full rounded-lg" />
           ))}
         </div>
       ) : isError ? (
@@ -69,16 +92,44 @@ export default function Projects() {
           }}
         />
       ) : hasItems ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {projectList.map((project) => (
-            <ProjectCard
-              key={project.name}
-              name={project.spec.displayName || project.name}
-              slug={project.name}
-              components={[]}
-              href={`/projects/${project.name}`}
+        <div className="space-y-4">
+          {showSearch && (
+            <SearchInput
+              value={filterQuery}
+              onValueChange={setFilterQuery}
+              placeholder="Filter projects..."
+              aria-label="Filter projects"
             />
-          ))}
+          )}
+
+          {filteredProjects.length === 0 ? (
+            <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
+              <p className="text-[13px] font-medium text-foreground">
+                No matches for &ldquo;{filterQuery.trim()}&rdquo;
+              </p>
+              <Button
+                size="xs"
+                variant="outline"
+                className="mt-3"
+                onPress={() => setFilterQuery("")}
+              >
+                Clear
+              </Button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {filteredProjects.map((project) => (
+                <ProjectCard
+                  key={project.name}
+                  name={project.spec.displayName || project.name}
+                  slug={project.name}
+                  phase={project.status.phase}
+                  environments={project.status.environments}
+                  href={`/projects/${project.name}`}
+                />
+              ))}
+            </div>
+          )}
         </div>
       ) : (
         <EmptyState
@@ -88,8 +139,8 @@ export default function Projects() {
           description={
             <span data-testid="projects-empty">
               {canCreate
-                ? "Get started by creating your first project."
-                : "You don't have access to any project yet. Ask an admin to grant you a role."}
+                ? "Create your first project to get started."
+                : "Ask an admin to grant you project access."}
             </span>
           }
           action={

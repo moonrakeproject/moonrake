@@ -62,13 +62,13 @@ func (f TokenFunc) Token(ctx context.Context, plugin string) (string, error) {
 	return f(ctx, plugin)
 }
 
-// SecretTokenProvider reads plugin shared tokens from a driver.SecretStore.
+// SecretTokenProvider reads plugin shared tokens from a driver.SystemSecretStore.
 type SecretTokenProvider struct {
-	Secrets driver.SecretStore
+	Secrets driver.SystemSecretStore
 }
 
 // NewSecretTokenProvider returns a TokenProvider backed by secrets.
-func NewSecretTokenProvider(secrets driver.SecretStore) *SecretTokenProvider {
+func NewSecretTokenProvider(secrets driver.SystemSecretStore) *SecretTokenProvider {
 	return &SecretTokenProvider{Secrets: secrets}
 }
 

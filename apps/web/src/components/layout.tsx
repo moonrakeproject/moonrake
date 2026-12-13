@@ -1,6 +1,14 @@
 import * as React from "react";
 import { Link, Outlet, useParams } from "react-router";
-import { EnvironmentSwitcher } from "@/components/project/env-switcher";
+import { ChangesetBar } from "@/components/changeset";
+import {
+  LayoutBannerProvider,
+  LayoutBannerSlot,
+} from "@/components/layout-banner";
+import {
+  EnvironmentSwitcher,
+  useActiveEnvironment,
+} from "@/components/project/env-switcher";
 import { ProjectSwitcher } from "@/components/project/switcher";
 import { AppSidebar } from "@/components/sidebar/app";
 import { UserMenu } from "@/components/user-menu";
@@ -126,25 +134,33 @@ function LayoutSidebarProvider({
 }
 
 export default function Layout() {
-  const { project } = useParams();
+  const { project, env: envParam } = useParams();
   const inProject = !!project;
+  const { environments } = useActiveEnvironment(project ?? "");
+  const activeEnv = envParam ?? environments[0]?.name;
   const [headerActions, setHeaderActions] = React.useState<HTMLElement | null>(
     null,
   );
 
   return (
     <HeaderActionsContext.Provider value={headerActions}>
-      <LayoutSidebarProvider inProject={inProject}>
-        <LayoutHeader actionsRef={setHeaderActions} />
-        <div className="flex flex-1 min-h-0 bg-sidebar">
-          <AppSidebar />
-          <SidebarInset className="overflow-hidden bg-background shadow-[inset_1px_1px_4px_rgba(14,22,23,0.03)] dark:shadow-[inset_1px_1px_6px_rgba(0,0,0,0.35)] md:rounded-tl-[10px] md:border-t md:border-l md:border-border">
-            <div className="flex-1 min-h-0">
-              <Outlet />
-            </div>
-          </SidebarInset>
-        </div>
-      </LayoutSidebarProvider>
+      <LayoutBannerProvider>
+        <LayoutSidebarProvider inProject={inProject}>
+          <LayoutHeader actionsRef={setHeaderActions} />
+          <div className="flex flex-1 min-h-0 bg-sidebar">
+            <AppSidebar />
+            <SidebarInset className="relative overflow-hidden bg-background shadow-[inset_1px_1px_4px_rgba(14,22,23,0.03)] dark:shadow-[inset_1px_1px_6px_rgba(0,0,0,0.35)] md:rounded-tl-[10px] md:border-t md:border-l md:border-border">
+              <LayoutBannerSlot />
+              {project && activeEnv && (
+                <ChangesetBar project={project} env={activeEnv} />
+              )}
+              <div className="flex-1 min-h-0">
+                <Outlet />
+              </div>
+            </SidebarInset>
+          </div>
+        </LayoutSidebarProvider>
+      </LayoutBannerProvider>
     </HeaderActionsContext.Provider>
   );
 }

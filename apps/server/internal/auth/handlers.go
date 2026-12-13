@@ -24,6 +24,8 @@ type Service struct {
 	OIDC *OIDC
 	// Capabilities reports what an identity may do globally, for /me.
 	Capabilities func(ctx context.Context, id spec.Identity) (map[string]bool, error)
+	// Features reports optional server feature flags enabled by extensions, for /me.
+	Features func(ctx context.Context) map[string]bool
 	// TokenForwardingActive reports whether Kubernetes token forwarding mode is
 	// currently enabled. When true, OIDC sessions require a fresh ID token and
 	// return 401 Unauthorized if refresh fails.
@@ -161,6 +163,7 @@ type meResponse struct {
 	Groups       []string        `json:"groups"`
 	ExpiresAt    time.Time       `json:"expiresAt"`
 	Capabilities map[string]bool `json:"capabilities"`
+	Features     map[string]bool `json:"features,omitempty"`
 }
 
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
@@ -223,9 +226,13 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var features map[string]bool
+	if s.Features != nil {
+		features = s.Features(r.Context())
+	}
 	httpx.WriteJSON(w, http.StatusOK, meResponse{
 		User: id.User, Name: id.Name, Email: id.Email, Method: id.Method, Groups: id.Groups,
-		ExpiresAt: expiresAt, Capabilities: caps,
+		ExpiresAt: expiresAt, Capabilities: caps, Features: features,
 	})
 }
 

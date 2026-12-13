@@ -77,10 +77,10 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
         r
           .url()
           .endsWith(
-            `/api/projects/${slug}/environments/production/changeset/changes/secret/app-secrets`,
+            `/api/projects/${slug}/environments/production/changeset/changes/secret/API_KEY`,
           ) && r.request().method() === "PUT",
     );
-    await page.getByTestId("env-secret-name").fill("app-secrets");
+    await page.getByTestId("variables-tab-secrets").click();
     await page.getByTestId("env-secret-key").fill("API_KEY");
     await page.getByTestId("env-secret-value").fill(secretValue);
     await page.getByTestId("env-secret-save").click();
@@ -90,27 +90,32 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
     await expect(page.getByTestId("changeset-count")).toContainText("4");
   });
 
-  await test.step("Changeset CRD and ownerReference-linked companion Secret exist in Kubernetes", async () => {
+  await test.step("Changeset CRD and ownerReference-linked sealed ConfigMap exist in Kubernetes without plaintext", async () => {
     const csObj = await k8s.moonrake.getObject(envNS, "changesets", "pending");
     expect(csObj).not.toBeNull();
     // Plaintext secret value must NEVER appear in the Changeset CR.
     expect(JSON.stringify(csObj)).not.toContain(secretValue);
 
-    const companion = await k8s.core().readNamespacedSecret({
+    const companion = await k8s.core().readNamespacedConfigMap({
       namespace: envNS,
-      name: "changeset-pending-secrets",
+      name: "changeset-pending-sealed-secrets",
     });
     const owners = companion.metadata?.ownerReferences ?? [];
     expect(
       owners.some((o) => o.kind === "Changeset" && o.name === "pending"),
     ).toBe(true);
+    // Stored value must be sealed ciphertext, never plaintext.
+    expect(companion.data?.["env__API_KEY"] ?? "").toMatch(/^v1:/);
+    expect(JSON.stringify(companion.data)).not.toContain(secretValue);
 
-    // Companion secret must NOT appear in the user-facing env secrets list API.
+    // Companion sealed ConfigMap must NOT appear in the user-facing env secrets list API.
     const secretsRes = await request.get(
       `/api/projects/${slug}/environments/production/secrets`,
     );
     expect(secretsRes.status()).toBe(200);
-    expect(await secretsRes.text()).not.toContain("changeset-pending-secrets");
+    expect(await secretsRes.text()).not.toContain(
+      "changeset-pending-sealed-secrets",
+    );
   });
 
   await test.step("viewer sees masked diff in UI/API and cannot mutate or deploy", async () => {
@@ -130,7 +135,6 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
     );
     expect(csRes.status()).toBe(200);
     const bodyText = await csRes.text();
-    expect(bodyText).toContain("app-secrets");
     expect(bodyText).toContain("API_KEY");
     expect(bodyText).not.toContain(secretValue);
 
@@ -152,9 +156,9 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
     await expect(viewerPage.getByTestId("changeset-bar")).toBeVisible({
       timeout: 15_000,
     });
-    await expect(
-      viewerPage.getByTestId("changeset-deploy-button"),
-    ).toHaveCount(0);
+    await expect(viewerPage.getByTestId("changeset-deploy-button")).toHaveCount(
+      0,
+    );
     await expect(
       viewerPage.getByTestId("changeset-discard-all-button"),
     ).toHaveCount(0);
@@ -162,7 +166,6 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
     await viewerPage.getByTestId("changeset-review-button").click();
     const dialog = viewerPage.getByTestId("changeset-review-dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("app-secrets");
     await expect(dialog).toContainText("API_KEY");
     await expect(dialog).not.toContainText(secretValue);
   });
@@ -219,18 +222,28 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
       imageContains: "ghcr.io/stefanprodan/podinfo",
     });
 
-    // Staged env secret now exists live with the real value.
-    const liveSecret = await k8s.core().readNamespacedSecret({
-      namespace: envNS,
-      name: "app-secrets",
-    });
-    const decoded = Buffer.from(
-      liveSecret.data?.["API_KEY"] ?? "",
-      "base64",
-    ).toString("utf8");
-    expect(decoded).toBe(secretValue);
+    // Operator unseals staged env secret into moonrake-environment-secrets with the real value.
+    await expect
+      .poll(
+        async () => {
+          try {
+            const liveSecret = await k8s.core().readNamespacedSecret({
+              namespace: envNS,
+              name: "moonrake-environment-secrets",
+            });
+            return Buffer.from(
+              liveSecret.data?.["API_KEY"] ?? "",
+              "base64",
+            ).toString("utf8");
+          } catch {
+            return "";
+          }
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(secretValue);
 
-    // Changeset/pending and its companion Secret are gone.
+    // Changeset/pending and its companion sealed ConfigMap are gone.
     await expect
       .poll(
         async () =>
@@ -242,9 +255,9 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
       .poll(
         async () => {
           try {
-            await k8s.core().readNamespacedSecret({
+            await k8s.core().readNamespacedConfigMap({
               namespace: envNS,
-              name: "changeset-pending-secrets",
+              name: "changeset-pending-sealed-secrets",
             });
             return true;
           } catch {

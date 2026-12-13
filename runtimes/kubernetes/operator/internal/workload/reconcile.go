@@ -80,22 +80,23 @@ type GatewayConfig struct {
 
 // ReconcileArgs configures a full native workload reconciliation for one Instance.
 type ReconcileArgs struct {
-	Client        client.Client
-	APIReader     client.Reader
-	Scheme        *runtime.Scheme
-	Instance      *v1alpha1.Instance
-	Component     *v1alpha1.Component
-	Environment   string
-	Project       string
-	Plugin        string
-	Spec          oci.WorkloadSpec
-	Outputs       []oci.OutputManifest
-	Settings      map[string]any
-	ExtraEnv      []corev1.EnvVar
-	VariablesHash string
-	GatewayAPI    bool
-	Gateway       GatewayConfig
-	ImageChanged  bool
+	Client         client.Client
+	APIReader      client.Reader
+	Scheme         *runtime.Scheme
+	Instance       *v1alpha1.Instance
+	Component      *v1alpha1.Component
+	Environment    string
+	Project        string
+	Plugin         string
+	Spec           oci.WorkloadSpec
+	Outputs        []oci.OutputManifest
+	Settings       map[string]any
+	ExtraEnv       []corev1.EnvVar
+	VariablesHash  string
+	PodAnnotations map[string]string
+	GatewayAPI     bool
+	Gateway        GatewayConfig
+	ImageChanged   bool
 }
 
 // ReconcileSecretsArgs configures reconciliation of an Instance's immutable
@@ -672,6 +673,11 @@ func buildPodTemplateSpec(
 	}
 	if configHash != "" {
 		annotations[annotationConfigHash] = configHash
+	}
+	for k, v := range args.PodAnnotations {
+		if v != "" {
+			annotations[k] = v
+		}
 	}
 	if len(annotations) == 0 {
 		annotations = nil

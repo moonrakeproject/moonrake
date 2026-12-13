@@ -107,6 +107,7 @@ rules:
   - environments
   - plugins
   - projects
+  - secretstores
   - tasks
   verbs:
   - get
@@ -132,6 +133,7 @@ rules:
   - instances/status
   - plugins/status
   - projects/status
+  - secretstores/status
   - tasks/status
   verbs:
   - get

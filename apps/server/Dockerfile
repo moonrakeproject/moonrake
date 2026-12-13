@@ -8,13 +8,13 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json ./apps/web/
 COPY packages/plugin/package.json ./packages/plugin/
 COPY packages/ui/package.json ./packages/ui/
-RUN pnpm install --frozen-lockfile --filter @moonrake/monorepo --filter web...
+RUN pnpm install --frozen-lockfile --filter @moonrake/monorepo --filter @moonrake/web...
 
 COPY nx.json tsconfig.json ./
 COPY packages/plugin ./packages/plugin
 COPY packages/ui ./packages/ui
 COPY apps/web ./apps/web
-RUN pnpm exec nx build web
+RUN pnpm exec nx build @moonrake/web
 
 FROM --platform=$BUILDPLATFORM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 
@@ -50,6 +50,8 @@ COPY --from=web-build /src/apps/web/dist ./internal/web/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
 
 FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+
+LABEL org.opencontainers.image.licenses="FSL-1.1-Apache-2.0"
 
 COPY --from=build /out/server /server
 

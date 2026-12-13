@@ -18,6 +18,7 @@ export {
   type MergeEnvironmentVariablesArgs,
   type MergeEnvironmentVariablesResult,
   type MergeInstancesArgs,
+  type MergeInstanceSecretsArgs,
   type MergeSecretsArgs,
   type ResolveSecretStageOpArgs,
   type StagedVarState,

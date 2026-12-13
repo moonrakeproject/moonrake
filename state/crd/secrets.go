@@ -2,11 +2,14 @@ package crd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -14,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
+	"github.com/moonrakeproject/moonrake/packages/core/seal"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
@@ -28,39 +32,338 @@ const (
 	managedByUI = "moonrake-ui"
 )
 
+var validSecretKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,253}$`)
+
 type secretStore struct {
 	store *Store
 }
 
-var _ driver.SecretStore = (*secretStore)(nil)
+var (
+	_ driver.SecretStore       = (*secretStore)(nil)
+	_ driver.SealedSecretStore = (*secretStore)(nil)
+)
 
-func (s *secretStore) namespaceFor(project, env string) (string, error) {
-	if strings.TrimSpace(project) == "" {
-		return "", fmt.Errorf("%w: project is required", driver.ErrInvalid)
-	}
-	if env != "" {
-		return v1alpha1.EnvironmentNamespace(project, env), nil
-	}
-	return project, nil
+type systemSecretStore struct {
+	store *Store
 }
 
-// isOperatorManagedSecret identifies Secrets users must not view or modify
-// through environment/project secret endpoints: the merged variables Secret,
-// staged changeset companion Secrets, operator- or UI-managed Secrets (such as
-// <instance>-outputs, <instance>-secrets, or UI system secrets), and non-Opaque
-// Secrets (such as copied dockerconfigjson pull secrets).
-func isOperatorManagedSecret(sec *corev1.Secret) bool {
-	if sec.Name == v1alpha1.EnvironmentVariablesSecret || sec.Name == v1alpha1.ChangesetSecretsName {
-		return true
+var _ driver.SystemSecretStore = (*systemSecretStore)(nil)
+
+func (s *secretStore) bucketObjectKey(scope driver.SecretScope) (client.ObjectKey, map[string]string, error) {
+	if err := scope.Validate(); err != nil {
+		return client.ObjectKey{}, nil, err
 	}
-	if managedBy := sec.Labels[v1alpha1.LabelManagedBy]; managedBy == v1alpha1.ManagedByValue || managedBy == managedByUI {
-		return true
+	labels := map[string]string{
+		v1alpha1.LabelSecretBucket: "true",
+		v1alpha1.LabelSecretScope:  string(scope.Level),
+		v1alpha1.LabelSecretStore:  scope.EffectiveStore(),
 	}
-	if sec.Labels[LabelSecretType] == v1alpha1.SecretTypeChangeset {
-		return true
+	switch scope.Level {
+	case driver.ScopeProject:
+		labels[v1alpha1.LabelProject] = scope.Project
+		return client.ObjectKey{
+			Namespace: scope.Project,
+			Name:      v1alpha1.ProjectSealedSecretsConfigMap,
+		}, labels, nil
+	case driver.ScopeEnvironment:
+		labels[v1alpha1.LabelProject] = scope.Project
+		labels[v1alpha1.LabelEnvironment] = scope.Environment
+		return client.ObjectKey{
+			Namespace: v1alpha1.EnvironmentNamespace(scope.Project, scope.Environment),
+			Name:      v1alpha1.EnvironmentSealedSecretsConfigMap,
+		}, labels, nil
+	case driver.ScopeInstance:
+		labels[v1alpha1.LabelProject] = scope.Project
+		labels[v1alpha1.LabelEnvironment] = scope.Environment
+		labels[v1alpha1.LabelInstance] = scope.Instance
+		return client.ObjectKey{
+			Namespace: v1alpha1.EnvironmentNamespace(scope.Project, scope.Environment),
+			Name:      v1alpha1.InstanceSealedSecretsConfigMap(scope.Instance),
+		}, labels, nil
+	case driver.ScopeStore:
+		return client.ObjectKey{
+			Namespace: s.store.operatorNS,
+			Name:      v1alpha1.StoreSealedSecretsConfigMap(scope.Store),
+		}, labels, nil
+	default:
+		return client.ObjectKey{}, nil, fmt.Errorf("%w: unsupported secret scope %q", driver.ErrInvalid, scope.Level)
 	}
-	return sec.Type != corev1.SecretTypeOpaque && sec.Type != ""
 }
+
+func validateSecretKeyName(key string) error {
+	if !validSecretKeyRe.MatchString(key) {
+		return fmt.Errorf("%w: invalid secret key %q", driver.ErrInvalid, key)
+	}
+	return nil
+}
+
+func readKeyMeta(annotations map[string]string) map[string]time.Time {
+	out := map[string]time.Time{}
+	raw := annotations[v1alpha1.AnnotationSecretKeyMeta]
+	if raw == "" {
+		return out
+	}
+	var encoded map[string]string
+	if err := json.Unmarshal([]byte(raw), &encoded); err != nil {
+		return out
+	}
+	for k, ts := range encoded {
+		if t, err := time.Parse(time.RFC3339, ts); err == nil {
+			out[k] = t
+		}
+	}
+	return out
+}
+
+func writeKeyMeta(meta map[string]time.Time) string {
+	encoded := make(map[string]string, len(meta))
+	for k, t := range meta {
+		if !t.IsZero() {
+			encoded[k] = t.UTC().Format(time.RFC3339)
+		}
+	}
+	b, _ := json.Marshal(encoded)
+	return string(b)
+}
+
+func (s *secretStore) Capabilities(_ context.Context, scope driver.SecretScope) (driver.SecretStoreCapabilities, error) {
+	if err := scope.Validate(); err != nil {
+		return driver.SecretStoreCapabilities{}, err
+	}
+	return driver.SecretStoreCapabilities{
+		Writable:      true,
+		ClientSealing: true,
+		ExternalPaths: false,
+	}, nil
+}
+
+// GetPublicKey loads the active sealing public key published by the operator in
+// OperatorNamespace/moonrake-secret-sealing-pub.
+func (s *secretStore) GetPublicKey(ctx context.Context, scope driver.SecretScope) (spec.SealingKey, error) {
+	if scope.Level != "" {
+		if err := scope.Validate(); err != nil {
+			return spec.SealingKey{}, err
+		}
+	}
+	var cm corev1.ConfigMap
+	key := client.ObjectKey{Namespace: s.store.operatorNS, Name: v1alpha1.SealingPublicKeyConfigMap}
+	if err := s.store.discovery.Get(ctx, key, &cm); err != nil {
+		return spec.SealingKey{}, MapError(err)
+	}
+	pub, err := seal.ParsePublicKey(cm.Data["keyId"], cm.Data["algorithm"], cm.Data["publicKey"])
+	if err != nil {
+		return spec.SealingKey{}, fmt.Errorf("invalid sealing public key configmap: %w", err)
+	}
+	return spec.SealingKey{
+		KeyID:     pub.KeyID,
+		Algorithm: pub.Algorithm,
+		PublicKey: pub.EncodeBase64(),
+	}, nil
+}
+
+// ListKeys lists secret key names and updated timestamps for scope without ever
+// reading plaintext values or Kubernetes v1/Secrets.
+func (s *secretStore) ListKeys(ctx context.Context, scope driver.SecretScope) ([]spec.SecretKeyMeta, error) {
+	objKey, _, err := s.bucketObjectKey(scope)
+	if err != nil {
+		return nil, err
+	}
+	cl, err := s.store.userClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var cm corev1.ConfigMap
+	if err := cl.Get(ctx, objKey, &cm); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return []spec.SecretKeyMeta{}, nil
+		}
+		return nil, MapError(err)
+	}
+	meta := readKeyMeta(cm.Annotations)
+	out := make([]spec.SecretKeyMeta, 0, len(cm.Data))
+	for k := range cm.Data {
+		updated := meta[k]
+		if updated.IsZero() {
+			updated = cm.CreationTimestamp.Time
+		}
+		out = append(out, spec.SecretKeyMeta{
+			Key:       k,
+			UpdatedAt: updated,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+// SetSealedKeys stores pre-sealed v1 ciphertexts directly into the scope's
+// sealed ConfigMap without ever handling plaintext values.
+func (s *secretStore) SetSealedKeys(ctx context.Context, scope driver.SecretScope, sealed map[string]string) error {
+	if len(sealed) == 0 {
+		return fmt.Errorf("%w: at least one secret key is required", driver.ErrInvalid)
+	}
+	objKey, labels, err := s.bucketObjectKey(scope)
+	if err != nil {
+		return err
+	}
+	pub, err := s.GetPublicKey(ctx, scope)
+	if err != nil {
+		return err
+	}
+	for k, ct := range sealed {
+		if err := validateSecretKeyName(k); err != nil {
+			return err
+		}
+		env, err := seal.ParseEnvelope(ct)
+		if err != nil {
+			return fmt.Errorf("%w: key %q: %v", driver.ErrInvalid, k, err)
+		}
+		if env.KeyID != pub.KeyID {
+			return fmt.Errorf("%w: key %q sealed with stale keyId %q (active %q)", driver.ErrConflict, k, env.KeyID, pub.KeyID)
+		}
+	}
+
+	cl, err := s.store.userClient(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+
+	var existing corev1.ConfigMap
+	err = cl.Get(ctx, objKey, &existing)
+	switch {
+	case err == nil:
+		if existing.Data == nil {
+			existing.Data = map[string]string{}
+		}
+		if existing.Labels == nil {
+			existing.Labels = map[string]string{}
+		}
+		maps.Copy(existing.Labels, labels)
+		meta := readKeyMeta(existing.Annotations)
+		for k, ct := range sealed {
+			existing.Data[k] = ct
+			meta[k] = now
+		}
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[v1alpha1.AnnotationSecretKeyMeta] = writeKeyMeta(meta)
+		if err := cl.Update(ctx, &existing); err != nil {
+			return MapError(err)
+		}
+		return nil
+
+	case k8serrors.IsNotFound(err):
+		data := make(map[string]string, len(sealed))
+		meta := make(map[string]time.Time, len(sealed))
+		for k, ct := range sealed {
+			data[k] = ct
+			meta[k] = now
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      objKey.Name,
+				Namespace: objKey.Namespace,
+				Labels:    labels,
+				Annotations: map[string]string{
+					v1alpha1.AnnotationSecretKeyMeta: writeKeyMeta(meta),
+				},
+			},
+			Data: data,
+		}
+		if err := cl.Create(ctx, cm); err != nil {
+			return MapError(err)
+		}
+		return nil
+
+	default:
+		return MapError(err)
+	}
+}
+
+// SetKeys seals plaintext values using the operator's active public key with
+// canonical scope+key AAD and writes the resulting ciphertexts via SetSealedKeys.
+func (s *secretStore) SetKeys(ctx context.Context, scope driver.SecretScope, values map[string]string) error {
+	if len(values) == 0 {
+		return fmt.Errorf("%w: at least one secret key is required", driver.ErrInvalid)
+	}
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	sealingKey, err := s.GetPublicKey(ctx, scope)
+	if err != nil {
+		return err
+	}
+	pub, err := seal.ParsePublicKey(sealingKey.KeyID, sealingKey.Algorithm, sealingKey.PublicKey)
+	if err != nil {
+		return fmt.Errorf("parse sealing public key: %w", err)
+	}
+	sealed := make(map[string]string, len(values))
+	for k, v := range values {
+		if err := validateSecretKeyName(k); err != nil {
+			return err
+		}
+		ct, err := seal.Seal(pub, scope.AAD(k), []byte(v))
+		if err != nil {
+			return fmt.Errorf("seal key %q: %w", k, err)
+		}
+		sealed[k] = ct
+	}
+	return s.SetSealedKeys(ctx, scope, sealed)
+}
+
+// DeleteKeys removes keys from the scope's sealed ConfigMap (and deletes the
+// ConfigMap once empty so the operator cleans up the unsealed Secret).
+func (s *secretStore) DeleteKeys(ctx context.Context, scope driver.SecretScope, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	objKey, _, err := s.bucketObjectKey(scope)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := validateSecretKeyName(k); err != nil {
+			return err
+		}
+	}
+	cl, err := s.store.userClient(ctx)
+	if err != nil {
+		return err
+	}
+	var existing corev1.ConfigMap
+	if err := cl.Get(ctx, objKey, &existing); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return nil
+		}
+		return MapError(err)
+	}
+	meta := readKeyMeta(existing.Annotations)
+	changed := false
+	for _, k := range keys {
+		if _, ok := existing.Data[k]; ok {
+			delete(existing.Data, k)
+			changed = true
+		}
+		delete(meta, k)
+	}
+	if !changed {
+		return nil
+	}
+	if len(existing.Data) == 0 {
+		if err := cl.Delete(ctx, &existing); err != nil && !k8serrors.IsNotFound(err) {
+			return MapError(err)
+		}
+		return nil
+	}
+	if existing.Annotations == nil {
+		existing.Annotations = map[string]string{}
+	}
+	existing.Annotations[v1alpha1.AnnotationSecretKeyMeta] = writeKeyMeta(meta)
+	return MapError(cl.Update(ctx, &existing))
+}
+
+// ─── SystemSecretStore (internal platform secrets only) ─────────────
 
 func cloneSecretData(in map[string][]byte) map[string][]byte {
 	if len(in) == 0 {
@@ -73,144 +376,11 @@ func cloneSecretData(in map[string][]byte) map[string][]byte {
 	return out
 }
 
-func secretFromKube(sec *corev1.Secret, project, env string) spec.Secret {
-	keys := make([]string, 0, len(sec.Data))
-	for k := range sec.Data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return spec.Secret{
-		Name:        sec.Name,
-		Project:     project,
-		Environment: env,
-		Type:        string(sec.Type),
-		Keys:        keys,
-		Data:        cloneSecretData(sec.Data),
-		Annotations: maps.Clone(sec.Annotations),
-		CreatedAt:   sec.CreationTimestamp.Time,
-	}
-}
-
-func (s *secretStore) Get(ctx context.Context, project, env, name string) (spec.Secret, error) {
-	ns, err := s.namespaceFor(project, env)
-	if err != nil {
-		return spec.Secret{}, err
-	}
-	cl, err := s.store.userClient(ctx)
-	if err != nil {
-		return spec.Secret{}, err
-	}
-	var sec corev1.Secret
-	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sec); err != nil {
-		return spec.Secret{}, MapError(err)
-	}
-	if isOperatorManagedSecret(&sec) {
-		return spec.Secret{}, fmt.Errorf("%w: cannot access operator-managed secret %q", driver.ErrForbidden, name)
-	}
-	return secretFromKube(&sec, project, env), nil
-}
-
-func (s *secretStore) List(ctx context.Context, project, env string) ([]spec.Secret, error) {
-	ns, err := s.namespaceFor(project, env)
-	if err != nil {
-		return nil, err
-	}
-	cl, err := s.store.userClient(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var list corev1.SecretList
-	if err := cl.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return nil, MapError(err)
-	}
-	out := make([]spec.Secret, 0, len(list.Items))
-	for i := range list.Items {
-		sec := &list.Items[i]
-		if isOperatorManagedSecret(sec) {
-			continue
-		}
-		out = append(out, secretFromKube(sec, project, env))
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-func (s *secretStore) Upsert(ctx context.Context, secret spec.Secret) (spec.Secret, error) {
-	name := strings.TrimSpace(strings.ToLower(secret.Name))
-	if name == "" || name == v1alpha1.EnvironmentVariablesSecret || name == v1alpha1.ChangesetSecretsName {
-		return spec.Secret{}, fmt.Errorf("%w: invalid secret name %q", driver.ErrInvalid, secret.Name)
-	}
-	ns, err := s.namespaceFor(secret.Project, secret.Environment)
-	if err != nil {
-		return spec.Secret{}, err
-	}
-	cl, err := s.store.userClient(ctx)
-	if err != nil {
-		return spec.Secret{}, err
-	}
-
-	var existing corev1.Secret
-	err = cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &existing)
-	if err == nil {
-		if isOperatorManagedSecret(&existing) {
-			return spec.Secret{}, fmt.Errorf("%w: cannot modify operator-managed secret %q", driver.ErrForbidden, name)
-		}
-		existing.Data = cloneSecretData(secret.Data)
-		if secret.Annotations != nil {
-			existing.Annotations = maps.Clone(secret.Annotations)
-		}
-		if err := cl.Update(ctx, &existing); err != nil {
-			return spec.Secret{}, MapError(err)
-		}
-		return secretFromKube(&existing, secret.Project, secret.Environment), nil
-	}
-	if !k8serrors.IsNotFound(err) {
-		return spec.Secret{}, MapError(err)
-	}
-
-	secType := corev1.SecretTypeOpaque
-	if secret.Type != "" {
-		secType = corev1.SecretType(secret.Type)
-	}
-	created := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
-			Namespace:   ns,
-			Annotations: maps.Clone(secret.Annotations),
-		},
-		Type: secType,
-		Data: cloneSecretData(secret.Data),
-	}
-	if err := cl.Create(ctx, created); err != nil {
-		return spec.Secret{}, MapError(err)
-	}
-	return secretFromKube(created, secret.Project, secret.Environment), nil
-}
-
-func (s *secretStore) Delete(ctx context.Context, project, env, name string) error {
-	ns, err := s.namespaceFor(project, env)
-	if err != nil {
-		return err
-	}
-	cl, err := s.store.userClient(ctx)
-	if err != nil {
-		return err
-	}
-	var existing corev1.Secret
-	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &existing); err != nil {
-		return MapError(err)
-	}
-	if isOperatorManagedSecret(&existing) {
-		return fmt.Errorf("%w: cannot delete operator-managed secret %q", driver.ErrForbidden, name)
-	}
-	return MapError(cl.Delete(ctx, &existing))
-}
-
 // GetComponentOutputs reads ONLY the operator-managed <component>-outputs Secret
 // in <project>-<env> (verified by app.kubernetes.io/managed-by=moonrake-operator).
 // Missing or non-operator-managed Secrets return (nil, nil) so arbitrary user
 // Secrets are never exposed.
-func (s *secretStore) GetComponentOutputs(ctx context.Context, project, env, component string) (map[string][]byte, error) {
+func (s *systemSecretStore) GetComponentOutputs(ctx context.Context, project, env, component string) (map[string][]byte, error) {
 	if project == "" || env == "" || component == "" {
 		return nil, nil
 	}
@@ -233,7 +403,7 @@ func (s *secretStore) GetComponentOutputs(ctx context.Context, project, env, com
 
 // GetPluginToken reads the shared X-Moonrake-Plugin-Token from the
 // operator-managed moonrake-plugin-<plugin>/moonrake-plugin-token Secret.
-func (s *secretStore) GetPluginToken(ctx context.Context, plugin string) (string, error) {
+func (s *systemSecretStore) GetPluginToken(ctx context.Context, plugin string) (string, error) {
 	if plugin == "" {
 		return "", fmt.Errorf("%w: plugin name is required", driver.ErrInvalid)
 	}
@@ -255,9 +425,31 @@ func (s *secretStore) GetPluginToken(ctx context.Context, plugin string) (string
 	return token, nil
 }
 
+// GetWebhookSecret reads ref.Key from the project-scoped webhook Secret (either
+// explicit ref.Name or the project's unsealed moonrake-project-secrets Secret).
+func (s *systemSecretStore) GetWebhookSecret(ctx context.Context, project string, ref spec.SecretKeyRef) ([]byte, error) {
+	if project == "" || ref.Key == "" {
+		return nil, fmt.Errorf("%w: project and key are required", driver.ErrInvalid)
+	}
+	secretName := ref.Name
+	if secretName == "" {
+		secretName = v1alpha1.ProjectSecretsSecret
+	}
+	var sec corev1.Secret
+	key := client.ObjectKey{Namespace: project, Name: secretName}
+	if err := s.store.discovery.Get(ctx, key, &sec); err != nil {
+		return nil, MapError(err)
+	}
+	val, ok := sec.Data[ref.Key]
+	if !ok || len(val) == 0 {
+		return nil, driver.ErrNotFound
+	}
+	return slices.Clone(val), nil
+}
+
 // LoadOrCreateSystemSecret loads a system Secret in OperatorNamespace, creating
 // it with generate() on first startup and safely handling multi-replica races.
-func (s *secretStore) LoadOrCreateSystemSecret(ctx context.Context, name string, generate func() (map[string][]byte, error)) (map[string][]byte, error) {
+func (s *systemSecretStore) LoadOrCreateSystemSecret(ctx context.Context, name string, generate func() (map[string][]byte, error)) (map[string][]byte, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: secret name is required", driver.ErrInvalid)
 	}
@@ -287,7 +479,6 @@ func (s *secretStore) LoadOrCreateSystemSecret(ctx context.Context, name string,
 		return cloneSecretData(sec.Data), nil
 	}
 
-	// Fallback to controller-runtime discovery client when clientset is nil.
 	var sec corev1.Secret
 	key := client.ObjectKey{Namespace: s.store.operatorNS, Name: name}
 	err := s.store.discovery.Get(ctx, key, &sec)

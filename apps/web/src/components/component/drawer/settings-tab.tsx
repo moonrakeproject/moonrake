@@ -14,12 +14,13 @@ import {
   Textarea,
 } from "@moonrake/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { PullSecretSelect } from "@/components/component/pull-secret-select";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { EnvVarEditor } from "./env-var-editor-section";
+import { InstanceSecretsSection } from "./instance-secrets-section";
 
 function pullSecretEquals(
   a?: api.PullSecretRef,
@@ -52,7 +53,12 @@ function envVarsEqual(
     const rs = right.valueFrom?.secretRef;
     if (
       Boolean(ls) !== Boolean(rs) ||
-      (ls && rs && (ls.name !== rs.name || ls.key !== rs.key))
+      (ls &&
+        rs &&
+        (ls.name !== rs.name ||
+          ls.key !== rs.key ||
+          ls.scope !== rs.scope ||
+          ls.store !== rs.store))
     ) {
       return false;
     }
@@ -86,6 +92,53 @@ export function SettingsTab({
   const deleteComponent = useMutation(api.components.remove);
   const stageChange = useMutation(api.changesets.stage);
   const can = useCan(project, env);
+  const envSecretsQuery = useQuery({
+    ...api.secrets.list(project, env),
+    enabled: Boolean(project && env && can("secrets.list")),
+  });
+  const projSecretsQuery = useQuery({
+    ...api.secrets.listProject(project),
+    enabled: Boolean(project && can("project.secrets.list")),
+  });
+  const sharedSecretsQuery = useQuery({
+    ...api.secrets.listShared(project, env),
+    enabled: Boolean(project && env && can("secrets.list")),
+  });
+  const availableSecretKeys = useMemo(() => {
+    const out: Array<{
+      id: string;
+      key: string;
+      scope: "env" | "project" | "store";
+      store?: string;
+      pinStore?: boolean;
+    }> = [];
+    const seenNonStore = new Set<string>();
+    for (const s of envSecretsQuery.data ?? []) {
+      seenNonStore.add(s.key);
+      out.push({ id: `env:${s.key}`, key: s.key, scope: "env" });
+    }
+    for (const s of projSecretsQuery.data ?? []) {
+      if (seenNonStore.has(s.key)) continue;
+      seenNonStore.add(s.key);
+      out.push({ id: `project:${s.key}`, key: s.key, scope: "project" });
+    }
+    const sharedCounts = new Map<string, number>();
+    for (const s of sharedSecretsQuery.data ?? []) {
+      sharedCounts.set(s.key, (sharedCounts.get(s.key) ?? 0) + 1);
+    }
+    for (const s of sharedSecretsQuery.data ?? []) {
+      if (seenNonStore.has(s.key)) continue;
+      const multi = (sharedCounts.get(s.key) ?? 0) > 1;
+      out.push({
+        id: `store:${s.store}:${s.key}`,
+        key: s.key,
+        scope: "store",
+        store: s.store,
+        pinStore: multi,
+      });
+    }
+    return out.sort((a, b) => a.key.localeCompare(b.key));
+  }, [envSecretsQuery.data, projSecretsQuery.data, sharedSecretsQuery.data]);
   const canEditComponent = can("components.update");
   const canStage = Boolean(env) && can("changesets.write");
 
@@ -370,6 +423,7 @@ export function SettingsTab({
                 vars={compEnv}
                 onChange={setCompEnv}
                 otherComponents={otherComponents}
+                availableSecretKeys={availableSecretKeys}
                 readOnly={!canEditComponent}
               />
             </div>
@@ -421,6 +475,14 @@ export function SettingsTab({
             env={env}
             component={component}
             instance={instance}
+          />
+        )}
+
+        {instance && (
+          <InstanceSecretsSection
+            project={project}
+            env={env}
+            instanceName={instance.name}
           />
         )}
 

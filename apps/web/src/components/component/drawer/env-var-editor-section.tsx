@@ -8,6 +8,13 @@ export interface EnvVarEditorProps {
   vars: api.EnvVar[];
   onChange: (next: api.EnvVar[]) => void;
   otherComponents: api.Component[];
+  availableSecretKeys?: readonly {
+    id: string;
+    key: string;
+    scope: "env" | "project" | "store";
+    store?: string;
+    pinStore?: boolean;
+  }[];
   readOnly?: boolean;
 }
 
@@ -15,6 +22,7 @@ export function EnvVarEditor({
   vars,
   onChange,
   otherComponents,
+  availableSecretKeys = [],
   readOnly = false,
 }: EnvVarEditorProps) {
   const keyInputRef = useRef<HTMLInputElement>(null);
@@ -32,8 +40,7 @@ export function EnvVarEditor({
   });
   const [refOutput, setRefOutput] =
     useState<api.ComponentOutput>("internalUrl");
-  const [secretName, setSecretName] = useState("");
-  const [secretKey, setSecretKey] = useState("");
+  const [secretChoiceId, setSecretChoiceId] = useState("");
 
   const addVar = () => {
     const cleanName = newName.trim();
@@ -48,11 +55,16 @@ export function EnvVarEditor({
         },
       };
     } else if (kind === "secretRef") {
-      if (!secretName.trim() || !secretKey.trim()) return;
+      const picked = availableSecretKeys.find((s) => s.id === secretChoiceId);
+      const cleanKey = picked ? picked.key : secretChoiceId.trim();
+      if (!cleanKey) return;
       entry = {
         name: cleanName,
         valueFrom: {
-          secretRef: { name: secretName.trim(), key: secretKey.trim() },
+          secretRef:
+            picked?.pinStore && picked.store
+              ? { key: cleanKey, scope: "store", store: picked.store }
+              : { key: cleanKey },
         },
       };
     } else {
@@ -62,8 +74,7 @@ export function EnvVarEditor({
     onChange([...filtered, entry]);
     setNewName("");
     setNewValue("");
-    setSecretName("");
-    setSecretKey("");
+    setSecretChoiceId("");
     keyInputRef.current?.focus();
   };
 
@@ -99,8 +110,11 @@ export function EnvVarEditor({
                   </MonoChip>
                 ) : v.valueFrom?.secretRef ? (
                   <MonoChip tone="muted">
-                    secret:{v.valueFrom.secretRef.name}/
-                    {v.valueFrom.secretRef.key}
+                    {v.valueFrom.secretRef.name
+                      ? `secret:${v.valueFrom.secretRef.name}/${v.valueFrom.secretRef.key}`
+                      : v.valueFrom.secretRef.store
+                        ? `secret:${v.valueFrom.secretRef.store}/${v.valueFrom.secretRef.key}`
+                        : `secret:${v.valueFrom.secretRef.key}`}
                   </MonoChip>
                 ) : (
                   ""
@@ -201,22 +215,40 @@ export function EnvVarEditor({
           )}
           {kind === "secretRef" && (
             <div className="col-span-4 flex gap-1">
-              <Input
-                inputSize="sm"
-                className="font-mono"
-                placeholder="secret"
-                value={secretName}
-                onChange={(e) => setSecretName(e.target.value)}
-                onKeyDown={handleEnter}
-              />
-              <Input
-                inputSize="sm"
-                className="font-mono"
-                placeholder="key"
-                value={secretKey}
-                onChange={(e) => setSecretKey(e.target.value)}
-                onKeyDown={handleEnter}
-              />
+              {availableSecretKeys.length > 0 ? (
+                <Select
+                  selectSize="sm"
+                  wrapperClassName="flex-1"
+                  value={secretChoiceId}
+                  onChange={(e) => {
+                    const pickedId = e.target.value;
+                    setSecretChoiceId(pickedId);
+                    const picked = availableSecretKeys.find(
+                      (s) => s.id === pickedId,
+                    );
+                    if (!newName.trim() && picked) {
+                      setNewName(picked.key);
+                    }
+                  }}
+                >
+                  <option value="">Select secret key...</option>
+                  {availableSecretKeys.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.key} (
+                      {s.scope === "store" ? `shared: ${s.store}` : s.scope})
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Input
+                  inputSize="sm"
+                  className="font-mono"
+                  placeholder="SECRET_KEY"
+                  value={secretChoiceId}
+                  onChange={(e) => setSecretChoiceId(e.target.value)}
+                  onKeyDown={handleEnter}
+                />
+              )}
             </div>
           )}
           <Button

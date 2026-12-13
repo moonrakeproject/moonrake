@@ -50,6 +50,8 @@ type Handler struct {
 	runtime         driver.Runtime
 	az              driver.Authorizer
 	bus             driver.Bus
+	auditSink       driver.AuditSink
+	deployGate      driver.DeployGate
 	runtimeSettings driver.RuntimeSettings
 	adminSettings   AdminSettingsConfig
 	plugins         oci.PluginRegistry
@@ -76,6 +78,22 @@ func WithAuthorizer(az driver.Authorizer) Option {
 func WithBus(b driver.Bus) Option {
 	return func(h *Handler) {
 		h.bus = b
+	}
+}
+
+// WithAuditSink configures an AuditSink that receives every API mutation and
+// plugin action audit event in addition to structured slog output.
+func WithAuditSink(sink driver.AuditSink) Option {
+	return func(h *Handler) {
+		h.auditSink = sink
+	}
+}
+
+// WithDeployGate configures a DeployGate checked before staged changeset
+// deploys and instance image promotions.
+func WithDeployGate(gate driver.DeployGate) Option {
+	return func(h *Handler) {
+		h.deployGate = gate
 	}
 }
 

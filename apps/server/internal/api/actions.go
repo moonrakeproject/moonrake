@@ -63,18 +63,38 @@ func writePluginUnavailable(w http.ResponseWriter, plugin, msg string) {
 }
 
 func (h *Handler) auditPluginAction(r *http.Request, id spec.Identity, status int, duration time.Duration) {
+	project := r.PathValue("project")
+	env := r.PathValue("env")
+	component := r.PathValue("component")
+	plugin := r.PathValue("plugin")
+	action := r.PathValue("action")
 	slog.InfoContext(r.Context(), "audit",
 		"type", "plugin_action",
 		"actor", id.User,
 		"method", id.Method,
-		"project", r.PathValue("project"),
-		"environment", r.PathValue("env"),
-		"component", r.PathValue("component"),
-		"plugin", r.PathValue("plugin"),
-		"action", r.PathValue("action"),
+		"project", project,
+		"environment", env,
+		"component", component,
+		"plugin", plugin,
+		"action", action,
 		"status", status,
 		"durationMs", duration.Milliseconds(),
 	)
+	if h.auditSink != nil {
+		h.auditSink.Record(r.Context(), driver.AuditEvent{
+			Type:        "plugin_action",
+			Actor:       id.User,
+			Method:      id.Method,
+			Project:     project,
+			Environment: env,
+			Resource:    component,
+			Plugin:      plugin,
+			Action:      action,
+			Status:      status,
+			Duration:    duration,
+			Timestamp:   time.Now().UTC(),
+		})
+	}
 }
 
 func (h *Handler) invokePluginAction(w http.ResponseWriter, r *http.Request) error {
@@ -384,31 +404,9 @@ func (h *Handler) buildActionContext(
 	variables := make(map[string]string)
 	outputs := make(map[string]string)
 
-	// Cache Secrets (read under caller identity) and sibling Instances for ref resolution.
-	var (
-		secretCache = make(map[string]*spec.Secret)
-		refCache    = make(map[string]*spec.Instance)
-	)
-	readSecretKey := func(secretName, key string) (string, bool) {
-		sec, cached := secretCache[secretName]
-		if !cached {
-			fetched, err := st.Secrets().Get(ctx, proj.Name, envObj.Name, secretName)
-			if err != nil {
-				secretCache[secretName] = nil
-				return "", false
-			}
-			sec = &fetched
-			secretCache[secretName] = sec
-		}
-		if sec == nil {
-			return "", false
-		}
-		val, ok := sec.Data[key]
-		if !ok {
-			return "", false
-		}
-		return string(val), true
-	}
+	// Cache sibling Instances for componentRef resolution. User secret values
+	// are write-only and never read by apps/server.
+	refCache := make(map[string]*spec.Instance)
 
 	readComponentOutput := func(ref *spec.ComponentRef) (string, bool) {
 		other, cached := refCache[ref.Name]
@@ -466,10 +464,6 @@ func (h *Handler) buildActionContext(
 				if v, ok := readComponentOutput(ev.ValueFrom.ComponentRef); ok {
 					variables[ev.Name] = v
 				}
-			} else if ev.ValueFrom.SecretRef != nil {
-				if v, ok := readSecretKey(ev.ValueFrom.SecretRef.Name, ev.ValueFrom.SecretRef.Key); ok {
-					variables[ev.Name] = v
-				}
 			}
 		}
 	}
@@ -500,7 +494,7 @@ func (h *Handler) buildActionContext(
 	}
 
 	if comp.Spec.Plugin != "" && comp.Spec.Plugin == pluginName {
-		sensitiveOutputs, err := st.Secrets().GetComponentOutputs(sysCtx, proj.Name, envObj.Name, comp.Name)
+		sensitiveOutputs, err := st.SystemSecrets().GetComponentOutputs(sysCtx, proj.Name, envObj.Name, comp.Name)
 		if err != nil {
 			return nil, apierr.Internal(fmt.Errorf("read instance outputs: %w", err))
 		}

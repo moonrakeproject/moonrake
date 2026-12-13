@@ -46,13 +46,15 @@ test("users without a role see nothing and cannot create projects", async ({
     ).status(),
   ).toBe(403);
   expect((await carol.get("/api/registries")).status()).toBe(403);
+  expect((await carol.get("/api/secret-stores")).status()).toBe(403);
 
   await page.goto("/");
   await expect(page.getByTestId("projects-empty")).toContainText(
-    "don't have access",
+    "project access",
   );
   await expect(page.getByTestId("project-create-button")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Registries" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Secrets" })).toHaveCount(0);
 
   await page.goto(`/projects/${slug}`);
   await expect(page.getByTestId("no-access")).toBeVisible();
@@ -159,8 +161,8 @@ test("a deployer can deploy, promote and scale, and nothing else", async ({
   expect(
     (
       await deployer.put(
-        `/api/projects/${slug}/environments/production/secrets/s`,
-        { data: { data: { k: "v" } } },
+        `/api/projects/${slug}/environments/production/secrets`,
+        { data: { data: { K: "v" } } },
       )
     ).status(),
   ).toBe(403);
@@ -179,12 +181,20 @@ test("an editor can change the project but not delete it", async ({
   await eventuallyStatus(
     async () =>
       (
-        await editor.put(`${base}/environments/production/secrets/app`, {
+        await editor.put(`${base}/environments/production/secrets`, {
           data: { data: { TOKEN: "t" } },
         })
       ).status(),
-    201,
+    200,
   );
+  // Editors cannot spoof project/environment labels used by SecretStore selectors.
+  expect(
+    (
+      await editor.patch(base, {
+        data: { labels: { team: "payments" } },
+      })
+    ).status(),
+  ).toBe(403);
   expect(
     (
       await editor.post(`${base}/components`, {
@@ -237,11 +247,11 @@ test("environment bindings: edit staging, only view production", async ({
 
   expect(
     (
-      await b.put(`${base}/environments/staging/secrets/app`, {
+      await b.put(`${base}/environments/staging/secrets`, {
         data: { data: { K: "v" } },
       })
     ).status(),
-  ).toBe(201);
+  ).toBe(200);
   expect(
     (
       await b.post(`${base}/environments/staging/instances/web/redeploy`)
@@ -258,7 +268,7 @@ test("environment bindings: edit staging, only view production", async ({
   );
   expect(
     (
-      await b.put(`${base}/environments/production/secrets/app`, {
+      await b.put(`${base}/environments/production/secrets`, {
         data: { data: { K: "v" } },
       })
     ).status(),

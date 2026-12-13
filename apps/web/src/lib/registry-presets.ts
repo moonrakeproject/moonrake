@@ -1,4 +1,4 @@
-import { Container, GitBranch, Settings } from "lucide-react";
+import { GearSix, GitBranch, Package } from "@phosphor-icons/react";
 import type React from "react";
 
 export interface RegistryPreset {
@@ -10,6 +10,6 @@ export interface RegistryPreset {
 
 export const registryPresets: RegistryPreset[] = [
   { id: "ghcr", name: "GitHub", url: "ghcr.io", icon: GitBranch },
-  { id: "docker", name: "Docker Hub", url: "docker.io", icon: Container },
-  { id: "custom", name: "Custom", url: "", icon: Settings },
+  { id: "docker", name: "Docker Hub", url: "docker.io", icon: Package },
+  { id: "custom", name: "Custom", url: "", icon: GearSix },
 ];

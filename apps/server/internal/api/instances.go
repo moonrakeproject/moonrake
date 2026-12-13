@@ -368,6 +368,17 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	}
 
 	id := identity(r.Context())
+	if h.deployGate != nil {
+		if err := h.deployGate.CheckPromote(r.Context(), id, driver.PromoteCheckRequest{
+			Project:         project,
+			FromEnvironment: req.FromEnvironment,
+			ToEnvironment:   r.PathValue("env"),
+			Instance:        instanceName,
+			Digest:          src.Status.Digest,
+		}); err != nil {
+			return apierr.FromDriver(err)
+		}
+	}
 	var updated spec.Instance
 	for attempt := range 3 {
 		dst, err := h.loadInstance(r, r.PathValue("env"))

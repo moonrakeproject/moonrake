@@ -12,6 +12,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/secrets"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
@@ -21,13 +22,14 @@ const annotationVariablesHash = "moonrake.io/variables-hash"
 
 // appWorkload is everything needed to build the objects a legacy app Instance runs.
 type appWorkload struct {
-	instance      *v1alpha1.Instance
-	component     *v1alpha1.Component
-	environment   string
-	image         string
-	env           []*corev1ac.EnvVarApplyConfiguration
-	pullSecret    string
-	variablesHash string
+	instance         *v1alpha1.Instance
+	component        *v1alpha1.Component
+	environment      string
+	image            string
+	env              []*corev1ac.EnvVarApplyConfiguration
+	secretAttachment secrets.PodAttachment
+	pullSecret       string
+	variablesHash    string
 	// scheme of the public URL, from the Gateway listener serving the first
 	// domain.
 	scheme string
@@ -99,6 +101,9 @@ func (w appWorkload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 		WithEnvFrom(corev1ac.EnvFromSource().WithSecretRef(
 			corev1ac.SecretEnvSource().WithName(v1alpha1.EnvironmentVariablesSecret).WithOptional(true))).
 		WithEnv(w.env...)
+	if len(w.secretAttachment.VolumeMounts) > 0 {
+		container.WithVolumeMounts(w.secretAttachment.VolumeMounts...)
+	}
 	if res := w.resources(); res != nil {
 		container.WithResources(res)
 	}
@@ -120,8 +125,19 @@ func (w appWorkload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 	pod := corev1ac.PodSpec().
 		WithAutomountServiceAccountToken(false).
 		WithContainers(container)
+	if len(w.secretAttachment.InitContainers) > 0 {
+		pod.WithInitContainers(w.secretAttachment.InitContainers...)
+	}
+	if len(w.secretAttachment.Volumes) > 0 {
+		pod.WithVolumes(w.secretAttachment.Volumes...)
+	}
 	if w.pullSecret != "" {
 		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(w.pullSecret))
+	}
+
+	podAnnotations := map[string]string{annotationVariablesHash: w.variablesHash}
+	for k, v := range w.secretAttachment.PodAnnotations {
+		podAnnotations[k] = v
 	}
 
 	return appsv1ac.Deployment(w.instance.Name, w.instance.Namespace).
@@ -132,7 +148,7 @@ func (w appWorkload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 			WithSelector(metav1ac.LabelSelector().WithMatchLabels(w.selector())).
 			WithTemplate(corev1ac.PodTemplateSpec().
 				WithLabels(w.labels()).
-				WithAnnotations(map[string]string{annotationVariablesHash: w.variablesHash}).
+				WithAnnotations(podAnnotations).
 				WithSpec(pod)))
 }
 

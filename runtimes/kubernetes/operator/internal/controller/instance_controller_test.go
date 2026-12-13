@@ -1356,13 +1356,13 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		},
 	}, migrationsV2)
 
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
-		t.Fatal(err)
-	}
-	plugin.Spec.Ref = refV2
-	if err := k8s.Update(ctx, plugin); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(plugin), plugin); err != nil {
+			return err
+		}
+		plugin.Spec.Ref = refV2
+		return k8s.Update(ctx, plugin)
+	})
 
 	// Verify Component & Instances migrated v1 -> v2 and Deployment reconciled with v2 settings.
 	eventually(t, func() error {

@@ -452,7 +452,7 @@ export function PluginSettingsTab({
           component: component.name,
           displayName: displayName.trim(),
         });
-        toast.success("Display name saved");
+        toast.success("Name saved");
       }
     } catch (err) {
       toast.error(
@@ -521,35 +521,55 @@ export function PluginSettingsTab({
             }
           />
           <SectionCardContent className="space-y-4">
-            <Field>
-              <FieldLabel>Display name</FieldLabel>
-              <div className="flex items-center gap-2">
-                <Input
-                  inputSize="sm"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  disabled={!canEditComponent}
-                  placeholder={component.name}
-                />
-                {schemaQuery.isError && canEditComponent && (
-                  <Button
-                    size="sm"
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel>Name</FieldLabel>
+                <div className="flex items-center gap-2">
+                  <Input
+                    inputSize="sm"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    disabled={!canEditComponent}
+                    placeholder={component.name}
+                  />
+                  {schemaQuery.isError && canEditComponent && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      isDisabled={
+                        !isDisplayNameDirty ||
+                        updateComponent.isPending ||
+                        stageChange.isPending
+                      }
+                      onPress={handleSaveDisplayNameOnly}
+                    >
+                      {(updateComponent.isPending || stageChange.isPending) && (
+                        <Spinner className="size-3.5" />
+                      )}
+                      Save name
+                    </Button>
+                  )}
+                </div>
+              </Field>
+              <Field>
+                <FieldLabel>Slug</FieldLabel>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    inputSize="sm"
+                    value={component.name}
+                    readOnly
+                    className="font-mono text-muted-foreground"
+                  />
+                  <CopyButton
+                    value={component.name}
                     variant="outline"
-                    isDisabled={
-                      !isDisplayNameDirty ||
-                      updateComponent.isPending ||
-                      stageChange.isPending
-                    }
-                    onPress={handleSaveDisplayNameOnly}
-                  >
-                    {(updateComponent.isPending || stageChange.isPending) && (
-                      <Spinner className="size-3.5" />
-                    )}
-                    Save name
-                  </Button>
-                )}
-              </div>
-            </Field>
+                    size="icon-xs"
+                    className="size-8 shrink-0"
+                    title="Copy component slug"
+                  />
+                </div>
+              </Field>
+            </div>
 
             {schemaQuery.isPending ? (
               <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">

@@ -11,25 +11,17 @@ import {
   Input,
   Spinner,
 } from "@moonrake/ui";
-import { useMutation } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
+import { slug } from "@/lib/slug";
 
 interface FormValues {
   displayName: string;
   name: string;
-}
-
-function toKubeName(raw: string) {
-  return raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^[^a-z]+/, "")
-    .replace(/-+$/, "")
-    .slice(0, 61);
 }
 
 export function CreateProjectDialog({
@@ -41,6 +33,15 @@ export function CreateProjectDialog({
 }) {
   const navigate = useNavigate();
   const createProject = useMutation(api.projects.create);
+  const { data: projects = [] } = useQuery({
+    ...api.projects.list(),
+    enabled: open,
+  });
+  const existingSlugs = useMemo(
+    () => projects.map((p) => p.name),
+    [projects],
+  );
+  const slugEditedRef = useRef(false);
 
   const {
     register,
@@ -48,34 +49,78 @@ export function CreateProjectDialog({
     handleSubmit,
     reset,
     setValue,
+    setError,
+    clearErrors,
+    setFocus,
     formState: { errors, isSubmitted },
   } = useForm<FormValues>({
     defaultValues: { displayName: "", name: "" },
     mode: "onSubmit",
     reValidateMode: "onChange",
   });
-  const showError = (field: keyof FormValues): boolean =>
-    isSubmitted && !!errors[field];
 
   const displayName = useWatch({ control, name: "displayName" });
+  const currentSlug = useWatch({ control, name: "name" });
+
+  const liveConflictError = useMemo(() => {
+    const trimmed = currentSlug.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (existingSlugs.some((s) => s.toLowerCase() === trimmed)) {
+      return `Slug "${trimmed}" is already in use — modify the slug to continue`;
+    }
+    return null;
+  }, [currentSlug, existingSlugs]);
+
+  const slugErrorMessage =
+    errors.name?.message ?? (liveConflictError || undefined);
+  const showNameError = isSubmitted && !!errors.displayName;
+  const showSlugError = Boolean(
+    liveConflictError || errors.name?.type === "manual" || (isSubmitted && errors.name),
+  );
 
   useEffect(() => {
-    if (open) reset();
+    if (open) {
+      slugEditedRef.current = false;
+      reset();
+    }
   }, [open, reset]);
 
   useEffect(() => {
-    setValue("name", toKubeName(displayName));
-  }, [displayName, setValue]);
+    if (slugEditedRef.current) return;
+    setValue("name", slug.derive({ name: displayName, kind: "project" }), {
+      shouldValidate: isSubmitted,
+    });
+    clearErrors("name");
+  }, [displayName, setValue, clearErrors, isSubmitted]);
+
+  const slugField = register("name", {
+    validate: (value) =>
+      slug.validate({
+        value: value.trim().toLowerCase(),
+        kind: "project",
+        existing: existingSlugs,
+      }) ?? true,
+  });
 
   const onSubmit = async (data: FormValues) => {
+    const cleanSlug = data.name.trim().toLowerCase();
     try {
       const project = await createProject.mutateAsync({
-        name: data.name.trim(),
+        name: cleanSlug,
         displayName: data.displayName.trim(),
       });
       onOpenChange(false);
       navigate(`/projects/${project.name}`);
     } catch (err) {
+      if (slug.isConflictError(err)) {
+        slugEditedRef.current = true;
+        setError("name", {
+          type: "manual",
+          message: `Slug "${cleanSlug}" is already in use — modify the slug to continue`,
+        });
+        setFocus("name");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Something went wrong");
     }
   };
@@ -90,11 +135,11 @@ export function CreateProjectDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <Field data-invalid={showError("displayName")}>
-            <FieldLabel htmlFor="displayName">Project name</FieldLabel>
+          <Field data-invalid={showNameError}>
+            <FieldLabel htmlFor="displayName">Name</FieldLabel>
             <Input
               {...register("displayName", {
-                required: "Project name is required",
+                required: "Name is required",
                 maxLength: { value: 63, message: "At most 63 characters" },
               })}
               id="displayName"
@@ -102,32 +147,28 @@ export function CreateProjectDialog({
               placeholder="My Project"
               autoFocus
               data-testid="project-name-input"
-              aria-invalid={showError("displayName")}
+              aria-invalid={showNameError}
             />
-            {showError("displayName") && (
-              <FieldError errors={[errors.displayName]} />
-            )}
+            {showNameError && <FieldError errors={[errors.displayName]} />}
           </Field>
-          <Field data-invalid={showError("name")}>
+          <Field data-invalid={showSlugError}>
             <FieldLabel htmlFor="name">Slug</FieldLabel>
             <Input
-              {...register("name", {
-                required: "Slug is required",
-                maxLength: { value: 61, message: "At most 61 characters" },
-                pattern: {
-                  value: /^[a-z]([-a-z0-9]*[a-z0-9])?$/,
-                  message:
-                    "Must start with a lowercase letter and use only lowercase letters, digits, and '-'",
-                },
-              })}
+              {...slugField}
+              onChange={(e) => {
+                slugEditedRef.current = e.target.value.trim().length > 0;
+                slugField.onChange(e);
+              }}
               id="name"
               inputSize="sm"
               className="font-mono"
               placeholder="my-project"
               data-testid="project-slug-input"
-              aria-invalid={showError("name")}
+              aria-invalid={showSlugError}
             />
-            {showError("name") && <FieldError errors={[errors.name]} />}
+            {showSlugError && slugErrorMessage && (
+              <FieldError>{slugErrorMessage}</FieldError>
+            )}
           </Field>
         </div>
         <DialogFooter>
@@ -143,7 +184,7 @@ export function CreateProjectDialog({
           <Button
             type="submit"
             size="sm"
-            isDisabled={createProject.isPending}
+            isDisabled={createProject.isPending || Boolean(liveConflictError)}
             data-testid="project-create-submit"
           >
             {createProject.isPending ? (

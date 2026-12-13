@@ -185,7 +185,7 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 }
 
 func isClusterScopedSAR(c SARCheck) bool {
-	return (c.Group == groupMoonrake && (c.Resource == "projects" || c.Resource == "plugins")) ||
+	return (c.Group == groupMoonrake && (c.Resource == "projects" || c.Resource == "plugins" || c.Resource == "secretstores")) ||
 		(c.Group == groupRBAC && c.Resource == "clusterrolebindings")
 }
 
@@ -405,6 +405,25 @@ func (a *Authorizer) buildSARCheck(perm driver.Permission) (SARCheck, error) {
 		return SARCheck{Verb: "get", Group: groupCore, Resource: "configmaps", Namespace: a.operatorNS, Name: settingsConfigMapName}, nil
 	case rbac.ActionSettingsManage:
 		return SARCheck{Verb: "update", Group: groupCore, Resource: "configmaps", Namespace: a.operatorNS, Name: settingsConfigMapName}, nil
+
+	case rbac.ActionSecretStoresRead:
+		verb := "list"
+		if perm.Resource != "" {
+			verb = "get"
+		}
+		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "secretstores", Name: perm.Resource}, nil
+	case rbac.ActionSecretStoresCreate:
+		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "secretstores"}, nil
+	case rbac.ActionSecretStoresUpdate:
+		return SARCheck{Verb: "patch", Group: groupMoonrake, Resource: "secretstores", Name: perm.Resource}, nil
+	case rbac.ActionSecretStoresDelete:
+		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "secretstores", Name: perm.Resource}, nil
+	case rbac.ActionSecretStoresManage:
+		verb := "create"
+		if perm.Resource != "" {
+			verb = "patch"
+		}
+		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "secretstores", Name: perm.Resource}, nil
 
 	default:
 		return SARCheck{}, fmt.Errorf("%w: unknown permission action %q", driver.ErrInvalid, perm.Action)

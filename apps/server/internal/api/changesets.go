@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -21,12 +20,13 @@ import (
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
 	"github.com/moonrakeproject/moonrake/packages/core/rbac"
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
+	"github.com/moonrakeproject/moonrake/packages/core/seal"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 )
 
 const (
-	changesetSecretsName    = "changeset-pending-secrets"
-	legacyEnvVarsSecretName = "moonrake-env-vars"
+	changesetSealedSecretsName = "changeset-pending-sealed-secrets"
+	legacyEnvVarsSecretName    = "moonrake-env-vars"
 )
 
 var (
@@ -47,7 +47,17 @@ type ChangesetResponse struct {
 
 // DeployChangesetResponse is returned by POST .../changeset/deploy on success.
 type DeployChangesetResponse struct {
-	Applied int `json:"applied"`
+	Applied   int `json:"applied"`
+	Remaining int `json:"remaining,omitempty"`
+}
+
+type deployChangeSelector struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type deployChangesetRequest struct {
+	Changes []deployChangeSelector `json:"changes,omitempty"`
 }
 
 // DeployChangeRef identifies one staged change in deploy failure details.
@@ -65,13 +75,10 @@ type DeployChangesetFailure struct {
 }
 
 type stageChangeRequest struct {
-	Operation  spec.StagedChangeOp `json:"operation"`
-	Patch      json.RawMessage     `json:"patch,omitempty"`
-	SecretData map[string]string   `json:"secretData,omitempty"`
-}
-
-type secretKeysSummary struct {
-	Keys []string `json:"keys"`
+	Operation spec.StagedChangeOp `json:"operation"`
+	Patch     json.RawMessage     `json:"patch,omitempty"`
+	Sealed    string              `json:"sealed,omitempty"`
+	Value     *string             `json:"value,omitempty"`
 }
 
 func emptyChangesetResponse(project, env string) ChangesetResponse {
@@ -111,12 +118,80 @@ func toChangesetResponse(cs spec.Changeset) ChangesetResponse {
 	return resp
 }
 
-func isValidStagedKind(kind string) bool {
-	switch kind {
-	case spec.StagedKindComponent, spec.StagedKindInstance, spec.StagedKindSecret, spec.StagedKindEnvironment:
-		return true
+func normalizeStagedKindAndName(rawKind, rawName string) (string, string, bool) {
+	k := strings.TrimSpace(rawKind)
+	n := strings.TrimSpace(rawName)
+	switch strings.ToLower(k) {
+	case spec.StagedKindComponent:
+		return spec.StagedKindComponent, strings.ToLower(n), true
+	case spec.StagedKindInstance:
+		return spec.StagedKindInstance, strings.ToLower(n), true
+	case spec.StagedKindEnvironment:
+		return spec.StagedKindEnvironment, strings.ToLower(n), true
+	case spec.StagedKindSecret:
+		return spec.StagedKindSecret, n, true
+	case strings.ToLower(spec.StagedKindInstanceSecret):
+		inst, key, ok := strings.Cut(n, ":")
+		if !ok {
+			return spec.StagedKindInstanceSecret, n, true
+		}
+		return spec.StagedKindInstanceSecret, strings.ToLower(strings.TrimSpace(inst)) + ":" + strings.TrimSpace(key), true
 	default:
-		return false
+		return k, n, false
+	}
+}
+
+func isSecretStagedKind(kind string) bool {
+	return kind == spec.StagedKindSecret || kind == spec.StagedKindInstanceSecret
+}
+
+func parseInstanceSecretName(name string) (instance, key string, err error) {
+	inst, k, ok := strings.Cut(name, ":")
+	if !ok || inst == "" || k == "" {
+		return "", "", apierr.BadRequest("instanceSecret name must be <instance>:<KEY>")
+	}
+	if strings.ContainsAny(inst, "/:_") {
+		return "", "", apierr.BadRequest("invalid instance name in instanceSecret")
+	}
+	if !validAPIKeyRe.MatchString(k) {
+		return "", "", apierr.BadRequest("invalid secret key: " + k)
+	}
+	return inst, k, nil
+}
+
+func stagedSecretStorageKey(kind, name string) (string, error) {
+	switch kind {
+	case spec.StagedKindSecret:
+		if !validAPIKeyRe.MatchString(name) {
+			return "", apierr.BadRequest("invalid secret key: " + name)
+		}
+		return "env__" + name, nil
+	case spec.StagedKindInstanceSecret:
+		inst, key, err := parseInstanceSecretName(name)
+		if err != nil {
+			return "", err
+		}
+		return "inst__" + inst + "__" + key, nil
+	default:
+		return "", apierr.BadRequest("unsupported secret staged kind")
+	}
+}
+
+func stagedSecretScopeAndKey(project, env, kind, name string) (driver.SecretScope, string, error) {
+	switch kind {
+	case spec.StagedKindSecret:
+		if !validAPIKeyRe.MatchString(name) {
+			return driver.SecretScope{}, "", apierr.BadRequest("invalid secret key: " + name)
+		}
+		return driver.EnvSecretScope(project, env), name, nil
+	case spec.StagedKindInstanceSecret:
+		inst, key, err := parseInstanceSecretName(name)
+		if err != nil {
+			return driver.SecretScope{}, "", err
+		}
+		return driver.InstanceSecretScope(project, env, inst), key, nil
+	default:
+		return driver.SecretScope{}, "", apierr.BadRequest("unsupported secret staged kind")
 	}
 }
 
@@ -127,10 +202,6 @@ func isValidStagedOp(op spec.StagedChangeOp) bool {
 	default:
 		return false
 	}
-}
-
-func isReservedSecretName(name string) bool {
-	return name == envVariablesSecretName || name == legacyEnvVarsSecretName || name == changesetSecretsName
 }
 
 func decodeStrictJSON(raw json.RawMessage, dst any) error {
@@ -166,19 +237,6 @@ func removeStagedChange(changes []spec.StagedChange, kind, name string) []spec.S
 	return append(changes[:idx], changes[idx+1:]...)
 }
 
-func marshalSecretKeysPatch(data map[string]string) (json.RawMessage, error) {
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	raw, err := json.Marshal(secretKeysSummary{Keys: keys})
-	if err != nil {
-		return nil, apierr.Internal(err)
-	}
-	return raw, nil
-}
-
 func (h *Handler) getEnvChangeset(w http.ResponseWriter, r *http.Request) error {
 	st, err := h.requireState()
 	if err != nil {
@@ -207,10 +265,9 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	project, env := r.PathValue("project"), r.PathValue("env")
-	kind := strings.TrimSpace(strings.ToLower(r.PathValue("kind")))
-	name := strings.TrimSpace(strings.ToLower(r.PathValue("name")))
+	kind, name, validKind := normalizeStagedKindAndName(r.PathValue("kind"), r.PathValue("name"))
 
-	if !isValidStagedKind(kind) {
+	if !validKind {
 		return apierr.BadRequest(fmt.Sprintf("invalid change kind %q", kind))
 	}
 	if name == "" {
@@ -231,15 +288,15 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 
 	// Staging a secret additionally requires secrets.write in this environment so
 	// custom roles with changesets.write alone cannot stage secret values.
-	if kind == spec.StagedKindSecret {
+	if isSecretStagedKind(kind) {
 		if err := h.require(ctx, driver.Permission{
 			Action: rbac.ActionSecretsWrite,
 			Scope:  driver.Scope{Level: driver.ScopeEnvironment, Project: project, Environment: env},
 		}); err != nil {
 			return err
 		}
-		if isReservedSecretName(name) {
-			return apierr.BadRequest(fmt.Sprintf("secret name %q is reserved", name))
+		if _, _, err := stagedSecretScopeAndKey(project, env, kind, name); err != nil {
+			return err
 		}
 	}
 
@@ -262,18 +319,18 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 
 	id := identity(ctx)
 	now := time.Now().UTC()
-	var secretsToSync map[string]map[string]string
+	var secretsToSync map[string]string
 
 	switch kind {
-	case spec.StagedKindSecret:
+	case spec.StagedKindSecret, spec.StagedKindInstanceSecret:
 		stagedSecrets, err := st.Changesets().GetStagedSecrets(ctx, project, env)
 		if err != nil {
 			return apierr.FromDriver(err)
 		}
 		if stagedSecrets == nil {
-			stagedSecrets = map[string]map[string]string{}
+			stagedSecrets = map[string]string{}
 		}
-		if err := h.stageSecretChange(ctx, st, project, env, name, op, req, &cs, stagedSecrets, id.User, now); err != nil {
+		if err := h.stageSecretChange(ctx, st, project, env, kind, name, op, req, &cs, stagedSecrets, id.User, now); err != nil {
 			return err
 		}
 		secretsToSync = stagedSecrets
@@ -319,34 +376,88 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (h *Handler) resolveStagedCiphertext(
+	ctx context.Context,
+	st driver.State,
+	scope driver.SecretScope,
+	key string,
+	req stageChangeRequest,
+) (string, error) {
+	sealedStore, supportsSealing := st.Secrets().(driver.SealedSecretStore)
+	if req.Sealed != "" {
+		if req.Value != nil {
+			return "", apierr.BadRequest("provide either sealed or value, not both")
+		}
+		env, err := seal.ParseEnvelope(req.Sealed)
+		if err != nil {
+			return "", apierr.BadRequest("invalid sealed secret: " + err.Error())
+		}
+		if supportsSealing {
+			pub, err := sealedStore.GetPublicKey(ctx, scope)
+			if err != nil {
+				return "", apierr.FromDriver(err)
+			}
+			if env.KeyID != pub.KeyID {
+				return "", apierr.Conflict("secret sealed with stale public key; refresh and retry")
+			}
+		}
+		return req.Sealed, nil
+	}
+	if req.Value == nil {
+		return "", apierr.BadRequest("sealed or value is required")
+	}
+	if !supportsSealing {
+		return *req.Value, nil
+	}
+	sealingKey, err := sealedStore.GetPublicKey(ctx, scope)
+	if err != nil {
+		return "", apierr.FromDriver(err)
+	}
+	pub, err := seal.ParsePublicKey(sealingKey.KeyID, sealingKey.Algorithm, sealingKey.PublicKey)
+	if err != nil {
+		return "", apierr.Internal(err)
+	}
+	ct, err := seal.Seal(pub, scope.AAD(key), []byte(*req.Value))
+	if err != nil {
+		return "", apierr.Internal(err)
+	}
+	return ct, nil
+}
+
 func (h *Handler) stageSecretChange(
 	ctx context.Context,
 	st driver.State,
-	project, env, name string,
+	project, env, kind, name string,
 	op spec.StagedChangeOp,
 	req stageChangeRequest,
 	cs *spec.Changeset,
-	stagedSecrets map[string]map[string]string,
+	stagedSecrets map[string]string,
 	actor string,
 	now time.Time,
 ) error {
+	scope, key, err := stagedSecretScopeAndKey(project, env, kind, name)
+	if err != nil {
+		return err
+	}
+	storageKey, err := stagedSecretStorageKey(kind, name)
+	if err != nil {
+		return err
+	}
+
+	var ciphertext string
 	if op == spec.StagedChangeCreate || op == spec.StagedChangeUpdate {
-		if len(req.SecretData) == 0 {
-			return apierr.BadRequest("secretData must contain at least one key")
-		}
-		for k := range req.SecretData {
-			if strings.TrimSpace(k) == "" {
-				return apierr.BadRequest("secretData keys must not be empty")
-			}
+		ciphertext, err = h.resolveStagedCiphertext(ctx, st, scope, key, req)
+		if err != nil {
+			return err
 		}
 	}
 
-	idx := findStagedChange(cs.Changes, spec.StagedKindSecret, name)
+	idx := findStagedChange(cs.Changes, kind, name)
 	if idx < 0 {
 		if op == spec.StagedChangeDelete {
-			delete(stagedSecrets, name)
+			delete(stagedSecrets, storageKey)
 			cs.Changes = append(cs.Changes, spec.StagedChange{
-				Kind:      spec.StagedKindSecret,
+				Kind:      kind,
 				Name:      name,
 				Operation: spec.StagedChangeDelete,
 				Actor:     actor,
@@ -354,18 +465,12 @@ func (h *Handler) stageSecretChange(
 			})
 			return nil
 		}
-		data := maps.Clone(req.SecretData)
-		patch, err := marshalSecretKeysPatch(data)
-		if err != nil {
-			return err
-		}
-		stagedSecrets[name] = data
+		stagedSecrets[storageKey] = ciphertext
 		cs.Changes = append(cs.Changes, spec.StagedChange{
-			Kind:      spec.StagedKindSecret,
+			Kind:      kind,
 			Name:      name,
 			Operation: op,
-			Patch:     patch,
-			SecretRef: changesetSecretsName,
+			SecretRef: changesetSealedSecretsName,
 			Actor:     actor,
 			UpdatedAt: now,
 		})
@@ -375,56 +480,27 @@ func (h *Handler) stageSecretChange(
 	existing := cs.Changes[idx]
 	switch existing.Operation {
 	case spec.StagedChangeCreate:
-		switch op {
-		case spec.StagedChangeDelete:
+		if op == spec.StagedChangeDelete {
 			cs.Changes = append(cs.Changes[:idx], cs.Changes[idx+1:]...)
-			delete(stagedSecrets, name)
-			return nil
-		case spec.StagedChangeUpdate:
-			merged := maps.Clone(stagedSecrets[name])
-			if merged == nil {
-				merged = map[string]string{}
-			}
-			maps.Copy(merged, req.SecretData)
-			patch, err := marshalSecretKeysPatch(merged)
-			if err != nil {
-				return err
-			}
-			stagedSecrets[name] = merged
-			cs.Changes[idx] = spec.StagedChange{
-				Kind:      spec.StagedKindSecret,
-				Name:      name,
-				Operation: spec.StagedChangeCreate,
-				Patch:     patch,
-				SecretRef: changesetSecretsName,
-				Actor:     actor,
-				UpdatedAt: now,
-			}
-			return nil
-		default: // create
-			data := maps.Clone(req.SecretData)
-			patch, err := marshalSecretKeysPatch(data)
-			if err != nil {
-				return err
-			}
-			stagedSecrets[name] = data
-			cs.Changes[idx] = spec.StagedChange{
-				Kind:      spec.StagedKindSecret,
-				Name:      name,
-				Operation: spec.StagedChangeCreate,
-				Patch:     patch,
-				SecretRef: changesetSecretsName,
-				Actor:     actor,
-				UpdatedAt: now,
-			}
+			delete(stagedSecrets, storageKey)
 			return nil
 		}
+		stagedSecrets[storageKey] = ciphertext
+		cs.Changes[idx] = spec.StagedChange{
+			Kind:      kind,
+			Name:      name,
+			Operation: spec.StagedChangeCreate,
+			SecretRef: changesetSealedSecretsName,
+			Actor:     actor,
+			UpdatedAt: now,
+		}
+		return nil
 
 	case spec.StagedChangeUpdate:
 		if op == spec.StagedChangeDelete {
-			delete(stagedSecrets, name)
+			delete(stagedSecrets, storageKey)
 			cs.Changes[idx] = spec.StagedChange{
-				Kind:      spec.StagedKindSecret,
+				Kind:      kind,
 				Name:      name,
 				Operation: spec.StagedChangeDelete,
 				Actor:     actor,
@@ -432,19 +508,12 @@ func (h *Handler) stageSecretChange(
 			}
 			return nil
 		}
-		// Replacing full secret data matches PUT /secrets/{name} semantics.
-		data := maps.Clone(req.SecretData)
-		patch, err := marshalSecretKeysPatch(data)
-		if err != nil {
-			return err
-		}
-		stagedSecrets[name] = data
+		stagedSecrets[storageKey] = ciphertext
 		cs.Changes[idx] = spec.StagedChange{
-			Kind:      spec.StagedKindSecret,
+			Kind:      kind,
 			Name:      name,
 			Operation: spec.StagedChangeUpdate,
-			Patch:     patch,
-			SecretRef: changesetSecretsName,
+			SecretRef: changesetSealedSecretsName,
 			Actor:     actor,
 			UpdatedAt: now,
 		}
@@ -452,9 +521,9 @@ func (h *Handler) stageSecretChange(
 
 	case spec.StagedChangeDelete:
 		if op == spec.StagedChangeDelete {
-			delete(stagedSecrets, name)
+			delete(stagedSecrets, storageKey)
 			cs.Changes[idx] = spec.StagedChange{
-				Kind:      spec.StagedKindSecret,
+				Kind:      kind,
 				Name:      name,
 				Operation: spec.StagedChangeDelete,
 				Actor:     actor,
@@ -462,26 +531,21 @@ func (h *Handler) stageSecretChange(
 			}
 			return nil
 		}
-		newOp := spec.StagedChangeUpdate
-		if _, err := st.Secrets().Get(ctx, project, env, name); err != nil {
-			if errors.Is(err, driver.ErrNotFound) {
-				newOp = spec.StagedChangeCreate
-			} else if !errors.Is(err, driver.ErrForbidden) {
-				return apierr.FromDriver(err)
+		newOp := spec.StagedChangeCreate
+		if liveKeys, err := st.Secrets().ListKeys(ctx, scope); err == nil {
+			for _, lk := range liveKeys {
+				if lk.Key == key {
+					newOp = spec.StagedChangeUpdate
+					break
+				}
 			}
 		}
-		data := maps.Clone(req.SecretData)
-		patch, err := marshalSecretKeysPatch(data)
-		if err != nil {
-			return err
-		}
-		stagedSecrets[name] = data
+		stagedSecrets[storageKey] = ciphertext
 		cs.Changes[idx] = spec.StagedChange{
-			Kind:      spec.StagedKindSecret,
+			Kind:      kind,
 			Name:      name,
 			Operation: newOp,
-			Patch:     patch,
-			SecretRef: changesetSecretsName,
+			SecretRef: changesetSealedSecretsName,
 			Actor:     actor,
 			UpdatedAt: now,
 		}
@@ -872,10 +936,9 @@ func (h *Handler) discardEnvChange(w http.ResponseWriter, r *http.Request) error
 	}
 	ctx := r.Context()
 	project, env := r.PathValue("project"), r.PathValue("env")
-	kind := strings.TrimSpace(strings.ToLower(r.PathValue("kind")))
-	name := strings.TrimSpace(strings.ToLower(r.PathValue("name")))
+	kind, name, validKind := normalizeStagedKindAndName(r.PathValue("kind"), r.PathValue("name"))
 
-	if !isValidStagedKind(kind) {
+	if !validKind {
 		return apierr.BadRequest(fmt.Sprintf("invalid change kind %q", kind))
 	}
 	if name == "" {
@@ -916,16 +979,18 @@ func (h *Handler) discardEnvChange(w http.ResponseWriter, r *http.Request) error
 		return nil
 	}
 
-	var secretsToSync map[string]map[string]string
-	if kind == spec.StagedKindSecret {
+	var secretsToSync map[string]string
+	if isSecretStagedKind(kind) {
 		stagedSecrets, err := st.Changesets().GetStagedSecrets(ctx, project, env)
 		if err != nil {
 			return apierr.FromDriver(err)
 		}
 		if stagedSecrets == nil {
-			stagedSecrets = map[string]map[string]string{}
+			stagedSecrets = map[string]string{}
 		}
-		delete(stagedSecrets, name)
+		if storageKey, err := stagedSecretStorageKey(kind, name); err == nil {
+			delete(stagedSecrets, storageKey)
+		}
 		secretsToSync = stagedSecrets
 	}
 
@@ -974,12 +1039,14 @@ func changeDeployPriority(ch spec.StagedChange) int {
 		case spec.StagedChangeUpdate:
 			return 5
 		default:
-			return 7
+			return 8
 		}
 	case spec.StagedKindInstance:
 		return 6
+	case spec.StagedKindInstanceSecret:
+		return 7
 	default:
-		return 8
+		return 9
 	}
 }
 
@@ -1011,6 +1078,88 @@ func toDeployChangeRefs(changes []spec.StagedChange) []DeployChangeRef {
 	return out
 }
 
+func collectRemainingStagedSecrets(
+	remaining []spec.StagedChange,
+	stagedSecrets map[string]string,
+) map[string]string {
+	if stagedSecrets == nil {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, rem := range remaining {
+		if isSecretStagedKind(rem.Kind) && rem.Operation != spec.StagedChangeDelete {
+			if storageKey, err := stagedSecretStorageKey(rem.Kind, rem.Name); err == nil {
+				if ct, ok := stagedSecrets[storageKey]; ok {
+					out[storageKey] = ct
+				}
+			}
+		}
+	}
+	return out
+}
+
+func partitionChangesForDeploy(
+	all []spec.StagedChange,
+	selectors []deployChangeSelector,
+) (selected []spec.StagedChange, deferred []spec.StagedChange, err error) {
+	if selectors == nil {
+		return all, nil, nil
+	}
+	if len(selectors) == 0 {
+		return nil, nil, apierr.BadRequest("at least one change must be selected")
+	}
+
+	wanted := make(map[string]bool, len(selectors))
+	for _, sel := range selectors {
+		kind := strings.TrimSpace(sel.Kind)
+		name := strings.TrimSpace(sel.Name)
+		if kind == "" || name == "" {
+			return nil, nil, apierr.BadRequest("each selected change must specify kind and name")
+		}
+		wanted[kind+":"+name] = true
+	}
+
+	matched := make(map[string]bool, len(wanted))
+	for _, ch := range all {
+		key := ch.Kind + ":" + ch.Name
+		if wanted[key] {
+			selected = append(selected, ch)
+			matched[key] = true
+		} else {
+			deferred = append(deferred, ch)
+		}
+	}
+
+	for key := range wanted {
+		if !matched[key] {
+			return nil, nil, apierr.BadRequest(fmt.Sprintf("staged change %q not found", key))
+		}
+	}
+
+	deferredNewComponents := make(map[string]bool)
+	for _, ch := range deferred {
+		if ch.Kind == spec.StagedKindComponent && ch.Operation == spec.StagedChangeCreate {
+			deferredNewComponents[ch.Name] = true
+		}
+	}
+	for _, ch := range selected {
+		if ch.Kind == spec.StagedKindInstance && deferredNewComponents[ch.Name] {
+			return nil, nil, apierr.BadRequest(
+				fmt.Sprintf("instance %q depends on staged component %q", ch.Name, ch.Name),
+			)
+		}
+		if ch.Kind == spec.StagedKindInstanceSecret {
+			if comp, _, err := parseInstanceSecretName(ch.Name); err == nil && deferredNewComponents[comp] {
+				return nil, nil, apierr.BadRequest(
+					fmt.Sprintf("instance secret %q depends on staged component %q", ch.Name, comp),
+				)
+			}
+		}
+	}
+
+	return selected, deferred, nil
+}
+
 func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) error {
 	st, err := h.requireState()
 	if err != nil {
@@ -1020,6 +1169,19 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 	project, env := r.PathValue("project"), r.PathValue("env")
 	if _, err := h.requireEnvironment(ctx, project, env); err != nil {
 		return err
+	}
+
+	var req deployChangesetRequest
+	if r.Body != nil {
+		raw, readErr := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if readErr != nil {
+			return apierr.BadRequest("failed to read request body")
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := decodeStrictJSON(raw, &req); err != nil {
+				return err
+			}
+		}
 	}
 
 	cs, err := st.Changesets().Get(ctx, project, env)
@@ -1035,10 +1197,23 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		return nil
 	}
 
-	var stagedSecrets map[string]map[string]string
+	selected, deferred, err := partitionChangesForDeploy(cs.Changes, req.Changes)
+	if err != nil {
+		return err
+	}
+
+	if h.deployGate != nil {
+		gateCS := cs
+		gateCS.Changes = selected
+		if err := h.deployGate.CheckChangesetDeploy(ctx, identity(ctx), gateCS); err != nil {
+			return apierr.FromDriver(err)
+		}
+	}
+
+	var stagedSecrets map[string]string
 	needSecrets := false
 	for _, ch := range cs.Changes {
-		if ch.Kind == spec.StagedKindSecret && ch.Operation != spec.StagedChangeDelete {
+		if isSecretStagedKind(ch.Kind) && ch.Operation != spec.StagedChangeDelete {
 			needSecrets = true
 			break
 		}
@@ -1050,7 +1225,7 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		}
 	}
 
-	ordered := sortChangesForDeploy(cs.Changes)
+	ordered := sortChangesForDeploy(selected)
 	for _, ch := range ordered {
 		if ch.Kind != spec.StagedKindInstance {
 			continue
@@ -1077,7 +1252,7 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 	for i, ch := range ordered {
 		applyErr := h.applyStagedChange(ctx, st, project, env, ch, stagedSecrets, createdComponents, id)
 		if applyErr != nil {
-			remaining := ordered[i:]
+			remaining := append(slices.Clone(ordered[i:]), deferred...)
 			if len(applied) > 0 {
 				if reconcileErr := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, false); reconcileErr != nil {
 					slog.WarnContext(ctx, "failed to persist remaining changeset after partial deploy failure",
@@ -1096,10 +1271,13 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		applied = append(applied, ch)
 	}
 
-	if err := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, true); err != nil {
+	if err := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, len(deferred) == 0); err != nil {
 		return apierr.FromDriver(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: len(applied)})
+	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{
+		Applied:   len(applied),
+		Remaining: len(deferred),
+	})
 	return nil
 }
 
@@ -1107,7 +1285,7 @@ const maxChangesetReconcileAttempts = 3
 
 func hasAppliedSecretData(applied []spec.StagedChange) bool {
 	for _, a := range applied {
-		if a.Kind == spec.StagedKindSecret && a.Operation != spec.StagedChangeDelete {
+		if isSecretStagedKind(a.Kind) && a.Operation != spec.StagedChangeDelete {
 			return true
 		}
 	}
@@ -1117,8 +1295,8 @@ func hasAppliedSecretData(applied []spec.StagedChange) bool {
 func isAppliedChange(
 	applied []spec.StagedChange,
 	ch spec.StagedChange,
-	appliedSecrets map[string]map[string]string,
-	latestSecrets map[string]map[string]string,
+	appliedSecrets map[string]string,
+	latestSecrets map[string]string,
 ) bool {
 	idx := findStagedChange(applied, ch.Kind, ch.Name)
 	if idx < 0 {
@@ -1132,8 +1310,8 @@ func isAppliedChange(
 		a.SecretRef != ch.SecretRef {
 		return false
 	}
-	if ch.Kind == spec.StagedKindSecret && ch.Operation != spec.StagedChangeDelete && latestSecrets != nil {
-		if !maps.Equal(appliedSecrets[ch.Name], latestSecrets[ch.Name]) {
+	if isSecretStagedKind(ch.Kind) && ch.Operation != spec.StagedChangeDelete && latestSecrets != nil {
+		if key, err := stagedSecretStorageKey(ch.Kind, ch.Name); err == nil && appliedSecrets[key] != latestSecrets[key] {
 			return false
 		}
 	}
@@ -1146,7 +1324,7 @@ func (h *Handler) reconcileDeployedChangeset(
 	project, env string,
 	snapshot spec.Changeset,
 	applied []spec.StagedChange,
-	appliedSecrets map[string]map[string]string,
+	appliedSecrets map[string]string,
 	fullDeploy bool,
 ) error {
 	appliedSecret := hasAppliedSecretData(applied)
@@ -1169,7 +1347,7 @@ func (h *Handler) reconcileDeployedChangeset(
 			return nil
 		}
 
-		var latestSecrets map[string]map[string]string
+		var latestSecrets map[string]string
 		if appliedSecret {
 			latestSecrets, err = st.Changesets().GetStagedSecrets(ctx, project, env)
 			if err != nil {
@@ -1193,16 +1371,9 @@ func (h *Handler) reconcileDeployedChangeset(
 			return nil
 		}
 
-		var secretsToSync map[string]map[string]string
+		var secretsToSync map[string]string
 		if appliedSecret {
-			secretsToSync = make(map[string]map[string]string)
-			for _, rem := range remaining {
-				if rem.Kind == spec.StagedKindSecret && rem.Operation != spec.StagedChangeDelete {
-					if kv, ok := latestSecrets[rem.Name]; ok {
-						secretsToSync[rem.Name] = maps.Clone(kv)
-					}
-				}
-			}
+			secretsToSync = collectRemainingStagedSecrets(remaining, latestSecrets)
 		}
 
 		latest.Changes = remaining
@@ -1238,7 +1409,7 @@ func (h *Handler) applyStagedChange(
 	st driver.State,
 	project, env string,
 	ch spec.StagedChange,
-	stagedSecrets map[string]map[string]string,
+	stagedSecrets map[string]string,
 	createdComponents map[string]bool,
 	id spec.Identity,
 ) error {
@@ -1256,25 +1427,26 @@ func (h *Handler) applyStagedChange(
 		_, err = st.Environments().Update(ctx, envObj)
 		return err
 
-	case spec.StagedKindSecret:
-		if ch.Operation == spec.StagedChangeDelete {
-			return st.Secrets().Delete(ctx, project, env, ch.Name)
+	case spec.StagedKindSecret, spec.StagedKindInstanceSecret:
+		scope, key, err := stagedSecretScopeAndKey(project, env, ch.Kind, ch.Name)
+		if err != nil {
+			return err
 		}
-		kv, ok := stagedSecrets[ch.Name]
-		if !ok || len(kv) == 0 {
+		if ch.Operation == spec.StagedChangeDelete {
+			return st.Secrets().DeleteKeys(ctx, scope, []string{key})
+		}
+		storageKey, err := stagedSecretStorageKey(ch.Kind, ch.Name)
+		if err != nil {
+			return err
+		}
+		ct, ok := stagedSecrets[storageKey]
+		if !ok || ct == "" {
 			return apierr.BadRequest(fmt.Sprintf("staged secret data for %q is missing", ch.Name))
 		}
-		data := make(map[string][]byte, len(kv))
-		for k, v := range kv {
-			data[k] = []byte(v)
+		if sealedStore, supportsSealing := st.Secrets().(driver.SealedSecretStore); supportsSealing {
+			return sealedStore.SetSealedKeys(ctx, scope, map[string]string{key: ct})
 		}
-		_, err := st.Secrets().Upsert(ctx, spec.Secret{
-			Name:        ch.Name,
-			Project:     project,
-			Environment: env,
-			Data:        data,
-		})
-		return err
+		return st.Secrets().SetKeys(ctx, scope, map[string]string{key: ct})
 
 	case spec.StagedKindComponent:
 		switch ch.Operation {

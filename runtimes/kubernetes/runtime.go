@@ -38,8 +38,9 @@ type Runtime struct {
 }
 
 var (
-	_ driver.Runtime         = (*Runtime)(nil)
-	_ driver.RuntimeSettings = (*Runtime)(nil)
+	_ driver.Runtime                     = (*Runtime)(nil)
+	_ driver.RuntimeSettings             = (*Runtime)(nil)
+	_ driver.RuntimeSecretStoreProviders = (*Runtime)(nil)
 )
 
 // New creates a Kubernetes Runtime with the given configuration.
@@ -58,6 +59,42 @@ func New(cfg Config) *Runtime {
 // Name returns the runtime identifier ("kubernetes").
 func (r *Runtime) Name() string {
 	return "kubernetes"
+}
+
+// SecretStoreProviders returns the secret store providers known to the
+// Kubernetes runtime and whether each is currently available.
+func (r *Runtime) SecretStoreProviders(_ context.Context) []spec.SecretStoreProviderSummary {
+	return []spec.SecretStoreProviderSummary{
+		{
+			ID:            "kubernetes",
+			DisplayName:   "Kubernetes Vault",
+			Description:   "Built-in zero-knowledge sealed secrets decrypted by the Moonrake operator into native Kubernetes Secrets.",
+			Delivery:      "k8s-secret",
+			Writable:      true,
+			ClientSealing: true,
+			Available:     true,
+		},
+		{
+			ID:                "vault",
+			DisplayName:       "HashiCorp Vault",
+			Description:       "External HashiCorp Vault KV secret backend.",
+			Delivery:          "csi",
+			Writable:          false,
+			ClientSealing:     false,
+			Available:         false,
+			UnavailableReason: "Not installed on this runtime",
+		},
+		{
+			ID:                "aws-sm",
+			DisplayName:       "AWS Secrets Manager",
+			Description:       "External AWS Secrets Manager backend.",
+			Delivery:          "csi",
+			Writable:          false,
+			ClientSealing:     false,
+			Available:         false,
+			UnavailableReason: "Not installed on this runtime",
+		},
+	}
 }
 
 // ServiceHost returns the in-cluster Kubernetes Service DNS name for target.

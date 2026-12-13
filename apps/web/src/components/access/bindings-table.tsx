@@ -1,20 +1,12 @@
 import {
   ActionButton,
   EmptyState,
-  Input,
+  SearchInput,
   Skeleton,
-  StatusBadge,
   Tooltip,
   TooltipTrigger,
 } from "@moonrake/ui";
-import {
-  LockSimple,
-  MagnifyingGlass,
-  Trash,
-  User,
-  UsersThree,
-  X,
-} from "@phosphor-icons/react";
+import { LockSimple, Trash, User, UsersThree } from "@phosphor-icons/react";
 import type * as React from "react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -25,7 +17,7 @@ import { getBuiltinRoleMeta } from "./roles";
 const FILTER_THRESHOLD = 6;
 
 const FRAMED_CONTAINER_CLASS =
-  "overflow-hidden rounded-[10px] border border-border bg-card shadow-[0_1px_2px_rgba(14,22,23,0.03)] dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)]";
+  "overflow-hidden rounded-lg border border-border bg-card";
 
 export interface BindingsTableArgs {
   bindings: readonly api.AccessBinding[];
@@ -51,7 +43,7 @@ function bindingMatchesQuery(
     return true;
   }
   const roleMeta = getBuiltinRoleMeta(binding.roleName);
-  if (roleMeta && roleMeta.label.toLowerCase().includes(normalizedQuery)) {
+  if (roleMeta?.label.toLowerCase().includes(normalizedQuery)) {
     return true;
   }
   if (binding.action) {
@@ -70,13 +62,14 @@ function bindingMatchesQuery(
   );
 }
 
+const ROLE_TAG_CLASS =
+  "inline-flex h-5 shrink-0 items-center rounded border border-border bg-surface px-1.5 text-[11px] font-medium leading-none text-foreground";
+
 function GrantBadge({ binding }: { binding: api.AccessBinding }) {
   if (binding.action) {
     return (
       <span className="inline-flex items-center gap-2">
-        <StatusBadge tone="info" size="sm">
-          Action
-        </StatusBadge>
+        <span className={ROLE_TAG_CLASS}>Action</span>
         <span className="font-mono text-[12px] text-foreground">
           {binding.action.plugin}/{binding.action.action}
         </span>
@@ -88,11 +81,7 @@ function GrantBadge({ binding }: { binding: api.AccessBinding }) {
   if (meta) {
     return (
       <TooltipTrigger delay={200}>
-        <span className="inline-flex">
-          <StatusBadge tone={meta.tone} size="sm">
-            {meta.label}
-          </StatusBadge>
-        </span>
+        <span className={ROLE_TAG_CLASS}>{meta.label}</span>
         <Tooltip placement="top">
           <span className="font-mono">{binding.roleName}</span>
         </Tooltip>
@@ -101,9 +90,9 @@ function GrantBadge({ binding }: { binding: api.AccessBinding }) {
   }
 
   return (
-    <StatusBadge tone="neutral" size="sm" className="font-mono">
+    <span className={cn(ROLE_TAG_CLASS, "font-mono text-muted-foreground")}>
       {binding.roleName}
-    </StatusBadge>
+    </span>
   );
 }
 
@@ -131,20 +120,22 @@ export function BindingsTable({
   }, [bindings, normalizedQuery]);
 
   const containerClass = cn(
-    embedded ? "divide-y divide-border" : cn(FRAMED_CONTAINER_CLASS, "divide-y divide-border"),
+    embedded
+      ? "divide-y divide-border"
+      : cn(FRAMED_CONTAINER_CLASS, "divide-y divide-border"),
     className,
   );
 
   if (isLoading) {
     return (
       <div className={containerClass}>
-        {Array.from({ length: 3 }).map((_, idx) => (
+        {["sk-1", "sk-2", "sk-3"].map((key) => (
           <div
-            key={idx}
-            className="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+            key={key}
+            className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="space-y-2">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <Skeleton className="h-5 w-16 rounded-full" />
                 <Skeleton className="h-4 w-36 rounded" />
                 <Skeleton className="h-4 w-24 rounded" />
@@ -175,35 +166,16 @@ export function BindingsTable({
   return (
     <div className={containerClass}>
       {showFilter && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-          <div className="relative flex-1 sm:max-w-xs">
-            <MagnifyingGlass
-              weight="regular"
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              inputSize="sm"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter subjects, roles, or bindings..."
-              aria-label="Filter access bindings"
-              className="pl-8 pr-7 text-xs"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label="Clear filter"
-                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <X weight="regular" className="size-3.5" />
-              </button>
-            )}
-          </div>
+        <div className="flex items-center justify-between gap-3 px-4 py-2">
+          <SearchInput
+            value={query}
+            onValueChange={setQuery}
+            placeholder="Filter bindings..."
+            aria-label="Filter access bindings"
+          />
           {normalizedQuery && (
-            <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-              {visibleBindings.length} of {bindings.length}
+            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+              {visibleBindings.length} / {bindings.length}
             </span>
           )}
         </div>
@@ -226,7 +198,7 @@ export function BindingsTable({
           return (
             <div
               key={rowKey}
-              className="flex flex-col gap-2 px-4 py-3.5 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between"
+              className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -307,6 +279,7 @@ export function BindingsTable({
                   {row.propagated ? (
                     <TooltipTrigger delay={200}>
                       <span
+                        role="note"
                         aria-label={`Cannot delete inherited binding ${row.name}`}
                         data-testid="binding-delete-disabled"
                         className="inline-flex cursor-default items-center gap-1 font-mono text-[10.5px] uppercase tracking-[0.06em] text-muted-foreground/75"
@@ -334,7 +307,6 @@ export function BindingsTable({
                       }}
                       onAction={async () => {
                         await onDelete(row);
-                        toast.success(`Removed binding ${row.name}`);
                       }}
                       onError={(err) =>
                         toast.error(

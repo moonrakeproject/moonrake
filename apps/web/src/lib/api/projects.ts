@@ -6,6 +6,7 @@ import type { EnvVar, Project } from "./types";
 export interface CreateProjectArgs {
   name: string;
   displayName?: string;
+  labels?: Record<string, string>;
   variables?: EnvVar[];
   createDefaultEnvironment?: boolean;
 }
@@ -13,6 +14,7 @@ export interface CreateProjectArgs {
 export interface UpdateProjectArgs {
   name: string;
   displayName?: string;
+  labels?: Record<string, string>;
   variables?: EnvVar[];
 }
 
@@ -25,7 +27,8 @@ export const list = () =>
 export const get = (name: string) =>
   queryOptions({
     queryKey: ["projects", name] as const,
-    queryFn: () => requestJSON<Project>(`/projects/${encodeURIComponent(name)}`),
+    queryFn: () =>
+      requestJSON<Project>(`/projects/${encodeURIComponent(name)}`),
   });
 
 export const create = mutationOptions({

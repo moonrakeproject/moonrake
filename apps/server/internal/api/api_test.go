@@ -128,6 +128,7 @@ func TestDeniedRoutesDoNotMutate(t *testing.T) {
 			"{instance}", "api",
 			"{kind}", "component",
 			"{name}", "x",
+			"{key}", "K",
 			"{plugin}", "postgres",
 			"{action}", "query",
 			"{componentType}", "postgres",
@@ -499,7 +500,7 @@ func TestDeployerPermissions(t *testing.T) {
 		{"edit domains", http.MethodPatch, base, map[string]any{"domains": []string{"a.example.com"}}, http.StatusForbidden},
 		{"edit the component", http.MethodPatch, "/api/projects/demo/components/api", map[string]any{"port": 9090}, http.StatusForbidden},
 		{"delete the component", http.MethodDelete, "/api/projects/demo/components/api", nil, http.StatusForbidden},
-		{"write a secret", http.MethodPut, "/api/projects/demo/environments/production/secrets/s", map[string]any{"data": map[string]string{"k": "v"}}, http.StatusForbidden},
+		{"write a secret", http.MethodPut, "/api/projects/demo/environments/production/secrets", map[string]any{"data": map[string]string{"K": "v"}}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if rec := s.do(t, tc.method, tc.path, tc.body); rec.Code != tc.want {
@@ -572,28 +573,51 @@ func TestRegistries(t *testing.T) {
 	}
 }
 
-func TestEnvSecretsMaskValuesAndProtectOperatorSecrets(t *testing.T) {
-	opSecret := operatorSecretSeed{
-		Project:     "demo",
-		Environment: "production",
-		Name:        "moonrake-variables",
-		Data:        map[string][]byte{"FOO": []byte("bar")},
-	}
-	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "production"), opSecret)
-	base := "/api/projects/demo/environments/production/secrets"
+func TestScopedSecretsMaskValuesAndClientSealing(t *testing.T) {
+	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "production"))
 
-	rec := s.do(t, http.MethodPut, base+"/app-secrets", map[string]any{"data": map[string]string{"API_KEY": "shhh-very-secret"}})
-	if rec.Code != http.StatusCreated || strings.Contains(rec.Body.String(), "shhh-very-secret") {
-		t.Fatalf("upsert secret = %d %s", rec.Code, rec.Body.String())
+	// Fetch active public key for client-side zero-knowledge sealing.
+	pubRec := s.do(t, http.MethodGet, "/api/secrets/public-key?project=demo&env=production", nil)
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("get public key = %d %s", pubRec.Code, pubRec.Body.String())
 	}
-	var secrets []api.EnvSecretResponse
-	rec = s.do(t, http.MethodGet, base, nil)
-	_ = json.NewDecoder(rec.Body).Decode(&secrets)
-	if len(secrets) != 1 || secrets[0].Name != "app-secrets" || !slices.Equal(secrets[0].Keys, []string{"API_KEY"}) {
-		t.Fatalf("secrets = %+v", secrets)
+	var pubResp api.SecretPublicKeyResponse
+	if err := json.NewDecoder(pubRec.Body).Decode(&pubResp); err != nil || !pubResp.Supported || pubResp.Key == nil {
+		t.Fatalf("unexpected public key response: %+v, err=%v", pubResp, err)
 	}
-	if rec := s.do(t, http.MethodDelete, base+"/moonrake-variables", nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("delete operator secret = %d", rec.Code)
+
+	// Project secret (direct save, plaintext fallback sealed on ingress).
+	projBase := "/api/projects/demo/secrets"
+	rec := s.do(t, http.MethodPut, projBase, map[string]any{"data": map[string]string{"STRIPE_KEY": "proj-secret"}})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "proj-secret") {
+		t.Fatalf("upsert project secret = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Environment secret overriding STRIPE_KEY via pre-sealed ciphertext.
+	envBase := "/api/projects/demo/environments/production/secrets"
+	rec = s.do(t, http.MethodPut, envBase, map[string]any{"data": map[string]string{"STRIPE_KEY": "shhh-very-secret", "API_KEY": "val"}})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "shhh-very-secret") {
+		t.Fatalf("upsert env secret = %d %s", rec.Code, rec.Body.String())
+	}
+
+	var envKeys []api.SecretKeyResponse
+	rec = s.do(t, http.MethodGet, envBase, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list env secrets = %d %s", rec.Code, rec.Body.String())
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&envKeys)
+	if len(envKeys) != 2 || envKeys[0].Key != "API_KEY" || envKeys[1].Key != "STRIPE_KEY" || !envKeys[1].OverridesProject {
+		t.Fatalf("env secrets = %+v", envKeys)
+	}
+
+	// Instance secret CRUD.
+	instBase := "/api/projects/demo/environments/production/instances/api/secrets"
+	rec = s.do(t, http.MethodPut, instBase, map[string]any{"data": map[string]string{"WORKER_TOKEN": "inst-secret"}})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "inst-secret") {
+		t.Fatalf("upsert instance secret = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := s.do(t, http.MethodDelete, instBase+"/WORKER_TOKEN", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete instance secret = %d", rec.Code)
 	}
 }
 
@@ -759,18 +783,12 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 		assertOp(t, "update", "instance")
 	})
 
-	t.Run("env secrets create list update delete", func(t *testing.T) {
+	t.Run("env secrets upsert list delete", func(t *testing.T) {
 		base := "/api/projects/demo/environments/production/secrets"
 
 		s.rec.reset()
-		if rec := s.do(t, http.MethodPut, base+"/app", map[string]any{"data": map[string]string{"K": "v1"}}); rec.Code != http.StatusCreated {
-			t.Fatalf("create secret = %d %s", rec.Code, rec.Body.String())
-		}
-		assertOp(t, "create", "secret")
-
-		s.rec.reset()
-		if rec := s.do(t, http.MethodPut, base+"/app", map[string]any{"data": map[string]string{"K": "v2"}}); rec.Code != http.StatusOK {
-			t.Fatalf("update secret = %d %s", rec.Code, rec.Body.String())
+		if rec := s.do(t, http.MethodPut, base, map[string]any{"data": map[string]string{"K": "v1"}}); rec.Code != http.StatusOK {
+			t.Fatalf("upsert secret = %d %s", rec.Code, rec.Body.String())
 		}
 		assertOp(t, "update", "secret")
 
@@ -781,7 +799,7 @@ func TestWritesAndSensitiveReadsRunAsSignedInUser(t *testing.T) {
 		assertOp(t, "list", "secret")
 
 		s.rec.reset()
-		if rec := s.do(t, http.MethodDelete, base+"/app", nil); rec.Code != http.StatusNoContent {
+		if rec := s.do(t, http.MethodDelete, base+"/K", nil); rec.Code != http.StatusNoContent {
 			t.Fatalf("delete secret = %d %s", rec.Code, rec.Body.String())
 		}
 		assertOp(t, "delete", "secret")

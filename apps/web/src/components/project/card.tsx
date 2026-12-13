@@ -1,160 +1,26 @@
 import { StatusBadge, type StatusTone } from "@moonrake/ui";
-import { ArrowRight, Cube } from "@phosphor-icons/react";
-import {
-  Background,
-  BackgroundVariant,
-  type Node,
-  ReactFlow,
-} from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
+import { ArrowRight, Stack } from "@phosphor-icons/react";
 import { Link } from "react-router";
-import { ComponentIcon } from "@/components/component/node";
-import { cn } from "@/lib/utils";
+import type * as api from "@/lib/api";
 
-interface MiniIconArgs {
-  image?: string;
-  name?: string;
-}
-
-function MiniIcon({ image, name }: MiniIconArgs) {
-  return (
-    <span className="shrink-0 text-muted-foreground">
-      <ComponentIcon image={image} name={name} size="xs" />
-    </span>
-  );
-}
-
-export interface ProjectComponentSummary {
-  id: string;
-  name: string;
-  image?: string;
-  status: string;
-}
-
-type ComponentStatus = "running" | "pending" | "degraded" | "failed";
-
-const statusBg: Record<ComponentStatus, string> = {
-  running: "bg-card",
-  pending: "bg-severity-info/5",
-  degraded: "bg-severity-warning/5",
-  failed: "bg-severity-critical/5",
-};
-
-const statusRing: Record<ComponentStatus, string> = {
-  running: "ring-foreground/[0.08]",
-  pending: "ring-severity-info/30",
-  degraded: "ring-severity-warning/30",
-  failed: "ring-severity-critical/30",
-};
-
-function MiniNode({
-  data,
-}: {
-  data: { label: string; status: ComponentStatus; image?: string };
-}) {
-  const hasIssue = data.status !== "running";
-  return (
-    <div
-      className={cn(
-        "flex items-center gap-1.5 rounded-md bg-card px-2.5 py-1.5 shadow-sm ring-1",
-        statusRing[data.status],
-        hasIssue && statusBg[data.status],
-      )}
-    >
-      <MiniIcon image={data.image} name={data.label} />
-      <span className="truncate text-[8px] font-medium text-foreground/75">
-        {data.label}
-      </span>
-    </div>
-  );
-}
-
-const nodeTypes = { mini: MiniNode };
-
-const COLS = 3;
-const X_GAP = 100;
-const Y_GAP = 40;
-
-function toComponentStatus(status: string): ComponentStatus {
-  if (
-    status === "running" ||
-    status === "pending" ||
-    status === "degraded" ||
-    status === "failed"
-  ) {
-    return status;
+function phaseTone(phase?: api.ProjectPhase): StatusTone {
+  switch (phase) {
+    case "Active":
+      return "success";
+    case "Pending":
+      return "info";
+    case "Terminating":
+      return "warning";
+    default:
+      return "neutral";
   }
-  return "pending";
 }
 
-export function MiniCanvas({
-  components,
-  className,
-}: {
-  components: ProjectComponentSummary[];
-  className?: string;
-}) {
-  const nodes: Node[] = components.map((comp, i) => ({
-    id: comp.id,
-    position: { x: (i % COLS) * X_GAP, y: Math.floor(i / COLS) * Y_GAP },
-    data: {
-      label: comp.name,
-      status: toComponentStatus(comp.status),
-      image: comp.image,
-    },
-    type: "mini",
-    draggable: false,
-    selectable: false,
-    connectable: false,
-  }));
-
-  return (
-    <div className={cn("h-28 overflow-hidden", className)}>
-      <ReactFlow
-        nodes={nodes}
-        edges={[]}
-        nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.4, maxZoom: 1.5, minZoom: 1.5 }}
-        zoomOnScroll={false}
-        zoomOnPinch={false}
-        zoomOnDoubleClick={false}
-        panOnScroll={false}
-        panOnDrag={false}
-        preventScrolling={false}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        elementsSelectable={false}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={14} size={0.6} />
-      </ReactFlow>
-    </div>
-  );
-}
-
-export type ProjectStatus = "healthy" | "pending" | "degraded" | "failed";
-
-const statusBorderClass: Record<ProjectStatus, string> = {
-  healthy: "border-border",
-  pending: "border-severity-info/30",
-  degraded: "border-severity-warning/30",
-  failed: "border-severity-critical/30",
-};
-
-const statusToneMap: Record<ProjectStatus, StatusTone> = {
-  healthy: "success",
-  pending: "info",
-  degraded: "warning",
-  failed: "critical",
-};
-
-export interface ProjectCardProps {
+export interface ProjectCardArgs {
   name: string;
-  slug?: string;
-  status?: ProjectStatus;
-  statusMessage?: string;
-  components?: ProjectComponentSummary[];
+  slug: string;
+  phase?: api.ProjectPhase;
+  environments?: readonly string[];
   href?: string;
   onClick?: () => void;
 }
@@ -162,59 +28,63 @@ export interface ProjectCardProps {
 export function ProjectCard({
   name,
   slug,
-  status,
-  statusMessage,
-  components = [],
+  phase,
+  environments = [],
   href,
   onClick,
-}: ProjectCardProps) {
-  const shellClass = cn(
-    "group block w-full cursor-pointer overflow-hidden rounded-[10px] border bg-card text-left shadow-[0_1px_2px_rgba(14,22,23,0.03)] transition-colors duration-150 hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)] dark:hover:border-white/[0.16]",
-    status ? statusBorderClass[status] : "border-border",
-  );
+}: ProjectCardArgs) {
+  const showSlug = name.trim().toLowerCase() !== slug.toLowerCase();
+  const visibleEnvs = environments.slice(0, 4);
+  const overflowEnvs = environments.length - visibleEnvs.length;
+
+  const shellClass =
+    "group flex w-full cursor-pointer flex-col justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3.5 text-left transition-colors duration-150 hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
   const inner = (
     <>
-      {components.length > 0 ? (
-        <MiniCanvas
-          components={components}
-          className="border-b border-border bg-surface/45"
-        />
-      ) : (
-        <div className="relative flex h-28 items-center justify-center overflow-hidden border-b border-border bg-surface/55 bg-[radial-gradient(color-mix(in_oklch,var(--foreground)_11%,transparent)_1px,transparent_1px)] [background-size:14px_14px]">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-card/85 px-2 py-1 text-[11px] text-muted-foreground backdrop-blur-[2px]">
-            <Cube className="size-3 text-muted-foreground/75" weight="regular" />
-            No components
-          </span>
-        </div>
-      )}
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
-        <div className="min-w-0">
-          <p className="truncate text-[13.5px] font-medium tracking-[-0.012em] text-foreground">
-            {name}
-          </p>
-          {slug && (
-            <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="truncate text-[14px] font-medium tracking-[-0.012em] text-foreground">
+              {name}
+            </p>
+            {phase && phase !== "Active" && (
+              <StatusBadge
+                tone={phaseTone(phase)}
+                size="sm"
+                dot
+                pulse={phase === "Pending" || phase === "Terminating"}
+              >
+                {phase}
+              </StatusBadge>
+            )}
+          </div>
+          {showSlug && (
+            <p className="truncate font-mono text-[11.5px] text-muted-foreground">
               {slug}
             </p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {status && status !== "healthy" && statusMessage && (
-            <StatusBadge
-              tone={statusToneMap[status]}
-              size="sm"
-              dot
-              pulse={status === "pending"}
-            >
-              {statusMessage}
-            </StatusBadge>
-          )}
-          <ArrowRight
-            className="size-3.5 text-muted-foreground/50 transition-all duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
-            weight="regular"
-          />
-        </div>
+
+        <ArrowRight
+          className="mt-0.5 size-4 shrink-0 text-muted-foreground/45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
+          weight="regular"
+        />
+      </div>
+
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Stack
+          weight="regular"
+          className="size-3.5 shrink-0 text-muted-foreground/70"
+        />
+        {visibleEnvs.length > 0 ? (
+          <span className="truncate font-mono text-[11.5px]">
+            {visibleEnvs.join(" · ")}
+            {overflowEnvs > 0 ? ` · +${overflowEnvs}` : ""}
+          </span>
+        ) : (
+          <span className="text-[11.5px]">No environments</span>
+        )}
       </div>
     </>
   );

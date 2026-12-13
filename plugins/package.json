@@ -50,13 +50,13 @@
   },
   "devDependencies": {
     "@moonrake/cli": "^0.1.0-alpha.2",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.11.10",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
     "testcontainers": "^12.2.2",
-    "typescript": "^6.0.0",
+    "typescript": "~6.0.3",
     "vite": "^8.0.0"
   }
 }

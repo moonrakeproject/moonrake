@@ -16,6 +16,8 @@ import {
   DataTable,
   type DataTableColumn,
   type DataTableProps,
+  DisclosureItem,
+  DisclosureList,
   dataTable,
   EmptyState,
   ErrorState,
@@ -27,7 +29,13 @@ import {
   LogViewer,
   logViewer,
   MetricCard,
+  Notice,
+  PageHeader,
+  PageSection,
+  PropertyList,
+  PropertyRow,
   SchemaForm,
+  SearchInput,
   Sparkline,
   SplitPane,
   StatusBadge,
@@ -460,6 +468,46 @@ describe("SSR rendering of plugin panel kit components", () => {
           first: React.createElement("div", null, "Editor"),
           second: React.createElement("div", null, "Results"),
         }),
+        React.createElement(PageHeader, {
+          title: "Moonrake",
+          leading: React.createElement("span", null, "M"),
+          description: "Official components",
+        }),
+        React.createElement(
+          PageSection,
+          { eyebrow: "Status", title: "Availability" },
+          React.createElement(
+            PropertyList,
+            { framed: true },
+            React.createElement(
+              PropertyRow,
+              { label: "Reference", mono: true, copyValue: "ghcr.io/x:v1" },
+              "ghcr.io/x:v1",
+            ),
+          ),
+        ),
+        React.createElement(
+          Notice,
+          { tone: "warning", title: "Approval required" },
+          "New permissions pending.",
+        ),
+        React.createElement(
+          DisclosureList,
+          null,
+          React.createElement(
+            DisclosureItem,
+            {
+              title: "Database",
+              expanded: true,
+              onToggle: () => {},
+            },
+            "Providers",
+          ),
+        ),
+        React.createElement(SearchInput, {
+          value: "db",
+          onValueChange: () => {},
+        }),
       ),
     );
 
@@ -470,6 +518,10 @@ describe("SSR rendering of plugin panel kit components", () => {
     assert.ok(html.includes("dump.sql"));
     assert.ok(html.includes("my-project"));
     assert.ok(html.includes("Throughput"));
+    assert.ok(html.includes("Approval required"));
+    assert.ok(html.includes("ghcr.io/x:v1"));
+    assert.ok(html.includes("Availability"));
+    assert.ok(html.includes("Providers"));
   });
 });
 

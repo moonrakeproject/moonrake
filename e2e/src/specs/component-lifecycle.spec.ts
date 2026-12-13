@@ -49,8 +49,11 @@ test("component lifecycle: create, observe, configure, deploy, promote, delete",
     await drawer.getByRole("tab", { name: "Settings" }).click();
     const staged = page.waitForResponse(
       (r) =>
-        r.url().endsWith(`/api/projects/${slug}/environments/staging/changeset/changes/component/${comp}`) &&
-        r.request().method() === "PUT",
+        r
+          .url()
+          .endsWith(
+            `/api/projects/${slug}/environments/staging/changeset/changes/component/${comp}`,
+          ) && r.request().method() === "PUT",
     );
     await page.getByTestId("component-settings-save").click();
     expect((await staged).status()).toBe(200);
@@ -59,8 +62,11 @@ test("component lifecycle: create, observe, configure, deploy, promote, delete",
     await expect(page.getByTestId("changeset-bar")).toBeVisible();
     const deployed = page.waitForResponse(
       (r) =>
-        r.url().endsWith(`/api/projects/${slug}/environments/staging/changeset/deploy`) &&
-        r.request().method() === "POST",
+        r
+          .url()
+          .endsWith(
+            `/api/projects/${slug}/environments/staging/changeset/deploy`,
+          ) && r.request().method() === "POST",
     );
     await page.getByTestId("changeset-deploy-button").click();
     expect((await deployed).status()).toBe(200);
@@ -80,6 +86,7 @@ test("component lifecycle: create, observe, configure, deploy, promote, delete",
     await expect(page).toHaveURL(
       `/projects/${slug}/environments/staging/variables`,
     );
+    await page.getByTestId("variables-scope-project").click();
     await page.getByTestId("project-var-key").fill("PODINFO_UI_MESSAGE");
     await page.getByTestId("project-var-value").fill(message);
     await page.getByTestId("project-var-add").click();

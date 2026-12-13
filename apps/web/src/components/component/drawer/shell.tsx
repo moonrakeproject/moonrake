@@ -1,5 +1,5 @@
 import { ArrowsInSimple, ArrowsOutSimple, X } from "@phosphor-icons/react";
-import { motion, type Transition } from "motion/react";
+import { m, type Transition } from "motion/react";
 import { useEffect, useState } from "react";
 import {
   Tabs,
@@ -170,7 +170,7 @@ export function ComponentDrawerShell({
 
   return (
     <>
-      <motion.div
+      <m.div
         className="absolute inset-0 z-40 bg-black/[0.025] dark:bg-black/20"
         data-testid="component.drawer.backdrop"
         initial={skipEntryAnimation ? false : { opacity: 0 }}
@@ -180,7 +180,7 @@ export function ComponentDrawerShell({
         onClick={isFull ? undefined : onClose}
       />
 
-      <motion.div
+      <m.div
         data-testid="component.drawer"
         className="absolute z-50 flex flex-col bg-card dark:bg-[oklch(0.185_0.0018_34)] shadow-[-16px_-10px_44px_-18px_rgba(14,22,23,0.16)] dark:shadow-[-16px_-10px_44px_-14px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden"
         initial={
@@ -323,7 +323,7 @@ export function ComponentDrawerShell({
             {footer}
           </>
         )}
-      </motion.div>
+      </m.div>
     </>
   );
 }

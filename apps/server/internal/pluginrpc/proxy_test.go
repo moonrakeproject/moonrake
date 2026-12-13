@@ -90,7 +90,7 @@ func startMockPluginServer(t *testing.T, svc pluginv1connect.PluginServiceHandle
 }
 
 type stubSecretStore struct {
-	driver.SecretStore
+	driver.SystemSecretStore
 	tokens map[string]string
 }
 

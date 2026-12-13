@@ -14,9 +14,13 @@ const (
 	// companion Secret suffix.
 	ChangesetSecretsSuffix = "-secrets"
 
-	// ChangesetSecretsName is the companion Secret name holding staged secret
-	// values for Changeset/pending in an Environment namespace.
+	// ChangesetSecretsName is the legacy companion Secret name holding staged
+	// secret values for Changeset/pending in an Environment namespace.
 	ChangesetSecretsName = "changeset-pending-secrets"
+
+	// ChangesetSealedSecretsConfigMap is the companion ConfigMap holding sealed
+	// staged secret ciphertexts for Changeset/pending in an Environment namespace.
+	ChangesetSealedSecretsConfigMap = "changeset-pending-sealed-secrets"
 
 	// SecretTypeChangeset labels companion Secrets holding staged Changeset
 	// secret values.
@@ -35,15 +39,16 @@ const (
 )
 
 // StagedChangeKind identifies the Moonrake resource kind targeted by a staged change.
-// +kubebuilder:validation:Enum=component;instance;secret;environment
+// +kubebuilder:validation:Enum=component;instance;secret;instanceSecret;environment
 type StagedChangeKind string
 
 // StagedChange kinds.
 const (
-	StagedChangeKindComponent   StagedChangeKind = "component"
-	StagedChangeKindInstance    StagedChangeKind = "instance"
-	StagedChangeKindSecret      StagedChangeKind = "secret"
-	StagedChangeKindEnvironment StagedChangeKind = "environment"
+	StagedChangeKindComponent      StagedChangeKind = "component"
+	StagedChangeKindInstance       StagedChangeKind = "instance"
+	StagedChangeKindSecret         StagedChangeKind = "secret"
+	StagedChangeKindInstanceSecret StagedChangeKind = "instanceSecret"
+	StagedChangeKindEnvironment    StagedChangeKind = "environment"
 )
 
 // StagedChange records one pending edit inside an Environment Changeset prior to deploy.
@@ -52,10 +57,10 @@ type StagedChange struct {
 	// +required
 	Kind StagedChangeKind `json:"kind"`
 
-	// Name is the target resource name.
+	// Name is the target resource or secret key name (for instanceSecret, "<instance>/<KEY>").
 	// +required
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:MaxLength=320
 	Name string `json:"name"`
 
 	// Operation is the mutation to apply on deploy (create, update, or delete).

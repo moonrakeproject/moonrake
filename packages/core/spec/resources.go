@@ -477,11 +477,12 @@ const (
 
 // StagedChange resource kinds and singleton Changeset name.
 const (
-	StagedKindComponent   = "component"
-	StagedKindInstance    = "instance"
-	StagedKindSecret      = "secret"
-	StagedKindEnvironment = "environment"
-	PendingChangesetName  = "pending"
+	StagedKindComponent      = "component"
+	StagedKindInstance       = "instance"
+	StagedKindSecret         = "secret"
+	StagedKindInstanceSecret = "instanceSecret"
+	StagedKindEnvironment    = "environment"
+	PendingChangesetName     = "pending"
 )
 
 // StagedChange records one pending edit inside an Environment Changeset before deploy.
@@ -504,6 +505,126 @@ type Changeset struct {
 	Changes         []StagedChange `json:"changes,omitempty"`
 	CreatedAt       time.Time      `json:"createdAt,omitempty"`
 	UpdatedAt       time.Time      `json:"updatedAt,omitempty"`
+}
+
+// SecretStorePhase summarizes the lifecycle state of a SecretStore.
+type SecretStorePhase string
+
+// SecretStore phases.
+const (
+	SecretStorePhasePending  SecretStorePhase = "Pending"
+	SecretStorePhaseReady    SecretStorePhase = "Ready"
+	SecretStorePhaseDegraded SecretStorePhase = "Degraded"
+)
+
+// SecretStoreAccess controls which Projects and Environments may consume keys
+// from a shared SecretStore. An empty access policy matches nothing (fail-closed).
+type SecretStoreAccess struct {
+	AllProjects         bool              `json:"allProjects,omitempty"`
+	Projects            []string          `json:"projects,omitempty"`
+	ProjectSelector     map[string]string `json:"projectSelector,omitempty"`
+	EnvironmentSelector map[string]string `json:"environmentSelector,omitempty"`
+}
+
+// IsEmpty reports whether no project grant is configured.
+func (a SecretStoreAccess) IsEmpty() bool {
+	return !a.AllProjects && len(a.Projects) == 0 && len(a.ProjectSelector) == 0
+}
+
+func labelsMatch(have, want map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchesProject reports whether a Project with projectName and projectLabels
+// is granted access by a.
+func (a SecretStoreAccess) MatchesProject(projectName string, projectLabels map[string]string) bool {
+	if projectName == "" {
+		return false
+	}
+	if a.AllProjects {
+		return true
+	}
+	for _, p := range a.Projects {
+		if p == projectName {
+			return true
+		}
+	}
+	if len(a.ProjectSelector) > 0 && labelsMatch(projectLabels, a.ProjectSelector) {
+		return true
+	}
+	return false
+}
+
+// MatchesEnvironment reports whether an Environment in projectName is granted
+// access by a. The Project must match and, when EnvironmentSelector is set,
+// every selector label must match envLabels.
+func (a SecretStoreAccess) MatchesEnvironment(projectName string, projectLabels, envLabels map[string]string) bool {
+	if !a.MatchesProject(projectName, projectLabels) {
+		return false
+	}
+	if len(a.EnvironmentSelector) > 0 && !labelsMatch(envLabels, a.EnvironmentSelector) {
+		return false
+	}
+	return true
+}
+
+// SecretStoreSpec is the desired state of a cluster-scoped SecretStore.
+type SecretStoreSpec struct {
+	DisplayName string            `json:"displayName,omitempty"`
+	Provider    string            `json:"provider"`
+	Delivery    string            `json:"delivery,omitempty"`
+	Writable    *bool             `json:"writable,omitempty"`
+	Access      SecretStoreAccess `json:"access,omitempty"`
+	Config      json.RawMessage   `json:"config,omitempty"`
+}
+
+// IsWritable reports whether Moonrake may write/rotate keys in this store.
+// Defaults to true for the built-in "kubernetes" provider when Writable is nil.
+func (s SecretStoreSpec) IsWritable() bool {
+	if s.Writable != nil {
+		return *s.Writable
+	}
+	return s.Provider == "" || s.Provider == "kubernetes"
+}
+
+// SecretStoreStatus is the observed state of a SecretStore.
+type SecretStoreStatus struct {
+	Phase              SecretStorePhase `json:"phase,omitempty"`
+	MatchedProjects    []string         `json:"matchedProjects,omitempty"`
+	KeyCount           int32            `json:"keyCount,omitempty"`
+	Keys               []SecretKeyMeta  `json:"keys,omitempty"`
+	Conditions         []Condition      `json:"conditions,omitempty"`
+	ObservedGeneration int64            `json:"observedGeneration,omitempty"`
+}
+
+// SecretStore configures a cluster-scoped shared or external secret backend.
+type SecretStore struct {
+	Name            string            `json:"name"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	Annotations     map[string]string `json:"annotations,omitempty"`
+	Generation      int64             `json:"generation,omitempty"`
+	ResourceVersion string            `json:"resourceVersion,omitempty"`
+	CreatedAt       time.Time         `json:"createdAt,omitempty"`
+	Spec            SecretStoreSpec   `json:"spec"`
+	Status          SecretStoreStatus `json:"status,omitempty"`
+}
+
+// SecretStoreProviderSummary describes a SecretStore backend provider and
+// whether it is supported on the active runtime.
+type SecretStoreProviderSummary struct {
+	ID                string `json:"id"`
+	DisplayName       string `json:"displayName"`
+	Description       string `json:"description,omitempty"`
+	Delivery          string `json:"delivery,omitempty"`
+	Writable          bool   `json:"writable"`
+	ClientSealing     bool   `json:"clientSealing"`
+	Available         bool   `json:"available"`
+	UnavailableReason string `json:"unavailableReason,omitempty"`
 }
 
 // Secret represents a scoped key-value secret (environment variables, component outputs, or system secrets).

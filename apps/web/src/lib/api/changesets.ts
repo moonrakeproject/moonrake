@@ -1,8 +1,10 @@
 import { mutationOptions, queryOptions } from "@tanstack/react-query";
 import { queryClient } from "../reactquery";
 import { requestJSON, requestVoid } from "./client";
+import { sealSinglePayload } from "./secrets";
 import type {
   Changeset,
+  DeployChangeSelector,
   DeployChangesetResponse,
   StagedChangeKind,
   StagedChangeOp,
@@ -15,7 +17,10 @@ export interface StageChangeArgs {
   name: string;
   operation: StagedChangeOp;
   patch?: Record<string, unknown>;
-  secretData?: Record<string, string>;
+  /** Raw secret value to be sealed client-side before sending to apps/server. */
+  secretValue?: string;
+  /** Pre-sealed ciphertext envelope (optional override if already sealed). */
+  sealed?: string;
 }
 
 export interface DiscardChangeArgs {
@@ -33,6 +38,7 @@ export interface DiscardChangesetArgs {
 export interface DeployChangesetArgs {
   project: string;
   env: string;
+  changes?: DeployChangeSelector[];
 }
 
 function changesetQueryKey(project: string, env: string): readonly string[] {
@@ -76,26 +82,54 @@ export const get = (project: string, env: string) =>
   });
 
 export const stage = mutationOptions({
-  mutationFn: ({
+  mutationFn: async ({
     project,
     env,
     kind,
     name,
     operation,
     patch,
-    secretData,
-  }: StageChangeArgs) =>
-    requestJSON<Changeset>(
+    secretValue,
+    sealed,
+  }: StageChangeArgs) => {
+    let secretPayload: { sealed?: string; value?: string } = {};
+    if (sealed !== undefined) {
+      secretPayload = { sealed };
+    } else if (secretValue !== undefined && operation !== "delete") {
+      if (kind === "secret") {
+        secretPayload = await sealSinglePayload(
+          { level: "environment", project, env },
+          name,
+          secretValue,
+        );
+      } else if (kind === "instanceSecret") {
+        const sep = name.indexOf(":");
+        if (sep > 0) {
+          const instance = name.slice(0, sep);
+          const key = name.slice(sep + 1);
+          secretPayload = await sealSinglePayload(
+            { level: "instance", project, env, instance },
+            key,
+            secretValue,
+          );
+        } else {
+          secretPayload = { value: secretValue };
+        }
+      }
+    }
+
+    return requestJSON<Changeset>(
       `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/changeset/changes/${encodeURIComponent(kind)}/${encodeURIComponent(name)}`,
       {
         method: "PUT",
         body: JSON.stringify({
           operation,
           ...(patch !== undefined ? { patch } : {}),
-          ...(secretData !== undefined ? { secretData } : {}),
+          ...secretPayload,
         }),
       },
-    ),
+    );
+  },
   onSuccess: (data, vars) => {
     const key = changesetQueryKey(vars.project, vars.env);
     queryClient.setQueryData<Changeset>(key, data);
@@ -133,16 +167,20 @@ export const discardAll = mutationOptions({
 });
 
 export const deploy = mutationOptions({
-  mutationFn: ({ project, env }: DeployChangesetArgs) =>
+  mutationFn: ({ project, env, changes }: DeployChangesetArgs) =>
     requestJSON<DeployChangesetResponse>(
       `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/changeset/deploy`,
-      { method: "POST" },
+      changes
+        ? { method: "POST", body: JSON.stringify({ changes }) }
+        : { method: "POST" },
     ),
-  onSuccess: (_data, vars) => {
-    queryClient.setQueryData<Changeset>(
-      changesetQueryKey(vars.project, vars.env),
-      emptyChangeset(vars.project, vars.env),
-    );
+  onSuccess: (data, vars) => {
+    if (!vars.changes || !data.remaining) {
+      queryClient.setQueryData<Changeset>(
+        changesetQueryKey(vars.project, vars.env),
+        emptyChangeset(vars.project, vars.env),
+      );
+    }
     invalidateProjectEnvResources(vars.project, vars.env);
   },
   onError: (_err, vars) => {

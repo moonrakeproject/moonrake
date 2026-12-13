@@ -2,21 +2,19 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  Input,
-  MonoChip,
   PageHeader,
+  SearchInput,
+  SectionCard,
   Skeleton,
   Tooltip,
   TooltipTrigger,
 } from "@moonrake/ui";
 import {
   ArrowsClockwise,
-  MagnifyingGlass,
   Plus,
   PuzzlePiece,
   SlidersHorizontal,
   Trash,
-  X,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -72,15 +70,16 @@ function matchesFilter(plugin: api.Plugin, query: string): boolean {
 
 function PluginsLoadingSkeleton() {
   return (
-    <div
-      className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card"
+    <SectionCard
+      role="status"
+      className="divide-y divide-border"
       aria-busy="true"
       aria-label="Loading plugins"
     >
-      {Array.from({ length: 4 }).map((_, idx) => (
+      {["sk-1", "sk-2", "sk-3", "sk-4"].map((key) => (
         <div
-          key={idx}
-          className="flex items-center justify-between gap-6 px-4 py-3.5"
+          key={key}
+          className="flex items-center justify-between gap-6 px-4 py-3"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <Skeleton className="size-8 shrink-0 rounded-md" />
@@ -92,7 +91,7 @@ function PluginsLoadingSkeleton() {
           <Skeleton className="h-5 w-20 shrink-0 rounded-full" />
         </div>
       ))}
-    </div>
+    </SectionCard>
   );
 }
 
@@ -139,10 +138,12 @@ export default function Plugins() {
         title="Plugins"
         badge={
           !pluginsQuery.isLoading && !pluginsQuery.isError ? (
-            <MonoChip tone="muted">{plugins.length}</MonoChip>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {plugins.length}
+            </span>
           ) : undefined
         }
-        description="Manage installed cluster plugins, versions, and project visibility."
+        description="Installed plugins, versions, and project scope."
         actions={
           canManage ? (
             <Button
@@ -189,41 +190,18 @@ export default function Plugins() {
       ) : (
         <div className="space-y-4">
           {showSearch && (
-            <div className="relative max-w-xs">
-              <MagnifyingGlass
-                weight="regular"
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-              />
-              <Input
-                inputSize="sm"
-                type="search"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
-                placeholder="Filter plugins..."
-                aria-label="Filter plugins"
-                className="pl-8 pr-7"
-              />
-              {filterQuery && (
-                <button
-                  type="button"
-                  onClick={() => setFilterQuery("")}
-                  aria-label="Clear filter"
-                  className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <X weight="regular" className="size-3" />
-                </button>
-              )}
-            </div>
+            <SearchInput
+              value={filterQuery}
+              onValueChange={setFilterQuery}
+              placeholder="Filter plugins..."
+              aria-label="Filter plugins"
+            />
           )}
 
           {filteredPlugins.length === 0 ? (
-            <div className="rounded-lg border border-border bg-card px-4 py-10 text-center">
+            <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
               <p className="text-[13px] font-medium text-foreground">
-                No plugins match &ldquo;{filterQuery.trim()}&rdquo;
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Try a different plugin name, component, or project scope.
+                No matches for &ldquo;{filterQuery.trim()}&rdquo;
               </p>
               <Button
                 size="xs"
@@ -231,14 +209,14 @@ export default function Plugins() {
                 className="mt-3"
                 onPress={() => setFilterQuery("")}
               >
-                Clear filter
+                Clear
               </Button>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <SectionCard>
               <div
                 className={cn(
-                  "hidden items-center gap-4 border-b border-border bg-muted/35 px-4 py-2.5 text-xs font-medium text-muted-foreground md:grid",
+                  "hidden items-center gap-4 border-b border-border bg-surface/60 px-4 py-2 text-xs font-medium text-muted-foreground md:grid",
                   canManage
                     ? "md:grid-cols-[minmax(0,1fr)_140px_110px_104px_96px]"
                     : "md:grid-cols-[minmax(0,1fr)_140px_110px_104px]",
@@ -259,7 +237,7 @@ export default function Plugins() {
                     plugin.status.version,
                   );
                   const componentTypes = plugin.status.componentTypes ?? [];
-                  const maxVisibleComponents = 8;
+                  const maxVisibleComponents = 5;
                   const visibleComponents = componentTypes.slice(
                     0,
                     maxVisibleComponents,
@@ -272,7 +250,7 @@ export default function Plugins() {
                       key={plugin.name}
                       data-testid={`plugin-row-${plugin.name}`}
                       className={cn(
-                        "group relative grid grid-cols-1 items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/25 md:gap-4",
+                        "group relative grid grid-cols-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/25 md:gap-4",
                         canManage
                           ? "md:grid-cols-[minmax(0,1fr)_140px_110px_104px_96px]"
                           : "md:grid-cols-[minmax(0,1fr)_140px_110px_104px]",
@@ -293,21 +271,12 @@ export default function Plugins() {
                             {description}
                           </p>
                           {visibleComponents.length > 0 && (
-                            <div className="mt-2 flex flex-wrap items-center gap-1">
-                              {visibleComponents.map((ct) => (
-                                <span
-                                  key={ct.id}
-                                  className="inline-flex items-center rounded border border-border/80 bg-muted/40 px-1.5 py-0.5 text-[11px] leading-none font-medium text-muted-foreground"
-                                >
-                                  {ct.displayName || ct.id}
-                                </span>
-                              ))}
-                              {overflowCount > 0 && (
-                                <span className="inline-flex items-center rounded border border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted-foreground">
-                                  +{overflowCount}
-                                </span>
-                              )}
-                            </div>
+                            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground/75">
+                              {visibleComponents
+                                .map((ct) => ct.displayName || ct.id)
+                                .join(" · ")}
+                              {overflowCount > 0 ? ` · +${overflowCount}` : ""}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -379,15 +348,12 @@ export default function Plugins() {
                   );
                 })}
               </div>
-            </div>
+            </SectionCard>
           )}
         </div>
       )}
 
-      <InstallPluginDialog
-        open={installOpen}
-        onOpenChange={setInstallOpen}
-      />
+      <InstallPluginDialog open={installOpen} onOpenChange={setInstallOpen} />
 
       <InstallPluginDialog
         open={updatingPlugin !== null}

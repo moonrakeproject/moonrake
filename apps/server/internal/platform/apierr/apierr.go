@@ -11,13 +11,14 @@ import (
 type ErrorCode string
 
 const (
-	CodeBadRequest      ErrorCode = "BAD_REQUEST"
-	CodeUnauthorized    ErrorCode = "UNAUTHORIZED"
-	CodeForbidden       ErrorCode = "FORBIDDEN"
-	CodeNotFound        ErrorCode = "NOT_FOUND"
-	CodeConflict        ErrorCode = "CONFLICT"
-	CodeTooManyRequests ErrorCode = "TOO_MANY_REQUESTS"
-	CodeInternal        ErrorCode = "INTERNAL"
+	CodeBadRequest         ErrorCode = "BAD_REQUEST"
+	CodeUnauthorized       ErrorCode = "UNAUTHORIZED"
+	CodeForbidden          ErrorCode = "FORBIDDEN"
+	CodeNotFound           ErrorCode = "NOT_FOUND"
+	CodeConflict           ErrorCode = "CONFLICT"
+	CodePreconditionFailed ErrorCode = "PRECONDITION_FAILED"
+	CodeTooManyRequests    ErrorCode = "TOO_MANY_REQUESTS"
+	CodeInternal           ErrorCode = "INTERNAL"
 )
 
 type APIError struct {
@@ -61,6 +62,10 @@ func Conflict(msg string) *APIError {
 	return &APIError{Status: http.StatusConflict, Code: CodeConflict, Message: msg}
 }
 
+func PreconditionFailed(msg string, details any) *APIError {
+	return &APIError{Status: http.StatusPreconditionFailed, Code: CodePreconditionFailed, Message: msg, Details: details}
+}
+
 func TooManyRequests(msg string) *APIError {
 	return &APIError{Status: http.StatusTooManyRequests, Code: CodeTooManyRequests, Message: msg}
 }
@@ -98,6 +103,12 @@ func FromDriver(err error) *APIError {
 		return Forbidden(err.Error())
 	case errors.Is(err, driver.ErrUnauthorized):
 		return Unauthorized(err.Error())
+	case errors.Is(err, driver.ErrPreconditionFailed):
+		var pe *driver.PreconditionError
+		if errors.As(err, &pe) {
+			return PreconditionFailed(pe.Error(), pe.Details)
+		}
+		return PreconditionFailed(err.Error(), nil)
 	case errors.Is(err, driver.ErrUnsupported):
 		return &APIError{Status: http.StatusNotImplemented, Code: CodeBadRequest, Message: err.Error()}
 	default:

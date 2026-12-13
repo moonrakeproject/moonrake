@@ -26,6 +26,55 @@ const (
 	// variables in each Environment's namespace.
 	EnvironmentVariablesSecret = "moonrake-environment-variables"
 
+	// SealingKeySecret holds the operator-owned private sealing key ring in the
+	// operator namespace.
+	SealingKeySecret = "moonrake-secret-sealing-key"
+
+	// SealingPublicKeyConfigMap publishes the active sealing public key in the
+	// operator namespace for zero-knowledge client-side encryption.
+	SealingPublicKeyConfigMap = "moonrake-secret-sealing-pub"
+
+	// LabelSecretBucket marks ConfigMaps holding sealed user secret ciphertexts.
+	LabelSecretBucket = "moonrake.io/secret-bucket"
+	// LabelSecretScope records the scope level (project, environment, instance, store).
+	LabelSecretScope = "moonrake.io/secret-scope"
+	// LabelSecretStore records the secret store name ("default" for the built-in K8s vault).
+	LabelSecretStore = "moonrake.io/secret-store"
+
+	// AnnotationSecretKeyMeta stores JSON key metadata (key -> RFC3339 updatedAt)
+	// on sealed secret bucket ConfigMaps.
+	AnnotationSecretKeyMeta = "moonrake.io/secret-key-meta"
+	// AnnotationSecretsHash records a SHA-256 hash of a Pod's bound secret values
+	// to trigger targeted rollouts on secret rotation.
+	AnnotationSecretsHash = "moonrake.io/secrets-hash"
+
+	// ProjectSealedSecretsConfigMap holds sealed Project secrets in <project>.
+	ProjectSealedSecretsConfigMap = "moonrake-project-sealed-secrets"
+	// EnvironmentSealedSecretsConfigMap holds sealed Environment secrets in <project>-<env>.
+	EnvironmentSealedSecretsConfigMap = "moonrake-environment-sealed-secrets"
+	// InstanceSealedSecretsPrefix prefixes per-instance sealed secret ConfigMaps.
+	InstanceSealedSecretsPrefix = "moonrake-instance-"
+	// InstanceSealedSecretsSuffix suffixes per-instance sealed secret ConfigMaps.
+	InstanceSealedSecretsSuffix = "-sealed-secrets"
+	// StoreSealedSecretsPrefix prefixes cluster-shared SecretStore sealed ConfigMaps.
+	StoreSealedSecretsPrefix = "moonrake-store-"
+	// StoreSealedSecretsSuffix suffixes cluster-shared SecretStore sealed ConfigMaps.
+	StoreSealedSecretsSuffix = "-sealed-secrets"
+
+	// ProjectSecretsSecret holds unsealed Project secrets in <project> and mirrored
+	// into each <project>-<env> namespace.
+	ProjectSecretsSecret = "moonrake-project-secrets"
+	// EnvironmentSecretsSecret holds unsealed Environment secrets in <project>-<env>.
+	EnvironmentSecretsSecret = "moonrake-environment-secrets"
+	// InstanceSecretsPrefix prefixes per-instance unsealed Secrets in <project>-<env>.
+	InstanceSecretsPrefix = "moonrake-instance-"
+	// InstanceSecretsSuffix suffixes per-instance unsealed Secrets in <project>-<env>.
+	InstanceSecretsSuffix = "-secrets"
+	// StoreSecretsPrefix prefixes cluster-shared SecretStore unsealed Secrets.
+	StoreSecretsPrefix = "moonrake-store-"
+	// StoreSecretsSuffix suffixes cluster-shared SecretStore unsealed Secrets.
+	StoreSecretsSuffix = "-secrets"
+
 	// OutputsSecretSuffix is appended to an Instance name to form the
 	// Secret name that holds its sensitive outputs in the Environment namespace.
 	OutputsSecretSuffix = "-outputs"
@@ -125,6 +174,26 @@ func PluginNamespace(name string) string {
 	return PluginNamespacePrefix + name
 }
 
+// InstanceSealedSecretsConfigMap returns the sealed ConfigMap name for an Instance's private secrets.
+func InstanceSealedSecretsConfigMap(instance string) string {
+	return InstanceSealedSecretsPrefix + instance + InstanceSealedSecretsSuffix
+}
+
+// InstanceSecretsSecret returns the unsealed Secret name for an Instance's private secrets.
+func InstanceSecretsSecret(instance string) string {
+	return InstanceSecretsPrefix + instance + InstanceSecretsSuffix
+}
+
+// StoreSealedSecretsConfigMap returns the sealed ConfigMap name for a shared SecretStore.
+func StoreSealedSecretsConfigMap(store string) string {
+	return StoreSealedSecretsPrefix + store + StoreSealedSecretsSuffix
+}
+
+// StoreSecretsSecret returns the unsealed Secret name for a shared SecretStore.
+func StoreSecretsSecret(store string) string {
+	return StoreSecretsPrefix + store + StoreSecretsSuffix
+}
+
 // SettingsBackupAnnotation returns the versioned backup annotation key
 // (moonrake.io/settings-backup-v<version>) for a pre-migration settings snapshot.
 func SettingsBackupAnnotation(version int32) string {
@@ -139,6 +208,7 @@ const (
 	ConditionAPICompatible       = "ApiCompatible"
 	ConditionPermissionsApproved = "PermissionsApproved"
 	ConditionDependentsClear     = "DependentsClear"
+	ConditionSecretsReady        = "SecretsReady"
 )
 
 // Condition reasons.
@@ -182,6 +252,10 @@ const (
 	ReasonMissingCRD             = "MissingCRD"
 	ReasonProviderUnavailable    = "ProviderUnavailable"
 	ReasonProviderImmutable      = "ProviderImmutable"
+	ReasonSecretKeyNotFound      = "SecretKeyNotFound"
+	ReasonSecretAccessDenied     = "SecretAccessDenied"
+	ReasonAmbiguousSecretKey     = "AmbiguousSecretKey"
+	ReasonSecretUnsealFailed     = "SecretUnsealFailed"
 )
 
 // EnvVar is an environment variable: a name plus exactly one of value or
@@ -245,19 +319,31 @@ type ComponentRef struct {
 	Output ComponentOutput `json:"output"`
 }
 
-// SecretKeyRef points at one key of a Secret.
+// SecretKeyRef points at one key in a scoped secret store or a named
+// external/plugin Kubernetes Secret.
 type SecretKeyRef struct {
-	// Name of the Secret.
-	// +required
-	// +kubebuilder:validation:MinLength=1
+	// Name of an external or plugin-managed Secret (for example <component>-outputs).
+	// When omitted, Key resolves through Moonrake's scoped secret hierarchy
+	// (Instance -> Environment -> Project -> Shared).
+	// +optional
 	// +kubebuilder:validation:MaxLength=253
-	Name string `json:"name"`
+	Name string `json:"name,omitempty"`
 
-	// Key within the Secret.
+	// Key within the scoped secret store or named Secret.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	Key string `json:"key"`
+
+	// Scope optionally pins resolution to one scope instead of cascading.
+	// +optional
+	// +kubebuilder:validation:Enum=instance;environment;project;store
+	Scope string `json:"scope,omitempty"`
+
+	// Store optionally pins resolution to a specific SecretStore name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Store string `json:"store,omitempty"`
 }
 
 // Resources sets the CPU and memory of each replica. Both are applied as

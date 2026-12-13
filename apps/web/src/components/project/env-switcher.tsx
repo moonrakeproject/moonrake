@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { CaretDown, CircleNotch, Plus, Stack } from "@phosphor-icons/react";
 import type * as React from "react";
-import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import {
   Navigate,
   Outlet,
@@ -32,6 +32,7 @@ import {
 import { NoAccess } from "@/components/no-access";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { slug } from "@/lib/slug";
 
 export function envPath(project: string, env: string, page = "components") {
   return `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/${page}`;
@@ -194,8 +195,8 @@ export function EnvironmentSwitcher() {
 }
 
 interface EnvFormValues {
-  name: string;
   displayName: string;
+  name: string;
 }
 
 function CreateEnvironmentDialog({
@@ -210,74 +211,178 @@ function CreateEnvironmentDialog({
   onCreated: (env: api.Environment) => void;
 }) {
   const createEnv = useMutation(api.environments.create);
+  const { data: environments = [] } = useQuery({
+    ...api.environments.list(project),
+    enabled: open && Boolean(project),
+  });
+  const existingSlugs = useMemo(
+    () => environments.map((e) => e.name),
+    [environments],
+  );
+  const slugEditedRef = useRef(false);
+
   const {
     register,
+    control,
     handleSubmit,
     reset,
-    formState: { errors },
+    setValue,
+    setError,
+    clearErrors,
+    setFocus,
+    formState: { errors, isSubmitted },
   } = useForm<EnvFormValues>({
-    defaultValues: { name: "", displayName: "" },
+    defaultValues: { displayName: "", name: "" },
+    mode: "onSubmit",
+    reValidateMode: "onChange",
+  });
+
+  const displayName = useWatch({ control, name: "displayName" });
+  const currentSlug = useWatch({ control, name: "name" });
+
+  const liveConflictError = useMemo(() => {
+    const trimmed = currentSlug.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (existingSlugs.some((s) => s.toLowerCase() === trimmed)) {
+      return `Slug "${trimmed}" is already in use — modify the slug to continue`;
+    }
+    return null;
+  }, [currentSlug, existingSlugs]);
+
+  const slugErrorMessage =
+    errors.name?.message ?? (liveConflictError || undefined);
+  const showNameError = isSubmitted && !!errors.displayName;
+  const showSlugError = Boolean(
+    liveConflictError ||
+      errors.name?.type === "manual" ||
+      (isSubmitted && errors.name),
+  );
+
+  useEffect(() => {
+    if (open) {
+      slugEditedRef.current = false;
+      reset();
+    }
+  }, [open, reset]);
+
+  useEffect(() => {
+    if (slugEditedRef.current) return;
+    setValue(
+      "name",
+      slug.derive({
+        name: displayName,
+        kind: "environment",
+        projectSlug: project,
+      }),
+      { shouldValidate: isSubmitted },
+    );
+    clearErrors("name");
+  }, [displayName, project, setValue, clearErrors, isSubmitted]);
+
+  const slugField = register("name", {
+    validate: (value) =>
+      slug.validate({
+        value: value.trim().toLowerCase(),
+        kind: "environment",
+        projectSlug: project,
+        existing: existingSlugs,
+      }) ?? true,
   });
 
   const onSubmit = handleSubmit(async (data) => {
+    const cleanSlug = data.name.trim().toLowerCase();
     try {
       const env = await createEnv.mutateAsync({
         project,
-        name: data.name.trim().toLowerCase(),
+        name: cleanSlug,
         displayName: data.displayName.trim() || undefined,
       });
+      slugEditedRef.current = false;
       reset();
       onOpenChange(false);
       onCreated(env);
     } catch (err) {
+      if (slug.isConflictError(err)) {
+        slugEditedRef.current = true;
+        setError("name", {
+          type: "manual",
+          message: `Slug "${cleanSlug}" is already in use — modify the slug to continue`,
+        });
+        setFocus("name");
+        return;
+      }
       toast.error(
         err instanceof Error ? err.message : "Failed to create environment",
       );
     }
   });
 
+  const previewSlug = currentSlug.trim().toLowerCase() || "<slug>";
+
   return (
-    <Dialog isOpen={open} onOpenChange={onOpenChange}>
-      <form onSubmit={onSubmit}>
+    <Dialog isOpen={open} onOpenChange={onOpenChange} className="sm:max-w-md">
+      <form onSubmit={onSubmit} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>Create environment</DialogTitle>
           <DialogDescription>
-            Creates an isolated environment ({project}-&lt;name&gt;) for your
-            components.
+            Creates an isolated environment (
+            <span className="font-mono">
+              {project}-{previewSlug}
+            </span>
+            ) for your components.
           </DialogDescription>
         </DialogHeader>
-        <div className="py-4 space-y-4">
-          <Field data-invalid={!!errors.name}>
+        <div className="space-y-4">
+          <Field data-invalid={showNameError}>
             <FieldLabel htmlFor="env-name">Name</FieldLabel>
             <Input
               id="env-name"
-              {...register("name", {
+              inputSize="sm"
+              {...register("displayName", {
                 required: "Name is required",
-                pattern: {
-                  value: /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/,
-                  message: "Lowercase letters, digits, and hyphens only",
-                },
+                maxLength: { value: 63, message: "At most 63 characters" },
               })}
-              placeholder="staging"
+              placeholder="Staging"
               autoFocus
               data-testid="env-name-input"
+              aria-invalid={showNameError}
             />
-            {errors.name && <FieldError errors={[errors.name]} />}
+            {showNameError && <FieldError errors={[errors.displayName]} />}
           </Field>
-          <Field>
-            <FieldLabel htmlFor="env-display">Display name</FieldLabel>
+          <Field data-invalid={showSlugError}>
+            <FieldLabel htmlFor="env-slug">Slug</FieldLabel>
             <Input
-              id="env-display"
-              {...register("displayName")}
-              placeholder="Staging (optional)"
+              id="env-slug"
+              inputSize="sm"
+              {...slugField}
+              onChange={(e) => {
+                slugEditedRef.current = e.target.value.trim().length > 0;
+                slugField.onChange(e);
+              }}
+              placeholder="staging"
+              className="font-mono"
+              data-testid="env-slug-input"
+              aria-invalid={showSlugError}
             />
+            {showSlugError && slugErrorMessage && (
+              <FieldError>{slugErrorMessage}</FieldError>
+            )}
           </Field>
         </div>
         <DialogFooter>
           <Button
-            type="submit"
-            className="w-full"
+            type="button"
+            variant="outline"
+            size="sm"
+            onPress={() => onOpenChange(false)}
             isDisabled={createEnv.isPending}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            isDisabled={createEnv.isPending || Boolean(liveConflictError)}
             data-testid="env-create-submit"
           >
             {createEnv.isPending ? (

@@ -29,9 +29,9 @@ import {
   Plus,
   SquaresFour,
 } from "@phosphor-icons/react";
-import { AnimatePresence } from "motion/react";
+import { AnimatePresence, domAnimation, LazyMotion } from "motion/react";
 import { toast } from "sonner";
-import { ChangesetBar, changesetUtils } from "@/components/changeset";
+import { changesetUtils } from "@/components/changeset";
 import {
   envLabel,
   useActiveEnvironment,
@@ -45,7 +45,6 @@ import { useHeaderActions } from "@/components/layout";
 import { Button, Spinner, Tooltip, TooltipTrigger } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
-import { useChangesetStream } from "@/lib/api/changeset-stream";
 import { useEnvStatusStream } from "@/lib/api/status-stream";
 import { canvasEdges } from "@/lib/canvas/edges";
 
@@ -136,7 +135,6 @@ function ComponentsCanvas() {
   });
 
   useEnvStatusStream(project, envName);
-  useChangesetStream(project, envName, canReadChangesets);
 
   const liveComponents = useMemo(
     () => componentsQuery.data ?? [],
@@ -449,6 +447,7 @@ function ComponentsCanvas() {
 
   const isEmpty = componentsQuery.isSuccess && components.length === 0;
   const headerActionsEl = useHeaderActions();
+  const hideHeaderDeploy = stagedChanges.length > 0 && canWriteChangesets;
 
   return (
     <div
@@ -553,8 +552,9 @@ function ComponentsCanvas() {
                       <span>Promote</span>
                     </button>
                   )}
-                {(can("instances.deploy") ||
-                  (stagedChanges.length > 0 && canWriteChangesets)) && (
+                {!hideHeaderDeploy &&
+                  (can("instances.deploy") ||
+                    (stagedChanges.length > 0 && canWriteChangesets)) && (
                   <button
                     type="button"
                     disabled={deployingAll}
@@ -624,40 +624,34 @@ function ComponentsCanvas() {
         </>
       )}
 
-      {envName && (
-        <ChangesetBar
-          project={project}
-          env={envName}
-          className="absolute bottom-3.5 left-1/2 z-30 -translate-x-1/2"
-        />
-      )}
-
-      <AnimatePresence>
-        {(selectedComponent || creatingComponent) && (
-          <Suspense fallback={null}>
-            <ComponentDrawer
-              key={drawerKey}
-              project={project}
-              env={envName}
-              componentName={selectedComponent}
-              creating={creatingComponent}
-              createPosition={createPosition ?? undefined}
-              initialTab={drawerTab}
-              onClose={() => {
-                setSelectedComponent(null);
-                setCreatingComponent(false);
-                setCreatePosition(null);
-                setDrawerTab(undefined);
-              }}
-              onCreated={() => {
-                setSelectedComponent(null);
-                setCreatingComponent(false);
-                setCreatePosition(null);
-              }}
-            />
-          </Suspense>
-        )}
-      </AnimatePresence>
+      <LazyMotion features={domAnimation} strict>
+        <AnimatePresence>
+          {(selectedComponent || creatingComponent) && (
+            <Suspense fallback={null}>
+              <ComponentDrawer
+                key={drawerKey}
+                project={project}
+                env={envName}
+                componentName={selectedComponent}
+                creating={creatingComponent}
+                createPosition={createPosition ?? undefined}
+                initialTab={drawerTab}
+                onClose={() => {
+                  setSelectedComponent(null);
+                  setCreatingComponent(false);
+                  setCreatePosition(null);
+                  setDrawerTab(undefined);
+                }}
+                onCreated={() => {
+                  setSelectedComponent(null);
+                  setCreatingComponent(false);
+                  setCreatePosition(null);
+                }}
+              />
+            </Suspense>
+          )}
+        </AnimatePresence>
+      </LazyMotion>
 
       {nodeMenu && (
         <Suspense fallback={null}>

@@ -7,7 +7,7 @@ description: What Moonrake is, its five declarative resources, and how its runti
 Moonrake is in alpha. Every release is an `-alpha` pre-release, and resources, settings, and behaviour can change in breaking ways between releases. Do not run it in production yet.
 :::
 
-Moonrake is an open-source platform for deploying applications, databases, and stateful components on your own infrastructure. Describe projects with five declarative resources (`Project`, `Environment`, `Component`, `Instance`, and `Plugin`) and get running, reachable workloads. GitHub Actions builds and pushes container images; a GitHub webhook tells Moonrake when to deploy.
+Moonrake is a self-hosted platform for deploying applications, databases, and stateful components on your own infrastructure. Describe projects with five declarative resources (`Project`, `Environment`, `Component`, `Instance`, and `Plugin`) and get running, reachable workloads. GitHub Actions builds and pushes container images; a GitHub webhook tells Moonrake when to deploy.
 
 ## Five declarative resources
 
@@ -38,6 +38,10 @@ Moonrake's resource model and plugin SDK are designed to be runtime-agnostic. Co
 - **No external control-plane database:** Moonrake stores state directly in the runtime's native store — on Kubernetes, custom resources, annotations, and status fields — with no external Postgres or control-plane database to back up or keep in sync.
 - **Portable OCI plugins:** Extend Moonrake with databases, caches, queues, and custom services packaged as OCI 1.1 artifacts without writing orchestrator-specific manifests.
 - **Standard networking & access:** On Kubernetes, Moonrake uses standard Gateway API (Envoy Gateway, Cilium, Istio, NGINX Gateway Fabric, Traefik) without vendor-specific Ingress annotations, and enforces permissions for both the web UI and `kubectl` with native Kubernetes RBAC (`moonrake-viewer`, `moonrake-deployer`, `moonrake-editor`, `moonrake-admin`).
+
+## Licensing
+
+Moonrake's Kubernetes operator, CRDs, core libraries, plugin SDK, CLI, and official plugins are licensed under **Apache-2.0**. The control-plane server and web UI are licensed under **FSL-1.1-Apache-2.0** — free to self-host and modify for internal use or client professional services, prohibiting competing commercial hosted services, and automatically converting to Apache-2.0 two years after each release.
 
 ## Next steps
 

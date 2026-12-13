@@ -1,10 +1,10 @@
 import {
-  ActivityIcon,
-  PanelRightOpenIcon,
-  ScrollTextIcon,
-  SettingsIcon,
-  Trash2Icon,
-} from "lucide-react";
+  GearSix,
+  Pulse,
+  Scroll,
+  SidebarSimple,
+  Trash,
+} from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
@@ -80,28 +80,28 @@ export function NodeContextMenu({
       className="fixed z-50 w-48 rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 duration-100"
     >
       <MenuItem onClick={onOpen} testId="component.node-menu.open">
-        <PanelRightOpenIcon className="size-3.5" />
+        <SidebarSimple className="size-3.5" weight="regular" />
         Open
       </MenuItem>
       <MenuItem
         onClick={() => onOpenTab("logs")}
         testId="component.node-menu.logs"
       >
-        <ScrollTextIcon className="size-3.5" />
+        <Scroll className="size-3.5" weight="regular" />
         Logs
       </MenuItem>
       <MenuItem
         onClick={() => onOpenTab("events")}
         testId="component.node-menu.events"
       >
-        <ActivityIcon className="size-3.5" />
+        <Pulse className="size-3.5" weight="regular" />
         Events
       </MenuItem>
       <MenuItem
         onClick={() => onOpenTab("settings")}
         testId="component.node-menu.settings"
       >
-        <SettingsIcon className="size-3.5" />
+        <GearSix className="size-3.5" weight="regular" />
         Settings
       </MenuItem>
       {onDelete && (
@@ -112,7 +112,7 @@ export function NodeContextMenu({
             variant="danger"
             testId="component.node-menu.delete"
           >
-            <Trash2Icon className="size-3.5" />
+            <Trash className="size-3.5" weight="regular" />
             Delete
           </MenuItem>
         </>

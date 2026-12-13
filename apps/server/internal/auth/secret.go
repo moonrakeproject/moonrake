@@ -22,7 +22,7 @@ const (
 
 // LoadOrCreatePassword returns the admin password stored in the system secret
 // named name, creating it with a random password first if it does not exist.
-func LoadOrCreatePassword(ctx context.Context, secrets driver.SecretStore, name string) (string, error) {
+func LoadOrCreatePassword(ctx context.Context, secrets driver.SystemSecretStore, name string) (string, error) {
 	if secrets == nil {
 		return "", errors.New("auth: secret store is not configured")
 	}
@@ -42,7 +42,7 @@ func LoadOrCreatePassword(ctx context.Context, secrets driver.SecretStore, name 
 // LoadOrCreateSessionKeys returns the current and previous session keys stored
 // in the system secret named name, creating it with a random current key first
 // if it does not exist. previous is nil when unset.
-func LoadOrCreateSessionKeys(ctx context.Context, secrets driver.SecretStore, name string) (current, previous []byte, err error) {
+func LoadOrCreateSessionKeys(ctx context.Context, secrets driver.SystemSecretStore, name string) (current, previous []byte, err error) {
 	if secrets == nil {
 		return nil, nil, errors.New("auth: secret store is not configured")
 	}

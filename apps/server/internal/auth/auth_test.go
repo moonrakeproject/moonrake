@@ -219,7 +219,7 @@ func TestSafeRedirect(t *testing.T) {
 }
 
 type memSecretStore struct {
-	driver.SecretStore
+	driver.SystemSecretStore
 	system map[string]map[string][]byte
 }
 
