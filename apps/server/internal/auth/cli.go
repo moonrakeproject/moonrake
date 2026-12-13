@@ -57,7 +57,6 @@ type cliTokenPayload struct {
 	Session       Session   `json:"s"`
 	IDToken       string    `json:"id,omitempty"`
 	IDTokenExpiry time.Time `json:"ite,omitempty"`
-	RefreshToken  string    `json:"rt,omitempty"`
 }
 
 type cliRefreshPayload struct {
@@ -699,7 +698,6 @@ func (s *Service) issueCLITokens(session Session, idToken string, idTokenExpiry 
 		Session:       cliSess,
 		IDToken:       idToken,
 		IDTokenExpiry: idTokenExpiry,
-		RefreshToken:  oidcRefreshToken,
 	}
 	accessToken, err := s.Codec.sealRaw(cliTokenAAD, accessPayload)
 	if err != nil {

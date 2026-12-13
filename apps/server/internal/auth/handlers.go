@@ -82,17 +82,12 @@ func (s *Service) Require(next http.Handler) http.Handler {
 				rawIDToken := tok.IDToken
 				if rawIDToken != "" && !s.Codec.now().Before(tok.IDTokenExpiry) {
 					rawIDToken = ""
-					if tok.RefreshToken != "" && s.OIDC != nil {
-						if refreshed, err := s.OIDC.Refresh(ctx, tok.Session.SID, tok.RefreshToken); err == nil {
-							rawIDToken = refreshed.IDToken
-						}
-					}
 				}
 				if rawIDToken != "" {
 					ctx = spec.WithBearerToken(ctx, rawIDToken)
 				} else if s.TokenForwardingActive != nil && s.TokenForwardingActive(ctx) {
 					slog.WarnContext(ctx, "cli oidc token expired in token forwarding mode", "user", tok.Session.User)
-					httpx.WriteError(w, r, apierr.Unauthorized("session token expired; log in to continue"))
+					httpx.WriteError(w, r, apierr.Unauthorized("session token expired; refresh or log in to continue"))
 					return
 				}
 			}

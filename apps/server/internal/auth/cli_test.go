@@ -2,15 +2,18 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -779,5 +782,214 @@ func TestCLIOIDCRefreshRemapsClaimsAndRejectsSubjectMismatch(t *testing.T) {
 	}
 	if rec := doRefresh(refResp.RefreshToken); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("refresh with unverified email = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCLIBearerAuthPreservesRotatingOIDCRefreshToken(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	var idpURL string
+	signIDToken := func(sub string, exp time.Time) string {
+		rawClaims, _ := json.Marshal(map[string]any{
+			"iss":   idpURL,
+			"sub":   sub,
+			"aud":   "moonrake-cli-test",
+			"exp":   exp.Unix(),
+			"iat":   now.Unix(),
+			"email": "alice@example.com",
+		})
+		return oidctest.SignIDToken(priv, "k1", "RS256", string(rawClaims))
+	}
+
+	// Simulate an IdP with single-use rotating refresh tokens: each refresh token
+	// can only be redeemed once and returns a newly rotated token.
+	var refreshCalls atomic.Int32
+	currentExpectedRT := "oidc-rt-1"
+	var lastIssuedIDToken string
+
+	idp := &oidctest.Server{
+		PublicKeys: []oidctest.PublicKey{{PublicKey: priv.Public(), KeyID: "k1", Algorithm: "RS256"}},
+	}
+	muxIdp := http.NewServeMux()
+	muxIdp.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		n := refreshCalls.Add(1)
+		_ = r.ParseForm()
+		if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != currentExpectedRT {
+			http.Error(w, "invalid_grant: refresh token already used or invalid", http.StatusBadRequest)
+			return
+		}
+		nextRT := fmt.Sprintf("oidc-rt-%d", n+1)
+		currentExpectedRT = nextRT
+		lastIssuedIDToken = signIDToken("alice", now.Add(2*time.Hour))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  fmt.Sprintf("at-%d", n+1),
+			"token_type":    "Bearer",
+			"id_token":      lastIssuedIDToken,
+			"refresh_token": nextRT,
+			"expires_in":    7200,
+		})
+	})
+	muxIdp.Handle("/", idp)
+
+	idpSrv := httptest.NewServer(muxIdp)
+	defer idpSrv.Close()
+	idpURL = idpSrv.URL
+	idp.SetIssuer(idpURL)
+
+	codec := newCodec(t, false)
+	codec.now = func() time.Time { return now }
+	oidcClient, err := NewOIDC(OIDCConfig{
+		IssuerURL:   idpURL,
+		ClientID:    "moonrake-cli-test",
+		RedirectURL: "http://moonrake.test/api/auth/oidc/callback",
+		Claims: ClaimMapping{
+			UsernameClaim:  "email",
+			GroupsClaim:    "groups",
+			UsernamePrefix: "oidc:",
+			GroupsPrefix:   "oidc:",
+		},
+		HTTPClient: idpSrv.Client(),
+	}, codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tokenForwarding := false
+	svc := &Service{
+		Codec: codec,
+		OIDC:  oidcClient,
+		TokenForwardingActive: func(context.Context) bool {
+			return tokenForwarding
+		},
+	}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	var seenBearer string
+	mux.Handle("GET /api/test-oidc", svc.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenBearer, _ = spec.BearerTokenFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	initialIDToken := signIDToken("alice", now.Add(30*time.Minute))
+	sess := codec.NewSession(spec.Identity{
+		User:   "oidc:alice@example.com",
+		Groups: []string{spec.GroupAuthenticated},
+		Method: "oidc",
+	}, "")
+	issued, err := svc.issueCLITokens(sess, initialIDToken, now.Add(30*time.Minute), "oidc-rt-1", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Access token payload must NOT embed the OIDC refresh token; only refresh token payload carries it.
+	var rawAccess map[string]any
+	if err := codec.open(cliTokenAAD, issued.AccessToken, &rawAccess); err != nil {
+		t.Fatalf("open access token: %v", err)
+	}
+	if _, hasRT := rawAccess["rt"]; hasRT {
+		t.Fatalf("cliTokenPayload unexpectedly embedded refresh token: %v", rawAccess)
+	}
+	var refreshPayload cliRefreshPayload
+	if err := codec.open(cliRefreshAAD, issued.RefreshToken, &refreshPayload); err != nil {
+		t.Fatalf("open refresh token: %v", err)
+	}
+	if refreshPayload.OIDCRefreshToken != "oidc-rt-1" {
+		t.Fatalf("cliRefreshPayload.OIDCRefreshToken = %q, want oidc-rt-1", refreshPayload.OIDCRefreshToken)
+	}
+
+	// Advance past IDTokenExpiry while the 12-hour CLI access token is still valid.
+	now = now.Add(45 * time.Minute)
+
+	// 2. Without token forwarding, Require succeeds without forwarding the expired ID token
+	// and does NOT call OIDC.Refresh (preserving the single-use refresh token).
+	seenBearer = "sentinel"
+	reqNoForward := httptest.NewRequest(http.MethodGet, "/api/test-oidc", nil)
+	reqNoForward.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	recNoForward := httptest.NewRecorder()
+	mux.ServeHTTP(recNoForward, reqNoForward)
+	if recNoForward.Code != http.StatusOK {
+		t.Fatalf("expired ID token without forwarding = %d %s, want 200", recNoForward.Code, recNoForward.Body.String())
+	}
+	if seenBearer != "" {
+		t.Fatalf("expected empty forwarded bearer token when ID token expired, got %q", seenBearer)
+	}
+	if got := refreshCalls.Load(); got != 0 {
+		t.Fatalf("OIDC /token called %d times during Require (no forwarding), want 0", got)
+	}
+
+	// 3. With token forwarding active, Require returns 401 prompting refresh and still
+	// does NOT call OIDC.Refresh.
+	tokenForwarding = true
+	reqForward := httptest.NewRequest(http.MethodGet, "/api/test-oidc", nil)
+	reqForward.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	recForward := httptest.NewRecorder()
+	mux.ServeHTTP(recForward, reqForward)
+	if recForward.Code != http.StatusUnauthorized {
+		t.Fatalf("expired ID token with forwarding = %d %s, want 401", recForward.Code, recForward.Body.String())
+	}
+	if !strings.Contains(recForward.Body.String(), "refresh or log in to continue") {
+		t.Fatalf("401 body = %q, want prompt to refresh or log in", recForward.Body.String())
+	}
+	if got := refreshCalls.Load(); got != 0 {
+		t.Fatalf("OIDC /token called %d times during Require (forwarding), want 0", got)
+	}
+
+	// 4. Subsequent /api/auth/cli/refresh succeeds because oidc-rt-1 was never consumed,
+	// and persists the rotated refresh token (oidc-rt-2) only in cliRefreshPayload.
+	doRefresh := func(rt string) cliRefreshResponse {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"refreshToken": rt})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/refresh", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/auth/cli/refresh = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		var resp cliRefreshResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	ref1 := doRefresh(issued.RefreshToken)
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("OIDC /token calls after first /cli/refresh = %d, want 1", got)
+	}
+	var rawAccess1 map[string]any
+	if err := codec.open(cliTokenAAD, ref1.AccessToken, &rawAccess1); err != nil {
+		t.Fatalf("open refreshed access token: %v", err)
+	}
+	if _, hasRT := rawAccess1["rt"]; hasRT {
+		t.Fatalf("refreshed cliTokenPayload unexpectedly embedded refresh token: %v", rawAccess1)
+	}
+
+	// Refreshed access token now succeeds in token forwarding mode with the fresh ID token.
+	seenBearer = ""
+	reqAfterRefresh := httptest.NewRequest(http.MethodGet, "/api/test-oidc", nil)
+	reqAfterRefresh.Header.Set("Authorization", "Bearer "+ref1.AccessToken)
+	recAfterRefresh := httptest.NewRecorder()
+	mux.ServeHTTP(recAfterRefresh, reqAfterRefresh)
+	if recAfterRefresh.Code != http.StatusOK || seenBearer != lastIssuedIDToken {
+		t.Fatalf("bearer after refresh = %d, bearer match=%v", recAfterRefresh.Code, seenBearer == lastIssuedIDToken)
+	}
+
+	// 5. A second rotation via /api/auth/cli/refresh succeeds using persisted oidc-rt-2 -> oidc-rt-3.
+	ref2 := doRefresh(ref1.RefreshToken)
+	if got := refreshCalls.Load(); got != 2 {
+		t.Fatalf("OIDC /token calls after second /cli/refresh = %d, want 2", got)
+	}
+	var rotatedPayload cliRefreshPayload
+	if err := codec.open(cliRefreshAAD, ref2.RefreshToken, &rotatedPayload); err != nil {
+		t.Fatalf("open rotated refresh token: %v", err)
+	}
+	if rotatedPayload.OIDCRefreshToken != "oidc-rt-3" {
+		t.Fatalf("second rotated OIDCRefreshToken = %q, want oidc-rt-3", rotatedPayload.OIDCRefreshToken)
 	}
 }
