@@ -139,6 +139,18 @@ describe("@moonrake/plugins (nats)", () => {
       (err: unknown) =>
         err instanceof PluginError && err.code === "PRECONDITION_FAILED",
     );
+
+    const helmJsDisabled = t.component("nats").with({
+      component: "events-bus",
+      provider: "helm",
+      settings: { version: "2.15.3", replicas: 3, jetstreamEnabled: false },
+    });
+
+    await assert.rejects(
+      () => helmJsDisabled.actions.nats.streams.list(),
+      (err: unknown) =>
+        err instanceof PluginError && err.code === "PRECONDITION_FAILED",
+    );
     await assert.rejects(
       () => jsDisabled.actions.nats.streams.consumers({ stream: "orders" }),
       (err: unknown) =>

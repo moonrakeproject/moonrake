@@ -749,6 +749,7 @@ interface ComponentIdentity {
   readonly [COMPONENT_REF_BRAND]: true;
   readonly displayName: string;
   readonly settingsSchema: SettingsSchema;
+  readonly provisionSettingsSchemas: readonly SettingsSchema[];
 }
 
 type ActionTargetRef =
@@ -1045,27 +1046,44 @@ async function resolveSettingsForContext(
   target: ActionTargetRef,
   baseCtx: ActionHandlerContext,
 ): Promise<ActionHandlerContext> {
-  if (
-    target.kind === "component" &&
-    isStandardSchema(target.ref.settingsSchema)
-  ) {
+  if (target.kind !== "component") {
+    return baseCtx;
+  }
+
+  const schemas: readonly SettingsSchema[] = [
+    target.ref.settingsSchema,
+    ...target.ref.provisionSettingsSchemas,
+  ];
+  let firstIssues: readonly StandardSchemaV1.Issue[] | undefined;
+
+  for (const candidate of schemas) {
+    if (!isStandardSchema(candidate)) {
+      continue;
+    }
     const validated = await validateWithStandardSchema(
-      target.ref.settingsSchema,
+      candidate,
       baseCtx.settings,
     );
-    if (validated.issues !== undefined) {
-      throw new ActionValidationError("settings", validated.issues);
+    if (validated.issues === undefined) {
+      if (
+        typeof validated.value === "object" &&
+        validated.value !== null &&
+        !Array.isArray(validated.value)
+      ) {
+        return {
+          ...baseCtx,
+          settings: { ...validated.value },
+        };
+      }
+      return baseCtx;
     }
-    if (
-      typeof validated.value === "object" &&
-      validated.value !== null &&
-      !Array.isArray(validated.value)
-    ) {
-      return {
-        ...baseCtx,
-        settings: { ...validated.value },
-      };
+    if (firstIssues === undefined) {
+      firstIssues = validated.issues;
     }
+  }
+
+  if (firstIssues !== undefined) {
+    throw new ActionValidationError("settings", firstIssues);
   }
   return baseCtx;
 }
@@ -1663,6 +1681,17 @@ export function defineComponent<
     args.workload ?? provisions.find((p) => isWorkloadProvision(p))?.workload;
 
   const settingsSchema: SettingsSchema = args.settings ?? EMPTY_SETTINGS_SCHEMA;
+  const seenSchemas = new Set<SettingsSchema>([settingsSchema]);
+  const provisionSettingsSchemas: SettingsSchema[] = [];
+  for (const provision of provisions) {
+    if (
+      provision.settings !== undefined &&
+      !seenSchemas.has(provision.settings)
+    ) {
+      seenSchemas.add(provision.settings);
+      provisionSettingsSchemas.push(provision.settings);
+    }
+  }
   const compiledSettings = compileSettingsSchema(settingsSchema);
   const normalizedOutputs = normalizeOutputsRecord(args.outputs);
 
@@ -1670,6 +1699,7 @@ export function defineComponent<
     [COMPONENT_REF_BRAND]: true,
     displayName: args.displayName,
     settingsSchema,
+    provisionSettingsSchemas,
   };
 
   const baseRunner: ContextRunner<
