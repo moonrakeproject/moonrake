@@ -109,12 +109,21 @@ func (s *kubeStore) ListComponents(ctx context.Context) ([]spec.Component, error
 }
 
 func (s *kubeStore) GetWebhookSecret(ctx context.Context, project string, ref spec.SecretKeyRef) ([]byte, error) {
+	if strings.TrimSpace(ref.Name) == "" || strings.TrimSpace(ref.Key) == "" {
+		return nil, driver.ErrInvalid
+	}
 	var sec corev1.Secret
 	if err := s.apiReader.Get(ctx, client.ObjectKey{Namespace: project, Name: ref.Name}, &sec); err != nil {
-		if apierrors.IsNotFound(err) {
+		switch {
+		case apierrors.IsNotFound(err):
 			return nil, driver.ErrNotFound
+		case apierrors.IsForbidden(err):
+			return nil, fmt.Errorf("%w: %w", driver.ErrForbidden, err)
+		case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+			return nil, fmt.Errorf("%w: %w", driver.ErrInvalid, err)
+		default:
+			return nil, err
 		}
-		return nil, err
 	}
 	val := sec.Data[ref.Key]
 	if len(val) == 0 {
