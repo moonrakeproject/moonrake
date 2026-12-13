@@ -41,7 +41,10 @@ lint: $(LOCALBIN)/golangci-lint
 	$(LOCALBIN)/golangci-lint run
 
 .PHONY: test
-test: manifests generate setup-envtest ## Run tests against a local API server.
+test: manifests generate test-only ## Run tests against a local API server.
+
+.PHONY: test-only
+test-only: setup-envtest ## Run tests against a local API server without regenerating manifests.
 	KUBEBUILDER_ASSETS="$(shell go tool setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./...
 
 .PHONY: setup-envtest
