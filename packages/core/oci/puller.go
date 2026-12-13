@@ -34,6 +34,7 @@ const (
 	manifestFileName  = "manifest.json"
 	uiDirName         = "ui"
 	migrationsDirName = "migrations"
+	runtimesDirName   = "runtimes"
 )
 
 // PluginRegistry inspects Moonrake OCI 1.1 plugin manifests and fetches their
@@ -101,6 +102,9 @@ type CachedArtifact struct {
 	// UIFiles is an optional in-memory map used by unit-test fakes when Dir is
 	// empty.
 	UIFiles map[string][]byte
+	// RuntimeFiles is an optional in-memory map (runtime -> relPath -> bytes)
+	// used by unit-test fakes when Dir is empty.
+	RuntimeFiles map[string]map[string][]byte
 }
 
 // UIDir returns the path to the unpacked UI bundle directory if present, or "".
@@ -125,6 +129,72 @@ func (a *CachedArtifact) MigrationsDir() string {
 		return p
 	}
 	return ""
+}
+
+// RuntimeDir returns the path to the unpacked runtime bundle directory for
+// runtimeName if present, or "".
+func (a *CachedArtifact) RuntimeDir(runtimeName string) string {
+	if a == nil || a.Dir == "" || !isSafeRuntimeName(runtimeName) {
+		return ""
+	}
+	p := filepath.Join(a.Dir, runtimesDirName, runtimeName)
+	if info, err := os.Stat(p); err == nil && info.IsDir() {
+		return p
+	}
+	return ""
+}
+
+// ReadRuntimeFile safely reads a relative file path from the unpacked runtime
+// bundle for runtimeName, rejecting path traversal, backslashes, absolute
+// paths, symlinks, and directories.
+func (a *CachedArtifact) ReadRuntimeFile(runtimeName, relPath string) ([]byte, error) {
+	if a == nil || !isSafeRuntimeName(runtimeName) {
+		return nil, os.ErrNotExist
+	}
+	cleaned, err := cleanRelativeAssetPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if a.Dir == "" {
+		files := a.RuntimeFiles[runtimeName]
+		if files == nil {
+			return nil, os.ErrNotExist
+		}
+		data, ok := files[cleaned]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return data, nil
+	}
+
+	rtDir := a.RuntimeDir(runtimeName)
+	if rtDir == "" {
+		return nil, os.ErrNotExist
+	}
+
+	absDir, err := filepath.Abs(rtDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve runtime dir: %w", err)
+	}
+	target := filepath.Join(absDir, filepath.FromSlash(cleaned))
+	rel, err := filepath.Rel(absDir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, fmt.Errorf("%w: %q escapes runtime bundle directory", ErrPathTraversal, relPath)
+	}
+
+	info, err := os.Lstat(target)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: symlinks are not allowed in runtime bundle", ErrPathTraversal)
+	}
+	if info.IsDir() {
+		return nil, os.ErrNotExist
+	}
+
+	return os.ReadFile(target)
 }
 
 // ReadUIFile safely reads a relative file path from the unpacked UI bundle,
@@ -404,8 +474,9 @@ func (p *Puller) pullLayersIntoDir(
 	includeMigrations bool,
 ) error {
 	var (
-		hasUI         bool
-		hasMigrations bool
+		hasUI          bool
+		hasMigrations  bool
+		seenRuntimes   = make(map[string]struct{})
 	)
 
 	maxLayer := p.maxLayerBytes()
@@ -445,6 +516,29 @@ func (p *Puller) pullLayersIntoDir(
 			}
 			if err := extractTarGz(data, filepath.Join(destDir, migrationsDirName), maxExtract, maxFiles); err != nil {
 				return fmt.Errorf("extract migrations layer: %w", err)
+			}
+
+		case MediaTypeRuntimeBundle:
+			if !includeMigrations {
+				continue
+			}
+			runtimeName := ""
+			if layerDesc.Annotations != nil {
+				runtimeName = layerDesc.Annotations[AnnotationRuntimeName]
+			}
+			if !isSafeRuntimeName(runtimeName) {
+				return fmt.Errorf("runtime bundle layer missing or invalid %q annotation %q", AnnotationRuntimeName, runtimeName)
+			}
+			if _, dup := seenRuntimes[runtimeName]; dup {
+				return fmt.Errorf("duplicate runtime bundle layer for runtime %q in OCI manifest", runtimeName)
+			}
+			seenRuntimes[runtimeName] = struct{}{}
+			data, err := readBlobVerified(repo, layerDesc, maxLayer, remoteOpts)
+			if err != nil {
+				return fmt.Errorf("read runtime %q layer: %w", runtimeName, err)
+			}
+			if err := extractTarGz(data, filepath.Join(destDir, runtimesDirName, runtimeName), maxExtract, maxFiles); err != nil {
+				return fmt.Errorf("extract runtime %q layer: %w", runtimeName, err)
 			}
 		}
 	}

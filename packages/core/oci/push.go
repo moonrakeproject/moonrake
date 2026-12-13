@@ -35,6 +35,10 @@ type ArtifactInput struct {
 
 	// Migrations is an optional tar.gz archive of gojq settings migrations.
 	Migrations []byte
+
+	// RuntimeBundles maps runtime name (e.g. "kubernetes") to an optional tar.gz
+	// archive of runtime-specific assets packed as MediaTypeRuntimeBundle layers.
+	RuntimeBundles map[string][]byte
 }
 
 // PushOptions configures Push.
@@ -187,6 +191,27 @@ func buildArtifactImage(artifact ArtifactInput) (v1.Image, error) {
 	if len(artifact.Migrations) > 0 {
 		if err := appendLayer(artifact.Migrations, MediaTypeMigrations, nil); err != nil {
 			return nil, fmt.Errorf("add migrations layer: %w", err)
+		}
+	}
+
+	if len(artifact.RuntimeBundles) > 0 {
+		runtimeNames := make([]string, 0, len(artifact.RuntimeBundles))
+		for rt := range artifact.RuntimeBundles {
+			runtimeNames = append(runtimeNames, rt)
+		}
+		slices.Sort(runtimeNames)
+		for _, rt := range runtimeNames {
+			data := artifact.RuntimeBundles[rt]
+			if len(data) == 0 {
+				continue
+			}
+			if !isSafeRuntimeName(rt) {
+				return nil, fmt.Errorf("invalid runtime bundle name %q", rt)
+			}
+			annotations := map[string]string{AnnotationRuntimeName: rt}
+			if err := appendLayer(data, MediaTypeRuntimeBundle, annotations); err != nil {
+				return nil, fmt.Errorf("add runtime %q layer: %w", rt, err)
+			}
 		}
 	}
 

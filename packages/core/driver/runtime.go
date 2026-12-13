@@ -11,6 +11,9 @@ type Target struct {
 	Project     string
 	Environment string
 	Component   string
+	// Selector optionally overrides the default component label selector when
+	// querying logs or events for operator-managed workloads (e.g. CRDs).
+	Selector map[string]string
 }
 
 // Runtime is the read-only live bridge used by apps/server to query/stream
