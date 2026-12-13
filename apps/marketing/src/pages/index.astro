@@ -18,12 +18,12 @@ const resourceMap = [
 // One entry per official component in plugins/src/components/; the site e2e test keeps them in sync.
 const plugins = [
   { id: "app", name: "App", body: "Containers from an image or a GitHub repository" },
-  { id: "postgres", name: "PostgreSQL", body: "Relational database with a ready DATABASE_URL" },
-  { id: "valkey", name: "Valkey", body: "In-memory cache with a key browser" },
+  { id: "database", name: "Database", body: "Managed PostgreSQL with a ready DATABASE_URL" },
+  { id: "kv", name: "KV", body: "Redis-compatible key-value store with a key browser" },
   { id: "nats", name: "NATS", body: "JetStream messaging and streams" },
   { id: "clickhouse", name: "ClickHouse", body: "Column store for analytics" },
   { id: "meilisearch", name: "Meilisearch", body: "Full-text search" },
-  { id: "seaweedfs", name: "SeaweedFS", body: "S3-compatible object storage" },
+  { id: "object-storage", name: "Object Storage", body: "S3-compatible object storage" },
   { id: "keycloak", name: "Keycloak", body: "Identity, login, and SSO" },
 ];
 
@@ -278,9 +278,9 @@ const workspaceTabs = [
                 </div>
                 <div class="m-code-panel m-term">
                   <div class="m-mono overflow-x-auto px-4 py-3 text-[12.5px] leading-[1.8]">
-                    <pre class="m-0"><code><span class="m-term-prompt">$</span> <span class="tok-str">moonrake init</span> <span class="tok-key">my-plugin</span>
-<span class="m-term-prompt">$</span> <span class="tok-str">moonrake dev</span>
-<span class="m-term-prompt">$</span> <span class="tok-str">moonrake build</span> <span class="tok-punct">--push</span> <span class="tok-key">ghcr.io/acme/my-plugin:v1</span></code></pre>
+                    <pre class="m-0"><code><span class="m-term-prompt">$</span> <span class="tok-str">moonrake plugin init</span> <span class="tok-key">my-plugin</span>
+<span class="m-term-prompt">$</span> <span class="tok-str">moonrake plugin migrate</span>
+<span class="m-term-prompt">$</span> <span class="tok-str">moonrake plugin build</span> <span class="tok-punct">--push</span> <span class="tok-key">ghcr.io/acme/my-plugin:v1</span></code></pre>
                   </div>
                 </div>
               </div>
