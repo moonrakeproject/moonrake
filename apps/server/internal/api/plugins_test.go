@@ -534,7 +534,7 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		t.Fatalf("schema fallback to spec.ref = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 
-	// UI assets served with correct Content-Type and immutable Cache-Control.
+	// UI assets served with correct Content-Type, private immutable Cache-Control, and nosniff.
 	for _, tc := range []struct {
 		path   string
 		wantCT string
@@ -556,8 +556,11 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); ct != tc.wantCT {
 			t.Errorf("ui/%s Content-Type = %q, want %q", tc.path, ct, tc.wantCT)
 		}
-		if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
-			t.Errorf("ui/%s Cache-Control = %q", tc.path, cc)
+		if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+			t.Errorf("ui/%s Cache-Control = %q, want %q", tc.path, cc, "private, max-age=31536000, immutable")
+		}
+		if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Errorf("ui/%s X-Content-Type-Options = %q, want %q", tc.path, nosniff, "nosniff")
 		}
 		if !strings.Contains(rec.Body.String(), tc.substr) {
 			t.Errorf("ui/%s body = %q, want substr %q", tc.path, rec.Body.String(), tc.substr)
@@ -701,6 +704,14 @@ func TestProjectScopedViewerCanLoadPluginSchemasAndUIBundles(t *testing.T) {
 		rec := s.do(t, http.MethodGet, path, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s as acme viewer = %d %s, want 200", path, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(path, "/ui/") {
+			if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+				t.Errorf("GET %s Cache-Control = %q, want %q", path, cc, "private, max-age=31536000, immutable")
+			}
+			if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+				t.Errorf("GET %s X-Content-Type-Options = %q, want %q", path, nosniff, "nosniff")
+			}
 		}
 	}
 
