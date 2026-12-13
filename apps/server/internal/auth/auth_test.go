@@ -53,6 +53,13 @@ func TestCredentials(t *testing.T) {
 	if (Credentials{}).Verify("", "") {
 		t.Error("zero Credentials matched")
 	}
+	same, err := NewCredentials("admin", strong)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tag() != same.Tag() {
+		t.Error("password tag changed for identical password")
+	}
 	other, _ := NewCredentials("admin", strong+"x")
 	if c.Tag() == other.Tag() {
 		t.Error("password tag does not change with the password")

@@ -7,7 +7,10 @@
 package auth
 
 import (
+	"crypto/pbkdf2"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -16,11 +19,20 @@ import (
 // MinPasswordLength is the shortest admin password accepted.
 const MinPasswordLength = 16
 
-// Credentials hold the admin username and a hash of its password. The zero
-// value matches nothing.
+const (
+	pbkdf2Iterations = 210_000
+	passSaltSize     = 16
+	passHashSize     = 32
+)
+
+var tagSalt = []byte("moonrake-admin-tag-v1")
+
+// Credentials hold the admin username and a salted PBKDF2 hash of its password.
+// The zero value matches nothing.
 type Credentials struct {
 	userHash [sha256.Size]byte
-	passHash [sha256.Size]byte
+	salt     [passSaltSize]byte
+	passHash []byte
 	tag      string
 	valid    bool
 }
@@ -34,11 +46,23 @@ func NewCredentials(user, password string) (Credentials, error) {
 	if len(password) < MinPasswordLength {
 		return Credentials{}, fmt.Errorf("auth: admin password must be at least %d characters", MinPasswordLength)
 	}
-	passHash := sha256.Sum256([]byte(password))
+	var salt [passSaltSize]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return Credentials{}, fmt.Errorf("auth: generate password salt: %w", err)
+	}
+	passHash, err := pbkdf2.Key(sha512.New, password, salt[:], pbkdf2Iterations, passHashSize)
+	if err != nil {
+		return Credentials{}, fmt.Errorf("auth: hash admin password: %w", err)
+	}
+	tagKey, err := pbkdf2.Key(sha512.New, password, tagSalt, pbkdf2Iterations, passHashSize)
+	if err != nil {
+		return Credentials{}, fmt.Errorf("auth: derive password tag: %w", err)
+	}
 	return Credentials{
 		userHash: sha256.Sum256([]byte(user)),
+		salt:     salt,
 		passHash: passHash,
-		tag:      fmt.Sprintf("%x", passHash[:8]),
+		tag:      fmt.Sprintf("%x", tagKey[:8]),
 		valid:    true,
 	}, nil
 }
@@ -49,9 +73,12 @@ func (c Credentials) Verify(user, password string) bool {
 		return false
 	}
 	u := sha256.Sum256([]byte(user))
-	p := sha256.Sum256([]byte(password))
+	p, err := pbkdf2.Key(sha512.New, password, c.salt[:], pbkdf2Iterations, len(c.passHash))
+	if err != nil {
+		return false
+	}
 	userOK := subtle.ConstantTimeCompare(c.userHash[:], u[:])
-	passOK := subtle.ConstantTimeCompare(c.passHash[:], p[:])
+	passOK := subtle.ConstantTimeCompare(c.passHash, p)
 	return userOK&passOK == 1
 }
 
