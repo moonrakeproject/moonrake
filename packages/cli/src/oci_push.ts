@@ -210,6 +210,11 @@ function readDockerConfigCredentials(
   return undefined;
 }
 
+function isGhcrRegistry(registry: string): boolean {
+  const lower = registry.trim().toLowerCase();
+  return lower === "ghcr.io" || lower === "ghcr.io:443";
+}
+
 export function resolveRegistryCredentials(
   args: ResolveCredentialsArgs,
 ): RegistryCredentials | undefined {
@@ -223,16 +228,11 @@ export function resolveRegistryCredentials(
   }
 
   const ghToken = env["GITHUB_TOKEN"]?.trim();
-  if (ghToken && ghToken.length > 0) {
-    if (
-      args.registry.toLowerCase() === "ghcr.io" ||
-      args.username !== undefined
-    ) {
-      return {
-        username: args.username ?? env["GITHUB_ACTOR"] ?? "x-access-token",
-        password: ghToken,
-      };
-    }
+  if (ghToken && ghToken.length > 0 && isGhcrRegistry(args.registry)) {
+    return {
+      username: args.username ?? env["GITHUB_ACTOR"] ?? "x-access-token",
+      password: ghToken,
+    };
   }
 
   const dockerConfigPath =
