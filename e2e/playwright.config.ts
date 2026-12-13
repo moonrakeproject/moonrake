@@ -52,12 +52,8 @@ export default defineConfig({
   },
   projects: [
     { name: "setup", testMatch: /.*\.setup\.ts/ },
-    {
-      name: "chromium",
-      dependencies: ["setup"],
-      testIgnore: /plugins-.*\.spec\.ts/,
-      use: { browserName: "chromium", storageState: storageState("admin") },
-    },
+    // Schedule the serial plugin chain before `chromium` so a worker starts the
+    // critical path immediately after `setup` while other workers run `chromium`.
     {
       name: "plugins-lifecycle",
       dependencies: ["setup"],
@@ -77,6 +73,12 @@ export default defineConfig({
       dependencies: ["plugins-rbac-and-actions"],
       testMatch: /plugins-upgrade-and-isolation\.spec\.ts/,
       fullyParallel: false,
+      use: { browserName: "chromium", storageState: storageState("admin") },
+    },
+    {
+      name: "chromium",
+      dependencies: ["setup"],
+      testIgnore: /plugins-.*\.spec\.ts/,
       use: { browserName: "chromium", storageState: storageState("admin") },
     },
   ],

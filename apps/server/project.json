@@ -3,7 +3,7 @@
   "name": "@moonrake/server",
   "projectType": "application",
   "implicitDependencies": [
-    "web"
+    "@moonrake/web"
   ],
   "sourceRoot": "apps/server",
   "targets": {
@@ -22,7 +22,7 @@
       "executor": "nx:run-commands",
       "dependsOn": [
         {
-          "projects": "web",
+          "projects": "@moonrake/web",
           "target": "build"
         }
       ],

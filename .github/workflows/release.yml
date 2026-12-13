@@ -23,6 +23,8 @@ concurrency:
 permissions:
   contents: read
 
+cache-mode: none
+
 jobs:
   ci:
     if: github.ref == 'refs/heads/main'
@@ -166,14 +168,13 @@ jobs:
             --label "org.opencontainers.image.version=${VERSION}" \
             "${tags[@]}" -f apps/server/Dockerfile .
 
-  release-operator:
-    needs: [version, release]
+  release-operator-image:
+    needs: version
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 20
     permissions:
-      actions: write
-      contents: write
+      contents: read
       packages: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -183,12 +184,8 @@ jobs:
           ref: v${{ needs.version.outputs.version }}
           persist-credentials: false
 
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-
       - name: Log in to GHCR
-        run: |
-          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -209,6 +206,30 @@ jobs:
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.version=${VERSION}" \
             "${tags[@]}" -f runtimes/kubernetes/Dockerfile .
+
+  release-chart:
+    needs: [version, release, release-operator-image]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.version.outputs.version }}
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Log in to GHCR
+        run: echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package and push chart
         run: |

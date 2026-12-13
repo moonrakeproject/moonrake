@@ -1,0 +1,31 @@
+name: CLA
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  cla:
+    name: Contributor License Agreement
+    runs-on: ubuntu-latest
+    if: ${{ github.repository == 'moonrakeproject/moonrake' && (github.event_name == 'pull_request_target' || github.event.issue.pull_request) }}
+    steps:
+      - name: Check CLA signature
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-signatures: '.github/cla/signatures.json'
+          path-to-document: 'https://github.com/moonrakeproject/moonrake/blob/main/CLA.md'
+          branch: 'main'
+          allowlist: 'zaynharrow,dependabot[bot],github-actions[bot]'
+          remote-organization-name: 'moonrakeproject'
+          remote-repository-name: 'moonrake'
+          lock-pullrequest-aftermerge: false
