@@ -312,8 +312,8 @@ func (p *Proxy) resolveToken(ctx context.Context, plugin string) (string, error)
 // backend availability/5xx fault or an application-level 4xx response, and
 // wraps transport/availability failures with ErrPluginUnavailable.
 func (p *Proxy) handleRPCError(parentCtx context.Context, plugin string, err error, idleTimedOut bool) error {
-	// Client-initiated cancellation is not a plugin backend failure.
-	if errors.Is(parentCtx.Err(), context.Canceled) {
+	// Caller cancellation or caller deadline expiry (e.g. session expiry) is not a plugin backend failure.
+	if parentCtx.Err() != nil {
 		p.breaker.ReleaseProbe(plugin)
 		return err
 	}
