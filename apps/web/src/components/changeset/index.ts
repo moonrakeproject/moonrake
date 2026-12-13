@@ -19,6 +19,7 @@ export {
   type MergeEnvironmentVariablesResult,
   type MergeInstancesArgs,
   type MergeSecretsArgs,
+  type ResolveSecretStageOpArgs,
   type StagedVarState,
   type SynthesizeStagedComponentArgs,
 } from "./utils";

@@ -283,6 +283,22 @@ function getComponentStagedOp({
   return undefined;
 }
 
+export interface ResolveSecretStageOpArgs {
+  name: string;
+  liveSecretNames: ReadonlySet<string>;
+  changes: readonly StagedChange[];
+}
+
+function resolveSecretStageOp({
+  name,
+  liveSecretNames,
+  changes,
+}: ResolveSecretStageOpArgs): StagedChangeOp {
+  if (liveSecretNames.has(name)) return "update";
+  const existing = findChange({ changes, kind: "secret", name });
+  return existing?.operation === "create" ? "update" : "create";
+}
+
 // ─── Effective resource preview merging ─────────────────────────────
 
 export interface SynthesizeStagedComponentArgs {
@@ -1070,6 +1086,7 @@ export const changesetUtils = {
   indexChanges,
   findChange,
   getComponentStagedOp,
+  resolveSecretStageOp,
   synthesizeStagedComponent,
   applyComponentPatch,
   mergeComponents,
