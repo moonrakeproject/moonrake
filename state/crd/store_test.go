@@ -585,3 +585,54 @@ func TestWebhookStateStoreWithCRDStore(t *testing.T) {
 		t.Fatalf("resolve-requested = %q, want deliv-42", inst.Annotations[webhook.AnnotationResolveRequested])
 	}
 }
+
+func TestStorePluginUpdateClearsApprovedRuntimePermissions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cl := newTestFakeClient()
+	store := crd.NewStore(crd.Options{Discovery: cl, Clientset: k8sfake.NewClientset()})
+
+	plug, err := store.Plugins().Create(ctx, spec.Plugin{
+		Name: "postgres",
+		Spec: spec.PluginSpec{
+			Ref: "ghcr.io/moonrakeproject/pg:1.0.0",
+			ApprovedRuntimePermissions: map[string][]string{
+				"kubernetes": {"postgresql.cnpg.io/v1/Cluster", "postgresql.cnpg.io/v1/Pooler"},
+				"docker":     {"cap:net"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Plugins.Create: %v", err)
+	}
+
+	// Narrowing permissions removes dropped keys and entries on the CRD.
+	plug.Spec.Ref = "ghcr.io/moonrakeproject/pg:1.1.0"
+	plug.Spec.ApprovedRuntimePermissions = map[string][]string{
+		"kubernetes": {"postgresql.cnpg.io/v1/Cluster"},
+	}
+	plug, err = store.Plugins().Update(ctx, plug)
+	if err != nil {
+		t.Fatalf("Plugins.Update (narrow): %v", err)
+	}
+	if len(plug.Spec.ApprovedRuntimePermissions) != 1 ||
+		len(plug.Spec.ApprovedRuntimePermissions["kubernetes"]) != 1 ||
+		plug.Spec.ApprovedRuntimePermissions["kubernetes"][0] != "postgresql.cnpg.io/v1/Cluster" {
+		t.Fatalf("narrowed ApprovedRuntimePermissions = %+v", plug.Spec.ApprovedRuntimePermissions)
+	}
+
+	// Clearing ApprovedRuntimePermissions to nil deletes the field on the CRD.
+	plug.Spec.Ref = "ghcr.io/moonrakeproject/pg:2.0.0"
+	plug.Spec.ApprovedRuntimePermissions = nil
+	if _, err := store.Plugins().Update(ctx, plug); err != nil {
+		t.Fatalf("Plugins.Update (clear): %v", err)
+	}
+	got, err := store.Plugins().Get(ctx, "postgres")
+	if err != nil {
+		t.Fatalf("Plugins.Get: %v", err)
+	}
+	if len(got.Spec.ApprovedRuntimePermissions) != 0 {
+		t.Fatalf("expected cleared ApprovedRuntimePermissions on CRD, got %+v", got.Spec.ApprovedRuntimePermissions)
+	}
+}

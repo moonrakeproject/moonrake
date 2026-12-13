@@ -32,6 +32,7 @@ import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { PermissionsList } from "./permissions-list";
+import { pluginPayload } from "./plugin-payload";
 import { pluginUtils } from "./plugin-utils";
 import { ScopePicker } from "./scope-picker";
 
@@ -186,42 +187,27 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
       return;
     }
 
-    const cleanSecret = pullSecretName.trim();
-    const cleanScope: api.PluginScope =
-      scope.type === "Projects"
-        ? { type: "Projects", projects: scope.projects ?? [] }
-        : { type: "Cluster" };
-    const runtimePerms = inspectResult.declaredRuntimePermissions;
-    const hasRuntimePerms =
-      runtimePerms !== undefined && Object.keys(runtimePerms).length > 0;
-
     try {
       if (isUpdate && existingPlugin) {
-        const hadPullSecret = Boolean(existingPlugin.pullSecretRef?.name);
-        await updateMutation.mutateAsync({
-          name: existingPlugin.name,
-          ref: trimmedRef,
-          pullSecretRef: cleanSecret ? { name: cleanSecret } : undefined,
-          clearPullSecret: hadPullSecret && !cleanSecret ? true : undefined,
-          scope: cleanScope,
-          approvedCapabilities: inspectResult.declaredCapabilities,
-          ...(hasRuntimePerms
-            ? { approvedRuntimePermissions: runtimePerms }
-            : {}),
-        });
+        await updateMutation.mutateAsync(
+          pluginPayload.buildUpdateArgs({
+            existingPlugin,
+            ref: trimmedRef,
+            pullSecretName,
+            scope,
+            inspectResult,
+          }),
+        );
         toast.success(`Updated plugin ${existingPlugin.name}`);
       } else {
-        await installMutation.mutateAsync({
-          name: inspectResult.name,
-          ref: trimmedRef,
-          pullSecretRef: cleanSecret ? { name: cleanSecret } : undefined,
-          scope: cleanScope,
-          enabled: true,
-          approvedCapabilities: inspectResult.declaredCapabilities,
-          ...(hasRuntimePerms
-            ? { approvedRuntimePermissions: runtimePerms }
-            : {}),
-        });
+        await installMutation.mutateAsync(
+          pluginPayload.buildInstallArgs({
+            ref: trimmedRef,
+            pullSecretName,
+            scope,
+            inspectResult,
+          }),
+        );
         toast.success(`Installed plugin ${inspectResult.name}`);
       }
       onClose();
