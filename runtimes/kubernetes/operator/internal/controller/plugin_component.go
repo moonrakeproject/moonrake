@@ -711,7 +711,11 @@ func (r *InstanceReconciler) finalize(ctx context.Context, inst *v1alpha1.Instan
 	}
 	var sec corev1.Secret
 	secKey := client.ObjectKey{Namespace: inst.Namespace, Name: workload.OutputsSecretName(inst.Name)}
-	if err := r.Get(ctx, secKey, &sec); err == nil && metav1.IsControlledBy(&sec, inst) {
+	if err := r.Get(ctx, secKey, &sec); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get outputs secret %s: %w", secKey, err)
+		}
+	} else if metav1.IsControlledBy(&sec, inst) {
 		if err := r.Delete(ctx, &sec); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete outputs secret %s: %w", secKey, err)
 		}
