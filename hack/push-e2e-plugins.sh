@@ -96,7 +96,15 @@ EOF
 }
 
 build_and_load_images() {
-  docker build -t "${ECHO_BACKEND_IMAGE}" -f "${ROOT}/e2e/fixtures/echo-plugin/Dockerfile" "${ROOT}"
+  if [ "${DOCKER_BUILD_GHA_CACHE:-0}" = 1 ]; then
+    local cache_args=(--cache-from "type=gha,scope=echo-plugin")
+    if [ "${DOCKER_BUILD_GHA_CACHE_WRITE:-0}" = 1 ]; then
+      cache_args+=(--cache-to "type=gha,mode=max,scope=echo-plugin")
+    fi
+    docker buildx build --load "${cache_args[@]}" -t "${ECHO_BACKEND_IMAGE}" -f "${ROOT}/e2e/fixtures/echo-plugin/Dockerfile" "${ROOT}"
+  else
+    docker build -t "${ECHO_BACKEND_IMAGE}" -f "${ROOT}/e2e/fixtures/echo-plugin/Dockerfile" "${ROOT}"
+  fi
   kind load docker-image "${ECHO_BACKEND_IMAGE}" --name "${CLUSTER}"
 
   if ! docker image inspect "${WORKLOAD_IMAGE}" >/dev/null 2>&1; then
@@ -157,7 +165,16 @@ push_fixtures() {
   echo "  - ${cluster_registry}/plugin-broken:1.0.0"
 }
 
-deploy_registry
-build_and_load_images
+deploy_registry &
+reg_pid=$!
+build_and_load_images &
+img_pid=$!
 ensure_cli_built
+
+fail=0
+wait "${reg_pid}" || fail=1
+wait "${img_pid}" || fail=1
+if [ "${fail}" -ne 0 ]; then
+  exit 1
+fi
 push_fixtures
