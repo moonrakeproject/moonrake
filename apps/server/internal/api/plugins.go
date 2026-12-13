@@ -45,41 +45,48 @@ type PluginStatusResponse struct {
 	UIEntry              string                            `json:"uiEntry,omitempty"`
 	ComponentTypes       []spec.PluginComponentTypeSummary `json:"componentTypes"`
 	Panels               []spec.PluginPanelSummary         `json:"panels"`
-	Actions              []spec.PluginActionSummary        `json:"actions"`
-	DeclaredCapabilities []spec.PluginCapability           `json:"declaredCapabilities"`
-	Conditions           []spec.Condition                  `json:"conditions"`
+	Actions                    []spec.PluginActionSummary `json:"actions"`
+	DeclaredCapabilities       []spec.PluginCapability    `json:"declaredCapabilities"`
+	DeclaredRuntimePermissions map[string][]string        `json:"declaredRuntimePermissions,omitempty"`
+	Conditions                 []spec.Condition           `json:"conditions"`
 }
 
 // PluginResponse is the API representation of a cluster-scoped Plugin.
 type PluginResponse struct {
-	Name                 string                  `json:"name"`
-	Ref                  string                  `json:"ref"`
-	PullSecretRef        *spec.LocalObjectRef    `json:"pullSecretRef,omitempty"`
-	Scope                PluginScopeResponse     `json:"scope"`
-	Enabled              bool                    `json:"enabled"`
-	Dev                  bool                    `json:"dev,omitempty"`
-	ApprovedCapabilities []spec.PluginCapability `json:"approvedCapabilities"`
-	Status               PluginStatusResponse    `json:"status"`
-	CreatedAt            time.Time               `json:"createdAt"`
+	Name                       string                  `json:"name"`
+	Ref                        string                  `json:"ref"`
+	PullSecretRef              *spec.LocalObjectRef    `json:"pullSecretRef,omitempty"`
+	Scope                      PluginScopeResponse     `json:"scope"`
+	Enabled                    bool                    `json:"enabled"`
+	Dev                        bool                    `json:"dev,omitempty"`
+	ApprovedCapabilities       []spec.PluginCapability `json:"approvedCapabilities"`
+	ApprovedRuntimePermissions map[string][]string     `json:"approvedRuntimePermissions,omitempty"`
+	Status                     PluginStatusResponse    `json:"status"`
+	CreatedAt                  time.Time               `json:"createdAt"`
 }
 
 // PluginInspectResponse is returned by POST /api/plugins/inspect.
 type PluginInspectResponse struct {
-	Name                         string                            `json:"name"`
-	DisplayName                  string                            `json:"displayName,omitempty"`
-	Description                  string                            `json:"description,omitempty"`
-	Version                      string                            `json:"version"`
-	ResolvedDigest               string                            `json:"resolvedDigest"`
-	PluginAPIVersion             string                            `json:"pluginApiVersion"`
-	Compatible                   bool                              `json:"compatible"`
-	IncompatibleReason           string                            `json:"incompatibleReason,omitempty"`
-	UIEntry                      string                            `json:"uiEntry,omitempty"`
-	ComponentTypes               []spec.PluginComponentTypeSummary `json:"componentTypes"`
-	Panels                       []spec.PluginPanelSummary         `json:"panels"`
-	Actions                      []spec.PluginActionSummary        `json:"actions"`
-	DeclaredCapabilities         []spec.PluginCapability           `json:"declaredCapabilities"`
-	AddedCapabilities            []spec.PluginCapability           `json:"addedCapabilities,omitempty"`
-	ExistingApprovedCapabilities []spec.PluginCapability           `json:"existingApprovedCapabilities,omitempty"`
+	Name                               string                            `json:"name"`
+	DisplayName                        string                            `json:"displayName,omitempty"`
+	Description                        string                            `json:"description,omitempty"`
+	Version                            string                            `json:"version"`
+	ResolvedDigest                     string                            `json:"resolvedDigest"`
+	PluginAPIVersion                   string                            `json:"pluginApiVersion"`
+	Compatible                         bool                              `json:"compatible"`
+	IncompatibleReason                 string                            `json:"incompatibleReason,omitempty"`
+	RuntimeName                        string                            `json:"runtimeName,omitempty"`
+	RuntimeCompatible                  bool                              `json:"runtimeCompatible"`
+	UIEntry                            string                            `json:"uiEntry,omitempty"`
+	ComponentTypes                     []spec.PluginComponentTypeSummary `json:"componentTypes"`
+	Panels                             []spec.PluginPanelSummary         `json:"panels"`
+	Actions                            []spec.PluginActionSummary        `json:"actions"`
+	DeclaredCapabilities               []spec.PluginCapability           `json:"declaredCapabilities"`
+	AddedCapabilities                  []spec.PluginCapability           `json:"addedCapabilities,omitempty"`
+	ExistingApprovedCapabilities       []spec.PluginCapability           `json:"existingApprovedCapabilities,omitempty"`
+	DeclaredRuntimePermissions         map[string][]string               `json:"declaredRuntimePermissions,omitempty"`
+	AddedRuntimePermissions            map[string][]string               `json:"addedRuntimePermissions,omitempty"`
+	ExistingApprovedRuntimePermissions map[string][]string               `json:"existingApprovedRuntimePermissions,omitempty"`
 }
 
 // PluginDependentEnvironment lists dependent Components inside one Environment.
@@ -150,21 +157,23 @@ type inspectPluginRequest struct {
 }
 
 type createPluginRequest struct {
-	Name                 string                  `json:"name,omitempty"`
-	Ref                  string                  `json:"ref"`
-	PullSecretRef        *pullSecretRefInput     `json:"pullSecretRef,omitempty"`
-	Scope                *spec.PluginScope       `json:"scope,omitempty"`
-	Enabled              *bool                   `json:"enabled,omitempty"`
-	ApprovedCapabilities []spec.PluginCapability `json:"approvedCapabilities,omitempty"`
+	Name                       string                  `json:"name,omitempty"`
+	Ref                        string                  `json:"ref"`
+	PullSecretRef              *pullSecretRefInput     `json:"pullSecretRef,omitempty"`
+	Scope                      *spec.PluginScope       `json:"scope,omitempty"`
+	Enabled                    *bool                   `json:"enabled,omitempty"`
+	ApprovedCapabilities       []spec.PluginCapability `json:"approvedCapabilities,omitempty"`
+	ApprovedRuntimePermissions map[string][]string     `json:"approvedRuntimePermissions,omitempty"`
 }
 
 type patchPluginRequest struct {
-	Ref                  *string                  `json:"ref,omitempty"`
-	PullSecretRef        *pullSecretRefInput      `json:"pullSecretRef,omitempty"`
-	ClearPullSecret      bool                     `json:"clearPullSecret,omitempty"`
-	Scope                *spec.PluginScope        `json:"scope,omitempty"`
-	Enabled              *bool                    `json:"enabled,omitempty"`
-	ApprovedCapabilities *[]spec.PluginCapability `json:"approvedCapabilities,omitempty"`
+	Ref                        *string                  `json:"ref,omitempty"`
+	PullSecretRef              *pullSecretRefInput      `json:"pullSecretRef,omitempty"`
+	ClearPullSecret            bool                     `json:"clearPullSecret,omitempty"`
+	Scope                      *spec.PluginScope        `json:"scope,omitempty"`
+	Enabled                    *bool                    `json:"enabled,omitempty"`
+	ApprovedCapabilities       *[]spec.PluginCapability `json:"approvedCapabilities,omitempty"`
+	ApprovedRuntimePermissions *map[string][]string     `json:"approvedRuntimePermissions,omitempty"`
 }
 
 func toPluginResponse(p spec.Plugin) PluginResponse {
@@ -193,22 +202,24 @@ func toPluginResponse(p spec.Plugin) PluginResponse {
 			Type:     scopeType,
 			Projects: nonNilSlice(p.Spec.Scope.Projects),
 		},
-		Enabled:              enabled,
-		ApprovedCapabilities: nonNilSlice(p.Spec.ApprovedCapabilities),
+		Enabled:                    enabled,
+		ApprovedCapabilities:       nonNilSlice(p.Spec.ApprovedCapabilities),
+		ApprovedRuntimePermissions: cloneRuntimePerms(p.Spec.ApprovedRuntimePermissions),
 		Status: PluginStatusResponse{
-			Phase:                phase,
-			Version:              p.Status.Version,
-			DisplayName:          p.Status.DisplayName,
-			Description:          p.Status.Description,
-			ResolvedDigest:       p.Status.ResolvedDigest,
-			PluginAPIVersion:     p.Status.PluginAPIVersion,
-			BackendEndpoint:      p.Status.BackendEndpoint,
-			UIEntry:              p.Status.UIEntry,
-			ComponentTypes:       nonNilSlice(p.Status.ComponentTypes),
-			Panels:               nonNilSlice(p.Status.Panels),
-			Actions:              nonNilSlice(p.Status.Actions),
-			DeclaredCapabilities: nonNilSlice(p.Status.DeclaredCapabilities),
-			Conditions:           nonNilSlice(p.Status.Conditions),
+			Phase:                      phase,
+			Version:                    p.Status.Version,
+			DisplayName:                p.Status.DisplayName,
+			Description:                p.Status.Description,
+			ResolvedDigest:             p.Status.ResolvedDigest,
+			PluginAPIVersion:           p.Status.PluginAPIVersion,
+			BackendEndpoint:            p.Status.BackendEndpoint,
+			UIEntry:                    p.Status.UIEntry,
+			ComponentTypes:             nonNilSlice(p.Status.ComponentTypes),
+			Panels:                     nonNilSlice(p.Status.Panels),
+			Actions:                    nonNilSlice(p.Status.Actions),
+			DeclaredCapabilities:       nonNilSlice(p.Status.DeclaredCapabilities),
+			DeclaredRuntimePermissions: cloneRuntimePerms(p.Status.DeclaredRuntimePermissions),
+			Conditions:                 nonNilSlice(p.Status.Conditions),
 		},
 		CreatedAt: p.CreatedAt,
 	}
@@ -353,20 +364,35 @@ func (h *Handler) inspectPlugin(w http.ResponseWriter, r *http.Request) error {
 		return apierr.ServiceUnavailable("failed to inspect plugin artifact: " + err.Error())
 	}
 
+	runtimeName := ""
+	if h.runtime != nil {
+		runtimeName = h.runtime.Name()
+	}
+	declaredRuntimePerms := extractDeclaredRuntimePermissions(res.Manifest)
+	runtimeCompatible := isManifestCompatibleWithRuntime(res.Summaries.ComponentTypes, runtimeName)
+	compatible := res.Compatible && runtimeCompatible
+	incompatibleReason := res.IncompatibleReason
+	if incompatibleReason == "" && !runtimeCompatible {
+		incompatibleReason = fmt.Sprintf("plugin requires a different runtime (active runtime: %q)", runtimeName)
+	}
+
 	resp := PluginInspectResponse{
-		Name:                 res.Manifest.Name,
-		DisplayName:          res.Manifest.DisplayName,
-		Description:          res.Manifest.Description,
-		Version:              res.Manifest.Version,
-		ResolvedDigest:       res.Digest,
-		PluginAPIVersion:     res.Manifest.PluginAPIVersion,
-		Compatible:           res.Compatible,
-		IncompatibleReason:   res.IncompatibleReason,
-		UIEntry:              res.Manifest.UIEntry,
-		ComponentTypes:       nonNilSlice(res.Summaries.ComponentTypes),
-		Panels:               nonNilSlice(res.Summaries.Panels),
-		Actions:              nonNilSlice(res.Summaries.Actions),
-		DeclaredCapabilities: nonNilSlice(res.Summaries.DeclaredCapabilities),
+		Name:                       res.Manifest.Name,
+		DisplayName:                res.Manifest.DisplayName,
+		Description:                res.Manifest.Description,
+		Version:                    res.Manifest.Version,
+		ResolvedDigest:             res.Digest,
+		PluginAPIVersion:           res.Manifest.PluginAPIVersion,
+		Compatible:                 compatible,
+		IncompatibleReason:         incompatibleReason,
+		RuntimeName:                runtimeName,
+		RuntimeCompatible:          runtimeCompatible,
+		UIEntry:                    res.Manifest.UIEntry,
+		ComponentTypes:             nonNilSlice(res.Summaries.ComponentTypes),
+		Panels:                     nonNilSlice(res.Summaries.Panels),
+		Actions:                    nonNilSlice(res.Summaries.Actions),
+		DeclaredCapabilities:       nonNilSlice(res.Summaries.DeclaredCapabilities),
+		DeclaredRuntimePermissions: declaredRuntimePerms,
 	}
 
 	lookupName := strings.TrimSpace(req.ExistingPlugin)
@@ -382,6 +408,8 @@ func (h *Handler) inspectPlugin(w http.ResponseWriter, r *http.Request) error {
 		if err == nil {
 			resp.ExistingApprovedCapabilities = slices.Clone(existing.Spec.ApprovedCapabilities)
 			resp.AddedCapabilities = unapprovedCapabilities(res.Summaries.DeclaredCapabilities, existing.Spec.ApprovedCapabilities)
+			resp.ExistingApprovedRuntimePermissions = cloneRuntimePerms(existing.Spec.ApprovedRuntimePermissions)
+			resp.AddedRuntimePermissions = diffRuntimePermissions(declaredRuntimePerms, existing.Spec.ApprovedRuntimePermissions)
 		} else if !errors.Is(err, driver.ErrNotFound) {
 			return apierr.FromDriver(err)
 		}
@@ -446,11 +474,12 @@ func (h *Handler) createPlugin(w http.ResponseWriter, r *http.Request) error {
 	plugin := spec.Plugin{
 		Name: name,
 		Spec: spec.PluginSpec{
-			Ref:                  ref,
-			PullSecretRef:        req.PullSecretRef.toLocalObjectRef(),
-			Scope:                scope,
-			Enabled:              &enabled,
-			ApprovedCapabilities: approvedCaps,
+			Ref:                        ref,
+			PullSecretRef:              req.PullSecretRef.toLocalObjectRef(),
+			Scope:                      scope,
+			Enabled:                    &enabled,
+			ApprovedCapabilities:       approvedCaps,
+			ApprovedRuntimePermissions: normalizeRuntimePerms(req.ApprovedRuntimePermissions),
 		},
 	}
 
@@ -505,6 +534,9 @@ func (h *Handler) patchPlugin(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		plugin.Spec.ApprovedCapabilities = approvedCaps
+	}
+	if req.ApprovedRuntimePermissions != nil {
+		plugin.Spec.ApprovedRuntimePermissions = normalizeRuntimePerms(*req.ApprovedRuntimePermissions)
 	}
 
 	updated, err := st.Plugins().Update(r.Context(), plugin)
@@ -573,6 +605,7 @@ func (h *Handler) deletePlugin(w http.ResponseWriter, r *http.Request) error {
 func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error {
 	name := r.PathValue("name")
 	componentType := r.PathValue("componentType")
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 	if componentType == "" {
 		return apierr.BadRequest("componentType is required")
 	}
@@ -582,7 +615,7 @@ func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error 
 			if ct.ID != componentType {
 				continue
 			}
-			raw := bytes.TrimSpace(ct.SettingsSchema)
+			raw := bytes.TrimSpace(ct.EffectiveSettingsSchema(provider))
 			if len(raw) == 0 {
 				raw = []byte("{}")
 			}
@@ -612,7 +645,7 @@ func (h *Handler) getPluginSchema(w http.ResponseWriter, r *http.Request) error 
 		if ct.ID != componentType {
 			continue
 		}
-		schema := bytes.TrimSpace(ct.SettingsSchema)
+		schema := bytes.TrimSpace(ct.EffectiveSettingsSchema(provider))
 		if len(schema) == 0 {
 			schema = []byte("{}")
 		}
