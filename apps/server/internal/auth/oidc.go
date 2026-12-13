@@ -19,8 +19,15 @@ import (
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 )
 
-// flowTTL is how long a login may take at the identity provider.
-const flowTTL = 10 * time.Minute
+const (
+	// flowTTL is how long a login may take at the identity provider.
+	flowTTL = 10 * time.Minute
+	// oidcHTTPTimeout bounds outbound HTTP requests to the identity provider
+	// (discovery, token exchange, refresh, and JWKS fetches).
+	oidcHTTPTimeout = 15 * time.Second
+)
+
+var defaultOIDCHTTPClient = &http.Client{Timeout: oidcHTTPTimeout}
 
 // OIDCConfig configures single sign-on.
 type OIDCConfig struct {
@@ -35,7 +42,8 @@ type OIDCConfig struct {
 	// DisplayName labels the login button, e.g. "Keycloak".
 	DisplayName string
 	Claims      ClaimMapping
-	// HTTPClient talks to the identity provider; nil uses the default.
+	// HTTPClient talks to the identity provider; nil uses a default client
+	// with a 15-second timeout.
 	HTTPClient *http.Client
 }
 
@@ -74,19 +82,25 @@ func NewOIDC(cfg OIDCConfig, codec *Codec) (*OIDC, error) {
 func (o *OIDC) flowCookie() string { return o.codec.SessionCookie() + "_oidc" }
 
 func (o *OIDC) context(ctx context.Context) context.Context {
-	if o.cfg.HTTPClient != nil {
-		return oidc.ClientContext(ctx, o.cfg.HTTPClient)
+	c := o.cfg.HTTPClient
+	if c == nil {
+		c = defaultOIDCHTTPClient
 	}
-	return ctx
+	return oidc.ClientContext(ctx, c)
 }
 
 func (o *OIDC) ensure(ctx context.Context) (*oidc.IDTokenVerifier, oauth2.Config, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if o.verifier != nil {
-		return o.verifier, o.oauth, nil
+		v, conf := o.verifier, o.oauth
+		o.mu.Unlock()
+		return v, conf, nil
 	}
-	provider, err := oidc.NewProvider(o.context(ctx), o.cfg.IssuerURL)
+	o.mu.Unlock()
+
+	discCtx, cancel := context.WithTimeout(ctx, oidcHTTPTimeout)
+	defer cancel()
+	provider, err := oidc.NewProvider(o.context(discCtx), o.cfg.IssuerURL)
 	if err != nil {
 		return nil, oauth2.Config{}, fmt.Errorf("auth: OIDC discovery for %s: %w", o.cfg.IssuerURL, err)
 	}
@@ -97,7 +111,7 @@ func (o *OIDC) ensure(ctx context.Context) (*oidc.IDTokenVerifier, oauth2.Config
 	if !o.cfg.DisableOfflineScope && !slices.Contains(scopes, oidc.ScopeOfflineAccess) {
 		scopes = append(scopes, oidc.ScopeOfflineAccess)
 	}
-	o.verifier = provider.Verifier(&oidc.Config{
+	verifier := provider.Verifier(&oidc.Config{
 		ClientID: o.cfg.ClientID,
 		Now: func() time.Time {
 			if o.codec != nil && o.codec.now != nil {
@@ -106,12 +120,19 @@ func (o *OIDC) ensure(ctx context.Context) (*oidc.IDTokenVerifier, oauth2.Config
 			return time.Now()
 		},
 	})
-	o.oauth = oauth2.Config{
+	oauthCfg := oauth2.Config{
 		ClientID:     o.cfg.ClientID,
 		ClientSecret: o.cfg.ClientSecret,
 		RedirectURL:  o.cfg.RedirectURL,
 		Endpoint:     provider.Endpoint(),
 		Scopes:       scopes,
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.verifier == nil {
+		o.verifier = verifier
+		o.oauth = oauthCfg
 	}
 	return o.verifier, o.oauth, nil
 }
