@@ -508,7 +508,10 @@ describe("pushArtifact URL validation and protocol downgrade protection", () => 
             headers: { Location: "https://storage.example.com/upload/1" },
           });
         }
-        if (method === "PUT" && url.startsWith("https://storage.example.com")) {
+        if (
+          method === "PUT" &&
+          new URL(url).origin === "https://storage.example.com"
+        ) {
           return new Response(null, {
             status: 307,
             headers: { Location: "http://storage.example.com/upload/1" },
@@ -849,7 +852,7 @@ describe("pushArtifact URL validation and protocol downgrade protection", () => 
       );
 
       assert.equal(
-        calls.some((c) => c.url.includes("attacker.example.com")),
+        calls.some((c) => new URL(c.url).hostname === "attacker.example.com"),
         false,
         "must not follow WWW-Authenticate realm from a redirected foreign origin",
       );
