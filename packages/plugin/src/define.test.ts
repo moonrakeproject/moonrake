@@ -1281,6 +1281,175 @@ describe("streaming lifecycle, settings validation, and createCanProxy safety", 
     );
   });
 
+  it("validates action context settings against top-level and provision-specific settings schemas", async () => {
+    const valkeySettings = z.object({
+      version: z.enum(["8.1", "8.0"]).default("8.1"),
+      memoryMb: z.number().int().min(32).default(256),
+    });
+
+    const redisSettings = z.object({
+      version: z.enum(["7.4", "7.2"]).default("7.4"),
+      memoryMb: z.number().int().min(32).default(256),
+    });
+
+    const operatorSettings = z.object({
+      version: z.enum(["7.0.15", "7.2.5"]).default("7.2.5"),
+      clusterSize: z.number().int().min(1).max(5).default(3),
+    });
+
+    const kv = defineComponent({
+      displayName: "Key-Value",
+      settings: valkeySettings,
+      provision: [
+        resource.kv({
+          id: "core",
+          settings: valkeySettings,
+        }),
+        workload({
+          id: "redis",
+          kind: "stateful",
+          image: "redis:{{ .settings.version }}-alpine",
+          settings: redisSettings,
+        }),
+        {
+          id: "redis-operator",
+          runtime: "kubernetes",
+          config: { type: "manifests", manifests: ["redis.yaml"] },
+          settings: operatorSettings,
+        },
+      ],
+    });
+
+    const plugin = definePlugin({
+      name: "provision-settings-validation-test",
+      version: "1.0.0",
+      components: { kv },
+      actions: {
+        inspect: kv.query.handler(({ ctx }) => ({
+          settings: { ...ctx.settings },
+        })),
+        watch: kv.stream.handler(async function* ({ ctx }) {
+          yield { event: "snapshot", data: { ...ctx.settings } };
+        }),
+      },
+    });
+
+    // 1. Matches top-level settingsSchema and applies defaults
+    const topLevelCaller = createTestCaller(plugin, {
+      settings: { version: "8.0" },
+    });
+    assert.deepEqual(await topLevelCaller.inspect(), {
+      settings: { version: "8.0", memoryMb: 256 },
+    });
+
+    // 2. Matches first distinct provision schema (redis) even though it fails top-level enum
+    const redisCaller = createTestCaller(plugin, {
+      settings: { version: "7.4" },
+    });
+    assert.deepEqual(await redisCaller.inspect(), {
+      settings: { version: "7.4", memoryMb: 256 },
+    });
+
+    // 3. Matches second distinct provision schema (redis-operator) on both unary and stream actions
+    const operatorCaller = createTestCaller(plugin, {
+      settings: { version: "7.2.5", clusterSize: 5 },
+    });
+    assert.deepEqual(await operatorCaller.inspect(), {
+      settings: { version: "7.2.5", clusterSize: 5 },
+    });
+    const streamData: unknown[] = [];
+    for await (const ev of operatorCaller.watch()) {
+      streamData.push(ev.data);
+    }
+    assert.deepEqual(streamData, [{ version: "7.2.5", clusterSize: 5 }]);
+
+    // 4. Fails with ActionValidationError("settings") when matching neither top-level nor any provision schema
+    const invalidCaller = createTestCaller(plugin, {
+      settings: { version: "99.99" },
+    });
+    await assert.rejects(
+      () => invalidCaller.inspect(),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "settings",
+    );
+    await assert.rejects(
+      async () => {
+        for await (const _ev of invalidCaller.watch()) {
+          // should fail before yielding
+        }
+      },
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "settings",
+    );
+  });
+
+  it("validates provision-specific schemas when top-level settings schema is omitted", async () => {
+    const provASchema = z.object({
+      engine: z.literal("alpha"),
+      replicas: z.number().int().min(1).default(2),
+    });
+
+    const provBSchema = z.object({
+      engine: z.literal("beta"),
+      endpoint: z.string().min(1),
+    });
+
+    const comp = defineComponent({
+      displayName: "ProvisionOnlySettings",
+      provision: [
+        workload({
+          id: "alpha",
+          kind: "stateless",
+          image: "alpha:1",
+          settings: provASchema,
+        }),
+        workload({
+          id: "beta",
+          kind: "stateless",
+          image: "beta:1",
+          settings: provBSchema,
+        }),
+      ],
+    });
+
+    const plugin = definePlugin({
+      name: "provision-only-settings-test",
+      version: "1.0.0",
+      components: { comp },
+      actions: {
+        inspect: comp.query.handler(({ ctx }) => ({
+          settings: { ...ctx.settings },
+        })),
+      },
+    });
+
+    // Matches first provision schema and applies defaults
+    const alphaCaller = createTestCaller(plugin, {
+      settings: { engine: "alpha" },
+    });
+    assert.deepEqual(await alphaCaller.inspect(), {
+      settings: { engine: "alpha", replicas: 2 },
+    });
+
+    // Matches second provision schema
+    const betaCaller = createTestCaller(plugin, {
+      settings: { engine: "beta", endpoint: "https://beta.internal" },
+    });
+    assert.deepEqual(await betaCaller.inspect(), {
+      settings: { engine: "beta", endpoint: "https://beta.internal" },
+    });
+
+    // Fails with ActionValidationError("settings") when no provision schema matches
+    const invalidCaller = createTestCaller(plugin, {
+      settings: { engine: "gamma" },
+    });
+    await assert.rejects(
+      () => invalidCaller.inspect(),
+      (err: unknown) =>
+        err instanceof ActionValidationError && err.phase === "settings",
+    );
+  });
+
   it("createCanProxy is safe with Promise.resolve and JSON serialization", async () => {
     const can = createCanProxy(new Set(["sql-query"]));
     const resolved = await Promise.resolve(can);
