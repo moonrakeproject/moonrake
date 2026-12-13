@@ -55,6 +55,15 @@ type InstanceSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="component is immutable"
 	Component string `json:"component"`
 
+	// Provider optionally overrides the Component's provisioning provider ID for
+	// this Environment (for example "core" in dev and "cnpg" in prod). Once an
+	// Instance has been provisioned, changing its provider is rejected.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Provider string `json:"provider,omitempty"`
+
 	// Release says which image version to run for legacy app Components.
 	// Optional for plugin-backed Components.
 	// +optional
@@ -201,6 +210,11 @@ type InstanceRuntimeStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Pods []InstancePodSummary `json:"pods,omitempty"`
+
+	// PodSelector optionally overrides the default moonrake.io/component label
+	// selector when querying logs and events for operator-managed workloads.
+	// +optional
+	PodSelector map[string]string `json:"podSelector,omitempty"`
 }
 
 // InstanceRevisionSummary records a historical revision snapshot for an
@@ -240,6 +254,10 @@ type InstanceStatus struct {
 	// cannot proceed without a change.
 	// +optional
 	Phase InstancePhase `json:"phase,omitempty"`
+
+	// Provider is the pinned provisioning provider ID reconciled for this Instance.
+	// +optional
+	Provider string `json:"provider,omitempty"`
 
 	// URL is the public URL, if any.
 	// +optional

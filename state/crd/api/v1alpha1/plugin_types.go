@@ -93,6 +93,12 @@ type PluginSpec struct {
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=16
 	ApprovedCapabilities []PluginCapability `json:"approvedCapabilities,omitempty"`
+
+	// ApprovedRuntimePermissions maps runtime name (e.g. "kubernetes") to
+	// approved runtime-specific permissions (for Kubernetes, third-party CRD
+	// GVK strings such as "postgresql.cnpg.io/v1/Cluster").
+	// +optional
+	ApprovedRuntimePermissions map[string][]string `json:"approvedRuntimePermissions,omitempty"`
 }
 
 // PluginPhase summarises the lifecycle state of a Plugin.
@@ -139,6 +145,34 @@ type PluginOutputSummary struct {
 	Sensitive bool `json:"sensitive,omitempty"`
 }
 
+// PluginProviderSummary summarizes one provisioning option declared by a
+// plugin component type and whether it is available on the current runtime.
+type PluginProviderSummary struct {
+	// ID is the unique provider identifier within the component type.
+	// +required
+	ID string `json:"id"`
+
+	// DisplayName is the human-readable label shown in the UI picker.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Description explains what this provider runs.
+	// +optional
+	Description string `json:"description,omitempty"`
+
+	// Runtime is the required runtime name (empty means portable).
+	// +optional
+	Runtime string `json:"runtime,omitempty"`
+
+	// Available reports whether this provider's prerequisites are satisfied.
+	// +optional
+	Available bool `json:"available"`
+
+	// UnavailableReason explains why this provider is disabled in the UI.
+	// +optional
+	UnavailableReason string `json:"unavailableReason,omitempty"`
+}
+
 // PluginComponentTypeSummary summarises a component type contributed by a Plugin.
 type PluginComponentTypeSummary struct {
 	// ID is the unique identifier of the component type within the plugin.
@@ -161,6 +195,22 @@ type PluginComponentTypeSummary struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	SchemaVersion int32 `json:"schemaVersion,omitempty"`
+
+	// CoreResource names the portable core semantic resource kind when backed by one.
+	// +optional
+	CoreResource string `json:"coreResource,omitempty"`
+
+	// SupportedRuntimes lists the runtimes this component type supports when it
+	// has no portable fallback (empty means portable across all runtimes).
+	// +optional
+	// +listType=set
+	SupportedRuntimes []string `json:"supportedRuntimes,omitempty"`
+
+	// Providers lists the ordered provisioning options and their availability.
+	// +optional
+	// +listType=map
+	// +listMapKey=id
+	Providers []PluginProviderSummary `json:"providers,omitempty"`
 
 	// Outputs lists the outputs instances of this component type publish.
 	// +optional
@@ -281,6 +331,11 @@ type PluginStatus struct {
 	// +optional
 	// +listType=set
 	DeclaredCapabilities []PluginCapability `json:"declaredCapabilities,omitempty"`
+
+	// DeclaredRuntimePermissions maps runtime name (e.g. "kubernetes") to
+	// runtime-specific permissions requested by the plugin manifest.
+	// +optional
+	DeclaredRuntimePermissions map[string][]string `json:"declaredRuntimePermissions,omitempty"`
 
 	// Conditions report detailed readiness and reconciliation state.
 	// +optional

@@ -451,6 +451,7 @@ func ComponentFromCRD(c *v1alpha1.Component) spec.Component {
 			DisplayName:   c.Spec.DisplayName,
 			Plugin:        c.Spec.Plugin,
 			ComponentType: c.Spec.ComponentType,
+			Provider:      c.Spec.Provider,
 			SchemaVersion: c.Spec.SchemaVersion,
 			Settings:      rawJSONFromCRD(c.Spec.Settings),
 			Source:        sourceFromCRD(c.Spec.Source),
@@ -503,6 +504,7 @@ func ComponentToCRD(c spec.Component) (*v1alpha1.Component, error) {
 			DisplayName:   c.Spec.DisplayName,
 			Plugin:        c.Spec.Plugin,
 			ComponentType: c.Spec.ComponentType,
+			Provider:      c.Spec.Provider,
 			SchemaVersion: c.Spec.SchemaVersion,
 			Settings:      rawJSONToCRD(c.Spec.Settings),
 			Source:        sourceToCRD(c.Spec.Source),
@@ -603,6 +605,7 @@ func InstanceFromCRD(inst *v1alpha1.Instance, project, env string) spec.Instance
 			AvailableReplicas: rt.AvailableReplicas,
 			UpdatedReplicas:   rt.UpdatedReplicas,
 			Replicas:          replicas,
+			PodSelector:       maps.Clone(rt.PodSelector),
 		}
 	}
 
@@ -630,6 +633,7 @@ func InstanceFromCRD(inst *v1alpha1.Instance, project, env string) spec.Instance
 		CreatedAt:       inst.CreationTimestamp.Time,
 		Spec: spec.InstanceSpec{
 			Component:     inst.Spec.Component,
+			Provider:      inst.Spec.Provider,
 			Release:       releaseFromCRD(inst.Spec.Release),
 			SchemaVersion: inst.Spec.SchemaVersion,
 			Settings:      rawJSONFromCRD(inst.Spec.Settings),
@@ -642,6 +646,7 @@ func InstanceFromCRD(inst *v1alpha1.Instance, project, env string) spec.Instance
 			Digest:              inst.Status.Digest,
 			Image:               inst.Status.Image,
 			Phase:               spec.InstancePhase(inst.Status.Phase),
+			Provider:            inst.Status.Provider,
 			URL:                 inst.Status.URL,
 			ReadyReplicas:       inst.Status.ReadyReplicas,
 			LastDeployedAt:      timePtrFromMeta(inst.Status.LastDeployedAt),
@@ -723,6 +728,7 @@ func InstanceToCRD(inst spec.Instance) (*v1alpha1.Instance, error) {
 			AvailableReplicas: rt.AvailableReplicas,
 			UpdatedReplicas:   rt.UpdatedReplicas,
 			Pods:              pods,
+			PodSelector:       maps.Clone(rt.PodSelector),
 		}
 	}
 
@@ -756,6 +762,7 @@ func InstanceToCRD(inst spec.Instance) (*v1alpha1.Instance, error) {
 		},
 		Spec: v1alpha1.InstanceSpec{
 			Component:     inst.Spec.Component,
+			Provider:      inst.Spec.Provider,
 			Release:       releaseToCRD(inst.Spec.Release),
 			SchemaVersion: inst.Spec.SchemaVersion,
 			Settings:      rawJSONToCRD(inst.Spec.Settings),
@@ -768,6 +775,7 @@ func InstanceToCRD(inst spec.Instance) (*v1alpha1.Instance, error) {
 			Digest:              inst.Status.Digest,
 			Image:               inst.Status.Image,
 			Phase:               v1alpha1.InstancePhase(inst.Status.Phase),
+			Provider:            inst.Status.Provider,
 			URL:                 inst.Status.URL,
 			ReadyReplicas:       inst.Status.ReadyReplicas,
 			LastDeployedAt:      metaTimePtr(inst.Status.LastDeployedAt),
@@ -820,13 +828,30 @@ func PluginFromCRD(p *v1alpha1.Plugin) spec.Plugin {
 					}
 				}
 			}
+			var providers []spec.PluginProviderSummary
+			if len(ct.Providers) > 0 {
+				providers = make([]spec.PluginProviderSummary, len(ct.Providers))
+				for j, pr := range ct.Providers {
+					providers[j] = spec.PluginProviderSummary{
+						ID:                pr.ID,
+						DisplayName:       pr.DisplayName,
+						Description:       pr.Description,
+						Runtime:           pr.Runtime,
+						Available:         pr.Available,
+						UnavailableReason: pr.UnavailableReason,
+					}
+				}
+			}
 			compTypes[i] = spec.PluginComponentTypeSummary{
-				ID:            ct.ID,
-				DisplayName:   ct.DisplayName,
-				Icon:          ct.Icon,
-				Description:   ct.Description,
-				SchemaVersion: ct.SchemaVersion,
-				Outputs:       outs,
+				ID:                ct.ID,
+				DisplayName:       ct.DisplayName,
+				Icon:              ct.Icon,
+				Description:       ct.Description,
+				SchemaVersion:     ct.SchemaVersion,
+				CoreResource:      ct.CoreResource,
+				SupportedRuntimes: slices.Clone(ct.SupportedRuntimes),
+				Providers:         providers,
+				Outputs:           outs,
 			}
 		}
 	}
@@ -874,24 +899,26 @@ func PluginFromCRD(p *v1alpha1.Plugin) spec.Plugin {
 				Type:     spec.PluginScopeType(p.Spec.Scope.Type),
 				Projects: slices.Clone(p.Spec.Scope.Projects),
 			},
-			Enabled:              cloneBoolPtr(p.Spec.Enabled),
-			ApprovedCapabilities: approved,
+			Enabled:                    cloneBoolPtr(p.Spec.Enabled),
+			ApprovedCapabilities:       approved,
+			ApprovedRuntimePermissions: cloneStringSliceMap(p.Spec.ApprovedRuntimePermissions),
 		},
 		Status: spec.PluginStatus{
-			Phase:                spec.PluginPhase(p.Status.Phase),
-			Version:              p.Status.Version,
-			DisplayName:          p.Status.DisplayName,
-			Description:          p.Status.Description,
-			ResolvedDigest:       p.Status.ResolvedDigest,
-			PluginAPIVersion:     p.Status.PluginAPIVersion,
-			BackendEndpoint:      p.Status.BackendEndpoint,
-			UIEntry:              p.Status.UIEntry,
-			ComponentTypes:       compTypes,
-			Panels:               panels,
-			Actions:              actions,
-			DeclaredCapabilities: declared,
-			Conditions:           ConditionsFromCRD(p.Status.Conditions),
-			ObservedGeneration:   p.Status.ObservedGeneration,
+			Phase:                      spec.PluginPhase(p.Status.Phase),
+			Version:                    p.Status.Version,
+			DisplayName:                p.Status.DisplayName,
+			Description:                p.Status.Description,
+			ResolvedDigest:             p.Status.ResolvedDigest,
+			PluginAPIVersion:           p.Status.PluginAPIVersion,
+			BackendEndpoint:            p.Status.BackendEndpoint,
+			UIEntry:                    p.Status.UIEntry,
+			ComponentTypes:             compTypes,
+			Panels:                     panels,
+			Actions:                    actions,
+			DeclaredCapabilities:       declared,
+			DeclaredRuntimePermissions: cloneStringSliceMap(p.Status.DeclaredRuntimePermissions),
+			Conditions:                 ConditionsFromCRD(p.Status.Conditions),
+			ObservedGeneration:         p.Status.ObservedGeneration,
 		},
 	}
 }
@@ -934,13 +961,30 @@ func PluginToCRD(p spec.Plugin) *v1alpha1.Plugin {
 					}
 				}
 			}
+			var providers []v1alpha1.PluginProviderSummary
+			if len(ct.Providers) > 0 {
+				providers = make([]v1alpha1.PluginProviderSummary, len(ct.Providers))
+				for j, pr := range ct.Providers {
+					providers[j] = v1alpha1.PluginProviderSummary{
+						ID:                pr.ID,
+						DisplayName:       pr.DisplayName,
+						Description:       pr.Description,
+						Runtime:           pr.Runtime,
+						Available:         pr.Available,
+						UnavailableReason: pr.UnavailableReason,
+					}
+				}
+			}
 			compTypes[i] = v1alpha1.PluginComponentTypeSummary{
-				ID:            ct.ID,
-				DisplayName:   ct.DisplayName,
-				Icon:          ct.Icon,
-				Description:   ct.Description,
-				SchemaVersion: ct.SchemaVersion,
-				Outputs:       outs,
+				ID:                ct.ID,
+				DisplayName:       ct.DisplayName,
+				Icon:              ct.Icon,
+				Description:       ct.Description,
+				SchemaVersion:     ct.SchemaVersion,
+				CoreResource:      ct.CoreResource,
+				SupportedRuntimes: slices.Clone(ct.SupportedRuntimes),
+				Providers:         providers,
+				Outputs:           outs,
 			}
 		}
 	}
@@ -990,26 +1034,39 @@ func PluginToCRD(p spec.Plugin) *v1alpha1.Plugin {
 				Type:     v1alpha1.PluginScopeType(p.Spec.Scope.Type),
 				Projects: slices.Clone(p.Spec.Scope.Projects),
 			},
-			Enabled:              cloneBoolPtr(p.Spec.Enabled),
-			ApprovedCapabilities: approved,
+			Enabled:                    cloneBoolPtr(p.Spec.Enabled),
+			ApprovedCapabilities:       approved,
+			ApprovedRuntimePermissions: cloneStringSliceMap(p.Spec.ApprovedRuntimePermissions),
 		},
 		Status: v1alpha1.PluginStatus{
-			Phase:                v1alpha1.PluginPhase(p.Status.Phase),
-			Version:              p.Status.Version,
-			DisplayName:          p.Status.DisplayName,
-			Description:          p.Status.Description,
-			ResolvedDigest:       p.Status.ResolvedDigest,
-			PluginAPIVersion:     p.Status.PluginAPIVersion,
-			BackendEndpoint:      p.Status.BackendEndpoint,
-			UIEntry:              p.Status.UIEntry,
-			ComponentTypes:       compTypes,
-			Panels:               panels,
-			Actions:              actions,
-			DeclaredCapabilities: declared,
-			Conditions:           ConditionsToCRD(p.Status.Conditions),
-			ObservedGeneration:   p.Status.ObservedGeneration,
+			Phase:                      v1alpha1.PluginPhase(p.Status.Phase),
+			Version:                    p.Status.Version,
+			DisplayName:                p.Status.DisplayName,
+			Description:                p.Status.Description,
+			ResolvedDigest:             p.Status.ResolvedDigest,
+			PluginAPIVersion:           p.Status.PluginAPIVersion,
+			BackendEndpoint:            p.Status.BackendEndpoint,
+			UIEntry:                    p.Status.UIEntry,
+			ComponentTypes:             compTypes,
+			Panels:                     panels,
+			Actions:                    actions,
+			DeclaredCapabilities:       declared,
+			DeclaredRuntimePermissions: cloneStringSliceMap(p.Status.DeclaredRuntimePermissions),
+			Conditions:                 ConditionsToCRD(p.Status.Conditions),
+			ObservedGeneration:         p.Status.ObservedGeneration,
 		},
 	}
+}
+
+func cloneStringSliceMap(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		out[k] = slices.Clone(v)
+	}
+	return out
 }
 
 // TaskFromCRD converts a v1alpha1.Task to a spec.Task.
