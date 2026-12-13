@@ -17,7 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
 const (
@@ -340,7 +340,7 @@ func TestChartAdmissionPolicies(t *testing.T) {
 
 func renderChartPolicies(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
-	raw, err := os.ReadFile("../../chart/templates/policy.yaml")
+	raw, err := os.ReadFile("../../../../runtimes/kubernetes/chart/templates/policy.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,13 +26,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	v1alpha1 "github.com/moonrakeproject/moonrake/apps/operator/api/v1alpha1"
+	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
 const (
-	crdDir    = "../../config/crd/bases"
-	policyDir = "../../config/policy"
-	sampleDir = "../../config/samples"
+	crdDir    = "../../crds"
+	policyDir = "../../../../runtimes/kubernetes/operator/config/policy"
+	sampleDir = "../../../../runtimes/kubernetes/operator/config/samples"
 )
 
 // Project and Environment namespaces the fixtures and samples live in. No
@@ -144,10 +144,14 @@ func installPolicies(ctx context.Context) error {
 	return errors.New("admission policies not enforced after a minute")
 }
 
-// localAssets returns the envtest binaries downloaded into ../../bin by
-// `make setup-envtest`, used when KUBEBUILDER_ASSETS is unset.
+// localAssets returns the envtest binaries downloaded into
+// runtimes/kubernetes/bin by `make setup-envtest`, used when KUBEBUILDER_ASSETS
+// is unset.
 func localAssets() string {
-	dirs, _ := filepath.Glob("../../bin/k8s/*")
+	if os.Getenv("KUBEBUILDER_ASSETS") != "" {
+		return ""
+	}
+	dirs, _ := filepath.Glob("../../../../runtimes/kubernetes/bin/k8s/*")
 	if len(dirs) == 0 {
 		return ""
 	}
