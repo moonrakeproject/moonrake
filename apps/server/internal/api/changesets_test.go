@@ -1364,3 +1364,82 @@ func TestChangesetDeployEnforcesInstanceSubresourceRBAC(t *testing.T) {
 		}
 	})
 }
+
+func TestChangesetStagedNewSecretMergesKeysAndDeploys(t *testing.T) {
+	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	// 1. Stage creation of a new secret with the first key.
+	rec := s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
+		"operation":  "create",
+		"patch":      map[string]any{"keys": []string{"FIRST_KEY"}},
+		"secretData": map[string]string{"FIRST_KEY": "val-1"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage first key = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Add a second key via operation=update (the client flow for an existing staged create).
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
+		"operation":  "update",
+		"patch":      map[string]any{"keys": []string{"SECOND_KEY"}},
+		"secretData": map[string]string{"SECOND_KEY": "val-2"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage second key = %d %s", rec.Code, rec.Body.String())
+	}
+	cs := decodeChangeset(t, rec.Body.Bytes())
+	if len(cs.Changes) != 1 || cs.Changes[0].Operation != spec.StagedChangeCreate {
+		t.Fatalf("expected single create change after merging second key, got %+v", cs.Changes)
+	}
+	var keysPatch struct {
+		Keys []string `json:"keys"`
+	}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &keysPatch); err != nil {
+		t.Fatalf("decode merged patch: %v", err)
+	}
+	if !slices.Equal(keysPatch.Keys, []string{"FIRST_KEY", "SECOND_KEY"}) {
+		t.Fatalf("merged keys = %v, want [FIRST_KEY SECOND_KEY]", keysPatch.Keys)
+	}
+
+	// 3. Overwrite FIRST_KEY via operation=update while keeping SECOND_KEY intact.
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
+		"operation":  "update",
+		"patch":      map[string]any{"keys": []string{"FIRST_KEY"}},
+		"secretData": map[string]string{"FIRST_KEY": "val-1-updated"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overwrite first key = %d %s", rec.Code, rec.Body.String())
+	}
+	cs = decodeChangeset(t, rec.Body.Bytes())
+	if len(cs.Changes) != 1 || cs.Changes[0].Operation != spec.StagedChangeCreate {
+		t.Fatalf("expected operation=create after key overwrite, got %+v", cs.Changes)
+	}
+
+	// 4. Deploy changeset and verify live secret is created with both keys and expected values.
+	deployRec := s.do(t, http.MethodPost, base+"/deploy", nil)
+	if deployRec.Code != http.StatusOK {
+		t.Fatalf("deploy changeset = %d %s", deployRec.Code, deployRec.Body.String())
+	}
+	var deployResp api.DeployChangesetResponse
+	if err := json.Unmarshal(deployRec.Body.Bytes(), &deployResp); err != nil {
+		t.Fatalf("decode deploy response: %v", err)
+	}
+	if deployResp.Applied != 1 {
+		t.Fatalf("applied = %d, want 1", deployResp.Applied)
+	}
+
+	ctx := context.Background()
+	liveSec, err := s.state.Secrets().Get(ctx, "demo", "staging", "app-sec")
+	if err != nil {
+		t.Fatalf("get deployed secret: %v", err)
+	}
+	if len(liveSec.Data) != 2 ||
+		string(liveSec.Data["FIRST_KEY"]) != "val-1-updated" ||
+		string(liveSec.Data["SECOND_KEY"]) != "val-2" {
+		t.Fatalf("deployed secret data = %+v, want FIRST_KEY=val-1-updated and SECOND_KEY=val-2", liveSec.Data)
+	}
+	if _, err := s.state.Changesets().Get(ctx, "demo", "staging"); err == nil {
+		t.Fatalf("expected pending changeset deleted after deploy")
+	}
+}

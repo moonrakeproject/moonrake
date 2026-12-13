@@ -365,14 +365,18 @@ export default function SharedVariables() {
       return;
     }
     if (canStage) {
-      const existsInLive = liveSecretNames.has(name);
+      const operation = changesetUtils.resolveSecretStageOp({
+        name,
+        liveSecretNames,
+        changes: stagedChanges,
+      });
       stageChange.mutate(
         {
           project,
           env: envName,
           kind: "secret",
           name,
-          operation: existsInLive ? "update" : "create",
+          operation,
           patch: { keys: [key] },
           secretData: { [key]: secVal },
         },
