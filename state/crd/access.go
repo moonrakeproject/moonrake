@@ -193,9 +193,17 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 	case rbac.ActionProjectsCreate:
 		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "projects"}, nil
 	case rbac.ActionProjectsUpdate:
-		return SARCheck{Verb: "update", Group: groupMoonrake, Resource: "projects", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		name := perm.Resource
+		if name == "" {
+			name = perm.Scope.Project
+		}
+		return SARCheck{Verb: "update", Group: groupMoonrake, Resource: "projects", Name: name}, nil
 	case rbac.ActionProjectsDelete:
-		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "projects", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		name := perm.Resource
+		if name == "" {
+			name = perm.Scope.Project
+		}
+		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "projects", Name: name}, nil
 
 	case rbac.ActionEnvironmentsRead:
 		if perm.Scope.Level == driver.ScopeEnvironment {
