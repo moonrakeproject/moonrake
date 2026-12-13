@@ -50,6 +50,7 @@ export function resolveClientContext(
         config: latest,
         serverUrl: server.url,
         auth: refreshedAuth,
+        setCurrent: false,
       });
       configStore.save({ config: updated, env: args.runtime.env });
     },

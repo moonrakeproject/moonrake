@@ -75,6 +75,71 @@ describe("configStore", () => {
       temp.cleanup();
     }
   });
+
+  it("updates currentServer by default and preserves it when setCurrent is false", () => {
+    const primaryUrl = "https://primary.example.com";
+    const secondaryUrl = "https://staging.example.com";
+
+    // Default behavior (setCurrent omitted) updates currentServer.
+    const withPrimary = configStore.setServerAuth({
+      config: { servers: {} },
+      serverUrl: `${primaryUrl}/`,
+      auth: { accessToken: "primary-tok", user: "alice" },
+    });
+    assert.equal(withPrimary.currentServer, primaryUrl);
+    assert.equal(
+      withPrimary.servers[primaryUrl]?.auth?.accessToken,
+      "primary-tok",
+    );
+
+    // setCurrent: false preserves existing currentServer while updating target auth.
+    const withSecondaryPreserved = configStore.setServerAuth({
+      config: withPrimary,
+      serverUrl: `${secondaryUrl}/`,
+      auth: { accessToken: "staging-tok-1", refreshToken: "staging-ref-1" },
+      setCurrent: false,
+    });
+    assert.equal(withSecondaryPreserved.currentServer, primaryUrl);
+    assert.equal(
+      withSecondaryPreserved.servers[primaryUrl]?.auth?.accessToken,
+      "primary-tok",
+    );
+    assert.equal(
+      withSecondaryPreserved.servers[secondaryUrl]?.auth?.accessToken,
+      "staging-tok-1",
+    );
+    assert.equal(
+      withSecondaryPreserved.servers[secondaryUrl]?.auth?.refreshToken,
+      "staging-ref-1",
+    );
+
+    // Explicit setCurrent: true switches currentServer.
+    const switchedToSecondary = configStore.setServerAuth({
+      config: withSecondaryPreserved,
+      serverUrl: secondaryUrl,
+      auth: { accessToken: "staging-tok-2" },
+      setCurrent: true,
+    });
+    assert.equal(switchedToSecondary.currentServer, secondaryUrl);
+    assert.equal(
+      switchedToSecondary.servers[secondaryUrl]?.auth?.accessToken,
+      "staging-tok-2",
+    );
+
+    // setCurrent: false leaves currentServer omitted when none was previously set.
+    const withoutCurrent = configStore.setServerAuth({
+      config: { servers: {} },
+      serverUrl: secondaryUrl,
+      auth: { accessToken: "staging-tok-3" },
+      setCurrent: false,
+    });
+    assert.equal(withoutCurrent.currentServer, undefined);
+    assert.equal("currentServer" in withoutCurrent, false);
+    assert.equal(
+      withoutCurrent.servers[secondaryUrl]?.auth?.accessToken,
+      "staging-tok-3",
+    );
+  });
 });
 
 describe("MoonrakeClient", () => {
