@@ -129,6 +129,11 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if pullSecret == nil {
+		if err := r.deleteOwnedPullSecret(ctx, inst); err != nil {
+			return ctrl.Result{}, fmt.Errorf("delete pull secret: %w", err)
+		}
+	}
 	if reason != "" {
 		st.source(false, reason, message)
 		st.wait(reason, "waiting for a usable pull secret")
@@ -167,7 +172,7 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 		return ctrl.Result{}, err
 	}
 	if pullSecret != nil {
-		w.pullSecret = inst.Name + "-pull"
+		w.pullSecret = pullSecretName(inst.Name)
 		copied := corev1ac.Secret(w.pullSecret, inst.Namespace).
 			WithLabels(w.labels()).
 			WithOwnerReferences(w.owner()).
@@ -292,6 +297,24 @@ func allowsProject(s *corev1.Secret, project string) bool {
 		}
 	}
 	return false
+}
+
+func pullSecretName(instance string) string {
+	return instance + "-pull"
+}
+
+// deleteOwnedPullSecret removes the instance's copied pull Secret if it exists
+// and is controlled by inst.
+func (r *InstanceReconciler) deleteOwnedPullSecret(ctx context.Context, inst *v1alpha1.Instance) error {
+	var sec corev1.Secret
+	key := client.ObjectKey{Namespace: inst.Namespace, Name: pullSecretName(inst.Name)}
+	if err := r.Get(ctx, key, &sec); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(&sec, inst) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, &sec))
 }
 
 // resolve sets st.Digest and st.Image. Pinned instances use their digest.
