@@ -8,7 +8,9 @@ import {
   AreaChart,
   BarChart,
   CodeEditor,
+  CopyButton,
   chartUtils,
+  copyButton,
   DataTable,
   type DataTableColumn,
   type DataTableProps,
@@ -281,6 +283,10 @@ describe("SSR rendering of plugin panel kit components", () => {
           "Healthy",
         ),
         React.createElement(ActionButton, { onAction: () => {} }, "Run"),
+        React.createElement(CopyButton, {
+          value: "postgres://localhost:5432/app",
+          label: "Copy URL",
+        }),
         React.createElement(EmptyState, { title: "No records" }),
         React.createElement(ErrorState, { message: "Failed to fetch" }),
         React.createElement<DataTableProps<{ id: string; name: string }>>(
@@ -353,10 +359,161 @@ describe("SSR rendering of plugin panel kit components", () => {
     );
 
     assert.ok(html.includes("Healthy"));
+    assert.ok(html.includes("Copy URL"));
     assert.ok(html.includes("No records"));
     assert.ok(html.includes("Failed to fetch"));
     assert.ok(html.includes("dump.sql"));
     assert.ok(html.includes("my-project"));
     assert.ok(html.includes("Throughput"));
+  });
+});
+
+describe("copyButton controller", () => {
+  const flushMicrotasks = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  it("no-ops safely when clipboard is unavailable or lacks writeText", async () => {
+    const states: boolean[] = [];
+    const missingClipboard = copyButton.createController({
+      onCopiedChange: (next) => states.push(next),
+      getClipboard: () => undefined,
+    });
+    assert.doesNotThrow(() => missingClipboard.copy("secret"));
+
+    const invalidClipboard = copyButton.createController({
+      onCopiedChange: (next) => states.push(next),
+      getClipboard: () => ({}),
+    });
+    assert.doesNotThrow(() => invalidClipboard.copy("secret"));
+
+    await flushMicrotasks();
+    assert.deepEqual(states, []);
+    missingClipboard.dispose();
+    invalidClipboard.dispose();
+  });
+
+  it("swallows rejected and synchronously thrown clipboard errors without unhandled rejections", async () => {
+    const states: boolean[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const rejecting = copyButton.createController({
+        onCopiedChange: (next) => states.push(next),
+        getClipboard: () => ({
+          writeText: () => Promise.reject(new Error("permission denied")),
+        }),
+      });
+      rejecting.copy("secret");
+
+      const throwing = copyButton.createController({
+        onCopiedChange: (next) => states.push(next),
+        getClipboard: () => ({
+          writeText: () => {
+            throw new Error("sync security error");
+          },
+        }),
+      });
+      assert.doesNotThrow(() => throwing.copy("secret"));
+
+      await flushMicrotasks();
+      assert.deepEqual(states, []);
+      assert.deepEqual(unhandled, []);
+      rejecting.dispose();
+      throwing.dispose();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("sets copied state, preserves clipboard receiver, and resets timer on rapid clicks", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const states: boolean[] = [];
+    const written: string[] = [];
+    const clipboardObj = {
+      tag: "receiver-ok",
+      writeText(this: { tag: string }, value: string) {
+        assert.equal(this.tag, "receiver-ok");
+        written.push(value);
+        return Promise.resolve();
+      },
+    };
+
+    const controller = copyButton.createController({
+      onCopiedChange: (next) => states.push(next),
+      resetDelayMs: 1400,
+      getClipboard: () => clipboardObj,
+    });
+
+    controller.copy("first");
+    await flushMicrotasks();
+    assert.deepEqual(written, ["first"]);
+    assert.deepEqual(states, [true]);
+
+    t.mock.timers.tick(900);
+    assert.deepEqual(states, [true]);
+
+    controller.copy("second");
+    await flushMicrotasks();
+    assert.deepEqual(written, ["first", "second"]);
+    assert.deepEqual(states, [true, true]);
+
+    // Original timer (at 1400ms total) must have been cleared by the second copy.
+    t.mock.timers.tick(600);
+    assert.deepEqual(states, [true, true]);
+
+    // Second timer completes 1400ms after the second copy (800ms remaining).
+    t.mock.timers.tick(800);
+    assert.deepEqual(states, [true, true, false]);
+    controller.dispose();
+  });
+
+  it("clears active reset timer on dispose", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const states: boolean[] = [];
+    const controller = copyButton.createController({
+      onCopiedChange: (next) => states.push(next),
+      resetDelayMs: 1400,
+      getClipboard: () => ({
+        writeText: () => Promise.resolve(),
+      }),
+    });
+
+    controller.copy("value");
+    await flushMicrotasks();
+    assert.deepEqual(states, [true]);
+
+    controller.dispose();
+    t.mock.timers.tick(2000);
+    assert.deepEqual(states, [true]);
+  });
+
+  it("ignores late writeText resolution after dispose and does not schedule a timer", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const states: boolean[] = [];
+    let resolveWrite: (() => void) | undefined;
+    const controller = copyButton.createController({
+      onCopiedChange: (next) => states.push(next),
+      resetDelayMs: 1400,
+      getClipboard: () => ({
+        writeText: () =>
+          new Promise<void>((resolve) => {
+            resolveWrite = resolve;
+          }),
+      }),
+    });
+
+    controller.copy("value");
+    controller.dispose();
+
+    resolveWrite?.();
+    await flushMicrotasks();
+    t.mock.timers.tick(2000);
+    assert.deepEqual(states, []);
   });
 });

@@ -25,8 +25,12 @@ export { Button, buttonVariants, LinkButton } from "./components/button";
 export {
   Checkbox,
   type CheckboxProps,
+  type ClipboardWriter,
   CopyButton,
   type CopyButtonProps,
+  type CopyController,
+  type CreateCopyControllerArgs,
+  copyButton,
   MonoChip,
   type MonoChipProps,
   SegmentedControl,
