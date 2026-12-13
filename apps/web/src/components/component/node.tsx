@@ -10,8 +10,8 @@ import {
   MagnifyingGlass,
   Terminal,
 } from "@phosphor-icons/react";
-import { Spinner } from "@moonrake/ui";
-import type { InstancePhase } from "@/lib/api";
+import { Spinner, StatusBadge, type StatusTone } from "@moonrake/ui";
+import type { InstancePhase, StagedChangeOp } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export type ComponentState =
@@ -51,6 +51,7 @@ export interface ComponentNodeData extends Record<string, unknown> {
   replicas?: number;
   publicUrl?: string;
   selected?: boolean;
+  stagedOp?: StagedChangeOp;
   hasTarget?: boolean;
   hasSource?: boolean;
   onClick?: () => void;
@@ -144,6 +145,15 @@ export function ComponentIcon({
   return <Cube className={sizeClass} weight="regular" />;
 }
 
+const stagedBadgeMeta: Record<
+  StagedChangeOp,
+  { label: string; tone: StatusTone }
+> = {
+  create: { label: "New", tone: "success" },
+  update: { label: "Modified", tone: "warning" },
+  delete: { label: "Removing", tone: "critical" },
+};
+
 export function ComponentNodeCard({
   label,
   image,
@@ -151,6 +161,7 @@ export function ComponentNodeCard({
   status,
   publicUrl,
   selected,
+  stagedOp,
   onClick,
   onActivate,
   onHover,
@@ -161,26 +172,45 @@ export function ComponentNodeCard({
     status.state === "pending" || status.state === "deploying";
   const isFailed = status.state === "failed";
   const showAlert = isFailed || isProgressing || Boolean(status.message);
+  const badge = stagedOp ? stagedBadgeMeta[stagedOp] : null;
 
   return (
     <div className="relative w-[180px]">
+      {badge && (
+        <StatusBadge
+          tone={badge.tone}
+          size="sm"
+          data-testid="component-staged-badge"
+          className="pointer-events-none absolute -top-2.5 right-2 z-10 h-[18px] bg-card px-1.5 text-[10px] shadow-xs"
+        >
+          {badge.label}
+        </StatusBadge>
+      )}
       <div
         role="button"
         tabIndex={0}
-        aria-label={`${label}, ${status.state}`}
+        aria-label={`${label}, ${stagedOp ? `${stagedOp} staged` : status.state}`}
         className={cn(
           "relative flex min-h-[54px] w-full flex-col justify-center rounded-[8px] border bg-card px-3 py-2.5 cursor-pointer transition-all duration-150 focus-visible:ring-2 focus-visible:ring-ring/60",
           "shadow-[0_1px_2px_rgba(14,22,23,0.04),0_4px_12px_-4px_rgba(14,22,23,0.06)] hover:shadow-[0_2px_6px_rgba(14,22,23,0.06),0_10px_20px_-6px_rgba(14,22,23,0.09)]",
           "dark:shadow-[0_2px_10px_-2px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.04)]",
+          stagedOp === "delete" && "opacity-70",
           isFailed
             ? "border-rose-500/55 hover:border-rose-500/75"
             : selected
               ? "border-primary shadow-[0_0_0_1px_var(--primary),0_6px_20px_-8px_rgba(229,98,62,0.34)]"
-              : "border-border hover:border-border-strong",
+              : stagedOp === "create"
+                ? "border-dashed border-severity-success/55 hover:border-severity-success/80"
+                : stagedOp === "update"
+                  ? "border-severity-warning/50 hover:border-severity-warning/75"
+                  : stagedOp === "delete"
+                    ? "border-dashed border-severity-critical/50 hover:border-severity-critical/75"
+                    : "border-border hover:border-border-strong",
         )}
         data-testid="component.node"
         data-name={label}
         data-state={status.state}
+        data-staged-op={stagedOp}
         onClick={onClick}
         onMouseEnter={onHover}
         onFocus={onHover}

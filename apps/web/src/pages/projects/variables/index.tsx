@@ -11,6 +11,7 @@ import {
   SectionCardFooter,
   Skeleton,
   Spinner,
+  StatusBadge,
 } from "@moonrake/ui";
 import {
   Eye,
@@ -22,15 +23,18 @@ import {
 } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type * as React from "react";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 import { toast } from "sonner";
+import { ChangesetBar, changesetUtils } from "@/components/changeset";
 import {
   envLabel,
   useActiveEnvironment,
 } from "@/components/project/env-switcher";
 import * as api from "@/lib/api";
+import { useChangesetStream } from "@/lib/api/changeset-stream";
 import { useCan } from "@/lib/auth";
+import { cn } from "@/lib/utils";
 
 interface VariableSectionArgs {
   eyebrow: string;
@@ -91,16 +95,26 @@ export default function SharedVariables() {
   const can = useCan(project, envName);
   const canProject = can("project.update");
   const canEnv = can("environment.update");
+  const canReadChangesets = can("changesets.read");
+  const canStage = Boolean(envName) && can("changesets.write");
 
   const secretsQuery = useQuery({
     ...api.secrets.list(project, envName),
     enabled: !!project && !!envName && can("secrets.list"),
   });
+  const changesetQuery = useQuery({
+    ...api.changesets.get(project, envName),
+    enabled: !!project && !!envName && canReadChangesets,
+  });
+
+  useChangesetStream(project, envName, canReadChangesets);
 
   const updateProject = useMutation(api.projects.update);
   const updateEnv = useMutation(api.environments.update);
   const upsertSecret = useMutation(api.secrets.upsert);
   const deleteSecret = useMutation(api.secrets.remove);
+  const stageChange = useMutation(api.changesets.stage);
+  const discardChange = useMutation(api.changesets.discardChange);
 
   const projKeyRef = useRef<HTMLInputElement>(null);
   const envKeyRef = useRef<HTMLInputElement>(null);
@@ -117,8 +131,41 @@ export default function SharedVariables() {
   const [showSecVal, setShowSecVal] = useState(false);
 
   const projectVars = projectQuery.data?.spec.variables ?? [];
-  const envVars = activeEnv?.spec.variables ?? [];
-  const envSecrets = secretsQuery.data ?? [];
+  const liveEnvVars = useMemo(
+    () => activeEnv?.spec.variables ?? [],
+    [activeEnv?.spec.variables],
+  );
+  const liveSecrets = useMemo(
+    () => secretsQuery.data ?? [],
+    [secretsQuery.data],
+  );
+  const liveSecretNames = useMemo(
+    () => new Set(liveSecrets.map((s) => s.name)),
+    [liveSecrets],
+  );
+  const stagedChanges = useMemo(
+    () => changesetQuery.data?.changes ?? [],
+    [changesetQuery.data?.changes],
+  );
+  const mergedEnvVars = useMemo(
+    () =>
+      changesetUtils.mergeEnvironmentVariables({
+        live: liveEnvVars,
+        changes: stagedChanges,
+        envName,
+      }),
+    [liveEnvVars, stagedChanges, envName],
+  );
+  const envVarRows = mergedEnvVars.rows;
+  const effectiveEnvVars = mergedEnvVars.effective;
+  const mergedSecretRows = useMemo(
+    () =>
+      changesetUtils.mergeSecrets({
+        live: liveSecrets,
+        changes: stagedChanges,
+      }),
+    [liveSecrets, stagedChanges],
+  );
 
   const addProjectVar = () => {
     const name = projKey.trim();
@@ -161,13 +208,81 @@ export default function SharedVariables() {
     );
   };
 
+  const envBusy =
+    updateEnv.isPending || stageChange.isPending || discardChange.isPending;
+  const secretBusy =
+    upsertSecret.isPending ||
+    deleteSecret.isPending ||
+    stageChange.isPending;
+
+  const shouldDiscardStagedEnv = (nextVars: api.EnvVar[]): boolean => {
+    const existing = mergedEnvVars.stagedChange;
+    if (!existing) return false;
+    const hasOtherPatchFields = Object.keys(existing.patch ?? {}).some(
+      (k) => k !== "variables",
+    );
+    return (
+      !hasOtherPatchFields &&
+      changesetUtils.envVarsEqual(nextVars, liveEnvVars)
+    );
+  };
+
   const addEnvVar = () => {
     const name = envKey.trim();
-    if (!name || !project || !envName || updateEnv.isPending) return;
+    if (!name || !project || !envName || envBusy) return;
     const next = [
-      ...envVars.filter((v) => v.name !== name),
+      ...effectiveEnvVars.filter((v) => v.name !== name),
       { name, value: envVal },
     ];
+    if (canStage) {
+      if (shouldDiscardStagedEnv(next)) {
+        discardChange.mutate(
+          {
+            project,
+            env: envName,
+            kind: "environment",
+            name: mergedEnvVars.stagedChange?.name ?? envName,
+          },
+          {
+            onSuccess: () => {
+              setEnvKey("");
+              setEnvVal("");
+              toast.success("Restored environment variable");
+              envKeyRef.current?.focus();
+            },
+            onError: (err) =>
+              toast.error(
+                err instanceof Error ? err.message : "Failed to update variable",
+              ),
+          },
+        );
+        return;
+      }
+      stageChange.mutate(
+        {
+          project,
+          env: envName,
+          kind: "environment",
+          name: envName,
+          operation: "update",
+          patch: { variables: next },
+        },
+        {
+          onSuccess: () => {
+            setEnvKey("");
+            setEnvVal("");
+            toast.success(`Staged ${name} — deploy to apply`);
+            envKeyRef.current?.focus();
+          },
+          onError: (err) =>
+            toast.error(
+              err instanceof Error ? err.message : "Failed to stage variable",
+            ),
+        },
+      );
+      return;
+    }
+
     updateEnv.mutate(
       { project, env: envName, variables: next },
       {
@@ -186,12 +301,52 @@ export default function SharedVariables() {
   };
 
   const removeEnvVar = (name: string) => {
-    if (!project || !envName) return;
+    if (!project || !envName || envBusy) return;
+    const next = effectiveEnvVars.filter((v) => v.name !== name);
+    if (canStage) {
+      if (shouldDiscardStagedEnv(next)) {
+        discardChange.mutate(
+          {
+            project,
+            env: envName,
+            kind: "environment",
+            name: mergedEnvVars.stagedChange?.name ?? envName,
+          },
+          {
+            onSuccess: () => toast.success(`Discarded staged ${name}`),
+            onError: (err) =>
+              toast.error(
+                err instanceof Error ? err.message : "Failed to remove variable",
+              ),
+          },
+        );
+        return;
+      }
+      stageChange.mutate(
+        {
+          project,
+          env: envName,
+          kind: "environment",
+          name: envName,
+          operation: "update",
+          patch: { variables: next },
+        },
+        {
+          onSuccess: () => toast.success(`Staged removal of ${name}`),
+          onError: (err) =>
+            toast.error(
+              err instanceof Error ? err.message : "Failed to remove variable",
+            ),
+        },
+      );
+      return;
+    }
+
     updateEnv.mutate(
       {
         project,
         env: envName,
-        variables: envVars.filter((v) => v.name !== name),
+        variables: next,
       },
       {
         onSuccess: () => toast.success(`Removed ${name}`),
@@ -206,16 +361,39 @@ export default function SharedVariables() {
   const addSecret = () => {
     const name = secName.trim().toLowerCase();
     const key = secKey.trim();
-    if (
-      !name ||
-      !key ||
-      !secVal ||
-      !project ||
-      !envName ||
-      upsertSecret.isPending
-    ) {
+    if (!name || !key || !secVal || !project || !envName || secretBusy) {
       return;
     }
+    if (canStage) {
+      const existsInLive = liveSecretNames.has(name);
+      stageChange.mutate(
+        {
+          project,
+          env: envName,
+          kind: "secret",
+          name,
+          operation: existsInLive ? "update" : "create",
+          patch: { keys: [key] },
+          secretData: { [key]: secVal },
+        },
+        {
+          onSuccess: () => {
+            setSecName("");
+            setSecKey("");
+            setSecVal("");
+            setShowSecVal(false);
+            toast.success(`Staged secret ${name} — deploy to apply`);
+            secNameRef.current?.focus();
+          },
+          onError: (err) =>
+            toast.error(
+              err instanceof Error ? err.message : "Failed to stage secret",
+            ),
+        },
+      );
+      return;
+    }
+
     upsertSecret.mutate(
       { project, env: envName, name, data: { [key]: secVal } },
       {
@@ -230,6 +408,46 @@ export default function SharedVariables() {
         onError: (err) =>
           toast.error(
             err instanceof Error ? err.message : "Failed to save secret",
+          ),
+      },
+    );
+  };
+
+  const removeSecret = (name: string) => {
+    if (!project || !envName || secretBusy) return;
+    if (canStage) {
+      const isStagedNew = !liveSecretNames.has(name);
+      stageChange.mutate(
+        {
+          project,
+          env: envName,
+          kind: "secret",
+          name,
+          operation: "delete",
+        },
+        {
+          onSuccess: () =>
+            toast.success(
+              isStagedNew
+                ? `Discarded secret ${name}`
+                : `Staged deletion of ${name}`,
+            ),
+          onError: (err) =>
+            toast.error(
+              err instanceof Error ? err.message : "Failed to remove secret",
+            ),
+        },
+      );
+      return;
+    }
+
+    deleteSecret.mutate(
+      { project, env: envName, name },
+      {
+        onSuccess: () => toast.success(`Deleted ${name}`),
+        onError: (err) =>
+          toast.error(
+            err instanceof Error ? err.message : "Failed to delete secret",
           ),
       },
     );
@@ -388,7 +606,7 @@ export default function SharedVariables() {
                 activeEnv ? (
                   <>
                     <MonoChip tone="accent">{envLabel(activeEnv)}</MonoChip>
-                    <MonoChip tone="muted">{envVars.length}</MonoChip>
+                    <MonoChip tone="muted">{effectiveEnvVars.length}</MonoChip>
                   </>
                 ) : undefined
               }
@@ -417,7 +635,7 @@ export default function SharedVariables() {
                 activeEnv && (
                   <SectionCard>
                     <SectionCardContent className="p-0">
-                      {envVars.length === 0 ? (
+                      {envVarRows.length === 0 ? (
                         <EmptyState
                           compact
                           title="No environment variables"
@@ -425,15 +643,47 @@ export default function SharedVariables() {
                         />
                       ) : (
                         <div className="divide-y divide-border">
-                          {envVars.map((v) => (
+                          {envVarRows.map(({ envVar: v, stagedState }) => (
                             <div
                               key={v.name}
-                              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto] items-center gap-4 px-5 py-3 transition-colors hover:bg-muted/35"
+                              data-testid="env-var-row"
+                              data-staged-state={stagedState}
+                              className={cn(
+                                "grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto] items-center gap-4 px-5 py-3 transition-colors hover:bg-muted/35",
+                                stagedState === "removing" && "opacity-65",
+                              )}
                             >
-                              <span className="truncate font-mono text-xs font-medium text-foreground">
-                                {v.name}
-                              </span>
-                              <span className="truncate font-mono text-xs text-muted-foreground">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={cn(
+                                    "truncate font-mono text-xs font-medium text-foreground",
+                                    stagedState === "removing" && "line-through",
+                                  )}
+                                >
+                                  {v.name}
+                                </span>
+                                {stagedState === "added" && (
+                                  <StatusBadge tone="success" size="sm">
+                                    Staged
+                                  </StatusBadge>
+                                )}
+                                {stagedState === "modified" && (
+                                  <StatusBadge tone="warning" size="sm">
+                                    Staged
+                                  </StatusBadge>
+                                )}
+                                {stagedState === "removing" && (
+                                  <StatusBadge tone="critical" size="sm">
+                                    Removing
+                                  </StatusBadge>
+                                )}
+                              </div>
+                              <span
+                                className={cn(
+                                  "truncate font-mono text-xs text-muted-foreground",
+                                  stagedState === "removing" && "line-through",
+                                )}
+                              >
                                 {v.value ?? ""}
                               </span>
                               <div className="flex items-center gap-1">
@@ -441,7 +691,7 @@ export default function SharedVariables() {
                                   value={v.value ?? ""}
                                   title={`Copy value of ${v.name}`}
                                 />
-                                {canEnv && (
+                                {canEnv && stagedState !== "removing" && (
                                   <Button
                                     size="icon-xs"
                                     variant="ghost"
@@ -477,6 +727,7 @@ export default function SharedVariables() {
                             value={envKey}
                             onChange={(e) => setEnvKey(e.target.value)}
                             className="font-mono text-xs sm:max-w-52"
+                            data-testid="env-var-key"
                           />
                           <Input
                             inputSize="sm"
@@ -484,13 +735,15 @@ export default function SharedVariables() {
                             value={envVal}
                             onChange={(e) => setEnvVal(e.target.value)}
                             className="flex-1 font-mono text-xs"
+                            data-testid="env-var-value"
                           />
                           <Button
                             type="submit"
                             size="sm"
-                            isDisabled={!envKey.trim() || updateEnv.isPending}
+                            isDisabled={!envKey.trim() || envBusy}
+                            data-testid="env-var-add"
                           >
-                            {updateEnv.isPending ? (
+                            {envBusy ? (
                               <Spinner className="size-3.5" />
                             ) : (
                               <Plus className="size-3.5" weight="regular" />
@@ -515,7 +768,7 @@ export default function SharedVariables() {
                 <>
                   <MonoChip tone="accent">{envLabel(activeEnv)}</MonoChip>
                   {!secretsQuery.isLoading && (
-                    <MonoChip tone="muted">{envSecrets.length}</MonoChip>
+                    <MonoChip tone="muted">{mergedSecretRows.length}</MonoChip>
                   )}
                 </>
               }
@@ -551,7 +804,7 @@ export default function SharedVariables() {
                         }}
                       />
                     </div>
-                  ) : envSecrets.length === 0 ? (
+                  ) : mergedSecretRows.length === 0 ? (
                     <EmptyState
                       compact
                       icon={<LockKey weight="regular" />}
@@ -560,19 +813,44 @@ export default function SharedVariables() {
                     />
                   ) : (
                     <div className="divide-y divide-border">
-                      {envSecrets.map((s) => (
+                      {mergedSecretRows.map(({ secret: s, stagedOp }) => (
                         <div
                           key={s.name}
-                          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto] items-center gap-4 px-5 py-3 transition-colors hover:bg-muted/35"
+                          data-testid="env-secret-row"
+                          data-staged-op={stagedOp}
+                          className={cn(
+                            "grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto] items-center gap-4 px-5 py-3 transition-colors hover:bg-muted/35",
+                            stagedOp === "delete" && "opacity-65",
+                          )}
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <Key
                               className="size-3.5 shrink-0 text-muted-foreground"
                               weight="regular"
                             />
-                            <span className="truncate font-mono text-xs font-medium text-foreground">
+                            <span
+                              className={cn(
+                                "truncate font-mono text-xs font-medium text-foreground",
+                                stagedOp === "delete" && "line-through",
+                              )}
+                            >
                               {s.name}
                             </span>
+                            {stagedOp === "create" && (
+                              <StatusBadge tone="success" size="sm">
+                                Staged
+                              </StatusBadge>
+                            )}
+                            {stagedOp === "update" && (
+                              <StatusBadge tone="warning" size="sm">
+                                Staged
+                              </StatusBadge>
+                            )}
+                            {stagedOp === "delete" && (
+                              <StatusBadge tone="critical" size="sm">
+                                Removing
+                              </StatusBadge>
+                            )}
                           </div>
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             {s.keys.map((key) => (
@@ -595,31 +873,13 @@ export default function SharedVariables() {
                               value={s.name}
                               title={`Copy secret name ${s.name}`}
                             />
-                            {can("secrets.manage") && (
+                            {can("secrets.manage") && stagedOp !== "delete" && (
                               <Button
                                 size="icon-xs"
                                 variant="ghost"
                                 aria-label={`Delete secret ${s.name}`}
                                 className="text-muted-foreground hover:text-destructive"
-                                onPress={() =>
-                                  deleteSecret.mutate(
-                                    {
-                                      project,
-                                      env: envName,
-                                      name: s.name,
-                                    },
-                                    {
-                                      onSuccess: () =>
-                                        toast.success(`Deleted ${s.name}`),
-                                      onError: (err) =>
-                                        toast.error(
-                                          err instanceof Error
-                                            ? err.message
-                                            : "Failed to delete secret",
-                                        ),
-                                    },
-                                  )
-                                }
+                                onPress={() => removeSecret(s.name)}
                               >
                                 <Trash className="size-3.5" weight="regular" />
                               </Button>
@@ -646,6 +906,7 @@ export default function SharedVariables() {
                         value={secName}
                         onChange={(e) => setSecName(e.target.value)}
                         className="font-mono text-xs sm:max-w-44"
+                        data-testid="env-secret-name"
                       />
                       <Input
                         inputSize="sm"
@@ -653,6 +914,7 @@ export default function SharedVariables() {
                         value={secKey}
                         onChange={(e) => setSecKey(e.target.value)}
                         className="font-mono text-xs sm:max-w-40"
+                        data-testid="env-secret-key"
                       />
                       <div className="relative flex flex-1 items-center">
                         <Input
@@ -662,6 +924,7 @@ export default function SharedVariables() {
                           value={secVal}
                           onChange={(e) => setSecVal(e.target.value)}
                           className="pr-8 font-mono text-xs"
+                          data-testid="env-secret-value"
                         />
                         <Button
                           type="button"
@@ -689,10 +952,11 @@ export default function SharedVariables() {
                           !secName.trim() ||
                           !secKey.trim() ||
                           !secVal ||
-                          upsertSecret.isPending
+                          secretBusy
                         }
+                        data-testid="env-secret-save"
                       >
-                        {upsertSecret.isPending ? (
+                        {secretBusy ? (
                           <Spinner className="size-3.5" />
                         ) : (
                           <Plus className="size-3.5" weight="regular" />
@@ -706,6 +970,14 @@ export default function SharedVariables() {
             </VariableSection>
           )}
         </div>
+      )}
+
+      {envName && (
+        <ChangesetBar
+          project={project}
+          env={envName}
+          className="sticky bottom-4 z-30 mx-auto w-fit"
+        />
       )}
     </div>
   );

@@ -3,6 +3,8 @@ export * as actions from "./actions";
 export * as adminSettings from "./admin-settings";
 export * as auth from "./auth";
 export * as capabilities from "./capabilities";
+export { useChangesetStream } from "./changeset-stream";
+export * as changesets from "./changesets";
 export * as components from "./components";
 export * as environments from "./environments";
 export { ApiError, PluginUnavailableError } from "./errors";

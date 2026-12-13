@@ -297,7 +297,9 @@ export type ProjectCapability =
   | "secrets.manage"
   | "logs.read"
   | "access.read"
-  | "access.manage";
+  | "access.manage"
+  | "changesets.read"
+  | "changesets.write";
 
 export type KubeAuthMode = "impersonation" | "tokenForwarding";
 
@@ -526,4 +528,36 @@ export interface PluginDependentsResponse {
   plugin: string;
   totalComponents: number;
   projects: PluginDependentProject[];
+}
+
+export type StagedChangeKind =
+  | "component"
+  | "instance"
+  | "secret"
+  | "environment";
+
+export type StagedChangeOp = "create" | "update" | "delete";
+
+export interface StagedChange {
+  kind: StagedChangeKind;
+  name: string;
+  operation: StagedChangeOp;
+  patch?: Record<string, unknown>;
+  secretRef?: string;
+  actor?: string;
+  updatedAt?: string;
+}
+
+export interface Changeset {
+  name: string;
+  project: string;
+  environment: string;
+  resourceVersion?: string;
+  changes: StagedChange[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface DeployChangesetResponse {
+  applied: number;
 }
