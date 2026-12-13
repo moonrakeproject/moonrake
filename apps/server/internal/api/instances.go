@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -244,20 +245,28 @@ func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	si, err := h.loadInstance(r, r.PathValue("env"))
-	if err != nil {
-		return err
-	}
-	si.Annotations = maps.Clone(si.Annotations)
-	if si.Annotations == nil {
-		si.Annotations = map[string]string{}
-	}
-	si.Annotations[annotationResolveRequested] = uuid.NewString()
-	setLastActor(&si, identity(r.Context()))
+	reqID := uuid.NewString()
+	id := identity(r.Context())
+	var updated spec.Instance
+	for attempt := range 3 {
+		si, err := h.loadInstance(r, r.PathValue("env"))
+		if err != nil {
+			return err
+		}
+		si.Annotations = maps.Clone(si.Annotations)
+		if si.Annotations == nil {
+			si.Annotations = map[string]string{}
+		}
+		si.Annotations[annotationResolveRequested] = reqID
+		setLastActor(&si, id)
 
-	updated, err := st.Instances().Update(r.Context(), si)
-	if err != nil {
-		return apierr.FromDriver(err)
+		updated, err = st.Instances().Update(r.Context(), si)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, driver.ErrConflict) || attempt == 2 {
+			return apierr.FromDriver(err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
 	return nil
@@ -297,18 +306,26 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	if src.Status.Digest == "" {
 		return apierr.Conflict(fmt.Sprintf("component %q in %q has no resolved digest to promote", instanceName, req.FromEnvironment))
 	}
-	dst, err := h.loadInstance(r, r.PathValue("env"))
-	if err != nil {
-		return err
-	}
-	dst.Spec.Release = &spec.Release{
-		Type:   spec.ReleasePin,
-		Config: &spec.ReleaseConfig{Digest: src.Status.Digest},
-	}
-	setLastActor(&dst, identity(r.Context()))
-	updated, err := st.Instances().Update(r.Context(), dst)
-	if err != nil {
-		return apierr.FromDriver(err)
+
+	id := identity(r.Context())
+	var updated spec.Instance
+	for attempt := range 3 {
+		dst, err := h.loadInstance(r, r.PathValue("env"))
+		if err != nil {
+			return err
+		}
+		dst.Spec.Release = &spec.Release{
+			Type:   spec.ReleasePin,
+			Config: &spec.ReleaseConfig{Digest: src.Status.Digest},
+		}
+		setLastActor(&dst, id)
+		updated, err = st.Instances().Update(r.Context(), dst)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, driver.ErrConflict) || attempt == 2 {
+			return apierr.FromDriver(err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
 	return nil
