@@ -115,7 +115,14 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	if args.Config != nil {
 		secretSpecs = args.Config.Secrets
 	}
-	secretsMap, err := reconcileSecrets(ctx, args, labels, secretSpecs)
+	secretsMap, err := workload.ReconcileSecrets(ctx, workload.ReconcileSecretsArgs{
+		Client:    args.Client,
+		APIReader: args.APIReader,
+		Scheme:    args.Scheme,
+		Instance:  inst,
+		Labels:    labels,
+		Specs:     secretSpecs,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -474,98 +481,6 @@ func syncAndPruneInventory(
 		return controllerutil.SetControllerReference(args.Instance, cm, args.Scheme)
 	})
 	return err
-}
-
-func reconcileSecrets(
-	ctx context.Context,
-	args ReconcileArgs,
-	labels map[string]string,
-	specs map[string]oci.WorkloadSecretSpec,
-) (map[string]string, error) {
-	secretName := coreworkload.SecretsSecretName(args.Instance.Name)
-	reader := args.APIReader
-	if reader == nil {
-		reader = args.Client
-	}
-
-	var existing corev1.Secret
-	err := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secretName}, &existing)
-	exists := err == nil
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("get secrets %s/%s: %w", args.Instance.Namespace, secretName, err)
-	}
-	if len(specs) == 0 && !exists {
-		return map[string]string{}, nil
-	}
-
-	resolved := make(map[string]string, len(specs)+len(existing.Data))
-	data := make(map[string][]byte, len(specs)+len(existing.Data))
-	if exists {
-		for k, v := range existing.Data {
-			resolved[k] = string(v)
-			data[k] = slices.Clone(v)
-		}
-	}
-
-	changed := !exists
-	keys := make([]string, 0, len(specs))
-	for k := range specs {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		if existingVal, ok := resolved[k]; ok && existingVal != "" {
-			continue
-		}
-		val, genErr := coreworkload.GenerateSecretValue(specs[k])
-		if genErr != nil {
-			return nil, fmt.Errorf("generate secret %q: %w", k, genErr)
-		}
-		resolved[k] = val
-		data[k] = []byte(val)
-		changed = true
-	}
-
-	if !exists {
-		sec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      secretName,
-				Namespace: args.Instance.Namespace,
-				Labels:    maps.Clone(labels),
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: data,
-		}
-		if err := controllerutil.SetControllerReference(args.Instance, sec, args.Scheme); err != nil {
-			return nil, fmt.Errorf("set owner reference on secret %s: %w", secretName, err)
-		}
-		if err := args.Client.Create(ctx, sec); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secretName}, &existing); getErr != nil {
-					return nil, getErr
-				}
-				out := make(map[string]string, len(existing.Data))
-				for k, v := range existing.Data {
-					out[k] = string(v)
-				}
-				return out, nil
-			}
-			return nil, fmt.Errorf("create secret %s/%s: %w", args.Instance.Namespace, secretName, err)
-		}
-		return resolved, nil
-	}
-
-	if changed || !maps.Equal(existing.Labels, labels) {
-		if !metav1.IsControlledBy(&existing, args.Instance) {
-			return nil, fmt.Errorf("secret %s/%s exists and is not owned by instance %q", args.Instance.Namespace, secretName, args.Instance.Name)
-		}
-		existing.Labels = maps.Clone(labels)
-		existing.Data = data
-		if err := args.Client.Update(ctx, &existing); err != nil {
-			return nil, fmt.Errorf("update secret %s/%s: %w", args.Instance.Namespace, secretName, err)
-		}
-	}
-	return resolved, nil
 }
 
 func extractBackendOutputs(

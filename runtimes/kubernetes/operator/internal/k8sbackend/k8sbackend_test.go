@@ -20,9 +20,11 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	coreworkload "github.com/moonrakeproject/moonrake/packages/core/workload"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/workload"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
@@ -1869,4 +1871,224 @@ spec:
 			t.Fatalf("complete Job Available=(%v, %q, %q), want (true, %q)", res.Available, res.AvailReason, res.AvailMessage, v1alpha1.ReasonAvailable)
 		}
 	})
+}
+
+func TestReconcileUsesSharedReconcileSecrets(t *testing.T) {
+	t.Parallel()
+
+	scheme := testScheme(t)
+	mapper := testRESTMapper()
+	inst := &v1alpha1.Instance{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "svc",
+			Namespace: "demo-prod",
+			UID:       types.UID("inst-uid-svc-secrets"),
+		},
+		Spec: v1alpha1.InstanceSpec{Component: "svc"},
+	}
+	comp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "demo"},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst).Build()
+
+	artifact := &oci.CachedArtifact{
+		RuntimeFiles: map[string]map[string][]byte{
+			"kubernetes": {
+				"manifests/secret.yaml": []byte(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .instance }}-cfg
+data:
+  token: {{ .secrets.token }}
+`),
+			},
+		},
+	}
+	cfg := &Config{
+		Type:      TypeManifests,
+		Manifests: []string{"manifests/secret.yaml"},
+		Secrets: map[string]oci.WorkloadSecretSpec{
+			"token": {Generate: oci.SecretGenerateAlphanumeric, Length: 24},
+		},
+	}
+	args := ReconcileArgs{
+		Client:      c,
+		APIReader:   c,
+		Scheme:      scheme,
+		RESTMapper:  mapper,
+		Instance:    inst,
+		Component:   comp,
+		Environment: "prod",
+		Project:     "demo",
+		Plugin:      "demo",
+		Artifact:    artifact,
+		Config:      cfg,
+	}
+
+	if _, err := Reconcile(context.Background(), args); err != nil {
+		t.Fatalf("Reconcile pass 1: %v", err)
+	}
+	var cm corev1.ConfigMap
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: inst.Namespace, Name: "svc-cfg"}, &cm); err != nil {
+		t.Fatalf("get ConfigMap: %v", err)
+	}
+	firstToken := cm.Data["token"]
+	if len(firstToken) != 24 {
+		t.Fatalf("token length = %d, want 24", len(firstToken))
+	}
+
+	var sec corev1.Secret
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: inst.Namespace, Name: workload.SecretsSecretName(inst.Name)}, &sec); err != nil {
+		t.Fatalf("get secrets Secret: %v", err)
+	}
+	if string(sec.Data["token"]) != firstToken {
+		t.Fatalf("Secret token = %q, want %q", string(sec.Data["token"]), firstToken)
+	}
+	if !metav1.IsControlledBy(&sec, inst) {
+		t.Fatal("expected secrets Secret to be controlled by instance")
+	}
+
+	// Pass 2 must preserve the same immutable generated secret value.
+	if _, err := Reconcile(context.Background(), args); err != nil {
+		t.Fatalf("Reconcile pass 2: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: inst.Namespace, Name: "svc-cfg"}, &cm); err != nil {
+		t.Fatalf("get ConfigMap pass 2: %v", err)
+	}
+	if cm.Data["token"] != firstToken {
+		t.Fatalf("token rotated on pass 2: got %q, want %q", cm.Data["token"], firstToken)
+	}
+}
+
+func TestReconcileCoreResourceReconcilesSecretsOnce(t *testing.T) {
+	t.Parallel()
+
+	scheme := testScheme(t)
+	mapper := testRESTMapper()
+	inst := &v1alpha1.Instance{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "db",
+			Namespace: "demo-prod",
+			UID:       types.UID("uid-db-once"),
+		},
+		Spec: v1alpha1.InstanceSpec{Component: "db"},
+	}
+	comp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "demo"},
+	}
+
+	secretName := workload.SecretsSecretName(inst.Name)
+	var getCalls, createCalls, updateCalls int
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(inst).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret && key.Name == secretName {
+					getCalls++
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret && obj.GetName() == secretName {
+					createCalls++
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret && obj.GetName() == secretName {
+					updateCalls++
+				}
+				return cl.Update(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	args := ReconcileCoreResourceArgs{
+		ReconcileArgs: ReconcileArgs{
+			Client:      c,
+			APIReader:   c,
+			Scheme:      scheme,
+			RESTMapper:  mapper,
+			Instance:    inst,
+			Component:   comp,
+			Environment: "prod",
+			Project:     "demo",
+			Plugin:      "moonrake",
+			Settings:    map[string]any{"version": "17", "database": "app", "username": "postgres", "storageSize": "10Gi"},
+			Outputs: []oci.OutputManifest{
+				{Name: "PGHOST", Value: "{{ .resource.host }}"},
+				{Name: "PGPASSWORD", Value: "{{ .resource.password }}", Sensitive: true},
+				{Name: "DATABASE_URL", Value: "{{ .resource.url }}", Sensitive: true},
+			},
+		},
+		CoreSpec: oci.CoreResourceSpec{
+			Kind: oci.CoreResourceDatabase,
+			Database: &oci.DatabaseResourceSpec{
+				Engine:      oci.DatabaseEnginePostgres,
+				Version:     "{{ .settings.version }}",
+				Database:    "{{ .settings.database }}",
+				Username:    "{{ .settings.username }}",
+				StorageSize: "{{ .settings.storageSize }}",
+			},
+		},
+	}
+
+	// Pass 1: secret does not exist yet -> exactly 1 Get and 1 Create, 0 Updates.
+	res1, err := ReconcileCoreResource(context.Background(), args)
+	if err != nil {
+		t.Fatalf("ReconcileCoreResource pass 1: %v", err)
+	}
+	if getCalls != 1 || createCalls != 1 || updateCalls != 0 {
+		t.Fatalf("pass 1 secret calls = (get=%d, create=%d, update=%d), want (1, 1, 0)", getCalls, createCalls, updateCalls)
+	}
+
+	pw1 := string(res1.Outputs.SecretData["PGPASSWORD"])
+	if len(pw1) != 32 {
+		t.Fatalf("PGPASSWORD length = %d, want 32", len(pw1))
+	}
+	wantURL := "postgresql://postgres:" + pw1 + "@db.demo-prod.svc:5432/app"
+	if gotURL := string(res1.Outputs.SecretData["DATABASE_URL"]); gotURL != wantURL {
+		t.Fatalf("DATABASE_URL = %q, want %q", gotURL, wantURL)
+	}
+
+	var sec corev1.Secret
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: inst.Namespace, Name: secretName}, &sec); err != nil {
+		t.Fatalf("get managed Secret: %v", err)
+	}
+	if string(sec.Data["password"]) != pw1 {
+		t.Fatalf("managed Secret password = %q, want %q", string(sec.Data["password"]), pw1)
+	}
+
+	var sts appsv1.StatefulSet
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: inst.Namespace, Name: inst.Name}, &sts); err != nil {
+		t.Fatalf("get StatefulSet: %v", err)
+	}
+	var pwEnv *corev1.EnvVar
+	for i := range sts.Spec.Template.Spec.Containers[0].Env {
+		if sts.Spec.Template.Spec.Containers[0].Env[i].Name == "POSTGRES_PASSWORD" {
+			pwEnv = &sts.Spec.Template.Spec.Containers[0].Env[i]
+			break
+		}
+	}
+	if pwEnv == nil || pwEnv.ValueFrom == nil || pwEnv.ValueFrom.SecretKeyRef == nil {
+		t.Fatalf("expected POSTGRES_PASSWORD SecretKeyRef, got %+v", pwEnv)
+	}
+	if pwEnv.ValueFrom.SecretKeyRef.Name != secretName || pwEnv.ValueFrom.SecretKeyRef.Key != "password" {
+		t.Fatalf("POSTGRES_PASSWORD SecretKeyRef = %+v, want %s/password", pwEnv.ValueFrom.SecretKeyRef, secretName)
+	}
+
+	// Pass 2: secret already exists -> exactly 1 Get, 0 Creates, 0 Updates.
+	getCalls, createCalls, updateCalls = 0, 0, 0
+	res2, err := ReconcileCoreResource(context.Background(), args)
+	if err != nil {
+		t.Fatalf("ReconcileCoreResource pass 2: %v", err)
+	}
+	if getCalls != 1 || createCalls != 0 || updateCalls != 0 {
+		t.Fatalf("pass 2 secret calls = (get=%d, create=%d, update=%d), want (1, 0, 0)", getCalls, createCalls, updateCalls)
+	}
+	if pw2 := string(res2.Outputs.SecretData["PGPASSWORD"]); pw2 != pw1 {
+		t.Fatalf("PGPASSWORD changed across passes: got %q, want %q", pw2, pw1)
+	}
 }

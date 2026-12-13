@@ -468,12 +468,6 @@ func reconcileWorkloadBackedCoreResource(
 	wSpec oci.WorkloadSpec,
 	buildFacts func(secrets map[string]string, routeURL string) (map[string]string, map[string]bool),
 ) (*ReconcileResult, error) {
-	labels := workload.Labels(args.Project, args.Environment, args.Component.Name, args.Instance.Name, args.Plugin)
-	secretsMap, err := reconcileSecrets(ctx, args.ReconcileArgs, labels, wSpec.Secrets)
-	if err != nil {
-		return nil, err
-	}
-
 	wRes, err := workload.Reconcile(ctx, workload.ReconcileArgs{
 		Client:      args.Client,
 		APIReader:   args.APIReader,
@@ -494,14 +488,14 @@ func reconcileWorkloadBackedCoreResource(
 	}
 
 	serviceHost := fmt.Sprintf("%s.%s.svc", args.Instance.Name, args.Instance.Namespace)
-	facts, sensitiveKeys := buildFacts(secretsMap, wRes.URL)
+	facts, sensitiveKeys := buildFacts(wRes.Secrets, wRes.URL)
 	baseData := baseTemplateData(args, serviceHost)
 	baseData["route"] = map[string]any{"url": wRes.URL}
 
 	coreOuts, err := coreworkload.RenderOutputsWithFacts(coreworkload.RenderOutputsWithFactsArgs{
 		Declared:              args.Outputs,
 		BaseData:              baseData,
-		Secrets:               secretsMap,
+		Secrets:               wRes.Secrets,
 		ResourceFacts:         facts,
 		SensitiveResourceKeys: sensitiveKeys,
 	})
