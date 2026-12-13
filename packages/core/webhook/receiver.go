@@ -13,7 +13,9 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -154,8 +156,12 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(req.Context(), r.timeout())
+	deadline := time.Now().Add(r.timeout())
+	ctx, cancel := context.WithDeadline(req.Context(), deadline)
 	defer cancel()
+	if d, ok := ctx.Deadline(); ok {
+		_ = http.NewResponseController(w).SetReadDeadline(d)
+	}
 
 	delivery := req.Header.Get("X-GitHub-Delivery")
 	event := req.Header.Get("X-GitHub-Event")
@@ -163,6 +169,15 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxBody))
 	if err != nil {
+		if isReadTimeout(err) {
+			http.Error(w, "request timeout", http.StatusRequestTimeout)
+			return
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "cannot read body", http.StatusBadRequest)
 		return
 	}
@@ -228,6 +243,14 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	log.InfoContext(ctx, "webhook accepted", "instances", requested)
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = fmt.Fprintf(w, "requested %d instances\n", requested)
+}
+
+func isReadTimeout(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // componentsFor returns Components with a githubWebhook trigger matching repo
