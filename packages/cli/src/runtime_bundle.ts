@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
   LoadedComponentTypeDefinition,
   LoadedProvisionDefinition,
@@ -81,6 +81,37 @@ function assertSafeRelativeDest(dest: string): string {
   return segments.join("/");
 }
 
+export interface PathOperations {
+  isAbsolute: (path: string) => boolean;
+  relative: (from: string, to: string) => string;
+  resolve: (...paths: string[]) => string;
+  sep: string;
+}
+
+export interface IsPathInsideDirArgs {
+  rootDir: string;
+  targetPath: string;
+  pathOps?: PathOperations;
+}
+
+const defaultPathOps: PathOperations = {
+  isAbsolute,
+  relative,
+  resolve,
+  sep,
+};
+
+export function isPathInsideDir(args: IsPathInsideDirArgs): boolean {
+  const pathOps = args.pathOps ?? defaultPathOps;
+  const rel = pathOps.relative(args.rootDir, args.targetPath);
+  return !(
+    rel === ".." ||
+    rel.startsWith(`..${pathOps.sep}`) ||
+    pathOps.isAbsolute(rel) ||
+    pathOps.resolve(args.rootDir, rel) !== args.targetPath
+  );
+}
+
 function assertInsideDir(
   rootDir: string,
   candidatePath: string,
@@ -88,12 +119,7 @@ function assertInsideDir(
 ): void {
   const realRoot = realpathSync(rootDir);
   const realTarget = realpathSync(candidatePath);
-  const rel = relative(realRoot, realTarget);
-  if (
-    rel.startsWith("..") ||
-    rel.includes(`..${sep}`) ||
-    resolve(realRoot, rel) !== realTarget
-  ) {
+  if (!isPathInsideDir({ rootDir: realRoot, targetPath: realTarget })) {
     throw new CliError(
       `${label} "${candidatePath}" escapes plugin directory "${rootDir}".`,
     );
@@ -521,6 +547,7 @@ export function mergeDetectedK8sResourcesIntoManifest(
 }
 
 export const runtimeBundle = {
+  isPathInsideDir,
   scanYamlForCustomResources,
   stageRuntimeBundles,
   mergeDetectedK8sResourcesIntoManifest,
