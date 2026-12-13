@@ -62,7 +62,7 @@ func (r *Runtime) Name() string {
 
 // ServiceHost returns the in-cluster Kubernetes Service DNS name for target.
 func (r *Runtime) ServiceHost(target driver.Target) string {
-	return fmt.Sprintf("%s.%s-%s.svc.cluster.local", target.Component, target.Project, target.Environment)
+	return fmt.Sprintf("%s.%s.svc.cluster.local", target.Component, r.namespaceFor(target))
 }
 
 // TailLogs fetches recent container log lines for target.
