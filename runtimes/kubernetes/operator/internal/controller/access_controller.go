@@ -161,15 +161,13 @@ func (r *AccessReconciler) syncEnvEditorGrants(ctx context.Context, project, pro
 			if rb.RoleRef.Name != "moonrake-editor" && rb.RoleRef.Name != "moonrake-admin" {
 				continue
 			}
-			for _, sub := range rb.Subjects {
-				if !slices.Contains(subjects, sub) {
-					subjects = append(subjects, sub)
-				}
-			}
+			subjects = append(subjects, rb.Subjects...)
 		}
 		if len(subjects) == 0 {
 			continue
 		}
+		slices.SortFunc(subjects, compareSubjects)
+		subjects = slices.Compact(subjects)
 		grantName := envEditorGrantPrefix + envName
 		desired[grantName] = true
 		labels := projectLabels(project)
@@ -243,6 +241,19 @@ func (r *AccessReconciler) syncEnvEditorGrants(ctx context.Context, project, pro
 func isEnvEditorGrant(obj client.Object) bool {
 	labels := obj.GetLabels()
 	return labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue && labels[labelEnvEditorGrant] == "true"
+}
+
+func compareSubjects(a, b rbacv1.Subject) int {
+	if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	return strings.Compare(a.APIGroup, b.APIGroup)
 }
 
 // cleanupLegacyUIBinding removes any operator-managed moonrake-ui RoleBinding
