@@ -8,52 +8,19 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Link } from "react-router";
+import { ComponentIcon } from "@/components/component/node";
 import { cn } from "@/lib/utils";
 
-const imageSlugMap: Record<string, string> = {
-  postgres: "postgresql",
-  nginx: "nginx",
-  redis: "redis",
-  mysql: "mysql",
-  mongo: "mongodb",
-  mongodb: "mongodb",
-  node: "nodedotjs",
-  python: "python",
-  ruby: "ruby",
-  php: "php",
-  golang: "go",
-  go: "go",
-  mariadb: "mariadb",
-  rabbitmq: "rabbitmq",
-  elasticsearch: "elasticsearch",
-  grafana: "grafana",
-  prometheus: "prometheus",
-};
-
-function getIconSlug(image?: string): string | null {
-  if (!image) return null;
-  const name = image.split(":")[0]?.split("/").pop() || "";
-  return imageSlugMap[name] || null;
+interface MiniIconArgs {
+  image?: string;
+  name?: string;
 }
 
-function MiniIcon({ image }: { image?: string }) {
-  const slug = getIconSlug(image);
-  if (!slug) return <Cube className="size-3 text-muted-foreground" weight="regular" />;
-  const url = `https://cdn.simpleicons.org/${slug}`;
+function MiniIcon({ image, name }: MiniIconArgs) {
   return (
-    <div
-      className="size-3 bg-foreground/65"
-      style={{
-        maskImage: `url(${url})`,
-        maskSize: "contain",
-        maskRepeat: "no-repeat",
-        maskPosition: "center",
-        WebkitMaskImage: `url(${url})`,
-        WebkitMaskSize: "contain",
-        WebkitMaskRepeat: "no-repeat",
-        WebkitMaskPosition: "center",
-      }}
-    />
+    <span className="shrink-0 text-muted-foreground">
+      <ComponentIcon image={image} name={name} size="xs" />
+    </span>
   );
 }
 
@@ -94,7 +61,7 @@ function MiniNode({
         hasIssue && statusBg[data.status],
       )}
     >
-      <MiniIcon image={data.image} />
+      <MiniIcon image={data.image} name={data.label} />
       <span className="truncate text-[8px] font-medium text-foreground/75">
         {data.label}
       </span>
