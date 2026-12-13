@@ -98,11 +98,23 @@ type ReconcileArgs struct {
 	ImageChanged  bool
 }
 
+// ReconcileSecretsArgs configures reconciliation of an Instance's immutable
+// generated secrets Secret (<instance>-secrets).
+type ReconcileSecretsArgs struct {
+	Client    client.Client
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Instance  *v1alpha1.Instance
+	Labels    map[string]string
+	Specs     map[string]oci.WorkloadSecretSpec
+}
+
 // ReconcileResult reports the reconciled workload state, outputs, and runtime summary.
 type ReconcileResult struct {
 	Rendered     *coreworkload.RenderedWorkload
 	Runtime      *v1alpha1.InstanceRuntimeStatus
 	Outputs      *OutputsResult
+	Secrets      map[string]string
 	URL          string
 	Available    bool
 	AvailReason  string
@@ -119,7 +131,14 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	selector := SelectorLabels(args.Component.Name, inst.Name)
 
 	// 1. Reconcile immutable generated secrets (<instance>-secrets).
-	secretsMap, err := reconcileSecrets(ctx, args, labels)
+	secretsMap, err := ReconcileSecrets(ctx, ReconcileSecretsArgs{
+		Client:    args.Client,
+		APIReader: args.APIReader,
+		Scheme:    args.Scheme,
+		Instance:  inst,
+		Labels:    labels,
+		Specs:     args.Spec.Secrets,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +278,7 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 		Rendered:     rendered,
 		Runtime:      rt,
 		Outputs:      toV1Alpha1Outputs(rendered.Outputs),
+		Secrets:      secretsMap,
 		URL:          url,
 		Available:    available,
 		AvailReason:  availRsn,
@@ -340,7 +360,10 @@ func ListPodSummaries(ctx context.Context, c client.Reader, namespace string, se
 	return summaries, nil
 }
 
-func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string]string) (map[string]string, error) {
+// ReconcileSecrets ensures the <instance>-secrets Secret contains immutable
+// generated values for every key in args.Specs while preserving any existing
+// keys, returning the resolved secret values.
+func ReconcileSecrets(ctx context.Context, args ReconcileSecretsArgs) (map[string]string, error) {
 	secretName := SecretsSecretName(args.Instance.Name)
 	reader := args.APIReader
 	if reader == nil {
@@ -354,12 +377,12 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 		return nil, fmt.Errorf("get secrets %s/%s: %w", args.Instance.Namespace, secretName, err)
 	}
 
-	if len(args.Spec.Secrets) == 0 && !exists {
+	if len(args.Specs) == 0 && !exists {
 		return map[string]string{}, nil
 	}
 
-	resolved := make(map[string]string, len(args.Spec.Secrets)+len(existing.Data))
-	data := make(map[string][]byte, len(args.Spec.Secrets)+len(existing.Data))
+	resolved := make(map[string]string, len(args.Specs)+len(existing.Data))
+	data := make(map[string][]byte, len(args.Specs)+len(existing.Data))
 	if exists {
 		for k, v := range existing.Data {
 			resolved[k] = string(v)
@@ -368,8 +391,8 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 	}
 
 	changed := !exists
-	specKeys := make([]string, 0, len(args.Spec.Secrets))
-	for k := range args.Spec.Secrets {
+	specKeys := make([]string, 0, len(args.Specs))
+	for k := range args.Specs {
 		specKeys = append(specKeys, k)
 	}
 	slices.Sort(specKeys)
@@ -378,7 +401,7 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 		if existingVal, ok := resolved[k]; ok && existingVal != "" {
 			continue
 		}
-		val, genErr := coreworkload.GenerateSecretValue(args.Spec.Secrets[k])
+		val, genErr := coreworkload.GenerateSecretValue(args.Specs[k])
 		if genErr != nil {
 			return nil, fmt.Errorf("generate secret %q: %w", k, genErr)
 		}
@@ -392,7 +415,7 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      secretName,
 				Namespace: args.Instance.Namespace,
-				Labels:    maps.Clone(labels),
+				Labels:    maps.Clone(args.Labels),
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: data,
@@ -417,11 +440,11 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 		return resolved, nil
 	}
 
-	if changed || !maps.Equal(existing.Labels, labels) {
+	if changed || !maps.Equal(existing.Labels, args.Labels) {
 		if !metav1.IsControlledBy(&existing, args.Instance) {
 			return nil, fmt.Errorf("secret %s/%s exists and is not owned by instance %q", args.Instance.Namespace, secretName, args.Instance.Name)
 		}
-		existing.Labels = maps.Clone(labels)
+		existing.Labels = maps.Clone(args.Labels)
 		existing.Data = data
 		if err := args.Client.Update(ctx, &existing); err != nil {
 			return nil, fmt.Errorf("update secret %s/%s: %w", args.Instance.Namespace, secretName, err)
