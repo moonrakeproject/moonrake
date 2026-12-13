@@ -1774,11 +1774,7 @@ function expandCoreResource(
   const workload: WorkloadSpec = {
     kind: "stateful",
     image: `chrislusf/seaweedfs:${version}`,
-    ports: [
-      { name: "s3", port },
-      { name: "master", port: 9333 },
-      { name: "filer", port: 8888 },
-    ],
+    ports: [{ name: "s3", port }],
     secrets: {
       accessKeyId: { generate: "alphanumeric", length: 20 },
       secretAccessKey: { generate: "alphanumeric", length: 40 },

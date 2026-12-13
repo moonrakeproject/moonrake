@@ -407,8 +407,6 @@ func reconcileObjectStorageResource(
 		Image: fmt.Sprintf("chrislusf/seaweedfs:%s", obj.Version),
 		Ports: []oci.WorkloadPort{
 			{Name: "s3", Port: oci.StringOrInt(portStr)},
-			{Name: "master", Port: "9333"},
-			{Name: "filer", Port: "8888"},
 		},
 		Secrets: map[string]oci.WorkloadSecretSpec{
 			"accessKeyId":     {Generate: oci.SecretGenerateAlphanumeric, Length: 20},
