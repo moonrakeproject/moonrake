@@ -11,11 +11,12 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
   const envNS = k8s.namespaceFor(slug, "production");
   await k8s.rbac.waitForNamespace(envNS);
 
-  // Grant carol viewer access on the project so we can verify read-only diff + zero secret leakage.
-  await k8s.rbac.bind(slug, "carol-viewer", "moonrake-viewer", {
-    user: USERS.carol.subject,
+  // Grant bob viewer access on the project so we can verify read-only diff + zero secret leakage
+  // (carol is reserved as the zero-role user for parallel rbac.spec.ts tests).
+  await k8s.rbac.bind(slug, "bob-viewer", "moonrake-viewer", {
+    user: USERS.bob.subject,
   });
-  const { page: carolPage, request: carolReq } = await as("carol");
+  const { page: viewerPage, request: viewerReq } = await as("bob");
 
   const secretValue = `super-secret-${slug}`;
   const envVarValue = `staged-greeting-${slug}`;
@@ -117,14 +118,14 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
       .poll(
         async () =>
           (
-            await carolReq.get(
+            await viewerReq.get(
               `/api/projects/${slug}/environments/production/changeset`,
             )
           ).status(),
         { timeout: 20_000, intervals: [500, 1_000, 2_000] },
       )
       .toBe(200);
-    const csRes = await carolReq.get(
+    const csRes = await viewerReq.get(
       `/api/projects/${slug}/environments/production/changeset`,
     );
     expect(csRes.status()).toBe(200);
@@ -134,32 +135,32 @@ test("changesets: stage component, env var, and secret; viewer sees masked diff;
     expect(bodyText).not.toContain(secretValue);
 
     // Viewer cannot stage, discard, or deploy.
-    const stageAttempt = await carolReq.put(
+    const stageAttempt = await viewerReq.put(
       `/api/projects/${slug}/environments/production/changeset/changes/component/nope`,
       { data: { operation: "delete" } },
     );
     expect(stageAttempt.status()).toBe(403);
-    const deployAttempt = await carolReq.post(
+    const deployAttempt = await viewerReq.post(
       `/api/projects/${slug}/environments/production/changeset/deploy`,
     );
     expect(deployAttempt.status()).toBe(403);
 
     // Viewer sees the floating bar with Review only (no Discard / Deploy buttons).
-    await carolPage.goto(
+    await viewerPage.goto(
       `/projects/${slug}/environments/production/components`,
     );
-    await expect(carolPage.getByTestId("changeset-bar")).toBeVisible({
+    await expect(viewerPage.getByTestId("changeset-bar")).toBeVisible({
       timeout: 15_000,
     });
     await expect(
-      carolPage.getByTestId("changeset-deploy-button"),
+      viewerPage.getByTestId("changeset-deploy-button"),
     ).toHaveCount(0);
     await expect(
-      carolPage.getByTestId("changeset-discard-all-button"),
+      viewerPage.getByTestId("changeset-discard-all-button"),
     ).toHaveCount(0);
 
-    await carolPage.getByTestId("changeset-review-button").click();
-    const dialog = carolPage.getByTestId("changeset-review-dialog");
+    await viewerPage.getByTestId("changeset-review-button").click();
+    const dialog = viewerPage.getByTestId("changeset-review-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("app-secrets");
     await expect(dialog).toContainText("API_KEY");
