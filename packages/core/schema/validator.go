@@ -4,6 +4,7 @@ package schema
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,13 +55,16 @@ func (closedLoader) Load(url string) (any, error) {
 	return nil, fmt.Errorf("external schema reference %q is not allowed", url)
 }
 
+const maxValidatorCacheEntries = 512
+
 type cacheKey struct {
 	digest        string
 	componentType string
+	schemaHash    [32]byte
 }
 
 // Validator compiles and caches JSON Schema 2020-12 schemas keyed by
-// (digest, componentType).
+// (digest, componentType, schemaHash), bounded to maxValidatorCacheEntries.
 type Validator struct {
 	mu    sync.RWMutex
 	cache map[cacheKey]*jsonschema.Schema
@@ -188,8 +192,13 @@ func NormalizeObject(raw []byte) ([]byte, error) {
 }
 
 func (v *Validator) compiled(digest, componentType string, raw []byte) (*jsonschema.Schema, error) {
-	key := cacheKey{digest: digest, componentType: componentType}
+	var key cacheKey
 	if digest != "" {
+		key = cacheKey{
+			digest:        digest,
+			componentType: componentType,
+			schemaHash:    sha256.Sum256(raw),
+		}
 		v.mu.RLock()
 		sch, ok := v.cache[key]
 		v.mu.RUnlock()
@@ -221,6 +230,11 @@ func (v *Validator) compiled(digest, componentType string, raw []byte) (*jsonsch
 
 	if digest != "" {
 		v.mu.Lock()
+		if v.cache == nil {
+			v.cache = make(map[cacheKey]*jsonschema.Schema)
+		} else if _, exists := v.cache[key]; !exists && len(v.cache) >= maxValidatorCacheEntries {
+			clear(v.cache)
+		}
 		v.cache[key] = sch
 		v.mu.Unlock()
 	}

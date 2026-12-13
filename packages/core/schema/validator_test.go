@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
@@ -177,6 +178,104 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 			t.Fatalf("expected internal $defs $ref to succeed, got: %v", err)
 		}
 	})
+}
+
+func TestValidatorDistinctSchemasSameDigestAndComponentType(t *testing.T) {
+	v := schema.NewValidator()
+	const (
+		digest        = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		componentType = "postgres"
+	)
+
+	providerASchema := []byte(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"required": ["region"],
+		"additionalProperties": false,
+		"properties": {
+			"region": { "type": "string" }
+		}
+	}`)
+	providerBSchema := []byte(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"required": ["storageClass"],
+		"additionalProperties": false,
+		"properties": {
+			"storageClass": { "type": "string" }
+		}
+	}`)
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerASchema,
+		Settings:      map[string]any{"region": "us-east-1"},
+	}); err != nil {
+		t.Fatalf("provider A valid settings rejected: %v", err)
+	}
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerBSchema,
+		Settings:      map[string]any{"storageClass": "gp3"},
+	}); err != nil {
+		t.Fatalf("provider B valid settings rejected (cache poisoned by provider A): %v", err)
+	}
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerBSchema,
+		Settings:      map[string]any{"region": "us-east-1"},
+	}); err == nil {
+		t.Fatal("expected provider B schema to reject provider A settings")
+	}
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerASchema,
+		Settings:      map[string]any{"storageClass": "gp3"},
+	}); err == nil {
+		t.Fatal("expected provider A schema to reject provider B settings")
+	}
+
+	// Verify concurrent validation with distinct schemas for the same
+	// (digest, componentType) remains isolated and race-free.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
+	for range 16 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := v.Validate(schema.ValidateArgs{
+				Digest:        digest,
+				ComponentType: componentType,
+				Schema:        providerASchema,
+				Settings:      map[string]any{"region": "eu-west-1"},
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := v.Validate(schema.ValidateArgs{
+				Digest:        digest,
+				ComponentType: componentType,
+				Schema:        providerBSchema,
+				Settings:      map[string]any{"storageClass": "standard"},
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent validation failed: %v", err)
+	}
 }
 
 func TestValidateDraft2020(t *testing.T) {
