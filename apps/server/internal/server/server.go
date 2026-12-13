@@ -18,6 +18,7 @@ import (
 	"github.com/moonrakeproject/moonrake/apps/server/internal/auth"
 	"github.com/moonrakeproject/moonrake/apps/server/internal/pluginrpc"
 	"github.com/moonrakeproject/moonrake/apps/server/internal/web"
+	"github.com/moonrakeproject/moonrake/packages/core/bus/memory"
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	k8sruntime "github.com/moonrakeproject/moonrake/runtimes/kubernetes"
@@ -208,7 +209,9 @@ func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Ru
 	pluginPuller := oci.NewPuller(cfg.PluginCacheDir)
 	pluginPuller.Insecure = cfg.PluginOCIInsecure
 
+	eventBus := memory.New()
 	handlerOpts := []api.Option{
+		api.WithBus(eventBus),
 		api.WithAdminSettings(adminCfg),
 		api.WithPluginRegistry(pluginPuller),
 	}
@@ -245,11 +248,15 @@ func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Ru
 		sessionCookie = authService.Codec.SessionCookie()
 	}
 
-	return &http.Server{
+	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           securityHeaders(csrfProtect(cop, sessionCookie, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	srv.RegisterOnShutdown(func() {
+		_ = eventBus.Close()
+	})
+	return srv
 }
 
 // csrfProtect enforces CrossOriginProtection on browser cookie sessions while

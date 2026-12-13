@@ -17,6 +17,7 @@ import (
 
 	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/apierr"
 	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/packages/core/bus"
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
 	"github.com/moonrakeproject/moonrake/packages/core/rbac"
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
@@ -297,7 +298,9 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 		if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
 			return apierr.FromDriver(err)
 		}
-		httpx.WriteJSON(w, http.StatusOK, emptyChangesetResponse(project, env))
+		resp := emptyChangesetResponse(project, env)
+		h.publishChangeset(ctx, resp)
+		httpx.WriteJSON(w, http.StatusOK, resp)
 		return nil
 	}
 
@@ -310,7 +313,9 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return apierr.FromDriver(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, toChangesetResponse(saved))
+	resp := toChangesetResponse(saved)
+	h.publishChangeset(ctx, resp)
+	httpx.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }
 
@@ -890,7 +895,9 @@ func (h *Handler) discardEnvChange(w http.ResponseWriter, r *http.Request) error
 		if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
 			return apierr.FromDriver(err)
 		}
-		httpx.WriteJSON(w, http.StatusOK, emptyChangesetResponse(project, env))
+		resp := emptyChangesetResponse(project, env)
+		h.publishChangeset(ctx, resp)
+		httpx.WriteJSON(w, http.StatusOK, resp)
 		return nil
 	}
 
@@ -912,7 +919,9 @@ func (h *Handler) discardEnvChange(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return apierr.FromDriver(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, toChangesetResponse(saved))
+	resp := toChangesetResponse(saved)
+	h.publishChangeset(ctx, resp)
+	httpx.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }
 
@@ -929,6 +938,7 @@ func (h *Handler) discardEnvChangeset(w http.ResponseWriter, r *http.Request) er
 	if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
 		return apierr.FromDriver(err)
 	}
+	h.publishChangeset(ctx, emptyChangesetResponse(project, env))
 	httpx.NoContent(w)
 	return nil
 }
@@ -1058,9 +1068,11 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 				partial := cs
 				partial.Changes = slices.Clone(remaining)
 				partial.UpdatedAt = time.Now().UTC()
-				if _, upsertErr := st.Changesets().Upsert(ctx, partial, secretsToSync); upsertErr != nil {
+				if savedPartial, upsertErr := st.Changesets().Upsert(ctx, partial, secretsToSync); upsertErr != nil {
 					slog.WarnContext(ctx, "failed to persist remaining changeset after partial deploy failure",
 						"project", project, "environment", env, "error", upsertErr)
+				} else {
+					h.publishChangeset(ctx, toChangesetResponse(savedPartial))
 				}
 			}
 
@@ -1078,8 +1090,22 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 	if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
 		return apierr.FromDriver(err)
 	}
+	h.publishChangeset(ctx, emptyChangesetResponse(project, env))
 	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: len(applied)})
 	return nil
+}
+
+func (h *Handler) publishChangeset(ctx context.Context, resp ChangesetResponse) {
+	if h.bus == nil {
+		return
+	}
+	payload, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	if err := h.bus.Publish(ctx, bus.EnvChangesetSubject(resp.Project, resp.Environment), payload); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "publish changeset event", "project", resp.Project, "environment", resp.Environment, "error", err)
+	}
 }
 
 func (h *Handler) applyStagedChange(
