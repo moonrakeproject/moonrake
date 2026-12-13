@@ -20,10 +20,14 @@ import (
 const MinPasswordLength = 16
 
 const (
-	pbkdf2Iterations = 210_000
-	passSaltSize     = 16
-	passHashSize     = 32
+	defaultPBKDF2Iterations = 210_000
+	passSaltSize            = 16
+	passHashSize            = 32
 )
+
+// pbkdf2Iterations is unexported so production callers cannot lower it; unit
+// tests override it in TestMain to avoid 10x+ slowdown under -race.
+var pbkdf2Iterations = defaultPBKDF2Iterations
 
 var tagSalt = []byte("moonrake-admin-tag-v1")
 

@@ -3,14 +3,18 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/moonrakeproject/moonrake/apps/server/internal/auth"
@@ -20,7 +24,7 @@ import (
 	"github.com/moonrakeproject/moonrake/state/crd"
 )
 
-func testServer(t *testing.T) http.Handler {
+func testServer(t *testing.T, opts ...Option) http.Handler {
 	t.Helper()
 	codec, err := auth.NewCodec(bytes.Repeat([]byte{1}, 32), nil, time.Hour, false)
 	if err != nil {
@@ -34,6 +38,19 @@ func testServer(t *testing.T) http.Handler {
 	svc := &auth.Service{Codec: codec, Admin: &creds, AdminUser: "admin"}
 	cl := fake.NewClientBuilder().WithScheme(crd.NewScheme()).Build()
 	cs := k8sfake.NewClientset()
+	cs.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		createAction, ok := action.(k8stesting.CreateAction)
+		if !ok {
+			return false, nil, nil
+		}
+		sar, ok := createAction.GetObject().(*authorizationv1.SubjectAccessReview)
+		if !ok {
+			return false, nil, nil
+		}
+		out := sar.DeepCopy()
+		out.Status.Allowed = true
+		return true, out, nil
+	})
 
 	state := crd.NewStore(crd.Options{
 		Discovery: cl,
@@ -53,7 +70,7 @@ func testServer(t *testing.T) http.Handler {
 		ClientsetFor: func(context.Context) (kubernetes.Interface, error) { return cs, nil },
 		Settings:     settingsStore,
 	})
-	return New(cfg, svc, state, rt).Handler
+	return New(cfg, svc, state, rt, opts...).Handler
 }
 
 func TestPublicAndProtectedRoutes(t *testing.T) {
@@ -213,5 +230,76 @@ func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	}
 	if !cfg.PluginOCIInsecure {
 		t.Fatal("override PluginOCIInsecure = false, want true")
+	}
+}
+
+func TestServerExtensionOptions(t *testing.T) {
+	h := testServer(t,
+		WithWebHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("custom-ee-ui"))
+		})),
+		WithExtraRoutes(func(mux *http.ServeMux, require func(http.Handler) http.Handler) {
+			mux.Handle("GET /api/ext/ping", require(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("pong"))
+			})))
+		}),
+		WithFeatures(map[string]bool{"approvals": true}),
+	)
+
+	// Custom web handler serves "/".
+	webRec := httptest.NewRecorder()
+	h.ServeHTTP(webRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if webRec.Code != http.StatusOK || webRec.Body.String() != "custom-ee-ui" {
+		t.Fatalf("GET / = %d %q, want 200 custom-ee-ui", webRec.Code, webRec.Body.String())
+	}
+
+	// Extra route enforces auth when wrapped with require.
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/ext/ping", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/ext/ping = %d, want 401", unauthRec.Code)
+	}
+
+	// Log in as admin to obtain a session cookie.
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"correct-horse-battery"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
+
+	// Extra route succeeds with session.
+	pingReq := httptest.NewRequest(http.MethodGet, "/api/ext/ping", nil)
+	for _, c := range cookies {
+		pingReq.AddCookie(c)
+	}
+	pingRec := httptest.NewRecorder()
+	h.ServeHTTP(pingRec, pingReq)
+	if pingRec.Code != http.StatusOK || pingRec.Body.String() != "pong" {
+		t.Fatalf("authenticated GET /api/ext/ping = %d %q, want 200 pong", pingRec.Code, pingRec.Body.String())
+	}
+
+	// /api/auth/me exposes configured features.
+	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	for _, c := range cookies {
+		meReq.AddCookie(c)
+	}
+	meRec := httptest.NewRecorder()
+	h.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/me = %d %s", meRec.Code, meRec.Body.String())
+	}
+	var me struct {
+		Features map[string]bool `json:"features"`
+	}
+	if err := json.Unmarshal(meRec.Body.Bytes(), &me); err != nil {
+		t.Fatalf("decode /me: %v", err)
+	}
+	if !me.Features["approvals"] {
+		t.Fatalf("features = %+v, want approvals=true", me.Features)
 	}
 }
