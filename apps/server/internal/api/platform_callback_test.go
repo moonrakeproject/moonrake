@@ -452,6 +452,133 @@ func TestPlatformCallbackSettingsPatchAndRollback(t *testing.T) {
 	}
 }
 
+func TestPlatformCallbackProviderEffectiveSettingsSchema(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("f", 64)
+	pgPlugin := postgresPluginWithProviders(digest)
+	reg := &stubPluginRegistry{
+		assets: map[string]*oci.CachedArtifact{
+			mustRefWithDigest(t, pgPlugin.Spec.Ref, digest): postgresProviderSchemaAssets(digest),
+		},
+	}
+
+	cases := []struct {
+		name           string
+		compProvider   string
+		instSpecProv   string
+		instStatusProv string
+		compSettings   string
+		instSettings   string
+		validPatch     map[string]any
+		invalidPatch   map[string]any
+		expectField    string
+		expectVal      float64
+	}{
+		{
+			name:           "pinned Status.Provider uses provider schema",
+			instStatusProv: "cnpg",
+			compSettings:   `{"version":"16"}`,
+			instSettings:   `{"instances":2}`,
+			validPatch:     map[string]any{"instances": 4, "poolerMode": "transaction"},
+			invalidPatch:   map[string]any{"storageGb": 40},
+			expectField:    "instances",
+			expectVal:      4,
+		},
+		{
+			name:         "Spec.Provider uses provider schema",
+			instSpecProv: "cnpg",
+			compSettings: `{"version":"16"}`,
+			instSettings: `{"instances":2}`,
+			validPatch:   map[string]any{"instances": 6},
+			invalidPatch: map[string]any{"storageGb": 40},
+			expectField:  "instances",
+			expectVal:    6,
+		},
+		{
+			name:         "inherited Component.Spec.Provider uses provider schema",
+			compProvider: "cnpg",
+			compSettings: `{"version":"16","instances":2}`,
+			validPatch:   map[string]any{"instances": 5},
+			invalidPatch: map[string]any{"storageGb": 40},
+			expectField:  "instances",
+			expectVal:    5,
+		},
+		{
+			name:         "provider without override falls back to base schema",
+			compProvider: "builtin",
+			compSettings: `{"version":"16","storageGb":20}`,
+			validPatch:   map[string]any{"storageGb": 60},
+			invalidPatch: map[string]any{"instances": 3},
+			expectField:  "storageGb",
+			expectVal:    60,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := spec.Component{
+				Name:    "db",
+				Project: "demo",
+				Spec: spec.ComponentSpec{
+					Plugin:        "postgres",
+					ComponentType: "postgres",
+					Provider:      tc.compProvider,
+					SchemaVersion: 2,
+					Settings:      json.RawMessage(tc.compSettings),
+				},
+			}
+			inst := spec.Instance{
+				Name:        "db",
+				Project:     "demo",
+				Environment: "staging",
+				Spec: spec.InstanceSpec{
+					Component: "db",
+					Provider:  tc.instSpecProv,
+					Settings:  json.RawMessage(tc.instSettings),
+				},
+				Status: spec.InstanceStatus{
+					Provider: tc.instStatusProv,
+				},
+			}
+			env := newCallbackTestEnv(t, []api.Option{api.WithPluginRegistry(reg)}, pgPlugin, comp, inst)
+			writeTok, err := env.handler.MintPlatformToken(api.PlatformTokenClaims{
+				Project:      "demo",
+				Environment:  "staging",
+				Namespace:    "demo-staging",
+				Component:    "db",
+				Plugin:       "postgres",
+				Capabilities: []spec.PluginCapability{spec.PluginCapabilityComponentWrite},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Invalid patch against effective provider schema -> 400.
+			rec := env.doCallback(t, http.MethodPatch, "/internal/plugin-callback/component/settings", writeTok, tc.invalidPatch)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "settings validation failed") {
+				t.Fatalf("invalid callback patch = %d %s, want 400 settings validation failed", rec.Code, rec.Body.String())
+			}
+
+			// Valid patch against effective provider schema -> 204 and persisted.
+			rec = env.doCallback(t, http.MethodPatch, "/internal/plugin-callback/component/settings", writeTok, tc.validPatch)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("valid callback patch = %d %s, want 204", rec.Code, rec.Body.String())
+			}
+
+			updated, err := env.state.Instances().Get(context.Background(), "demo", "staging", "db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(updated.Spec.Settings, &got); err != nil {
+				t.Fatalf("unmarshal updated settings: %v", err)
+			}
+			if got[tc.expectField] != tc.expectVal {
+				t.Fatalf("updated settings[%q] = %v, want %v (full=%+v)", tc.expectField, got[tc.expectField], tc.expectVal, got)
+			}
+		})
+	}
+}
+
 func TestPlatformCallbackJobsCreateAndListTasks(t *testing.T) {
 	olderTime := time.Date(2026, 12, 12, 11, 0, 0, 0, time.UTC)
 	startedTime := time.Date(2026, 12, 12, 11, 1, 0, 0, time.UTC)

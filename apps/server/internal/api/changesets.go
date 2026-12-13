@@ -284,7 +284,7 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 		}
 
 	case spec.StagedKindInstance:
-		if err := h.stageInstanceChange(ctx, project, name, op, req, &cs, id.User, now); err != nil {
+		if err := h.stageInstanceChange(ctx, st, project, env, name, op, req, &cs, id.User, now); err != nil {
 			return err
 		}
 
@@ -691,7 +691,8 @@ func (h *Handler) stageComponentChange(
 
 func (h *Handler) stageInstanceChange(
 	ctx context.Context,
-	project, name string,
+	st driver.State,
+	project, env, name string,
 	op spec.StagedChangeOp,
 	req stageChangeRequest,
 	cs *spec.Changeset,
@@ -724,7 +725,7 @@ func (h *Handler) stageInstanceChange(
 	}
 
 	if mergedPatch.Settings != nil && !mergedPatch.ClearSettings {
-		pluginName, componentType, baseSettings, err := h.resolveEffectiveComponentForInstance(ctx, project, name, cs.Changes)
+		pluginName, componentType, compProvider, baseSettings, err := h.resolveEffectiveComponentForInstance(ctx, project, name, cs.Changes)
 		if err != nil {
 			return err
 		}
@@ -739,7 +740,18 @@ func (h *Handler) stageInstanceChange(
 		if err != nil {
 			return apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		if _, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, mergedSettings); err != nil {
+		var instStatusProvider, instSpecProvider string
+		if inst, err := st.Instances().Get(ctx, project, env, name); err == nil {
+			instStatusProvider = strings.TrimSpace(inst.Status.Provider)
+			instSpecProvider = strings.TrimSpace(inst.Spec.Provider)
+		} else if !errors.Is(err, driver.ErrNotFound) && !errors.Is(err, driver.ErrForbidden) {
+			return apierr.FromDriver(err)
+		}
+		if mergedPatch.Provider != nil {
+			instSpecProvider = strings.TrimSpace(*mergedPatch.Provider)
+		}
+		effectiveProvider := firstNonEmpty(instStatusProvider, instSpecProvider, compProvider)
+		if _, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, effectiveProvider, mergedSettings); err != nil {
 			return err
 		}
 		normRaw := json.RawMessage(normalizedOverride)
@@ -770,21 +782,21 @@ func (h *Handler) resolveEffectiveComponentForInstance(
 	ctx context.Context,
 	project, name string,
 	changes []spec.StagedChange,
-) (pluginName, componentType string, baseSettings json.RawMessage, err error) {
+) (pluginName, componentType, provider string, baseSettings json.RawMessage, err error) {
 	if compIdx := findStagedChange(changes, spec.StagedKindComponent, name); compIdx >= 0 {
 		stagedComp := changes[compIdx]
 		if stagedComp.Operation == spec.StagedChangeCreate {
 			var createReq createComponentRequest
 			if err := decodeStrictJSON(stagedComp.Patch, &createReq); err != nil {
-				return "", "", nil, err
+				return "", "", "", nil, err
 			}
-			return createReq.Plugin, firstNonEmpty(createReq.ComponentType, createReq.Type), createReq.Settings, nil
+			return createReq.Plugin, firstNonEmpty(createReq.ComponentType, createReq.Type), strings.TrimSpace(createReq.Provider), createReq.Settings, nil
 		}
 	}
 
 	comp, err := h.requireComponent(ctx, project, name)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", "", nil, err
 	}
 	settings := comp.Spec.Settings
 	if compIdx := findStagedChange(changes, spec.StagedKindComponent, name); compIdx >= 0 && changes[compIdx].Operation == spec.StagedChangeUpdate {
@@ -793,7 +805,7 @@ func (h *Handler) resolveEffectiveComponentForInstance(
 			settings = *patchReq.Settings
 		}
 	}
-	return comp.Spec.Plugin, comp.Spec.ComponentType, settings, nil
+	return comp.Spec.Plugin, comp.Spec.ComponentType, strings.TrimSpace(comp.Spec.Provider), settings, nil
 }
 
 func (h *Handler) stageEnvironmentChange(
