@@ -1,9 +1,9 @@
 name: CLA
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] CLA check never checks out untrusted PR code
     types: [opened, synchronize, reopened]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] CLA check never checks out untrusted PR code
     types: [created]
 
 permissions:
@@ -18,6 +18,7 @@ jobs:
     if: ${{ github.repository == 'moonrakeproject/moonrake' && (github.event_name == 'pull_request_target' || github.event.issue.pull_request) }}
     steps:
       - name: Check CLA signature
+        # zizmor: ignore[archived-uses] pinned to immutable commit SHA for CLA signatures
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
