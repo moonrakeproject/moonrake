@@ -45,16 +45,26 @@ test("component lifecycle: create, observe, configure, deploy, promote, delete",
     );
   });
 
-  await test.step("component settings save", async () => {
+  await test.step("component settings stage and deploy", async () => {
     await drawer.getByRole("tab", { name: "Settings" }).click();
-    const saved = page.waitForResponse(
+    const staged = page.waitForResponse(
       (r) =>
-        r.url().endsWith(`/api/projects/${slug}/components/${comp}`) &&
-        r.request().method() === "PATCH",
+        r.url().endsWith(`/api/projects/${slug}/environments/staging/changeset/changes/component/${comp}`) &&
+        r.request().method() === "PUT",
     );
     await page.getByTestId("component-settings-save").click();
-    expect((await saved).status()).toBe(200);
+    expect((await staged).status()).toBe(200);
     await page.keyboard.press("Escape");
+
+    await expect(page.getByTestId("changeset-bar")).toBeVisible();
+    const deployed = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(`/api/projects/${slug}/environments/staging/changeset/deploy`) &&
+        r.request().method() === "POST",
+    );
+    await page.getByTestId("changeset-deploy-button").click();
+    expect((await deployed).status()).toBe(200);
+    await expect(page.getByTestId("changeset-bar")).toHaveCount(0);
   });
 
   await test.step("deploy redeploys the environment", async () => {

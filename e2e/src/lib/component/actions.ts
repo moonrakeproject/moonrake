@@ -8,6 +8,7 @@ export interface CreateComponentArgs {
   image: string;
   tag?: string;
   port: number;
+  deploy?: boolean;
 }
 
 export async function create(
@@ -24,18 +25,37 @@ export async function create(
   }
   await page.getByTestId("component-port-input").fill(String(input.port));
 
-  const createResponse = page.waitForResponse(
+  const stageResponse = page.waitForResponse(
     (r) =>
-      r.url().endsWith(`/api/projects/${project.slug}/components`) &&
-      r.request().method() === "POST" &&
-      r.status() === 201,
+      r.url().includes(`/api/projects/${project.slug}/environments/`) &&
+      r.url().endsWith(`/changeset/changes/component/${input.name}`) &&
+      r.request().method() === "PUT" &&
+      r.status() === 200,
   );
   await page.getByTestId("component-create-submit").click();
-  await createResponse;
+  await stageResponse;
 
   await expect(
     page.locator(`[data-testid="component.node"][data-name="${input.name}"]`),
   ).toBeVisible({ timeout: 30_000 });
+
+  if (input.deploy !== false) {
+    await expect(page.getByTestId("changeset-bar")).toBeVisible({
+      timeout: 15_000,
+    });
+    const deployResponse = page.waitForResponse(
+      (r) =>
+        r.url().includes(`/api/projects/${project.slug}/environments/`) &&
+        r.url().endsWith("/changeset/deploy") &&
+        r.request().method() === "POST" &&
+        r.status() === 200,
+    );
+    await page.getByTestId("changeset-deploy-button").click();
+    await deployResponse;
+    await expect(page.getByTestId("changeset-bar")).toHaveCount(0, {
+      timeout: 15_000,
+    });
+  }
 
   return input.name;
 }
