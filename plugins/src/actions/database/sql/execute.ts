@@ -1,6 +1,29 @@
 import { z } from "zod";
 import { database } from "../../../components/database/index.ts";
-import { assertNonBlankSql } from "./query.ts";
+import {
+  assertNonBlankSql,
+  normalizeQueryResult,
+  type SqlQueryClient,
+} from "./query.ts";
+
+export interface ExecuteSqlArgs {
+  readonly client: SqlQueryClient;
+  readonly sql: string;
+}
+
+export async function executeSql(args: ExecuteSqlArgs) {
+  const sql = assertNonBlankSql(args.sql);
+  const start = performance.now();
+  const rawRes = await args.client.query(sql);
+  const { columns, rows, rowCount, command } = normalizeQueryResult(rawRes);
+  return {
+    columns,
+    rows,
+    rowCount,
+    durationMs: Math.round((performance.now() - start) * 100) / 100,
+    command,
+  };
+}
 
 export const execute = database.mutation
   .role("editor")
@@ -22,15 +45,5 @@ export const execute = database.mutation
   )
   .handler(async ({ ctx, input }) => {
     const sql = assertNonBlankSql(input.sql);
-    return ctx.withPg(async (client) => {
-      const start = performance.now();
-      const res = await client.query<Record<string, unknown>>(sql);
-      return {
-        columns: res.fields.map((f) => f.name),
-        rows: res.rows,
-        rowCount: res.rowCount ?? res.rows.length,
-        durationMs: Math.round((performance.now() - start) * 100) / 100,
-        command: res.command ?? "",
-      };
-    });
+    return ctx.withPg((client) => executeSql({ client, sql }));
   });
