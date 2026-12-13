@@ -1,18 +1,22 @@
 package webhook_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
@@ -394,5 +398,104 @@ func TestReceiverPropagatesUpdateError(t *testing.T) {
 	w := deliver(r, "registry_package", "delivery-err", testPublished, testSecret)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusInternalServerError)
+	}
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) {
+	return 0, e.err
+}
+
+func TestReceiverBodyTooLarge(t *testing.T) {
+	t.Parallel()
+	r := webhook.NewReceiver(newFixturesStore())
+	req := httptest.NewRequest(http.MethodPost, webhook.Path, errReader{err: &http.MaxBytesError{Limit: 10}})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d (%s), want %d", w.Code, strings.TrimSpace(w.Body.String()), http.StatusRequestEntityTooLarge)
+	}
+}
+
+func TestReceiverSlowBodyTimesOut(t *testing.T) {
+	t.Parallel()
+
+	r := &webhook.Receiver{
+		Store:   newFixturesStore(),
+		Timeout: 80 * time.Millisecond,
+	}
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+
+	tests := []struct {
+		name    string
+		trickle bool
+	}{
+		{name: "stalled body after headers", trickle: false},
+		{name: "trickling body bytes", trickle: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			conn, err := net.DialTimeout("tcp", ts.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatalf("set deadline: %v", err)
+			}
+
+			rawReq := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 1024\r\n\r\n{\"action\":", webhook.Path, ts.Listener.Addr().String())
+			if _, err := conn.Write([]byte(rawReq)); err != nil {
+				t.Fatalf("write headers: %v", err)
+			}
+
+			stopTrickle := make(chan struct{})
+			trickleDone := make(chan struct{})
+			if tt.trickle {
+				go func() {
+					defer close(trickleDone)
+					ticker := time.NewTicker(15 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-stopTrickle:
+							return
+						case <-ticker.C:
+							if _, err := conn.Write([]byte(" ")); err != nil {
+								return
+							}
+						}
+					}
+				}()
+			} else {
+				close(trickleDone)
+			}
+
+			start := time.Now()
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			elapsed := time.Since(start)
+			close(stopTrickle)
+			<-trickleDone
+
+			if err != nil {
+				t.Fatalf("ReadResponse: %v (elapsed %v)", err, elapsed)
+			}
+			defer func() { _ = resp.Body.Close() }()
+
+			if resp.StatusCode != http.StatusRequestTimeout {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusRequestTimeout)
+			}
+			if elapsed > time.Second {
+				t.Fatalf("slow body took %v to time out, expected prompt abort", elapsed)
+			}
+		})
 	}
 }

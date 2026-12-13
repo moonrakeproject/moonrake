@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+const (
+	defaultReadHeaderTimeout = 10 * time.Second
+	defaultReadTimeout       = 15 * time.Second
+	defaultWriteTimeout      = 15 * time.Second
+	defaultIdleTimeout       = 60 * time.Second
+)
+
 // Server serves a Receiver over HTTP. It can run on every replica because
 // webhook deliveries only write idempotent delivery annotations.
 type Server struct {
@@ -15,16 +22,23 @@ type Server struct {
 	Receiver http.Handler
 }
 
-// Start serves until ctx is cancelled or the HTTP server fails.
-func (s *Server) Start(ctx context.Context) error {
+func (s *Server) newHTTPServer(ctx context.Context) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle(Path, s.Receiver)
-	srv := &http.Server{
+	return &http.Server{
 		Addr:              s.Addr,
 		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		ReadTimeout:       defaultReadTimeout,
+		WriteTimeout:      defaultWriteTimeout,
+		IdleTimeout:       defaultIdleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
+}
+
+// Start serves until ctx is cancelled or the HTTP server fails.
+func (s *Server) Start(ctx context.Context) error {
+	srv := s.newHTTPServer(ctx)
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
