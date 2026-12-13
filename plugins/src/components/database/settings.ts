@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   version: z.enum(["15", "16", "17"]).default("17").meta({
@@ -10,6 +11,10 @@ export const settings = z.object({
     .string()
     .min(1)
     .max(63)
+    .regex(
+      settingPatterns.sqlIdentifier,
+      "Must be a valid PostgreSQL identifier (letters, digits, underscores)",
+    )
     .default("app")
     .meta({
       title: "Database Name",
@@ -22,6 +27,10 @@ export const settings = z.object({
     .string()
     .min(1)
     .max(63)
+    .regex(
+      settingPatterns.sqlIdentifier,
+      "Must be a valid PostgreSQL identifier (letters, digits, underscores)",
+    )
     .default("postgres")
     .meta({
       title: "Username",
@@ -32,6 +41,7 @@ export const settings = z.object({
     }),
   storageSize: z
     .string()
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 10Gi")
     .default("10Gi")
     .meta({
       title: "Storage Size",
@@ -41,6 +51,7 @@ export const settings = z.object({
     }),
   cpu: z
     .string()
+    .regex(settingPatterns.k8sCpu, "Must be a CPU quantity like 500m or 1")
     .default("500m")
     .meta({
       title: "CPU",
@@ -50,6 +61,7 @@ export const settings = z.object({
     }),
   memory: z
     .string()
+    .regex(settingPatterns.k8sMemory, "Must be a memory quantity like 512Mi")
     .default("512Mi")
     .meta({
       title: "Memory",
@@ -64,6 +76,10 @@ export const settings = z.object({
   }),
   sharedBuffers: z
     .string()
+    .regex(
+      settingPatterns.pgMemory,
+      "Must be a PostgreSQL memory size like 256MB or 1GB",
+    )
     .default("256MB")
     .meta({
       title: "Shared Buffers",

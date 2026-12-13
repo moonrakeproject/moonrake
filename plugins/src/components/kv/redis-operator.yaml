@@ -1,22 +1,22 @@
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ .instance }}-redis-auth
+  name: {{ printf "%s-redis-auth" .instance | json }}
 type: Opaque
 stringData:
-  password: "{{ .secrets.password }}"
+  password: {{ .secrets.password | json }}
 ---
 apiVersion: redis.redis.opstreelabs.in/v1beta2
 kind: RedisReplication
 metadata:
-  name: {{ .instance }}
+  name: {{ .instance | json }}
 spec:
-  clusterSize: {{ .settings.clusterSize }}
+  clusterSize: {{ .settings.clusterSize | json }}
   kubernetesConfig:
-    image: quay.io/opstree/redis:v{{ .settings.version }}
+    image: {{ printf "quay.io/opstree/redis:v%s" .settings.version | json }}
     imagePullPolicy: IfNotPresent
     redisSecret:
-      name: {{ .instance }}-redis-auth
+      name: {{ printf "%s-redis-auth" .instance | json }}
       key: password
   storage:
     volumeClaimTemplate:
@@ -25,4 +25,4 @@ spec:
           - ReadWriteOnce
         resources:
           requests:
-            storage: {{ .settings.storageSize }}
+            storage: {{ .settings.storageSize | json }}

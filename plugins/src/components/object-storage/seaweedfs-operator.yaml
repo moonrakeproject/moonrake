@@ -1,28 +1,28 @@
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ .instance }}-s3-config
+  name: {{ printf "%s-s3-config" .instance | json }}
 type: Opaque
 stringData:
-  seaweedfs_s3_config.json: '{"identities":[{"name":"admin","credentials":[{"accessKey":"{{ .secrets.accessKeyId }}","secretKey":"{{ .secrets.secretAccessKey }}"}],"actions":["Admin","Read","List","Tagging","Write"]}]}'
+  seaweedfs_s3_config.json: {{ printf `{"identities":[{"name":"admin","credentials":[{"accessKey":%s,"secretKey":%s}],"actions":["Admin","Read","List","Tagging","Write"]}]}` (.secrets.accessKeyId | json) (.secrets.secretAccessKey | json) | json }}
 ---
 apiVersion: seaweed.seaweedfs.com/v1
 kind: Seaweed
 metadata:
-  name: {{ .instance }}
+  name: {{ .instance | json }}
 spec:
-  image: chrislusf/seaweedfs:{{ .settings.version }}
+  image: {{ printf "chrislusf/seaweedfs:%s" .settings.version | json }}
   master:
-    replicas: {{ .settings.masterReplicas }}
+    replicas: {{ .settings.masterReplicas | json }}
   volume:
-    replicas: {{ .settings.volumeReplicas }}
+    replicas: {{ .settings.volumeReplicas | json }}
     requests:
-      storage: {{ .settings.storageSize }}
+      storage: {{ .settings.storageSize | json }}
   filer:
-    replicas: {{ .settings.filerReplicas }}
+    replicas: {{ .settings.filerReplicas | json }}
   s3:
-    replicas: {{ .settings.s3Replicas }}
-    port: {{ .settings.s3Port }}
+    replicas: {{ .settings.s3Replicas | json }}
+    port: {{ .settings.s3Port | json }}
     configSecret:
-      name: {{ .instance }}-s3-config
+      name: {{ printf "%s-s3-config" .instance | json }}
       key: seaweedfs_s3_config.json

@@ -1,9 +1,15 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   version: z
     .string()
     .min(1)
+    .max(128)
+    .regex(
+      settingPatterns.imageTag,
+      "Must be a valid container image tag (e.g. 1.13)",
+    )
     .default("1.13")
     .meta({
       title: "Version",
@@ -19,7 +25,7 @@ export const settings = z.object({
   }),
   storageSize: z
     .string()
-    .regex(/^\d+(Mi|Gi|Ti)$/, "Must be a storage size like 10Gi")
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 10Gi")
     .default("10Gi")
     .meta({
       title: "Storage Size",

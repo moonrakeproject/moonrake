@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cpu": {
+      "default": "1000m",
+      "description": "CPU request and limit (e.g. 1000m, 2)",
+      "examples": ["1000m", "2"],
+      "minLength": 1,
+      "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$",
+      "title": "CPU",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 5,
+        "scope": "environment"
+      }
+    },
+    "database": {
+      "default": "default",
+      "description": "Default database name created at startup",
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "readOnly": true,
+      "title": "Database",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Database",
+        "order": 1,
+        "scope": "component"
+      }
+    },
+    "maxMemoryUsageGb": {
+      "default": 4,
+      "description": "Maximum memory usage per query in GiB",
+      "maximum": 512,
+      "minimum": 1,
+      "title": "Max Memory Usage",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 4,
+        "scope": "environment",
+        "unit": "GiB"
+      }
+    },
+    "memory": {
+      "default": "2Gi",
+      "description": "Memory request and limit (e.g. 2Gi, 8Gi)",
+      "examples": ["2Gi", "8Gi"],
+      "minLength": 1,
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Memory",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 6,
+        "scope": "environment"
+      }
+    },
+    "storageSize": {
+      "default": "20Gi",
+      "description": "Persistent volume size for table data",
+      "examples": ["20Gi"],
+      "minLength": 1,
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Storage Size",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage",
+        "order": 3,
+        "scope": "environment"
+      }
+    },
+    "username": {
+      "default": "default",
+      "description": "ClickHouse user name",
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "readOnly": true,
+      "title": "Username",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Database",
+        "order": 2,
+        "scope": "component"
+      }
+    },
+    "version": {
+      "default": "25.3",
+      "description": "ClickHouse server image version",
+      "enum": ["24.8", "24.12", "25.1", "25.3"],
+      "title": "Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Engine",
+        "order": 0,
+        "scope": "project"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "database",
+    "username",
+    "storageSize",
+    "maxMemoryUsageGb",
+    "cpu",
+    "memory"
+  ],
+  "type": "object"
+}

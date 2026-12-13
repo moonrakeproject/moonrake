@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "adminUser": {
+      "default": "admin",
+      "description": "Bootstrap administrator username",
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+      "readOnly": true,
+      "title": "Admin User",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Authentication",
+        "order": 2,
+        "scope": "component"
+      }
+    },
+    "cpu": {
+      "default": "500m",
+      "description": "CPU request and limit (e.g. 500m, 2)",
+      "examples": ["500m", "2"],
+      "minLength": 1,
+      "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$",
+      "title": "CPU",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 6,
+        "scope": "environment"
+      }
+    },
+    "databaseUrl": {
+      "default": "",
+      "description": "PostgreSQL connection URL (wire a sibling database via ${{ database.DATABASE_URL }})",
+      "examples": ["${{ database.DATABASE_URL }}"],
+      "pattern": "^[^\\r\\n]*$",
+      "title": "Database URL",
+      "type": "string",
+      "writeOnly": true,
+      "x-moonrake": {
+        "group": "Database",
+        "order": 0,
+        "scope": "environment",
+        "varRef": true
+      }
+    },
+    "hostname": {
+      "default": "",
+      "description": "Public hostname for Keycloak (optional)",
+      "examples": ["auth.example.com"],
+      "maxLength": 253,
+      "pattern": "^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)?$",
+      "title": "Hostname",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Networking",
+        "order": 3,
+        "scope": "environment"
+      }
+    },
+    "memory": {
+      "default": "1Gi",
+      "description": "Memory request and limit (e.g. 1Gi, 2Gi)",
+      "examples": ["1Gi", "2Gi"],
+      "minLength": 1,
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Memory",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Resources",
+        "order": 7,
+        "scope": "environment"
+      }
+    },
+    "proxyHeaders": {
+      "default": "xforwarded",
+      "description": "Reverse proxy header mode",
+      "enum": ["xforwarded", "forwarded"],
+      "title": "Proxy Headers",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Networking",
+        "order": 4,
+        "scope": "environment"
+      }
+    },
+    "replicas": {
+      "default": 1,
+      "description": "Number of Keycloak replicas",
+      "maximum": 10,
+      "minimum": 1,
+      "title": "Replicas",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Scaling",
+        "order": 5,
+        "scope": "environment"
+      }
+    },
+    "version": {
+      "default": "26.1",
+      "description": "Keycloak server image version",
+      "enum": ["26.0", "26.1"],
+      "title": "Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Engine",
+        "order": 1,
+        "scope": "project"
+      }
+    }
+  },
+  "required": [
+    "databaseUrl",
+    "version",
+    "adminUser",
+    "hostname",
+    "proxyHeaders",
+    "replicas",
+    "cpu",
+    "memory"
+  ],
+  "type": "object"
+}

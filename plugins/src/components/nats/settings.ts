@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   version: z.enum(["2.10", "2.11"]).default("2.11").meta({
@@ -25,6 +26,7 @@ export const settings = z.object({
   }),
   storageSize: z
     .string()
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 10Gi")
     .default("10Gi")
     .meta({
       title: "Storage Size",
