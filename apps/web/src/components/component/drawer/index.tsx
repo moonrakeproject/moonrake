@@ -41,6 +41,7 @@ import {
   CustomizeVisibilityPopover,
 } from "./customize-popover";
 import { EventsTab } from "./events-tab";
+import { drawerKeys } from "./keys";
 import {
   PluginPanelHost,
   useLoadedPluginEntries,
@@ -1236,7 +1237,7 @@ function InspectComponentDrawer({
           content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <SettingsTab
-                key={`${component.name}-${stagedVersionKey}`}
+                key={drawerKeys.settingsTab({ component, stagedVersionKey })}
                 project={project}
                 env={env}
                 component={component}
