@@ -37,9 +37,25 @@ kind() {
   fi
 }
 
+build_image() {
+  local scope="$1" tag="$2"
+  shift 2
+  if [ "${DOCKER_BUILD_GHA_CACHE:-0}" = 1 ]; then
+    local cache_args=(--cache-from "type=gha,scope=${scope}")
+    if [ "${DOCKER_BUILD_GHA_CACHE_WRITE:-0}" = 1 ]; then
+      cache_args+=(--cache-to "type=gha,mode=max,scope=${scope}")
+    fi
+    docker buildx build --load "${cache_args[@]}" -t "${tag}" "$@"
+  else
+    docker build -t "${tag}" "$@"
+  fi
+}
+
 load_image() {
-  docker build -t "$1" "${@:2}"
-  kind load docker-image "$1" --name "${CLUSTER}"
+  local scope="$1" tag="$2"
+  shift 2
+  build_image "${scope}" "${tag}" "$@"
+  kind load docker-image "${tag}" --name "${CLUSTER}"
 }
 
 up() {
@@ -94,12 +110,33 @@ deploy() {
     esac
   done
 
-  up
+  # Start cluster creation and image builds in parallel; wait on each PID
+  # explicitly so any failure stops the deploy.
+  local up_pid op_pid ui_pid=""
+  up &
+  up_pid=$!
+  build_image operator "${OPERATOR_IMAGE}" -f "${ROOT}/runtimes/kubernetes/Dockerfile" "${ROOT}" &
+  op_pid=$!
+  if [ "${ui}" = true ]; then
+    build_image server "${UI_IMAGE}" -f "${ROOT}/apps/server/Dockerfile" "${ROOT}" &
+    ui_pid=$!
+  fi
+
+  local fail=0
+  wait "${up_pid}" || fail=1
+  wait "${op_pid}" || fail=1
+  if [ -n "${ui_pid}" ]; then
+    wait "${ui_pid}" || fail=1
+  fi
+  if [ "${fail}" -ne 0 ]; then
+    return 1
+  fi
+
   check_crd_scope
-  load_image "${OPERATOR_IMAGE}" -f "${ROOT}/runtimes/kubernetes/Dockerfile" "${ROOT}"
+  kind load docker-image "${OPERATOR_IMAGE}" --name "${CLUSTER}"
   local ui_args=(--set ui.enabled=false)
   if [ "${ui}" = true ]; then
-    load_image "${UI_IMAGE}" -f "${ROOT}/apps/server/Dockerfile" "${ROOT}"
+    kind load docker-image "${UI_IMAGE}" --name "${CLUSTER}"
     ui_args=(
       --set ui.enabled=true
       --set ui.image.repository="${UI_IMAGE%:*}"
@@ -131,6 +168,11 @@ deploy() {
     )
   fi
 
+  local existed=false
+  if helm status moonrake --namespace moonrake >/dev/null 2>&1; then
+    existed=true
+  fi
+
   # Helm installs CRDs only on first install; apply them so reruns upgrade them.
   kubectl apply --server-side -f "${ROOT}/runtimes/kubernetes/chart/crds" >/dev/null
   helm upgrade --install moonrake "${ROOT}/runtimes/kubernetes/chart" \
@@ -140,10 +182,14 @@ deploy() {
     --set image.pullPolicy=Never \
     "${ui_args[@]}" "${oidc_args[@]}" "${plugin_args[@]}" "$@" \
     --wait --timeout 3m
-  kubectl -n moonrake rollout restart deployment -l app.kubernetes.io/instance=moonrake >/dev/null
-  kubectl -n moonrake rollout status deployment/moonrake --timeout=120s
+  if [ "${existed}" = true ]; then
+    kubectl -n moonrake rollout restart deployment -l app.kubernetes.io/instance=moonrake >/dev/null
+    kubectl -n moonrake rollout status deployment/moonrake --timeout=120s
+    if [ "${ui}" = true ]; then
+      kubectl -n moonrake rollout status deployment/moonrake-ui --timeout=120s
+    fi
+  fi
   if [ "${ui}" = true ]; then
-    kubectl -n moonrake rollout status deployment/moonrake-ui --timeout=120s
     echo "UI: kubectl -n moonrake port-forward svc/moonrake-ui 8080:8080, then http://localhost:8080"
     echo "Log in as admin with the password from: pnpm cluster:password"
   fi
