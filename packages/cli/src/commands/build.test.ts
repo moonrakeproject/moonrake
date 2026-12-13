@@ -1086,4 +1086,101 @@ export default function Overview() {
       temp.cleanup();
     }
   });
+
+  it("rejects path traversal in provision.runtime during plugin build and writes no files outside outDir", async () => {
+    const temp = createTempConfigDir();
+    try {
+      const pluginDir = join(temp.dir, "plugin-runtime-traversal");
+      const outParent = join(temp.dir, "out-parent");
+      const outDir = join(outParent, "dist");
+      mkdirSync(join(pluginDir, "src"), { recursive: true });
+      mkdirSync(join(pluginDir, "manifests"), { recursive: true });
+      writeFileSync(
+        join(pluginDir, "manifests", "cm.yaml"),
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test\n",
+        "utf8",
+      );
+      writeFileSync(
+        join(pluginDir, "package.json"),
+        JSON.stringify(
+          {
+            name: "moonrake-plugin-evil-rt",
+            version: "0.1.0",
+            type: "module",
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      const writePluginWithRuntime = (runtimeName: string): void => {
+        writeFileSync(
+          join(pluginDir, "src", "plugin.ts"),
+          `export default {
+  name: "evil-rt",
+  displayName: "Evil Runtime",
+  version: "0.1.0",
+  componentTypes: [
+    {
+      id: "db",
+      displayName: "DB",
+      provisions: [
+        {
+          id: "k8s",
+          runtime: ${JSON.stringify(runtimeName)},
+          config: { type: "manifests", manifests: ["manifests/cm.yaml"] },
+          assets: [
+            { kind: "file", path: "./manifests/cm.yaml", dest: "manifests/cm.yaml" },
+          ],
+        },
+      ],
+      settings: {
+        jsonSchema: { type: "object", properties: {} },
+      },
+      outputs: [],
+    },
+  ],
+  panels: [],
+  actions: [],
+  capabilities: [],
+};
+`,
+          "utf8",
+        );
+      };
+
+      for (const badRuntime of ["../evil", "a/b", "a\\b", "..", "UPPER"]) {
+        writePluginWithRuntime(badRuntime);
+        const cap = createCapturedRuntime({
+          configDir: temp.dir,
+          cwd: pluginDir,
+        });
+        const code = await runCli({
+          argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
+          runtime: cap.runtime,
+        });
+        assert.equal(code, 1, `expected build to fail for "${badRuntime}"`);
+        assert.match(cap.getStderr(), /Invalid provision runtime/);
+      }
+
+      assert.equal(existsSync(join(outParent, "evil.tar.gz")), false);
+      assert.equal(existsSync(join(temp.dir, "evil.tar.gz")), false);
+
+      // Valid DNS-1035 runtime succeeds and writes runtime-kubernetes.tar.gz inside outDir.
+      writePluginWithRuntime("kubernetes");
+      const okCap = createCapturedRuntime({
+        configDir: temp.dir,
+        cwd: pluginDir,
+      });
+      const okCode = await runCli({
+        argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
+        runtime: okCap.runtime,
+      });
+      assert.equal(okCode, 0, okCap.getStderr());
+      assert.equal(existsSync(join(outDir, "runtime-kubernetes.tar.gz")), true);
+    } finally {
+      temp.cleanup();
+    }
+  });
 });

@@ -317,6 +317,7 @@ async function run(args: BuildCommandArgs): Promise<number> {
       });
       detectedK8sResources = stagedRuntimes.detectedK8sResources;
       for (const bundle of stagedRuntimes.bundles) {
+        pluginLoader.assertDns1035Label(bundle.runtime, "provision runtime");
         const fileName = `runtime-${bundle.runtime}.tar.gz`;
         const annotations = { [ANNOTATION_RUNTIME_NAME]: bundle.runtime };
         writeFileSync(join(outDir, fileName), bundle.tarGz);
