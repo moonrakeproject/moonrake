@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type SpawnOptions, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError } from "commander";
@@ -40,21 +40,103 @@ export interface RunCliArgs {
   runtime?: Partial<CliRuntime>;
 }
 
-function defaultOpenBrowser(url: string): void {
-  const platform = process.platform;
-  const child =
-    platform === "win32"
-      ? spawn("cmd", ["/c", "start", "", url], {
-          detached: true,
-          stdio: "ignore",
-        })
-      : platform === "darwin"
-        ? spawn("open", [url], { detached: true, stdio: "ignore" })
-        : spawn("xdg-open", [url], { detached: true, stdio: "ignore" });
+export interface BuildBrowserOpenCommandArgs {
+  url: string;
+  platform?: NodeJS.Platform;
+}
+
+export interface BrowserOpenCommand {
+  command: string;
+  args: readonly string[];
+  options: SpawnOptions;
+}
+
+export interface BrowserOpenChildProcess {
+  on(event: "error", listener: (err: Error) => void): unknown;
+  unref(): void;
+}
+
+export type BrowserOpenSpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => BrowserOpenChildProcess;
+
+export interface OpenBrowserArgs {
+  url: string;
+  platform?: NodeJS.Platform;
+  spawnFn?: BrowserOpenSpawnFn;
+}
+
+function buildBrowserOpenCommand(
+  args: BuildBrowserOpenCommandArgs,
+): BrowserOpenCommand | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(args.url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return undefined;
+  }
+  const safeUrl = parsed.href;
+  const platform = args.platform ?? process.platform;
+  if (platform === "win32") {
+    return {
+      command: "rundll32.exe",
+      args: ["url.dll,FileProtocolHandler", safeUrl],
+      options: {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      },
+    };
+  }
+  if (platform === "darwin") {
+    return {
+      command: "open",
+      args: [safeUrl],
+      options: {
+        detached: true,
+        stdio: "ignore",
+      },
+    };
+  }
+  return {
+    command: "xdg-open",
+    args: [safeUrl],
+    options: {
+      detached: true,
+      stdio: "ignore",
+    },
+  };
+}
+
+function openBrowser(args: OpenBrowserArgs): boolean {
+  const spec = buildBrowserOpenCommand({
+    url: args.url,
+    platform: args.platform,
+  });
+  if (!spec) {
+    return false;
+  }
+  const spawnFn = args.spawnFn ?? spawn;
+  const child = spawnFn(spec.command, spec.args, spec.options);
   child.on("error", () => {
     // Ignore browser launch failures; the URL is printed to stdout.
   });
   child.unref();
+  return true;
+}
+
+export const browserOpen = {
+  buildCommand: buildBrowserOpenCommand,
+  open: openBrowser,
+};
+
+function defaultOpenBrowser(url: string): void {
+  browserOpen.open({ url });
 }
 
 function createRuntime(overrides?: Partial<CliRuntime>): CliRuntime {
