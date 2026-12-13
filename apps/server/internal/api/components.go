@@ -126,15 +126,15 @@ func (h *Handler) buildComponentFromCreate(
 			return spec.Component{}, createComponentRequest{}, apierr.BadRequest("plugin and componentType cannot be combined with source or port")
 		}
 
+		providerID := strings.TrimSpace(req.Provider)
 		normalizedSettings, err := schema.NormalizeObject(req.Settings)
 		if err != nil {
 			return spec.Component{}, createComponentRequest{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, normalizedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, providerID, normalizedSettings)
 		if err != nil {
 			return spec.Component{}, createComponentRequest{}, err
 		}
-		providerID := strings.TrimSpace(req.Provider)
 		if providerID != "" {
 			if err := h.validatePluginComponentProvider(ctx, pluginName, componentType, providerID); err != nil {
 				return spec.Component{}, createComponentRequest{}, err
@@ -275,7 +275,7 @@ func (h *Handler) applyComponentPatch(
 		if err != nil {
 			return spec.Component{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, comp.Spec.Plugin, comp.Spec.ComponentType, normalizedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, comp.Spec.Plugin, comp.Spec.ComponentType, comp.Spec.Provider, normalizedSettings)
 		if err != nil {
 			return spec.Component{}, err
 		}
@@ -358,12 +358,14 @@ func (h *Handler) deleteComponent(w http.ResponseWriter, r *http.Request) error 
 
 // validatePluginComponentSettings verifies that plugin exists, is enabled and
 // Ready, is scoped to project, declares componentType, and that settingsJSON
-// conforms to the component type's JSON Schema 2020-12 definition.
+// conforms to the component type's effective JSON Schema 2020-12 definition
+// for provider (falling back to the base schema when provider has no override).
 func (h *Handler) validatePluginComponentSettings(
 	ctx context.Context,
 	project string,
 	pluginName string,
 	componentType string,
+	provider string,
 	settingsJSON []byte,
 ) (int32, error) {
 	plugin, err := h.requirePlugin(ctx, pluginName)
@@ -412,7 +414,7 @@ func (h *Handler) validatePluginComponentSettings(
 		for _, ct := range assets.Manifest.ComponentTypes {
 			if ct.ID == componentType {
 				foundSchema = true
-				rawSchema = ct.SettingsSchema
+				rawSchema = ct.EffectiveSettingsSchema(provider)
 				if schemaVersion == 0 {
 					schemaVersion = ct.SchemaVersion
 				}

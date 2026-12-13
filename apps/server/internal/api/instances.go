@@ -166,6 +166,14 @@ func (req patchInstanceRequest) permissions(r *http.Request) []driver.Permission
 	return req.permissionsFor(r.PathValue("project"), r.PathValue("env"), r.PathValue("instance"))
 }
 
+func effectiveInstanceProvider(inst spec.Instance, comp spec.Component) string {
+	return firstNonEmpty(
+		strings.TrimSpace(inst.Status.Provider),
+		strings.TrimSpace(inst.Spec.Provider),
+		strings.TrimSpace(comp.Spec.Provider),
+	)
+}
+
 func (h *Handler) applyInstancePatch(
 	ctx context.Context,
 	project string,
@@ -231,7 +239,8 @@ func (h *Handler) applyInstancePatch(
 		if err != nil {
 			return spec.Instance{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, c.Spec.Plugin, c.Spec.ComponentType, mergedSettings)
+		provider := effectiveInstanceProvider(si, c)
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, c.Spec.Plugin, c.Spec.ComponentType, provider, mergedSettings)
 		if err != nil {
 			return spec.Instance{}, err
 		}
