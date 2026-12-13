@@ -343,9 +343,16 @@ func TestStoreSecretsAndRegistries(t *testing.T) {
 		},
 		// Plugin token secret.
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "moonrake-plugin-postgres", Name: crd.PluginTokenSecretName},
-			Type:       corev1.SecretTypeOpaque,
-			Data:       map[string][]byte{crd.PluginTokenSecretKey: []byte("tok-123\n")},
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "moonrake-plugin-postgres",
+				Name:      crd.PluginTokenSecretName,
+				Labels: map[string]string{
+					v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+					v1alpha1.LabelPlugin:    "postgres",
+				},
+			},
+			Type: corev1.SecretTypeOpaque,
+			Data: map[string][]byte{crd.PluginTokenSecretKey: []byte("tok-123\n")},
 		},
 	)
 	cs := k8sfake.NewClientset()
