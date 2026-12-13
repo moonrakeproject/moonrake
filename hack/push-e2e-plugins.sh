@@ -6,6 +6,10 @@ set -euo pipefail
 
 HACK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HACK}/.." && pwd)"
+if command -v cygpath >/dev/null 2>&1; then
+  HACK="$(cygpath -m "${HACK}")"
+  ROOT="$(cygpath -m "${ROOT}")"
+fi
 source "${HACK}/kind.env"
 
 CLUSTER="${CLUSTER:-moonrake}"
