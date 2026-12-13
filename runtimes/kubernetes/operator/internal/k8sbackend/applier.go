@@ -515,8 +515,8 @@ func extractBackendOutputs(
 				return nil, nil, "", fmt.Errorf("output %q secret name: %w", o.Name, err)
 			}
 			secName = strings.TrimSpace(secName)
-			if secName == v1alpha1.EnvironmentVariablesSecret {
-				return nil, nil, "", fmt.Errorf("output %q cannot read reserved secret %q", o.Name, secName)
+			if err := validateOutputSecretName(args.Instance.Name, secName); err != nil {
+				return nil, nil, "", fmt.Errorf("output %q: %w", o.Name, err)
 			}
 			var sec corev1.Secret
 			if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secName}, &sec); getErr != nil {
@@ -524,6 +524,12 @@ func extractBackendOutputs(
 					return nil, nil, fmt.Sprintf("waiting for secret %q for output %s", secName, o.Name), nil
 				}
 				return nil, nil, "", fmt.Errorf("output %q get secret %s/%s: %w", o.Name, args.Instance.Namespace, secName, getErr)
+			}
+			if ownerInst := sec.Labels[v1alpha1.LabelInstance]; ownerInst != "" && ownerInst != args.Instance.Name {
+				return nil, nil, "", fmt.Errorf("output %q cannot read secret %q belonging to instance %q", o.Name, secName, ownerInst)
+			}
+			if sec.Labels[v1alpha1.LabelSecretScope] != "" || sec.Labels[v1alpha1.LabelSecretBucket] != "" {
+				return nil, nil, "", fmt.Errorf("output %q cannot read moonrake vault secret %q", o.Name, secName)
 			}
 			valBytes, ok := sec.Data[ref.FromSecret.Key]
 			if !ok {
@@ -540,24 +546,50 @@ func extractBackendOutputs(
 				return nil, nil, "", fmt.Errorf("output %q object name: %w", o.Name, err)
 			}
 			objName = strings.TrimSpace(objName)
-			gv, err := schema.ParseGroupVersion(ref.FromObject.APIVersion)
+			if objName != args.Instance.Name && !strings.HasPrefix(objName, args.Instance.Name+"-") {
+				return nil, nil, "", fmt.Errorf("output %q object %q must belong to instance %q", o.Name, objName, args.Instance.Name)
+			}
+			gv, err := schema.ParseGroupVersion(strings.TrimSpace(ref.FromObject.APIVersion))
 			if err != nil {
 				return nil, nil, "", fmt.Errorf("output %q apiVersion %q: %w", o.Name, ref.FromObject.APIVersion, err)
 			}
+			gvk := gv.WithKind(strings.TrimSpace(ref.FromObject.Kind))
+			if gvk.Version == "" || gvk.Kind == "" {
+				return nil, nil, "", fmt.Errorf("output %q invalid apiVersion %q or kind %q", o.Name, ref.FromObject.APIVersion, ref.FromObject.Kind)
+			}
+			if (gvk.Group == "" && gvk.Kind == "Secret") || IsHardDenied(gvk) {
+				return nil, nil, "", fmt.Errorf("output %q cannot read forbidden resource %s via fromObject", o.Name, FormatGVK(ref.FromObject.APIVersion, ref.FromObject.Kind))
+			}
+			if args.RESTMapper != nil {
+				mapping, mapErr := args.RESTMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+				if mapErr != nil {
+					return nil, nil, "", fmt.Errorf("output %q resolve %s: %w", o.Name, gvk, mapErr)
+				}
+				if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+					return nil, nil, "", fmt.Errorf("output %q cannot read cluster-scoped resource %s", o.Name, gvk)
+				}
+			}
 			u := &unstructured.Unstructured{}
-			u.SetGroupVersionKind(gv.WithKind(ref.FromObject.Kind))
+			u.SetGroupVersionKind(gvk)
 			if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: objName}, u); getErr != nil {
 				if apierrors.IsNotFound(getErr) {
-					return nil, nil, fmt.Sprintf("waiting for %s %q for output %s", ref.FromObject.Kind, objName, o.Name), nil
+					return nil, nil, fmt.Sprintf("waiting for %s %q for output %s", gvk.Kind, objName, o.Name), nil
 				}
-				return nil, nil, "", fmt.Errorf("output %q get %s %s/%s: %w", o.Name, ref.FromObject.Kind, args.Instance.Namespace, objName, getErr)
+				return nil, nil, "", fmt.Errorf("output %q get %s %s/%s: %w", o.Name, gvk.Kind, args.Instance.Namespace, objName, getErr)
+			}
+			if ownerInst := u.GetLabels()[v1alpha1.LabelInstance]; ownerInst != "" && ownerInst != args.Instance.Name {
+				return nil, nil, "", fmt.Errorf("output %q cannot read %s %q belonging to instance %q", o.Name, gvk.Kind, objName, ownerInst)
+			}
+			if u.GetLabels()[v1alpha1.LabelSecretBucket] != "" || u.GetLabels()[v1alpha1.LabelSecretScope] != "" ||
+				strings.HasSuffix(objName, v1alpha1.InstanceSealedSecretsSuffix) {
+				return nil, nil, "", fmt.Errorf("output %q cannot read moonrake sealed secret %s %q", o.Name, gvk.Kind, objName)
 			}
 			val, found, err := evalJSONPath(u.Object, ref.FromObject.JSONPath)
 			if err != nil {
 				return nil, nil, "", fmt.Errorf("output %q jsonPath %q: %w", o.Name, ref.FromObject.JSONPath, err)
 			}
 			if !found || strings.TrimSpace(val) == "" {
-				return nil, nil, fmt.Sprintf("waiting for %s %q field %s for output %s", ref.FromObject.Kind, objName, ref.FromObject.JSONPath, o.Name), nil
+				return nil, nil, fmt.Sprintf("waiting for %s %q field %s for output %s", gvk.Kind, objName, ref.FromObject.JSONPath, o.Name), nil
 			}
 			extracted[o.Name] = val
 			if o.Sensitive {
@@ -567,6 +599,25 @@ func extractBackendOutputs(
 	}
 
 	return extracted, sensitive, "", nil
+}
+
+func validateOutputSecretName(instanceName, secName string) error {
+	if secName == v1alpha1.EnvironmentVariablesSecret ||
+		secName == v1alpha1.ChangesetSecretsName ||
+		secName == v1alpha1.ProjectSecretsSecret ||
+		secName == v1alpha1.EnvironmentSecretsSecret ||
+		strings.HasPrefix(secName, v1alpha1.InstanceSecretsPrefix) ||
+		strings.HasPrefix(secName, v1alpha1.StoreSecretsPrefix) ||
+		strings.HasSuffix(secName, v1alpha1.OutputsSecretSuffix) ||
+		strings.HasSuffix(secName, coreworkload.SecretsSecretSuffix) ||
+		strings.HasSuffix(secName, "-files") ||
+		strings.HasSuffix(secName, "-pull") {
+		return fmt.Errorf("cannot read reserved secret %q", secName)
+	}
+	if secName != instanceName && !strings.HasPrefix(secName, instanceName+"-") {
+		return fmt.Errorf("secret %q must be prefixed with %q", secName, instanceName+"-")
+	}
+	return nil
 }
 
 func evalJSONPath(obj map[string]any, expr string) (string, bool, error) {
