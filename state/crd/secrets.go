@@ -34,27 +34,26 @@ type secretStore struct {
 
 var _ driver.SecretStore = (*secretStore)(nil)
 
-func (s *secretStore) namespaceFor(project, env string) string {
-	switch {
-	case project != "" && env != "":
-		return v1alpha1.EnvironmentNamespace(project, env)
-	case project != "":
-		return project
-	default:
-		return s.store.operatorNS
+func (s *secretStore) namespaceFor(project, env string) (string, error) {
+	if strings.TrimSpace(project) == "" {
+		return "", fmt.Errorf("%w: project is required", driver.ErrInvalid)
 	}
+	if env != "" {
+		return v1alpha1.EnvironmentNamespace(project, env), nil
+	}
+	return project, nil
 }
 
 // isOperatorManagedSecret identifies Secrets users must not view or modify
 // through environment/project secret endpoints: the merged variables Secret,
-// staged changeset companion Secrets, operator-managed Secrets (such as
-// <instance>-outputs or <instance>-secrets), and non-Opaque Secrets (such as
-// copied dockerconfigjson pull secrets).
+// staged changeset companion Secrets, operator- or UI-managed Secrets (such as
+// <instance>-outputs, <instance>-secrets, or UI system secrets), and non-Opaque
+// Secrets (such as copied dockerconfigjson pull secrets).
 func isOperatorManagedSecret(sec *corev1.Secret) bool {
 	if sec.Name == v1alpha1.EnvironmentVariablesSecret || sec.Name == v1alpha1.ChangesetSecretsName {
 		return true
 	}
-	if sec.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue {
+	if managedBy := sec.Labels[v1alpha1.LabelManagedBy]; managedBy == v1alpha1.ManagedByValue || managedBy == managedByUI {
 		return true
 	}
 	if sec.Labels[LabelSecretType] == v1alpha1.SecretTypeChangeset {
@@ -93,12 +92,15 @@ func secretFromKube(sec *corev1.Secret, project, env string) spec.Secret {
 }
 
 func (s *secretStore) Get(ctx context.Context, project, env, name string) (spec.Secret, error) {
+	ns, err := s.namespaceFor(project, env)
+	if err != nil {
+		return spec.Secret{}, err
+	}
 	cl, err := s.store.userClient(ctx)
 	if err != nil {
 		return spec.Secret{}, err
 	}
 	var sec corev1.Secret
-	ns := s.namespaceFor(project, env)
 	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sec); err != nil {
 		return spec.Secret{}, MapError(err)
 	}
@@ -109,12 +111,15 @@ func (s *secretStore) Get(ctx context.Context, project, env, name string) (spec.
 }
 
 func (s *secretStore) List(ctx context.Context, project, env string) ([]spec.Secret, error) {
+	ns, err := s.namespaceFor(project, env)
+	if err != nil {
+		return nil, err
+	}
 	cl, err := s.store.userClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var list corev1.SecretList
-	ns := s.namespaceFor(project, env)
 	if err := cl.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, MapError(err)
 	}
@@ -135,11 +140,14 @@ func (s *secretStore) Upsert(ctx context.Context, secret spec.Secret) (spec.Secr
 	if name == "" || name == v1alpha1.EnvironmentVariablesSecret || name == v1alpha1.ChangesetSecretsName {
 		return spec.Secret{}, fmt.Errorf("%w: invalid secret name %q", driver.ErrInvalid, secret.Name)
 	}
+	ns, err := s.namespaceFor(secret.Project, secret.Environment)
+	if err != nil {
+		return spec.Secret{}, err
+	}
 	cl, err := s.store.userClient(ctx)
 	if err != nil {
 		return spec.Secret{}, err
 	}
-	ns := s.namespaceFor(secret.Project, secret.Environment)
 
 	var existing corev1.Secret
 	err = cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &existing)
@@ -180,11 +188,14 @@ func (s *secretStore) Upsert(ctx context.Context, secret spec.Secret) (spec.Secr
 }
 
 func (s *secretStore) Delete(ctx context.Context, project, env, name string) error {
+	ns, err := s.namespaceFor(project, env)
+	if err != nil {
+		return err
+	}
 	cl, err := s.store.userClient(ctx)
 	if err != nil {
 		return err
 	}
-	ns := s.namespaceFor(project, env)
 	var existing corev1.Secret
 	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &existing); err != nil {
 		return MapError(err)
@@ -220,8 +231,8 @@ func (s *secretStore) GetComponentOutputs(ctx context.Context, project, env, com
 	return cloneSecretData(sec.Data), nil
 }
 
-// GetPluginToken reads the shared X-Moonrake-Plugin-Token from
-// moonrake-plugin-<plugin>/moonrake-plugin-token.
+// GetPluginToken reads the shared X-Moonrake-Plugin-Token from the
+// operator-managed moonrake-plugin-<plugin>/moonrake-plugin-token Secret.
 func (s *secretStore) GetPluginToken(ctx context.Context, plugin string) (string, error) {
 	if plugin == "" {
 		return "", fmt.Errorf("%w: plugin name is required", driver.ErrInvalid)
@@ -233,6 +244,9 @@ func (s *secretStore) GetPluginToken(ctx context.Context, plugin string) (string
 	}
 	if err := s.store.discovery.Get(ctx, key, &sec); err != nil {
 		return "", MapError(err)
+	}
+	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue || sec.Labels[v1alpha1.LabelPlugin] != plugin {
+		return "", fmt.Errorf("%w: plugin token secret %s/%s is not operator-managed", driver.ErrNotFound, key.Namespace, key.Name)
 	}
 	token := strings.TrimSpace(string(sec.Data[PluginTokenSecretKey]))
 	if token == "" {
