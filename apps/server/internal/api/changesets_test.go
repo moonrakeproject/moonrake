@@ -1443,3 +1443,130 @@ func TestChangesetStagedNewSecretMergesKeysAndDeploys(t *testing.T) {
 		t.Fatalf("expected pending changeset deleted after deploy")
 	}
 }
+
+func TestChangesetStagedInstanceMergePreservesProviderAndDeploys(t *testing.T) {
+	s := newTestServer(
+		t,
+		admin,
+		adminPolicy,
+		project("demo"),
+		environment("demo", "staging"),
+		component("demo", "db"),
+		instance("demo", "staging", "db", spec.InstanceStatus{}),
+	)
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	// 1. Stage initial instance change without provider.
+	rec := s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"replicas": 2},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage replicas = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Stage subsequent update setting provider with surrounding whitespace.
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"provider": "  aws-rds  "},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage provider = %d %s", rec.Code, rec.Body.String())
+	}
+	cs := decodeChangeset(t, rec.Body.Bytes())
+	if len(cs.Changes) != 1 {
+		t.Fatalf("expected 1 merged instance change, got %+v", cs.Changes)
+	}
+	var merged struct {
+		Provider *string  `json:"provider"`
+		Replicas *int32   `json:"replicas"`
+		Domains  []string `json:"domains"`
+	}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &merged); err != nil {
+		t.Fatalf("decode merged patch: %v", err)
+	}
+	if merged.Provider == nil || *merged.Provider != "aws-rds" {
+		t.Fatalf("merged provider = %v, want %q", merged.Provider, "aws-rds")
+	}
+	if merged.Replicas == nil || *merged.Replicas != 2 {
+		t.Fatalf("merged replicas = %v, want 2", merged.Replicas)
+	}
+
+	// 3. Stage another update omitting provider; previously staged provider must be preserved.
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"domains": []string{"db.staging.example.com"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage domains = %d %s", rec.Code, rec.Body.String())
+	}
+	cs = decodeChangeset(t, rec.Body.Bytes())
+	merged = struct {
+		Provider *string  `json:"provider"`
+		Replicas *int32   `json:"replicas"`
+		Domains  []string `json:"domains"`
+	}{}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &merged); err != nil {
+		t.Fatalf("decode merged patch after domains: %v", err)
+	}
+	if merged.Provider == nil || *merged.Provider != "aws-rds" {
+		t.Fatalf("provider after unrelated merge = %v, want %q", merged.Provider, "aws-rds")
+	}
+
+	// 4. Deploy changeset and confirm live instance receives provider, replicas, and domains.
+	deployRec := s.do(t, http.MethodPost, base+"/deploy", nil)
+	if deployRec.Code != http.StatusOK {
+		t.Fatalf("deploy = %d %s", deployRec.Code, deployRec.Body.String())
+	}
+	inst, err := s.state.Instances().Get(context.Background(), "demo", "staging", "db")
+	if err != nil {
+		t.Fatalf("get instance after deploy: %v", err)
+	}
+	if inst.Spec.Provider != "aws-rds" {
+		t.Fatalf("deployed instance provider = %q, want %q", inst.Spec.Provider, "aws-rds")
+	}
+	if inst.Spec.Replicas == nil || *inst.Spec.Replicas != 2 {
+		t.Fatalf("deployed instance replicas = %v, want 2", inst.Spec.Replicas)
+	}
+	if !slices.Equal(inst.Spec.Domains, []string{"db.staging.example.com"}) {
+		t.Fatalf("deployed instance domains = %v, want [db.staging.example.com]", inst.Spec.Domains)
+	}
+
+	// 5. Stage initial provider with whitespace, then explicitly clear it with empty string, and deploy.
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"provider": "  gcp-sql  "},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage initial trimmed provider = %d %s", rec.Code, rec.Body.String())
+	}
+	cs = decodeChangeset(t, rec.Body.Bytes())
+	var firstPatch struct {
+		Provider *string `json:"provider"`
+	}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &firstPatch); err != nil {
+		t.Fatalf("decode first provider patch: %v", err)
+	}
+	if firstPatch.Provider == nil || *firstPatch.Provider != "gcp-sql" {
+		t.Fatalf("first staged provider = %v, want %q", firstPatch.Provider, "gcp-sql")
+	}
+
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"provider": ""},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage clear provider = %d %s", rec.Code, rec.Body.String())
+	}
+	deployRec = s.do(t, http.MethodPost, base+"/deploy", nil)
+	if deployRec.Code != http.StatusOK {
+		t.Fatalf("deploy clear provider = %d %s", deployRec.Code, deployRec.Body.String())
+	}
+	inst, err = s.state.Instances().Get(context.Background(), "demo", "staging", "db")
+	if err != nil {
+		t.Fatalf("get instance after clear deploy: %v", err)
+	}
+	if inst.Spec.Provider != "" {
+		t.Fatalf("deployed instance provider after clear = %q, want empty", inst.Spec.Provider)
+	}
+}
