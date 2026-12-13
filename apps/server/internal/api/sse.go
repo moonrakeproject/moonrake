@@ -45,65 +45,22 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error 
 		return mapRuntimeError(err)
 	}
 
-	rc := initSSE(w)
-	send := func() bool {
-		payload, err := json.Marshal(statuses)
-		if err != nil {
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
-			return false
-		}
-		return rc.Flush() == nil
-	}
-
-	if !send() {
-		return nil
-	}
-
-	debounce := time.NewTimer(0)
-	if !debounce.Stop() {
-		<-debounce.C
-	}
-	defer debounce.Stop()
-	heartbeat := time.NewTicker(sseHeartbeat)
-	defer heartbeat.Stop()
-	pending := false
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return nil
-		case ev, ok := <-watchCh:
-			if !ok {
-				return nil
-			}
+	return serveDebouncedSSE(w, r, debouncedSSEArgs[spec.Instance]{
+		watchCh: watchCh,
+		apply: func(ev driver.WatchEvent[spec.Instance]) bool {
 			switch ev.Type {
 			case driver.WatchAdded, driver.WatchModified:
 				statuses[ev.Object.Name] = sanitizeInstanceStatus(ev.Object.Status)
+				return true
 			case driver.WatchDeleted:
 				delete(statuses, ev.Object.Name)
+				return true
 			default:
-				continue
+				return false
 			}
-			if !pending {
-				pending = true
-				debounce.Reset(sseDebounce)
-			}
-		case <-debounce.C:
-			pending = false
-			if !send() {
-				return nil
-			}
-		case <-heartbeat.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return nil
-			}
-			if rc.Flush() != nil {
-				return nil
-			}
-		}
-	}
+		},
+		snapshot: func() any { return statuses },
+	})
 }
 
 func sanitizeInstanceStatus(s spec.InstanceStatus) spec.InstanceStatus {
@@ -152,9 +109,65 @@ func (h *Handler) streamEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		watchCh = nil
 	}
 
+	return serveDebouncedSSE(w, r, debouncedSSEArgs[spec.Changeset]{
+		watchCh: watchCh,
+		apply: func(ev driver.WatchEvent[spec.Changeset]) bool {
+			if ev.Object.Name != "" && ev.Object.Name != spec.PendingChangesetName {
+				return false
+			}
+			switch ev.Type {
+			case driver.WatchAdded, driver.WatchModified:
+				current = toChangesetResponse(ev.Object)
+				return true
+			case driver.WatchDeleted:
+				current = emptyChangesetResponse(project, env)
+				return true
+			default:
+				return false
+			}
+		},
+		busCh: busCh,
+		applyBus: func(msg driver.Message) bool {
+			var next ChangesetResponse
+			if err := json.Unmarshal(msg.Data, &next); err != nil {
+				return false
+			}
+			if next.Changes == nil {
+				next.Changes = []spec.StagedChange{}
+			}
+			current = next
+			return true
+		},
+		snapshot: func() any { return current },
+	})
+}
+
+type debouncedSSEArgs[T any] struct {
+	watchCh   <-chan driver.WatchEvent[T]
+	apply     func(driver.WatchEvent[T]) bool
+	busCh     <-chan driver.Message
+	applyBus  func(driver.Message) bool
+	snapshot  func() any
+	debounce  time.Duration
+	heartbeat time.Duration
+}
+
+// serveDebouncedSSE initializes an SSE stream, flushes the initial snapshot,
+// and coalesces subsequent watch/bus updates behind a debounce window while
+// emitting periodic heartbeats until the client disconnects or the stream ends.
+func serveDebouncedSSE[T any](w http.ResponseWriter, r *http.Request, args debouncedSSEArgs[T]) error {
+	debounceDelay := args.debounce
+	if debounceDelay <= 0 {
+		debounceDelay = sseDebounce
+	}
+	heartbeatInterval := args.heartbeat
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = sseHeartbeat
+	}
+
 	rc := initSSE(w)
 	send := func() bool {
-		payload, err := json.Marshal(current)
+		payload, err := json.Marshal(args.snapshot())
 		if err != nil {
 			return false
 		}
@@ -168,57 +181,42 @@ func (h *Handler) streamEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		return nil
 	}
 
-	debounce := time.NewTimer(0)
-	if !debounce.Stop() {
-		<-debounce.C
-	}
+	debounce := time.NewTimer(debounceDelay)
+	debounce.Stop()
 	defer debounce.Stop()
-	heartbeat := time.NewTicker(sseHeartbeat)
+	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
+
+	busCh := args.busCh
 	pending := false
+	schedule := func() {
+		if !pending {
+			pending = true
+			debounce.Reset(debounceDelay)
+		}
+	}
 
 	for {
 		select {
 		case <-r.Context().Done():
 			return nil
-		case ev, ok := <-watchCh:
+		case ev, ok := <-args.watchCh:
 			if !ok {
 				return nil
 			}
-			if ev.Object.Name != "" && ev.Object.Name != spec.PendingChangesetName {
-				continue
-			}
-			switch ev.Type {
-			case driver.WatchAdded, driver.WatchModified:
-				current = toChangesetResponse(ev.Object)
-			case driver.WatchDeleted:
-				current = emptyChangesetResponse(project, env)
-			default:
-				continue
-			}
-			if !pending {
-				pending = true
-				debounce.Reset(sseDebounce)
+			if args.apply != nil && args.apply(ev) {
+				schedule()
 			}
 		case msg, ok := <-busCh:
 			if !ok {
 				busCh = nil
-				if watchCh == nil {
+				if args.watchCh == nil {
 					return nil
 				}
 				continue
 			}
-			var next ChangesetResponse
-			if err := json.Unmarshal(msg.Data, &next); err != nil {
-				continue
-			}
-			if next.Changes == nil {
-				next.Changes = []spec.StagedChange{}
-			}
-			current = next
-			if !pending {
-				pending = true
-				debounce.Reset(sseDebounce)
+			if args.applyBus != nil && args.applyBus(msg) {
+				schedule()
 			}
 		case <-debounce.C:
 			pending = false
