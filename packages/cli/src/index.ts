@@ -164,6 +164,7 @@ export {
 } from "./schema_snapshot.ts";
 export {
   type CreateTarGzArgs,
+  MAX_GUNZIP_BYTES,
   type PackDirectoryArgs,
   type ReadTarGzArgs,
   type TarEntryInput,
