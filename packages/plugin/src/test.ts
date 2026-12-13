@@ -1761,6 +1761,7 @@ function buildComponentHandle(state: ComponentTestState): unknown {
           environment: state.environment,
           namespace: state.namespace,
           componentName: state.componentName,
+          provider: state.provider,
           actor: state.actor,
           role: state.role,
           allow: state.allow,
