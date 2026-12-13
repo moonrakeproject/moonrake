@@ -626,10 +626,13 @@ func extractTarGz(data []byte, destDir string, maxExtractBytes int64, maxFiles i
 		return fmt.Errorf("create extract dir %s: %w", destDir, err)
 	}
 
-	absDest, err := filepath.Abs(destDir)
+	root, err := os.OpenRoot(destDir)
 	if err != nil {
-		return fmt.Errorf("resolve extract dir %s: %w", destDir, err)
+		return fmt.Errorf("open extract root %s: %w", destDir, err)
 	}
+	defer func() {
+		_ = root.Close()
+	}()
 
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -671,25 +674,23 @@ func extractTarGz(data []byte, destDir string, maxExtractBytes int64, maxFiles i
 			continue
 		}
 
-		targetPath := filepath.Join(absDest, filepath.FromSlash(cleaned))
-		rel, err := filepath.Rel(absDest, targetPath)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return fmt.Errorf("%w: %q escapes %s", ErrPathTraversal, hdr.Name, absDest)
-		}
+		relPath := filepath.FromSlash(cleaned)
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, 0o750); err != nil {
+			if err := root.MkdirAll(relPath, 0o750); err != nil {
 				return fmt.Errorf("create directory %s: %w", cleaned, err)
 			}
 		case tar.TypeReg, 0:
 			if hdr.Size < 0 {
 				return fmt.Errorf("invalid negative file size for %q", hdr.Name)
 			}
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o750); err != nil {
-				return fmt.Errorf("create parent directory for %s: %w", cleaned, err)
+			if parent := path.Dir(cleaned); parent != "." {
+				if err := root.MkdirAll(filepath.FromSlash(parent), 0o750); err != nil {
+					return fmt.Errorf("create parent directory for %s: %w", cleaned, err)
+				}
 			}
-			written, err := writeLimitedFile(targetPath, tr, maxExtractBytes-totalBytes)
+			written, err := writeLimitedFile(root, relPath, tr, maxExtractBytes-totalBytes)
 			if err != nil {
 				return fmt.Errorf("extract %q: %w", cleaned, err)
 			}
@@ -705,8 +706,8 @@ func extractTarGz(data []byte, destDir string, maxExtractBytes int64, maxFiles i
 	return nil
 }
 
-func writeLimitedFile(path string, r io.Reader, remaining int64) (int64, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+func writeLimitedFile(root *os.Root, relPath string, r io.Reader, remaining int64) (int64, error) {
+	f, err := root.OpenFile(relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
 		return 0, err
 	}
