@@ -80,12 +80,22 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function isValidEmail(value: string): boolean {
+  if (/\s/.test(value)) {
+    return false;
+  }
+  const at = value.indexOf("@");
+  if (at <= 0 || value.indexOf("@", at + 1) !== -1) {
+    return false;
+  }
+  const domain = value.slice(at + 1);
+  return domain.slice(1, -1).includes(".");
+}
+
 function checkFormat(value: string, format: string): string | undefined {
   switch (format) {
     case "email":
-      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
-        ? undefined
-        : "must be a valid email address";
+      return isValidEmail(value) ? undefined : "must be a valid email address";
     case "uri":
     case "url":
       try {
