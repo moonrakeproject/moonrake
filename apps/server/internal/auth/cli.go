@@ -846,19 +846,9 @@ func (s *Service) authenticateBearer(rawToken string) (cliTokenPayload, error) {
 }
 
 func (s *Service) currentOIDCTokens(ctx context.Context, w http.ResponseWriter, r *http.Request, session Session) (TokenSet, bool) {
-	ts, err := s.Codec.ReadTokens(r)
+	ts, err := s.ensureFreshTokenSet(ctx, w, r, session)
 	if err != nil {
 		return TokenSet{}, false
-	}
-	if session.SID != "" && ts.SID != session.SID {
-		return TokenSet{}, false
-	}
-	now := s.Codec.now()
-	if ts.IDTokenExpiry.Sub(now) <= tokenRefreshWindow && ts.RefreshToken != "" && s.OIDC != nil {
-		if refreshed, err := s.OIDC.Refresh(ctx, session.SID, ts.RefreshToken); err == nil {
-			_ = s.Codec.WriteTokens(w, r, refreshed, session.Expiry)
-			return refreshed, true
-		}
 	}
 	return ts, true
 }
