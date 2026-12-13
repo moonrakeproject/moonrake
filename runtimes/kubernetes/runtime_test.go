@@ -39,6 +39,35 @@ func TestRuntimeBasics(t *testing.T) {
 	}
 }
 
+func TestRuntimeServiceHost(t *testing.T) {
+	target := driver.Target{Project: "shop", Environment: "prod", Component: "api"}
+
+	t.Run("default namespace", func(t *testing.T) {
+		rt := New(Config{})
+		want := "api.shop-prod.svc.cluster.local"
+		if got := rt.ServiceHost(target); got != want {
+			t.Fatalf("ServiceHost() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("custom NamespaceFor", func(t *testing.T) {
+		var seen driver.Target
+		rt := New(Config{
+			NamespaceFor: func(got driver.Target) string {
+				seen = got
+				return "custom-" + got.Project + "-" + got.Environment
+			},
+		})
+		want := "api.custom-shop-prod.svc.cluster.local"
+		if got := rt.ServiceHost(target); got != want {
+			t.Fatalf("ServiceHost() = %q, want %q", got, want)
+		}
+		if seen.Project != target.Project || seen.Environment != target.Environment || seen.Component != target.Component {
+			t.Fatalf("NamespaceFor received %+v, want %+v", seen, target)
+		}
+	})
+}
+
 func TestRuntimeEventsAndLogs(t *testing.T) {
 	ctx := context.Background()
 	target := driver.Target{Project: "shop", Environment: "prod", Component: "api"}
