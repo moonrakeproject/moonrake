@@ -718,6 +718,9 @@ func (h *Handler) stageInstanceChange(
 		if err != nil {
 			return err
 		}
+	} else if mergedPatch.Provider != nil {
+		p := strings.TrimSpace(*mergedPatch.Provider)
+		mergedPatch.Provider = &p
 	}
 
 	if mergedPatch.Settings != nil && !mergedPatch.ClearSettings {
@@ -1407,6 +1410,10 @@ func mergeInstancePatches(base, incoming patchInstanceRequest) (patchInstanceReq
 	if incoming.Release != nil {
 		rel := *incoming.Release
 		base.Release = &rel
+	}
+	if incoming.Provider != nil {
+		p := strings.TrimSpace(*incoming.Provider)
+		base.Provider = &p
 	}
 	if incoming.ClearSettings {
 		base.Settings = nil
