@@ -1600,3 +1600,435 @@ func TestChangesetStagedInstanceMergePreservesProviderAndDeploys(t *testing.T) {
 		t.Fatalf("deployed instance provider after clear = %q, want empty", inst.Spec.Provider)
 	}
 }
+
+func TestChangesetDeployConcurrentStagingPreserved(t *testing.T) {
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	t.Run("unchanged resourceVersion deletes changeset cleanly", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		var resp api.DeployChangesetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Applied != 1 {
+			t.Fatalf("applied = %d, want 1", resp.Applied)
+		}
+		if _, err := s.state.Changesets().Get(context.Background(), "demo", "staging"); err == nil {
+			t.Fatalf("expected changeset deleted when resourceVersion was unchanged")
+		}
+	})
+
+	t.Run("concurrent new non-secret change staged during deploy is preserved", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Stage a new environment edit while component/worker is being deployed.
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"displayName": "Concurrent Staging"},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage env = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		var resp api.DeployChangesetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Applied != 1 {
+			t.Fatalf("applied = %d, want 1", resp.Applied)
+		}
+
+		// Deployed component exists; only the concurrently staged env change remains.
+		ctx := context.Background()
+		if _, err := s.state.Components().Get(ctx, "demo", "worker"); err != nil {
+			t.Fatalf("expected worker created: %v", err)
+		}
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved with concurrent edit: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindEnvironment || remaining.Changes[0].Name != "staging" {
+			t.Fatalf("remaining changes = %+v, want only environment/staging", remaining.Changes)
+		}
+
+		// Subsequent deploy applies the preserved concurrent edit and deletes the changeset.
+		s.state.onCreateComponent = nil
+		rec = s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		envObj, err := s.state.Environments().Get(ctx, "demo", "staging")
+		if err != nil || envObj.Spec.DisplayName != "Concurrent Staging" {
+			t.Fatalf("env after second deploy = %+v, err=%v", envObj, err)
+		}
+		if _, err := s.state.Changesets().Get(ctx, "demo", "staging"); err == nil {
+			t.Fatalf("expected changeset deleted after second deploy")
+		}
+	})
+
+	t.Run("concurrent new secret staged during non-secret deploy preserves secret values", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/secret/concurrent-sec", map[string]any{
+				"operation":  "create",
+				"secretData": map[string]string{"API_TOKEN": "keep-me"},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage secret = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindSecret || remaining.Changes[0].Name != "concurrent-sec" {
+			t.Fatalf("remaining changes = %+v, want only secret/concurrent-sec", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("GetStagedSecrets: %v", err)
+		}
+		if stagedSecrets["concurrent-sec"]["API_TOKEN"] != "keep-me" {
+			t.Fatalf("stagedSecrets = %+v, want concurrent-sec API_TOKEN=keep-me", stagedSecrets)
+		}
+
+		// Subsequent deploy creates live secret from preserved staged values.
+		s.state.onCreateComponent = nil
+		if rec := s.do(t, http.MethodPost, base+"/deploy", nil); rec.Code != http.StatusOK {
+			t.Fatalf("second deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		liveSec, err := s.state.Secrets().Get(ctx, "demo", "staging", "concurrent-sec")
+		if err != nil || string(liveSec.Data["API_TOKEN"]) != "keep-me" {
+			t.Fatalf("live secret after second deploy = %+v, err=%v", liveSec, err)
+		}
+	})
+
+	t.Run("concurrent new secret staged during secret deploy prunes deployed secret and preserves concurrent secret", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/secret/deployed-sec", map[string]any{
+			"operation":  "create",
+			"secretData": map[string]string{"OLD": "v1"},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage deployed-sec = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/secret/concurrent-sec", map[string]any{
+				"operation":  "create",
+				"secretData": map[string]string{"NEW": "v2"},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage secret = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		liveDeployed, err := s.state.Secrets().Get(ctx, "demo", "staging", "deployed-sec")
+		if err != nil || string(liveDeployed.Data["OLD"]) != "v1" {
+			t.Fatalf("live deployed-sec = %+v, err=%v", liveDeployed, err)
+		}
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindSecret || remaining.Changes[0].Name != "concurrent-sec" {
+			t.Fatalf("remaining changes = %+v, want only secret/concurrent-sec", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("GetStagedSecrets: %v", err)
+		}
+		if len(stagedSecrets) != 1 || stagedSecrets["concurrent-sec"]["NEW"] != "v2" {
+			t.Fatalf("stagedSecrets = %+v, want only concurrent-sec with NEW=v2 (deployed-sec pruned)", stagedSecrets)
+		}
+	})
+
+	t.Run("concurrent update to same kind and name is preserved", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			// Advance timestamp beyond coarse clocks and modify the same component/worker entry.
+			time.Sleep(2 * time.Millisecond)
+			rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"port": 9090},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent update worker = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected updated worker change preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindComponent || remaining.Changes[0].Name != "worker" {
+			t.Fatalf("remaining changes = %+v, want updated component/worker", remaining.Changes)
+		}
+		var patchDoc struct {
+			Port int `json:"port"`
+		}
+		if err := json.Unmarshal(remaining.Changes[0].Patch, &patchDoc); err != nil {
+			t.Fatalf("unmarshal remaining patch: %v", err)
+		}
+		if patchDoc.Port != 9090 {
+			t.Fatalf("remaining component/worker port = %d, want 9090", patchDoc.Port)
+		}
+	})
+
+	t.Run("concurrent secret value update to same secret name is preserved", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
+			"operation":  "create",
+			"secretData": map[string]string{"KEY": "v1"},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage app-sec = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
+				"operation":  "update",
+				"secretData": map[string]string{"KEY": "v2"},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent update app-sec = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		liveSec, err := s.state.Secrets().Get(ctx, "demo", "staging", "app-sec")
+		if err != nil || string(liveSec.Data["KEY"]) != "v1" {
+			t.Fatalf("live app-sec = %+v, err=%v, want KEY=v1", liveSec, err)
+		}
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected updated secret/app-sec preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindSecret || remaining.Changes[0].Name != "app-sec" {
+			t.Fatalf("remaining changes = %+v, want only secret/app-sec", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil || stagedSecrets["app-sec"]["KEY"] != "v2" {
+			t.Fatalf("stagedSecrets = %+v, err=%v, want app-sec KEY=v2", stagedSecrets, err)
+		}
+
+		// Redeploy applies the updated secret value and deletes the changeset.
+		s.state.onCreateComponent = nil
+		if rec := s.do(t, http.MethodPost, base+"/deploy", nil); rec.Code != http.StatusOK {
+			t.Fatalf("second deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		liveSec, err = s.state.Secrets().Get(ctx, "demo", "staging", "app-sec")
+		if err != nil || string(liveSec.Data["KEY"]) != "v2" {
+			t.Fatalf("live app-sec after second deploy = %+v, err=%v, want KEY=v2", liveSec, err)
+		}
+	})
+
+	t.Run("concurrent discard during deploy returns 200 without error", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodDelete, base, nil)
+			if rec.Code != http.StatusNoContent {
+				t.Errorf("concurrent discard = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy after concurrent discard = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		var resp api.DeployChangesetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Applied != 1 {
+			t.Fatalf("applied = %d, want 1", resp.Applied)
+		}
+		if _, err := s.state.Components().Get(context.Background(), "demo", "worker"); err != nil {
+			t.Fatalf("expected worker created: %v", err)
+		}
+		if _, err := s.state.Changesets().Get(context.Background(), "demo", "staging"); err == nil {
+			t.Fatalf("expected changeset to remain deleted")
+		}
+	})
+
+	t.Run("reconcile retries on ErrConflict and preserves both concurrent edits", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			// First concurrent edit triggers the non-delete reconcile path.
+			if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"displayName": "Edit One"},
+			}); rec.Code != http.StatusOK {
+				t.Errorf("concurrent edit 1 = %d %s", rec.Code, rec.Body.String())
+			}
+			// Inject a second concurrent edit right before reconcile's Upsert to force ErrConflict.
+			s.state.onBeforeChangesetUpsert = func(spec.Changeset) {
+				s.state.onBeforeChangesetUpsert = nil
+				if rec := s.do(t, http.MethodPut, base+"/changes/secret/late-sec", map[string]any{
+					"operation":  "create",
+					"secretData": map[string]string{"LATE": "yes"},
+				}); rec.Code != http.StatusOK {
+					t.Errorf("concurrent edit 2 = %d %s", rec.Code, rec.Body.String())
+				}
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy with upsert conflict retry = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 2 {
+			t.Fatalf("remaining changes = %+v, want 2 concurrent edits", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil || stagedSecrets["late-sec"]["LATE"] != "yes" {
+			t.Fatalf("stagedSecrets = %+v, err=%v, want late-sec LATE=yes", stagedSecrets, err)
+		}
+	})
+
+	t.Run("partial deploy failure preserves both unapplied and concurrently staged changes", func(t *testing.T) {
+		s := newTestServer(
+			t,
+			admin,
+			adminPolicy,
+			project("demo"),
+			environment("demo", "staging"),
+			component("demo", "api"),
+		)
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/api", map[string]any{
+			"operation": "update",
+			"patch":     map[string]any{"port": 9090},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage api = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"displayName": "During Partial Failure"},
+			}); rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage env = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+		s.state.failUpdate["component"] = fmt.Errorf("%w: transient conflict", driver.ErrConflict)
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("partial failure deploy = %d %s, want 409", rec.Code, rec.Body.String())
+		}
+
+		remaining, err := s.state.Changesets().Get(context.Background(), "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected remaining changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 2 {
+			t.Fatalf("remaining changes = %+v, want component/api + environment/staging", remaining.Changes)
+		}
+		names := []string{
+			remaining.Changes[0].Kind + "/" + remaining.Changes[0].Name,
+			remaining.Changes[1].Kind + "/" + remaining.Changes[1].Name,
+		}
+		slices.Sort(names)
+		want := []string{"component/api", "environment/staging"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("remaining change keys = %v, want %v", names, want)
+		}
+	})
+}
