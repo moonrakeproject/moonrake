@@ -1,0 +1,51 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "@moonrake/runtime-kubernetes",
+  "projectType": "application",
+  "sourceRoot": "runtimes/kubernetes",
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "outputs": [
+        "{projectRoot}/bin/operator"
+      ],
+      "options": {
+        "command": "make build",
+        "cwd": "runtimes/kubernetes"
+      }
+    },
+    "vet": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "make vet",
+        "cwd": "runtimes/kubernetes"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "make vet lint",
+        "cwd": "runtimes/kubernetes"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "make test",
+        "cwd": "runtimes/kubernetes"
+      }
+    },
+    "e2e": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "CLEANUP=1 make e2e",
+        "cwd": "runtimes/kubernetes"
+      }
+    }
+  },
+  "release": {
+    "version": {
+      "versionActions": "tools/git-tag-version-actions.cjs"
+    }
+  }
+}
