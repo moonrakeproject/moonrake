@@ -3,6 +3,7 @@ package crd
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -486,10 +487,22 @@ func (a *Authorizer) allowedSAR(ctx context.Context, id spec.Identity, c SARChec
 func sarCacheKey(id spec.Identity, c SARCheck) string {
 	groups := slices.Clone(id.Groups)
 	slices.Sort(groups)
+	groups = slices.Compact(groups)
 	h := sha256.New()
-	for _, part := range []string{id.User, strings.Join(groups, "\x00"), c.Verb, c.Group, c.Resource, c.Subresource, c.Namespace, c.Name} {
-		h.Write([]byte(part))
-		h.Write([]byte{0})
+	var lenBuf [8]byte
+	writeLenPrefixed := func(s string) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(s))
+	}
+	writeLenPrefixed(id.User)
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(groups)))
+	h.Write(lenBuf[:])
+	for _, g := range groups {
+		writeLenPrefixed(g)
+	}
+	for _, part := range []string{c.Verb, c.Group, c.Resource, c.Subresource, c.Namespace, c.Name} {
+		writeLenPrefixed(part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
