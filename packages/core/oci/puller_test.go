@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1547,4 +1548,158 @@ func TestPullerTimeouts(t *testing.T) {
 			t.Fatalf("Fetch() did not respect shorter caller deadline")
 		}
 	})
+}
+
+func TestCachedArtifactReadFilesInRoot(t *testing.T) {
+	t.Parallel()
+
+	artifactDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	outsideSecret := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("top-secret"), 0o600); err != nil {
+		t.Fatalf("WriteFile outside secret: %v", err)
+	}
+
+	uiDir := filepath.Join(artifactDir, uiDirName)
+	rtDir := filepath.Join(artifactDir, runtimesDirName, "kubernetes")
+
+	for _, dir := range []string{
+		filepath.Join(uiDir, "assets"),
+		filepath.Join(rtDir, "templates"),
+	} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", dir, err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(uiDir, "entry.js"), []byte("ui-entry"), 0o640); err != nil {
+		t.Fatalf("WriteFile ui entry: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "assets", "style.css"), []byte("ui-style"), 0o640); err != nil {
+		t.Fatalf("WriteFile ui style: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rtDir, "templates", "deploy.yaml"), []byte("kind: Deployment"), 0o640); err != nil {
+		t.Fatalf("WriteFile runtime template: %v", err)
+	}
+
+	art := &CachedArtifact{Dir: artifactDir}
+
+	readers := []struct {
+		name      string
+		bundleDir string
+		validRel  string
+		validWant string
+		subdir    string
+		read      func(relPath string) ([]byte, error)
+	}{
+		{
+			name:      "ReadUIFile",
+			bundleDir: uiDir,
+			validRel:  "assets/style.css",
+			validWant: "ui-style",
+			subdir:    "assets",
+			read:      art.ReadUIFile,
+		},
+		{
+			name:      "ReadRuntimeFile",
+			bundleDir: rtDir,
+			validRel:  "templates/deploy.yaml",
+			validWant: "kind: Deployment",
+			subdir:    "templates",
+			read: func(relPath string) ([]byte, error) {
+				return art.ReadRuntimeFile("kubernetes", relPath)
+			},
+		},
+	}
+
+	mustSymlink := func(t *testing.T, target, linkPath string) {
+		t.Helper()
+		if err := os.Symlink(target, linkPath); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks unavailable on Windows without privilege/developer mode: %v", err)
+			}
+			t.Fatalf("Symlink(%q -> %q): %v", linkPath, target, err)
+		}
+	}
+
+	for _, r := range readers {
+		t.Run(r.name, func(t *testing.T) {
+			t.Run("reads valid regular file and dot-slash path", func(t *testing.T) {
+				for _, p := range []string{r.validRel, "./" + r.validRel} {
+					got, err := r.read(p)
+					if err != nil {
+						t.Fatalf("read(%q) unexpected error: %v", p, err)
+					}
+					if string(got) != r.validWant {
+						t.Fatalf("read(%q) = %q, want %q", p, string(got), r.validWant)
+					}
+				}
+			})
+
+			t.Run("rejects directory with ErrNotExist", func(t *testing.T) {
+				if _, err := r.read(r.subdir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("read(%q) err = %v, want os.ErrNotExist", r.subdir, err)
+				}
+			})
+
+			t.Run("rejects missing file with ErrNotExist", func(t *testing.T) {
+				for _, p := range []string{"missing.txt", r.subdir + "/missing.txt", "missing-dir/file.txt"} {
+					if _, err := r.read(p); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("read(%q) err = %v, want os.ErrNotExist", p, err)
+					}
+				}
+			})
+
+			t.Run("rejects traversal and invalid paths with ErrPathTraversal", func(t *testing.T) {
+				for _, bad := range []string{
+					"",
+					".",
+					"..",
+					"../manifest.json",
+					r.subdir + "/../../manifest.json",
+					"/etc/passwd",
+					r.subdir + `\file.txt`,
+					"bad\x00name",
+				} {
+					if _, err := r.read(bad); !errors.Is(err, ErrPathTraversal) {
+						t.Errorf("read(%q) err = %v, want ErrPathTraversal", bad, err)
+					}
+				}
+			})
+
+			t.Run("rejects leaf symlink escaping root", func(t *testing.T) {
+				linkPath := filepath.Join(r.bundleDir, "leaf-escape.txt")
+				mustSymlink(t, outsideSecret, linkPath)
+				if _, err := r.read("leaf-escape.txt"); !errors.Is(err, ErrPathTraversal) {
+					t.Fatalf("read(leaf-escape.txt) err = %v, want ErrPathTraversal", err)
+				}
+			})
+
+			t.Run("rejects leaf symlink inside root", func(t *testing.T) {
+				linkPath := filepath.Join(r.bundleDir, "leaf-internal.txt")
+				mustSymlink(t, filepath.FromSlash(r.validRel), linkPath)
+				if _, err := r.read("leaf-internal.txt"); !errors.Is(err, ErrPathTraversal) {
+					t.Fatalf("read(leaf-internal.txt) err = %v, want ErrPathTraversal", err)
+				}
+			})
+
+			t.Run("rejects intermediate directory symlink escaping root", func(t *testing.T) {
+				linkDir := filepath.Join(r.bundleDir, "dir-escape")
+				mustSymlink(t, outsideDir, linkDir)
+				if _, err := r.read("dir-escape/secret.txt"); !errors.Is(err, ErrPathTraversal) {
+					t.Fatalf("read(dir-escape/secret.txt) err = %v, want ErrPathTraversal", err)
+				}
+			})
+
+			t.Run("rejects intermediate directory symlink inside root", func(t *testing.T) {
+				linkDir := filepath.Join(r.bundleDir, "dir-internal")
+				mustSymlink(t, r.subdir, linkDir)
+				targetFile := filepath.Base(r.validRel)
+				if _, err := r.read("dir-internal/" + targetFile); !errors.Is(err, ErrPathTraversal) {
+					t.Fatalf("read(dir-internal/%s) err = %v, want ErrPathTraversal", targetFile, err)
+				}
+			})
+		})
+	}
 }
