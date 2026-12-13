@@ -21,6 +21,7 @@ import * as api from "@/lib/api";
 import { decodeBase64 } from "@/lib/api/actions";
 import { hostRuntime } from "@/lib/plugins/host-runtime";
 import { pluginPanels } from "@/lib/plugins/panels";
+import { streamIterable } from "@/lib/plugins/stream-iterable";
 
 function degradedPluginMessage(plugin: api.Plugin): string {
   const cond = plugin.status.conditions?.find(
@@ -108,12 +109,6 @@ export function useLoadedPluginEntries(
 
 // ─── Stream Action AsyncIterable Adapter ────────────────────────────
 
-interface StreamQueueItem {
-  done: boolean;
-  value?: PluginStreamEvent<unknown>;
-  error?: unknown;
-}
-
 function createStreamIterable(
   project: string,
   env: string,
@@ -122,86 +117,33 @@ function createStreamIterable(
   args: StreamActionBridgeArgs,
   onUnavailable: (err: api.PluginUnavailableError) => void,
 ): AsyncIterable<PluginStreamEvent<unknown>> {
-  return {
-    [Symbol.asyncIterator]() {
-      const queue: StreamQueueItem[] = [];
-      let waiting: ((item: StreamQueueItem) => void) | null = null;
-      let finished = false;
-
-      const push = (item: StreamQueueItem) => {
-        if (finished && item.done) return;
-        if (item.done || item.error !== undefined) {
-          finished = true;
-        }
-        if (waiting) {
-          const resolve = waiting;
-          waiting = null;
-          resolve(item);
-        } else {
-          queue.push(item);
-        }
-      };
-
-      void api.actions
-        .streamAction(
-          project,
-          env,
-          component,
-          plugin,
-          args.actionId,
-          args.payload,
-          args.signal,
-          (ev) => {
-            push({
-              done: false,
-              value: {
-                event: ev.event,
-                data: ev.data,
-                binaryChunk: ev.binaryBase64
-                  ? decodeBase64(ev.binaryBase64)
-                  : undefined,
-              },
-            });
-          },
-        )
-        .then(() => {
-          push({ done: true });
-        })
-        .catch((err: unknown) => {
-          if (err instanceof api.PluginUnavailableError) {
-            onUnavailable(err);
-          }
-          push({ done: true, error: err });
-        });
-
-      const next = async (): Promise<
-        IteratorResult<PluginStreamEvent<unknown>>
-      > => {
-        const item =
-          queue.length > 0
-            ? queue.shift()
-            : await new Promise<StreamQueueItem>((resolve) => {
-                waiting = resolve;
-              });
-        if (!item) return { done: true, value: undefined };
-        if (item.error !== undefined) {
-          throw item.error;
-        }
-        if (item.done || !item.value) {
-          return { done: true, value: undefined };
-        }
-        return { done: false, value: item.value };
-      };
-
-      return {
-        next,
-        return: async () => {
-          finished = true;
-          return { done: true, value: undefined };
+  return streamIterable.create({
+    signal: args.signal,
+    start: (signal, onEvent) =>
+      api.actions.streamAction(
+        project,
+        env,
+        component,
+        plugin,
+        args.actionId,
+        args.payload,
+        signal,
+        (ev) => {
+          onEvent({
+            event: ev.event,
+            data: ev.data,
+            binaryChunk: ev.binaryBase64
+              ? decodeBase64(ev.binaryBase64)
+              : undefined,
+          });
         },
-      };
+      ),
+    onError: (err) => {
+      if (err instanceof api.PluginUnavailableError) {
+        onUnavailable(err);
+      }
     },
-  };
+  });
 }
 
 function PluginPanelSkeleton({ title }: { title: string }) {
