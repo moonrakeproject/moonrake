@@ -68,17 +68,28 @@ function normalizeRelativeAssetPath(raw: string, label: string): string {
   return segments.join("/");
 }
 
+function trimDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "-") {
+    start += 1;
+  }
+  while (end > start && value[end - 1] === "-") {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
 function sanitizeChartSlug(chart: string, version: string): string {
-  const withoutScheme = chart.replace(/^oci:\/\//, "");
+  const withoutScheme = chart.startsWith("oci://") ? chart.slice(6) : chart;
   const lastSegment =
     withoutScheme
       .split("/")
       .filter((s) => s.length > 0)
       .at(-1) ?? "chart";
-  const slug = `${lastSegment}-${version}`
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const slug = trimDashes(
+    `${lastSegment}-${version}`.toLowerCase().replace(/[^a-z0-9._-]+/g, "-"),
+  );
   return slug.length > 0 ? slug : "chart";
 }
 
