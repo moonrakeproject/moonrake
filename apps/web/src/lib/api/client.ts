@@ -1,4 +1,4 @@
-import { ApiError } from "./errors";
+import { ApiError } from "./errors.ts";
 import type { ErrorCode } from "./types";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -20,16 +20,24 @@ function toErrorCode(value: unknown): ErrorCode {
   }
 }
 
-type UnauthorizedHandler = () => void;
+export type UnauthorizedHandler = () => void;
 
 let onUnauthorized: UnauthorizedHandler | undefined;
 
 /**
  * Registers what happens when the session has expired: a 401 from any API
- * call outside /auth.
+ * call outside /auth. Pass `undefined` to clear the handler, or call the
+ * returned cleanup function to unregister this handler if it is still active.
  */
-export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
+export function setUnauthorizedHandler(
+  handler: UnauthorizedHandler | undefined,
+): () => void {
   onUnauthorized = handler;
+  return () => {
+    if (handler !== undefined && onUnauthorized === handler) {
+      onUnauthorized = undefined;
+    }
+  };
 }
 
 export function notifyUnauthorized() {
