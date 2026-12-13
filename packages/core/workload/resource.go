@@ -275,6 +275,9 @@ func RenderOutputsWithFacts(args RenderOutputsWithFactsArgs) (*OutputsResult, er
 	if baseData == nil {
 		baseData = map[string]any{}
 	}
+	if len(args.Secrets) > 0 {
+		baseData["secrets"] = maps.Clone(args.Secrets)
+	}
 	if len(args.ResourceFacts) > 0 {
 		baseData["resource"] = maps.Clone(args.ResourceFacts)
 	}
