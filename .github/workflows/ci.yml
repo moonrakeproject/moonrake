@@ -14,9 +14,148 @@ permissions:
   contents: read
 
 jobs:
-  ci:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      operator: ${{ steps.filter.outputs.operator }}
+      operator_e2e: ${{ steps.filter.outputs.operator_e2e }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            {
+              echo "go=true"
+              echo "operator=true"
+              echo "operator_e2e=true"
+              echo "e2e=true"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "${BASE_SHA}...HEAD")"
+          if [[ -z "${changed}" ]]; then
+            {
+              echo "go=true"
+              echo "operator=true"
+              echo "operator_e2e=true"
+              echo "e2e=true"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          go=false
+          operator=false
+          operator_e2e=false
+          e2e=false
+
+          while IFS= read -r file; do
+            [[ -z "${file}" ]] && continue
+            case "${file}" in
+              .github/workflows/ci.yml|go.work|go.work.sum|mise.toml|.dockerignore)
+                go=true; operator=true; operator_e2e=true; e2e=true ;;
+              package.json|pnpm-lock.yaml|pnpm-workspace.yaml|nx.json)
+                e2e=true ;;
+              hack/*)
+                operator_e2e=true; e2e=true ;;
+              packages/core/*|state/crd/*|runtimes/kubernetes/*)
+                go=true; operator=true; operator_e2e=true; e2e=true ;;
+              apps/server/*|proto/*)
+                go=true; e2e=true ;;
+              apps/marketing/*|apps/docs/*|.agents/*|LICENSE|*.md)
+                # Docs/marketing/root markdown changes do not need cluster E2E.
+                if [[ "${file}" == */* && "${file}" != apps/marketing/* && "${file}" != apps/docs/* && "${file}" != .agents/* ]]; then
+                  e2e=true
+                fi ;;
+              *)
+                e2e=true ;;
+            esac
+          done <<< "${changed}"
+
+          {
+            echo "go=${go}"
+            echo "operator=${operator}"
+            echo "operator_e2e=${operator_e2e}"
+            echo "e2e=${e2e}"
+          } >> "${GITHUB_OUTPUT}"
+
+  ci-go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: runtimes/kubernetes/go.mod
+          cache: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('packages/core/go.sum', 'state/crd/go.sum', 'runtimes/kubernetes/go.sum', 'apps/server/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gocache
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-ci-go-${{ hashFiles('packages/core/go.sum', 'state/crd/go.sum', 'runtimes/kubernetes/go.sum', 'apps/server/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-gocache-ci-go-${{ hashFiles('packages/core/go.sum', 'state/crd/go.sum', 'runtimes/kubernetes/go.sum', 'apps/server/go.sum') }}-
+            ${{ runner.os }}-gocache-ci-go-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtimes/kubernetes/bin
+          key: ${{ runner.os }}-k8s-tools-${{ hashFiles('runtimes/kubernetes/go.mod', 'runtimes/kubernetes/Makefile') }}
+
+      - name: Setup envtest binaries
+        working-directory: runtimes/kubernetes
+        run: make setup-envtest
+
+      - name: Go vet all modules
+        run: go vet ./packages/core/... ./state/crd/... ./runtimes/kubernetes/... ./apps/server/...
+
+      - name: Go test packages/core, state/crd, runtimes/kubernetes, and apps/server
+        run: go test -race -count=1 ./packages/core/... ./state/crd/... ./runtimes/kubernetes/... ./apps/server/...
+
+      - name: Build Go binaries
+        run: go build ./packages/core/... ./state/crd/... ./apps/server/cmd/server
+
+      - name: Build and lint operator
+        if: needs.changes.outputs.operator == 'true'
+        working-directory: runtimes/kubernetes
+        run: make build lint
+
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gocache-ci-go-${{ hashFiles('packages/core/go.sum', 'state/crd/go.sum', 'runtimes/kubernetes/go.sum', 'apps/server/go.sum') }}-${{ github.sha }}
+
+  ci-js:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -33,40 +172,63 @@ jobs:
           node-version-file: package.json
           cache: pnpm
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: nxcache
         with:
-          go-version-file: runtimes/kubernetes/go.mod
-          cache-dependency-path: |
-            packages/core/go.sum
-            state/crd/go.sum
-            runtimes/kubernetes/go.sum
-            apps/server/go.sum
-
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+          path: .nx/cache
+          key: ${{ runner.os }}-nx-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-nx-${{ hashFiles('pnpm-lock.yaml') }}-
+            ${{ runner.os }}-nx-
 
       - run: pnpm install --frozen-lockfile
 
       - name: Build internal SDK/UI/CLI packages and link workspace bins
         run: |
-          pnpm --filter @moonrake/plugin --filter @moonrake/kubernetes --filter @moonrake/ui --filter @moonrake/cli build
+          pnpm nx run-many -t build -p @moonrake/plugin @moonrake/kubernetes @moonrake/ui @moonrake/cli
           pnpm install --offline --frozen-lockfile
-
-      - name: Setup envtest binaries
-        working-directory: runtimes/kubernetes
-        run: make setup-envtest
-
-      - name: Go vet all modules
-        run: go vet ./packages/core/... ./state/crd/... ./runtimes/kubernetes/... ./apps/server/...
-
-      - name: Go test packages/core, state/crd, runtimes/kubernetes, and apps/server
-        run: |
-          go test -race -count=1 ./packages/core/... ./state/crd/... ./runtimes/kubernetes/... ./apps/server/...
 
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
 
-      - run: pnpm nx affected -t lint -t build -t test --parallel=3
+      - run: >-
+          pnpm nx affected -t lint -t build -t test
+          --exclude='@moonrake/core,@moonrake/state-crd,@moonrake/runtime-kubernetes,@moonrake/server'
+          --parallel=4
+
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nxcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .nx/cache
+          key: ${{ runner.os }}-nx-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+
+  ci:
+    needs: [changes, ci-go, ci-js]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify CI jobs
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          GO_RESULT: ${{ needs.ci-go.result }}
+          JS_RESULT: ${{ needs.ci-js.result }}
+        run: |
+          if [[ "${CHANGES_RESULT}" != "success" ]]; then
+            echo "::error::changes job failed (${CHANGES_RESULT})"
+            exit 1
+          fi
+          if [[ "${GO_RESULT}" != "success" && "${GO_RESULT}" != "skipped" ]]; then
+            echo "::error::ci-go job failed (${GO_RESULT})"
+            exit 1
+          fi
+          if [[ "${JS_RESULT}" != "success" ]]; then
+            echo "::error::ci-js job failed (${JS_RESULT})"
+            exit 1
+          fi
 
   operator-e2e:
+    needs: changes
+    if: needs.changes.outputs.operator_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -77,27 +239,45 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: runtimes/kubernetes/go.mod
-          cache-dependency-path: |
-            packages/core/go.sum
-            state/crd/go.sum
-            runtimes/kubernetes/go.sum
+          cache: false
 
-      - name: install kind
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('packages/core/go.sum', 'state/crd/go.sum', 'runtimes/kubernetes/go.sum', 'apps/server/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/kind
+          key: ${{ runner.os }}-kind-${{ hashFiles('hack/kind.env', 'runtimes/kubernetes/go.mod') }}
+
+      - name: Install kind
         run: |
-          source hack/kind.env
-          go install "sigs.k8s.io/kind@${KIND_VERSION}"
+          if ! command -v kind >/dev/null 2>&1; then
+            source hack/kind.env
+            go install "sigs.k8s.io/kind@${KIND_VERSION}"
+          fi
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      - name: lint chart
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Lint chart
         working-directory: runtimes/kubernetes
         run: make chart-lint
 
-      - name: install on kind and deploy the samples
+      - name: Install on kind and deploy the samples
         working-directory: runtimes/kubernetes
+        env:
+          DOCKER_BUILD_GHA_CACHE: "1"
+          DOCKER_BUILD_GHA_CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
         run: make e2e
 
   e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -115,35 +295,67 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/server/go.mod
-          cache-dependency-path: |
-            packages/core/go.sum
-            state/crd/go.sum
-            runtimes/kubernetes/go.sum
-            apps/server/go.sum
+          cache: false
 
-      - name: install kind
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('packages/core/go.sum', 'state/crd/go.sum', 'runtimes/kubernetes/go.sum', 'apps/server/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/kind
+          key: ${{ runner.os }}-kind-${{ hashFiles('hack/kind.env', 'runtimes/kubernetes/go.mod') }}
+
+      - name: Install kind
         run: |
-          source hack/kind.env
-          go install "sigs.k8s.io/kind@${KIND_VERSION}"
+          if ! command -v kind >/dev/null 2>&1; then
+            source hack/kind.env
+            go install "sigs.k8s.io/kind@${KIND_VERSION}"
+          fi
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - run: pnpm install --frozen-lockfile
 
-      - name: build plugin sdk & cli
+      - name: Build plugin SDK & CLI
         run: pnpm --filter @moonrake/plugin --filter @moonrake/kubernetes --filter @moonrake/cli build
 
-      - name: start kind cluster + operator + local plugin registry
+      - name: Start kind cluster + operator + local plugin registry
+        env:
+          DOCKER_BUILD_GHA_CACHE: "1"
+          DOCKER_BUILD_GHA_CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
         run: bash hack/cluster.sh deploy --ui --dex --plugins
 
-      - run: pnpm --dir e2e exec playwright install --with-deps chromium
+      - id: playwright-version
+        run: echo "version=$(node -p "require('./e2e/node_modules/@playwright/test/package.json').version")" >> "${GITHUB_OUTPUT}"
 
-      - name: run e2e
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-shell-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium shell
+        env:
+          PW_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          if [[ "${PW_CACHE_HIT}" == "true" ]]; then
+            pnpm --dir e2e exec playwright install-deps chromium-headless-shell
+          else
+            pnpm --dir e2e exec playwright install --only-shell --with-deps chromium
+          fi
+
+      - name: Run E2E
         env:
           E2E_PLUGIN_REGISTRY: registry.moonrake-e2e.svc.cluster.local:5000
         run: pnpm test:e2e
 
-      - name: upload playwright traces
+      - name: Upload Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
