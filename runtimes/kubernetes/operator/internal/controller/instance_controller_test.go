@@ -479,6 +479,113 @@ func TestPullSecretScopes(t *testing.T) {
 	}
 }
 
+func TestPullSecretCleanup(t *testing.T) {
+	newProject(t, "regc", "staging")
+	shared := dockerSecret(testOptions.OperatorNamespace, "regc-shared-pull", map[string]string{
+		v1alpha1.AnnotationAllowedProjects: "regc",
+	})
+	create(t, shared)
+	pushImage(t, "regc/api")
+	comp := newComponent(t, "api", "regc", "regc/api", "main", func(c *v1alpha1.Component) {
+		c.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{
+			Name:  shared.Name,
+			Scope: v1alpha1.RegistryCluster,
+		}
+	})
+
+	pullObj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "regc-staging", Name: "api-pull"}}
+	eventually(t, func() error {
+		d, err := deployment("regc-staging", "api")
+		if err != nil {
+			return err
+		}
+		if len(d.Spec.Template.Spec.ImagePullSecrets) != 1 || d.Spec.Template.Spec.ImagePullSecrets[0].Name != "api-pull" {
+			return fmt.Errorf("imagePullSecrets = %v", d.Spec.Template.Spec.ImagePullSecrets)
+		}
+		var copied corev1.Secret
+		return k8s.Get(t.Context(), client.ObjectKeyFromObject(pullObj), &copied)
+	})
+
+	t.Run("revoking project access deletes instance pull secret", func(t *testing.T) {
+		var cur corev1.Secret
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(shared), &cur); err != nil {
+			t.Fatal(err)
+		}
+		patch := client.MergeFrom(cur.DeepCopy())
+		cur.Annotations[v1alpha1.AnnotationAllowedProjects] = "other"
+		if err := k8s.Patch(t.Context(), &cur, patch); err != nil {
+			t.Fatal(err)
+		}
+		touch(t, comp)
+
+		eventually(t, instanceStatus("regc-staging", "api", func(inst *v1alpha1.Instance) error {
+			return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPullSecretNotAllowed)
+		}))
+		eventually(t, gone(pullObj))
+	})
+
+	t.Run("clearing pullSecret deletes instance pull secret and deployment imagePullSecrets", func(t *testing.T) {
+		// Re-grant access so <instance>-pull is recreated first.
+		var cur corev1.Secret
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(shared), &cur); err != nil {
+			t.Fatal(err)
+		}
+		secPatch := client.MergeFrom(cur.DeepCopy())
+		cur.Annotations[v1alpha1.AnnotationAllowedProjects] = "regc"
+		if err := k8s.Patch(t.Context(), &cur, secPatch); err != nil {
+			t.Fatal(err)
+		}
+		touch(t, comp)
+		eventually(t, func() error {
+			var copied corev1.Secret
+			return k8s.Get(t.Context(), client.ObjectKeyFromObject(pullObj), &copied)
+		})
+
+		// Clear pullSecret on the Component.
+		var latestComp v1alpha1.Component
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(comp), &latestComp); err != nil {
+			t.Fatal(err)
+		}
+		compPatch := client.MergeFrom(latestComp.DeepCopy())
+		latestComp.Spec.Source.Config.PullSecret = nil
+		if err := k8s.Patch(t.Context(), &latestComp, compPatch); err != nil {
+			t.Fatal(err)
+		}
+
+		eventually(t, gone(pullObj))
+		eventually(t, func() error {
+			d, err := deployment("regc-staging", "api")
+			if err != nil {
+				return err
+			}
+			if len(d.Spec.Template.Spec.ImagePullSecrets) != 0 {
+				return fmt.Errorf("imagePullSecrets = %v, want empty", d.Spec.Template.Spec.ImagePullSecrets)
+			}
+			return nil
+		})
+	})
+
+	t.Run("unowned secret named <instance>-pull is preserved", func(t *testing.T) {
+		unowned := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "regc-staging", Name: "web-pull"},
+			Type:       corev1.SecretTypeOpaque,
+			Data:       map[string][]byte{"key": []byte("value")},
+		}
+		create(t, unowned)
+		pushImage(t, "regc/web")
+		newComponent(t, "web", "regc", "regc/web", "main")
+
+		eventually(t, func() error {
+			_, err := deployment("regc-staging", "web")
+			return err
+		})
+		var got corev1.Secret
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(unowned), &got); err != nil {
+			t.Fatalf("expected unowned secret web-pull to remain, got err=%v", err)
+		}
+	})
+}
+
 // pushImage pushes a new random image to repo:main and returns its digest.
 func pushImage(t *testing.T, repo string) string {
 	t.Helper()
