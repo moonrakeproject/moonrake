@@ -153,7 +153,7 @@ function isJqTruthy(value: unknown): boolean {
 }
 
 // ============================================================================
-// Secret generation (matches apps/operator/internal/workload/render.go)
+// Secret generation (matches packages/core/workload/render.go)
 // ============================================================================
 
 function randomFromAlphabet(alphabet: string, length: number): string {
