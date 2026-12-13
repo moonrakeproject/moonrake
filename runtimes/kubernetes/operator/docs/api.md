@@ -24,7 +24,7 @@ Rules:
 
 - `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')`: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
 - `size(self.metadata.name) <= 61`: name must be at most 61 characters so environment names fit in 63
-- `!(self.metadata.name in ['default', 'kube', 'moonrake']) && !self.metadata.name.startsWith('kube-') && !self.metadata.name.startsWith('moonrake-plugin-')`: name is reserved: default, kube, moonrake, kube-* and moonrake-plugin-* are reserved namespaces
+- `!(self.metadata.name in ['default', 'kube', 'moonrake', 'moonrake-plugin']) && !self.metadata.name.startsWith('kube-') && !self.metadata.name.startsWith('moonrake-plugin-')`: name is reserved: default, kube, moonrake, moonrake-plugin, kube-* and moonrake-plugin-* are reserved namespaces
 
 ### spec
 
