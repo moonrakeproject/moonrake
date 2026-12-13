@@ -485,7 +485,7 @@ export function validateMigrationJournal(
   const journal = readJournal({ pluginDir: args.pluginDir });
   if (!journal) {
     throw new CliError(
-      `Directory "migrations/" exists in "${args.pluginDir}" but "${MIGRATIONS_JOURNAL_REL_PATH}" is missing. Run "moonrake migrate" to initialize the migration journal.`,
+      `Directory "migrations/" exists in "${args.pluginDir}" but "${MIGRATIONS_JOURNAL_REL_PATH}" is missing. Run "moonrake plugin migrate" to initialize the migration journal.`,
     );
   }
 
@@ -590,13 +590,13 @@ export function validateMigrationJournal(
       });
       if (!snapshot) {
         throw new CliError(
-          `Missing schema snapshot "${snapshotRel}" for component type "${ct.id}" v${latest.schemaVersion}. Run 'moonrake migrate' to regenerate snapshots.`,
+          `Missing schema snapshot "${snapshotRel}" for component type "${ct.id}" v${latest.schemaVersion}. Run 'moonrake plugin migrate' to regenerate snapshots.`,
         );
       }
       const currentHash = hashJsonSchema(ct.settingsSchema);
       if (snapshot.hash !== currentHash) {
         throw new CliError(
-          `Schema for component type '${ct.id}' changed without a migration. Run 'moonrake migrate' and commit the generated migration.`,
+          `Schema for component type '${ct.id}' changed without a migration. Run 'moonrake plugin migrate' and commit the generated migration.`,
         );
       }
     }

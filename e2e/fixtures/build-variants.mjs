@@ -129,8 +129,8 @@ function stageEchoVariant(args) {
   pkg.version = args.version;
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
 
-  // Generate v2 snapshot with `moonrake migrate --yes`, then install the real gojq rename script.
-  runCli(["migrate", "--dir", stageDir, "--yes"], stageDir);
+  // Generate v2 snapshot with `moonrake plugin migrate --yes`, then install the real gojq rename script.
+  runCli(["plugin", "migrate", "--dir", stageDir, "--yes"], stageDir);
 
   const journalPath = join(stageDir, "migrations", "meta", "_journal.json");
   const journal = JSON.parse(readFileSync(journalPath, "utf8"));
@@ -163,7 +163,7 @@ function stageEchoVariant(args) {
 }
 
 function buildAndMaybePush(args) {
-  const cliArgs = ["build", "--dir", args.dir];
+  const cliArgs = ["plugin", "build", "--dir", args.dir];
   if (args.outDir) {
     cliArgs.push("--out", args.outDir);
   }

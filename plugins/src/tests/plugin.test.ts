@@ -19,12 +19,12 @@ describe("@moonrake/plugins manifest contract", () => {
       manifest.componentTypes.map((c) => c.id),
       [
         "app",
-        "postgres",
-        "valkey",
+        "database",
+        "kv",
         "nats",
         "clickhouse",
         "meilisearch",
-        "seaweedfs",
+        "object-storage",
         "keycloak",
       ],
     );
@@ -33,8 +33,8 @@ describe("@moonrake/plugins manifest contract", () => {
       [
         "overview",
         "deployments",
-        "postgres-sql-console",
-        "postgres-tables",
+        "database-sql-console",
+        "database-tables",
         "keys",
         "streams",
         "clickhouse-sql-console",

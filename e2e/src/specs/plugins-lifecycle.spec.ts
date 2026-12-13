@@ -1,4 +1,3 @@
-import { BASE_URL } from "../../config.ts";
 import { api, expect, k8s, plugins, test } from "../lib/index.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,7 +52,7 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
     "Set E2E_PLUGIN_REGISTRY (e.g. registry.moonrake-e2e.svc.cluster.local:5000) to run OCI plugin lifecycle specs.",
   );
 
-  test("install via UI and CLI, verify hardened backend, wire echo-a -> echo-b, mask secrets, and safe/force remove", async ({
+  test("install via UI and API, verify hardened backend, wire echo-a -> echo-b, mask secrets, and safe/force remove", async ({
     page,
     request,
     slug,
@@ -81,13 +80,6 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
         k8s.plugins.pluginNamespace("broken"),
       );
     }
-
-    const adminAuth = await api.mintCliToken(request);
-    const cli = plugins.createCliWorkspace({
-      serverUrl: BASE_URL,
-      auth: adminAuth,
-      context: { project: slug, environment: "production" },
-    });
 
     try {
       await api.createProject(request, slug);
@@ -150,28 +142,21 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
         expect(bindings).toHaveLength(0);
       });
 
-      await test.step("install broken plugin via CLI and list installed plugins", async () => {
-        const installRes = await plugins.runCli({
-          workspace: cli,
-          args: ["plugin", "install", brokenRef, "--yes", "--json"],
+      await test.step("install broken plugin via API and list installed plugins", async () => {
+        const installed = await api.plugins.install(request, {
+          name: "broken",
+          ref: brokenRef,
+          approvedCapabilities: [],
         });
-        expect(installRes.exitCode, installRes.stderr).toBe(0);
+        expect(installed.ok, JSON.stringify(installed.body)).toBe(true);
 
         await k8s.plugins.waitForPluginPhase({
           name: "broken",
           phase: "Ready",
         });
 
-        const listRes = await plugins.runCli({
-          workspace: cli,
-          args: ["plugin", "list", "--json"],
-        });
-        expect(listRes.exitCode, listRes.stderr).toBe(0);
-        const listed = listRes.parseJson();
-        expect(Array.isArray(listed)).toBe(true);
-        const names = Array.isArray(listed)
-          ? listed.filter(isRecord).map((p) => readString(p, "name") ?? "")
-          : [];
+        const listed = await api.plugins.list(request);
+        const names = listed.map((p) => p.name);
         expect(names).toContain("echo");
         expect(names).toContain("broken");
       });
@@ -179,25 +164,13 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
       await test.step("deploy echo-a and echo-b wired via varRef output and verify secret masking", async () => {
         const secretToken = `e2e-secret-${slug}`;
 
-        // Create echo-a component via CLI to verify schema validation + CLI create.
-        const createEchoA = await plugins.runCli({
-          workspace: cli,
-          args: [
-            "component",
-            "create",
-            "echo-a",
-            "--plugin",
-            "echo",
-            "--type",
-            "echo",
-            "--settings",
-            JSON.stringify({ greeting: "from-a", secretToken }),
-            "--project",
-            slug,
-            "--json",
-          ],
+        await api.createPluginComponent(request, {
+          project: slug,
+          name: "echo-a",
+          plugin: "echo",
+          componentType: "echo",
+          settings: { greeting: "from-a", secretToken },
         });
-        expect(createEchoA.exitCode, createEchoA.stderr).toBe(0);
 
         // Create echo-b component wired to echo-a via ${{ echo-a.ECHO_URL }}.
         const echoAUrlRef = ["$", "{{ echo-a.ECHO_URL }}"].join("");
@@ -326,15 +299,6 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
         });
         expect(blockedApi.status).toBe(409);
 
-        // 3. Non-forced CLI remove exits non-zero and prints the dependency tree.
-        const blockedCli = await plugins.runCli({
-          workspace: cli,
-          args: ["plugin", "remove", "echo"],
-        });
-        expect(blockedCli.exitCode).not.toBe(0);
-        expect(blockedCli.stderr).toContain(slug);
-        expect(blockedCli.stderr).toContain("echo-a");
-
         // Snapshot workload pods and secrets before force removal.
         const prodNs = `${slug}-production`;
         const podsBefore = await k8s.plugins.listWorkloadPods(prodNs, "echo-a");
@@ -381,7 +345,6 @@ test.describe("plugins: lifecycle, wiring & safe removal", () => {
         );
       });
     } finally {
-      cli.cleanup();
       await api.plugins.remove(request, { name: "broken", force: true });
       await api.plugins.remove(request, { name: "echo", force: true });
     }

@@ -61,9 +61,42 @@ export const VALID_MOONRAKE_LANGUAGES: ReadonlySet<string> = new Set([
 
 export interface LoadedOutputDefinition {
   name: string;
-  value: string;
+  value?: string;
+  backends?: Record<string, JsonObject>;
   description?: string;
   sensitive?: boolean;
+}
+
+export interface LoadedRuntimeLocalAsset {
+  kind: "file" | "dir";
+  path: string;
+  dest: string;
+}
+
+export interface LoadedRuntimeRemoteHelmAsset {
+  kind: "helm-remote";
+  chart: string;
+  repo?: string;
+  version: string;
+  dest: string;
+}
+
+export type LoadedRuntimeAssetSource =
+  | LoadedRuntimeLocalAsset
+  | LoadedRuntimeRemoteHelmAsset;
+
+export interface LoadedProvisionDefinition {
+  id?: string;
+  displayName?: string;
+  description?: string;
+  runtime?: string;
+  workload?: JsonObject;
+  resource?: JsonObject;
+  config?: JsonObject;
+  settingsSchema?: JsonObject;
+  rawSettings?: unknown;
+  outputs?: LoadedOutputDefinition[];
+  assets?: LoadedRuntimeAssetSource[];
 }
 
 export interface LoadedComponentTypeDefinition {
@@ -73,6 +106,7 @@ export interface LoadedComponentTypeDefinition {
   icon?: string;
   schemaVersion: number;
   workload?: JsonObject;
+  provisions?: LoadedProvisionDefinition[];
   settingsSchema: JsonObject;
   rawSettings?: unknown;
   outputs: LoadedOutputDefinition[];
@@ -144,8 +178,11 @@ export interface BuiltPluginManifest {
   uiEntry?: string;
   componentTypes: (Omit<
     LoadedComponentTypeDefinition,
-    "rawSettings" | "workload"
-  > & { workload: JsonObject })[];
+    "rawSettings" | "workload" | "provisions"
+  > & {
+    workload?: JsonObject;
+    provisions?: Omit<LoadedProvisionDefinition, "assets" | "rawSettings">[];
+  })[];
   panels: LoadedPanelDefinition[];
   actions: LoadedActionDefinition[];
   capabilities?: string[];
@@ -613,14 +650,110 @@ function parseOutputs(raw: unknown): LoadedOutputDefinition[] {
     if (!name) {
       continue;
     }
-    const value = readString(item, "value") ?? "";
+    const value = readString(item, "value");
     const description = readString(item, "description");
     const sensitive = readBoolean(item, "sensitive");
+    let backends: Record<string, JsonObject> | undefined;
+    const rawBackends = item["backends"];
+    if (isRecord(rawBackends)) {
+      const parsedBackends: Record<string, JsonObject> = {};
+      for (const [rt, ref] of Object.entries(rawBackends)) {
+        if (isRecord(ref)) {
+          parsedBackends[rt] = ref;
+        }
+      }
+      if (Object.keys(parsedBackends).length > 0) {
+        backends = parsedBackends;
+      }
+    }
     out.push({
       name,
-      value,
+      ...(value !== undefined ? { value } : {}),
+      ...(backends !== undefined ? { backends } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(sensitive !== undefined ? { sensitive } : {}),
+    });
+  }
+  return out;
+}
+
+function parseRuntimeAssets(raw: unknown): LoadedRuntimeAssetSource[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: LoadedRuntimeAssetSource[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const kind = readString(item, "kind");
+    const dest = readString(item, "dest");
+    if (!kind || !dest) {
+      continue;
+    }
+    if (kind === "file" || kind === "dir") {
+      const assetPath = readString(item, "path");
+      if (assetPath) {
+        out.push({ kind, path: assetPath, dest });
+      }
+    } else if (kind === "helm-remote") {
+      const chart = readString(item, "chart");
+      const version = readString(item, "version");
+      const repo = readString(item, "repo");
+      if (chart && version) {
+        out.push({
+          kind: "helm-remote",
+          chart,
+          ...(repo !== undefined ? { repo } : {}),
+          version,
+          dest,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function parseProvisions(
+  raw: unknown,
+  compileSettings?: CompileSettingsSchemaFn,
+): LoadedProvisionDefinition[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: LoadedProvisionDefinition[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const id = readString(item, "id");
+    const displayName = readString(item, "displayName");
+    const description = readString(item, "description");
+    const runtime = readString(item, "runtime");
+    const workload = isRecord(item["workload"]) ? item["workload"] : undefined;
+    const resource = isRecord(item["resource"]) ? item["resource"] : undefined;
+    const config = isRecord(item["config"]) ? item["config"] : undefined;
+    const hasOwnSettings =
+      item["settings"] !== undefined || isRecord(item["settingsSchema"]);
+    const settingsSchema = hasOwnSettings
+      ? parseSettingsSchema(item, compileSettings)
+      : undefined;
+    const outputs = parseOutputs(item["outputs"]);
+    const assets = parseRuntimeAssets(item["assets"]);
+    out.push({
+      ...(id !== undefined ? { id } : {}),
+      ...(displayName !== undefined ? { displayName } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(runtime !== undefined ? { runtime } : {}),
+      ...(workload !== undefined ? { workload } : {}),
+      ...(resource !== undefined ? { resource } : {}),
+      ...(config !== undefined ? { config } : {}),
+      ...(settingsSchema !== undefined ? { settingsSchema } : {}),
+      ...(item["settings"] !== undefined
+        ? { rawSettings: item["settings"] }
+        : {}),
+      ...(outputs.length > 0 ? { outputs } : {}),
+      ...(assets.length > 0 ? { assets } : {}),
     });
   }
   return out;
@@ -709,6 +842,7 @@ function parsePluginObject(
       const schemaVersion = readNumber(item, "schemaVersion") ?? 1;
       const rawWorkload = item["workload"];
       const workload = isRecord(rawWorkload) ? rawWorkload : undefined;
+      const provisions = parseProvisions(item["provisions"], compileSettings);
       componentTypes.push({
         id,
         displayName: ctDisplayName,
@@ -716,6 +850,7 @@ function parsePluginObject(
         ...(icon !== undefined ? { icon } : {}),
         schemaVersion,
         ...(workload !== undefined ? { workload } : {}),
+        ...(provisions.length > 0 ? { provisions } : {}),
         settingsSchema: parseSettingsSchema(item, compileSettings),
         ...(item["settings"] !== undefined
           ? { rawSettings: item["settings"] }
@@ -1064,10 +1199,7 @@ export function buildPluginManifest(
       : undefined;
 
   const componentTypeIds = new Set<string>();
-  const componentTypes: (Omit<
-    LoadedComponentTypeDefinition,
-    "rawSettings" | "workload"
-  > & { workload: JsonObject })[] = [];
+  const componentTypes: BuiltPluginManifest["componentTypes"] = [];
   for (const ct of plugin.componentTypes) {
     assertDns1035Label(ct.id, "componentType id");
     if (componentTypeIds.has(ct.id)) {
@@ -1081,20 +1213,26 @@ export function buildPluginManifest(
         `componentType "${ct.id}" schemaVersion must be a positive integer.`,
       );
     }
-    if (!ct.workload) {
-      throw new CliError(`componentType "${ct.id}" workload is required.`);
-    }
-    const workloadKind = readString(ct.workload, "kind");
-    if (!workloadKind || !VALID_WORKLOAD_KINDS.has(workloadKind)) {
+    const hasProvisions =
+      ct.provisions !== undefined && ct.provisions.length > 0;
+    if (!hasProvisions && !ct.workload) {
       throw new CliError(
-        `componentType "${ct.id}" workload.kind must be "stateless" or "stateful".`,
+        `componentType "${ct.id}" requires either workload or provisions.`,
       );
     }
-    const workloadImage = readString(ct.workload, "image");
-    if (!workloadImage || workloadImage.trim().length === 0) {
-      throw new CliError(
-        `componentType "${ct.id}" workload.image must be non-empty.`,
-      );
+    if (!hasProvisions && ct.workload) {
+      const workloadKind = readString(ct.workload, "kind");
+      if (!workloadKind || !VALID_WORKLOAD_KINDS.has(workloadKind)) {
+        throw new CliError(
+          `componentType "${ct.id}" workload.kind must be "stateless" or "stateful".`,
+        );
+      }
+      const workloadImage = readString(ct.workload, "image");
+      if (!workloadImage || workloadImage.trim().length === 0) {
+        throw new CliError(
+          `componentType "${ct.id}" workload.image must be non-empty.`,
+        );
+      }
     }
     const outputNames = new Set<string>();
     for (const out of ct.outputs) {
@@ -1108,20 +1246,35 @@ export function buildPluginManifest(
           `Duplicate output name "${out.name}" in componentType "${ct.id}".`,
         );
       }
-      if (out.value.trim().length === 0) {
+      const hasValue =
+        typeof out.value === "string" && out.value.trim().length > 0;
+      const hasBackends =
+        out.backends !== undefined && Object.keys(out.backends).length > 0;
+      if (!hasValue && !hasBackends) {
         throw new CliError(
-          `componentType "${ct.id}" output "${out.name}" value must be non-empty.`,
+          `componentType "${ct.id}" output "${out.name}" value must be non-empty (or specify backends).`,
         );
       }
       outputNames.add(out.name);
     }
+    const serializedProvisions = hasProvisions
+      ? ct.provisions?.map(
+          ({ assets: _assets, rawSettings: _rawSettings, ...rest }) => ({
+            ...rest,
+          }),
+        )
+      : undefined;
     componentTypes.push({
       id: ct.id,
       displayName: ct.displayName,
       ...(ct.description !== undefined ? { description: ct.description } : {}),
       ...(ct.icon !== undefined ? { icon: ct.icon } : {}),
       schemaVersion: resolvedVersion,
-      workload: ct.workload,
+      ...(serializedProvisions !== undefined
+        ? { provisions: serializedProvisions }
+        : ct.workload !== undefined
+          ? { workload: ct.workload }
+          : {}),
       settingsSchema: ct.settingsSchema,
       outputs: ct.outputs.map((o) => ({ ...o })),
     });

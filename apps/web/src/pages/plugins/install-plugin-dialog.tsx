@@ -178,13 +178,22 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
   };
 
   const handleConfirm = async () => {
-    if (!inspectResult || !inspectResult.compatible) return;
+    if (
+      !inspectResult ||
+      !inspectResult.compatible ||
+      inspectResult.runtimeCompatible === false
+    ) {
+      return;
+    }
 
     const cleanSecret = pullSecretName.trim();
     const cleanScope: api.PluginScope =
       scope.type === "Projects"
         ? { type: "Projects", projects: scope.projects ?? [] }
         : { type: "Cluster" };
+    const runtimePerms = inspectResult.declaredRuntimePermissions;
+    const hasRuntimePerms =
+      runtimePerms !== undefined && Object.keys(runtimePerms).length > 0;
 
     try {
       if (isUpdate && existingPlugin) {
@@ -196,6 +205,9 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           clearPullSecret: hadPullSecret && !cleanSecret ? true : undefined,
           scope: cleanScope,
           approvedCapabilities: inspectResult.declaredCapabilities,
+          ...(hasRuntimePerms
+            ? { approvedRuntimePermissions: runtimePerms }
+            : {}),
         });
         toast.success(`Updated plugin ${existingPlugin.name}`);
       } else {
@@ -206,6 +218,9 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           scope: cleanScope,
           enabled: true,
           approvedCapabilities: inspectResult.declaredCapabilities,
+          ...(hasRuntimePerms
+            ? { approvedRuntimePermissions: runtimePerms }
+            : {}),
         });
         toast.success(`Installed plugin ${inspectResult.name}`);
       }
@@ -351,15 +366,33 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
   const actions = inspectResult.actions ?? [];
   const declaredCapabilities = inspectResult.declaredCapabilities ?? [];
   const addedCapabilities = inspectResult.addedCapabilities ?? [];
+  const declaredRuntimePermissions =
+    inspectResult.declaredRuntimePermissions ?? {};
+  const addedRuntimePermissions = inspectResult.addedRuntimePermissions ?? {};
+  const runtimePermissionEntries = Object.entries(
+    declaredRuntimePermissions,
+  ).filter(([, perms]) => perms.length > 0);
+  const totalDeclaredRuntimePermissions = runtimePermissionEntries.reduce(
+    (sum, [, perms]) => sum + perms.length,
+    0,
+  );
+  const totalAddedRuntimePermissions = Object.values(
+    addedRuntimePermissions,
+  ).reduce((sum, perms) => sum + perms.length, 0);
+
+  const isRuntimeCompatible = inspectResult.runtimeCompatible !== false;
 
   const requiresApproval = isUpdate
     ? addedCapabilities.length > 0 ||
+      totalAddedRuntimePermissions > 0 ||
       (existingPlugin?.status.phase === "PendingApproval" &&
-        declaredCapabilities.length > 0)
-    : declaredCapabilities.length > 0;
+        (declaredCapabilities.length > 0 ||
+          totalDeclaredRuntimePermissions > 0))
+    : declaredCapabilities.length > 0 || totalDeclaredRuntimePermissions > 0;
 
   const canConfirm =
     inspectResult.compatible &&
+    isRuntimeCompatible &&
     (!requiresApproval || approved) &&
     !isSubmitting;
 
@@ -411,6 +444,23 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
               <p>
                 {inspectResult.incompatibleReason ||
                   `Plugin API version ${inspectResult.pluginApiVersion} is not compatible with this Moonrake installation.`}
+              </p>
+            </div>
+          </div>
+        ) : !isRuntimeCompatible ? (
+          <div
+            className="flex items-start gap-2.5 rounded-lg border border-severity-critical/35 bg-severity-critical/10 px-3 py-2.5 text-xs text-severity-critical-text"
+            data-testid="plugin-runtime-incompatible-banner"
+          >
+            <ShieldWarning weight="regular" className="mt-0.5 size-4 shrink-0" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">Incompatible runtime</p>
+              <p>
+                This plugin does not support the active runtime (
+                <code className="font-mono">
+                  {inspectResult.runtimeName ?? "current"}
+                </code>
+                ).
               </p>
             </div>
           </div>
@@ -483,32 +533,46 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
                     <span>Component types ({componentTypes.length})</span>
                   </div>
                   <div className="space-y-1.5">
-                    {componentTypes.map((ct) => (
-                      <div
-                        key={ct.id}
-                        className="flex items-baseline justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium text-foreground">
-                            {ct.displayName}
-                          </span>{" "}
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {ct.id}
-                          </span>
-                          {ct.description && (
-                            <p className="text-[11px] text-muted-foreground">
-                              {ct.description}
-                            </p>
-                          )}
+                    {componentTypes.map((ct) => {
+                      const runtimes = ct.supportedRuntimes ?? [];
+                      const isPortable =
+                        runtimes.length === 0 ||
+                        runtimes.includes("*") ||
+                        Boolean(ct.coreResource);
+                      return (
+                        <div
+                          key={ct.id}
+                          className="flex items-baseline justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-foreground">
+                              {ct.displayName}
+                            </span>{" "}
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {ct.id}
+                            </span>
+                            {ct.description && (
+                              <p className="text-[11px] text-muted-foreground">
+                                {ct.description}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <MonoChip tone={isPortable ? "muted" : "warning"}>
+                              {isPortable
+                                ? "Portable"
+                                : `${runtimes.join(", ")} only`}
+                            </MonoChip>
+                            {ct.outputs && ct.outputs.length > 0 && (
+                              <MonoChip tone="muted">
+                                {ct.outputs.length}{" "}
+                                {ct.outputs.length === 1 ? "output" : "outputs"}
+                              </MonoChip>
+                            )}
+                          </div>
                         </div>
-                        {ct.outputs && ct.outputs.length > 0 && (
-                          <MonoChip tone="muted" className="shrink-0">
-                            {ct.outputs.length}{" "}
-                            {ct.outputs.length === 1 ? "output" : "outputs"}
-                          </MonoChip>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -594,7 +658,46 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
           />
         </div>
 
-        {requiresApproval && inspectResult.compatible && (
+        {runtimePermissionEntries.length > 0 && (
+          <div className="space-y-2" data-testid="plugin-runtime-permissions">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground/80">
+                Runtime resource permissions
+              </h3>
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                {totalDeclaredRuntimePermissions}{" "}
+                {totalDeclaredRuntimePermissions === 1
+                  ? "resource"
+                  : "resources"}
+              </span>
+            </div>
+            <div className="space-y-2 rounded-lg border border-border bg-surface/70 p-3 text-xs">
+              {runtimePermissionEntries.map(([rt, perms]) => {
+                const addedSet = new Set(addedRuntimePermissions[rt] ?? []);
+                return (
+                  <div key={rt} className="space-y-1.5">
+                    <div className="font-medium capitalize text-foreground">
+                      {rt} custom resources
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {perms.map((perm) => (
+                        <MonoChip
+                          key={perm}
+                          tone={addedSet.has(perm) ? "warning" : "muted"}
+                        >
+                          {perm}
+                          {isUpdate && addedSet.has(perm) ? " (new)" : ""}
+                        </MonoChip>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {requiresApproval && inspectResult.compatible && isRuntimeCompatible && (
           <div
             className="rounded-lg border border-border bg-surface/70 p-3 transition-colors hover:border-border-strong"
             data-testid="plugin-approve-permissions-label"
@@ -605,7 +708,11 @@ function InstallPluginFlow({ existingPlugin, onClose }: InstallPluginFlowArgs) {
               disabled={isSubmitting}
               data-testid="plugin-approve-permissions-checkbox"
               containerClassName="w-full"
-              label="I approve these platform capabilities"
+              label={
+                totalDeclaredRuntimePermissions > 0
+                  ? "I approve these platform capabilities and runtime resource permissions"
+                  : "I approve these platform capabilities"
+              }
             />
           </div>
         )}

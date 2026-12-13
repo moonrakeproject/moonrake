@@ -125,7 +125,10 @@ deploy() {
 
   local plugin_args=()
   if [ "${use_plugins}" = true ]; then
-    plugin_args=(--set plugins.ociInsecure=true)
+    plugin_args=(
+      --set plugins.ociInsecure=true
+      --set plugins.builtin.enabled=false
+    )
   fi
 
   # Helm installs CRDs only on first install; apply them so reruns upgrade them.

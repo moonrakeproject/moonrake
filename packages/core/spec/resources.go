@@ -138,6 +138,7 @@ type ComponentSpec struct {
 	DisplayName   string          `json:"displayName,omitempty"`
 	Plugin        string          `json:"plugin,omitempty"`
 	ComponentType string          `json:"componentType,omitempty"`
+	Provider      string          `json:"provider,omitempty"`
 	SchemaVersion int32           `json:"schemaVersion,omitempty"`
 	Settings      json.RawMessage `json:"settings,omitempty"`
 	Source        *Source         `json:"source,omitempty"`
@@ -194,6 +195,7 @@ type Release struct {
 // InstanceSpec is the desired state of an Instance in one Environment.
 type InstanceSpec struct {
 	Component     string          `json:"component"`
+	Provider      string          `json:"provider,omitempty"`
 	Release       *Release        `json:"release,omitempty"`
 	SchemaVersion int32           `json:"schemaVersion,omitempty"`
 	Settings      json.RawMessage `json:"settings,omitempty"`
@@ -243,6 +245,7 @@ type InstanceStatus struct {
 	Digest              string                    `json:"digest,omitempty"`
 	Image               string                    `json:"image,omitempty"`
 	Phase               InstancePhase             `json:"phase,omitempty"`
+	Provider            string                    `json:"provider,omitempty"`
 	URL                 string                    `json:"url,omitempty"`
 	ReadyReplicas       int32                     `json:"readyReplicas,omitempty"`
 	LastDeployedAt      *time.Time                `json:"lastDeployedAt,omitempty"`
@@ -328,14 +331,28 @@ type PluginOutputSummary struct {
 	Sensitive   bool   `json:"sensitive,omitempty"`
 }
 
+// PluginProviderSummary summarizes one provisioning option declared by a
+// plugin component type and whether it is available on the current runtime.
+type PluginProviderSummary struct {
+	ID                string `json:"id"`
+	DisplayName       string `json:"displayName,omitempty"`
+	Description       string `json:"description,omitempty"`
+	Runtime           string `json:"runtime,omitempty"`
+	Available         bool   `json:"available"`
+	UnavailableReason string `json:"unavailableReason,omitempty"`
+}
+
 // PluginComponentTypeSummary summarizes a component type contributed by a Plugin.
 type PluginComponentTypeSummary struct {
-	ID            string                `json:"id"`
-	DisplayName   string                `json:"displayName,omitempty"`
-	Icon          string                `json:"icon,omitempty"`
-	Description   string                `json:"description,omitempty"`
-	SchemaVersion int32                 `json:"schemaVersion,omitempty"`
-	Outputs       []PluginOutputSummary `json:"outputs,omitempty"`
+	ID                string                  `json:"id"`
+	DisplayName       string                  `json:"displayName,omitempty"`
+	Icon              string                  `json:"icon,omitempty"`
+	Description       string                  `json:"description,omitempty"`
+	SchemaVersion     int32                   `json:"schemaVersion,omitempty"`
+	CoreResource      string                  `json:"coreResource,omitempty"`
+	SupportedRuntimes []string                `json:"supportedRuntimes,omitempty"`
+	Providers         []PluginProviderSummary `json:"providers,omitempty"`
+	Outputs           []PluginOutputSummary   `json:"outputs,omitempty"`
 }
 
 // PluginPanelSummary summarizes a UI panel contributed by a Plugin.
@@ -359,29 +376,31 @@ type PluginActionSummary struct {
 
 // PluginSpec is the desired state of a Plugin.
 type PluginSpec struct {
-	Ref                  string             `json:"ref"`
-	PullSecretRef        *LocalObjectRef    `json:"pullSecretRef,omitempty"`
-	Scope                PluginScope        `json:"scope,omitempty"`
-	Enabled              *bool              `json:"enabled,omitempty"`
-	ApprovedCapabilities []PluginCapability `json:"approvedCapabilities,omitempty"`
+	Ref                        string              `json:"ref"`
+	PullSecretRef              *LocalObjectRef     `json:"pullSecretRef,omitempty"`
+	Scope                      PluginScope         `json:"scope,omitempty"`
+	Enabled                    *bool               `json:"enabled,omitempty"`
+	ApprovedCapabilities       []PluginCapability  `json:"approvedCapabilities,omitempty"`
+	ApprovedRuntimePermissions map[string][]string `json:"approvedRuntimePermissions,omitempty"`
 }
 
 // PluginStatus is the observed state of a Plugin.
 type PluginStatus struct {
-	Phase                PluginPhase                  `json:"phase,omitempty"`
-	Version              string                       `json:"version,omitempty"`
-	DisplayName          string                       `json:"displayName,omitempty"`
-	Description          string                       `json:"description,omitempty"`
-	ResolvedDigest       string                       `json:"resolvedDigest,omitempty"`
-	PluginAPIVersion     string                       `json:"pluginApiVersion,omitempty"`
-	BackendEndpoint      string                       `json:"backendEndpoint,omitempty"`
-	UIEntry              string                       `json:"uiEntry,omitempty"`
-	ComponentTypes       []PluginComponentTypeSummary `json:"componentTypes,omitempty"`
-	Panels               []PluginPanelSummary         `json:"panels,omitempty"`
-	Actions              []PluginActionSummary        `json:"actions,omitempty"`
-	DeclaredCapabilities []PluginCapability           `json:"declaredCapabilities,omitempty"`
-	Conditions           []Condition                  `json:"conditions,omitempty"`
-	ObservedGeneration   int64                        `json:"observedGeneration,omitempty"`
+	Phase                      PluginPhase                  `json:"phase,omitempty"`
+	Version                    string                       `json:"version,omitempty"`
+	DisplayName                string                       `json:"displayName,omitempty"`
+	Description                string                       `json:"description,omitempty"`
+	ResolvedDigest             string                       `json:"resolvedDigest,omitempty"`
+	PluginAPIVersion           string                       `json:"pluginApiVersion,omitempty"`
+	BackendEndpoint            string                       `json:"backendEndpoint,omitempty"`
+	UIEntry                    string                       `json:"uiEntry,omitempty"`
+	ComponentTypes             []PluginComponentTypeSummary `json:"componentTypes,omitempty"`
+	Panels                     []PluginPanelSummary         `json:"panels,omitempty"`
+	Actions                    []PluginActionSummary        `json:"actions,omitempty"`
+	DeclaredCapabilities       []PluginCapability           `json:"declaredCapabilities,omitempty"`
+	DeclaredRuntimePermissions map[string][]string          `json:"declaredRuntimePermissions,omitempty"`
+	Conditions                 []Condition                  `json:"conditions,omitempty"`
+	ObservedGeneration         int64                        `json:"observedGeneration,omitempty"`
 }
 
 // Plugin installs a Moonrake plugin from an OCI 1.1 artifact.

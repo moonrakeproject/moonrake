@@ -111,14 +111,15 @@ type ReplicaStatus struct {
 
 // WorkloadStatus summarizes the live execution state of an Instance workload.
 type WorkloadStatus struct {
-	Phase             InstancePhase   `json:"phase,omitempty"`
-	Revision          int32           `json:"revision,omitempty"`
-	Image             string          `json:"image,omitempty"`
-	DesiredReplicas   int32           `json:"desiredReplicas,omitempty"`
-	ReadyReplicas     int32           `json:"readyReplicas,omitempty"`
-	AvailableReplicas int32           `json:"availableReplicas,omitempty"`
-	UpdatedReplicas   int32           `json:"updatedReplicas,omitempty"`
-	Replicas          []ReplicaStatus `json:"replicas,omitempty"`
+	Phase             InstancePhase     `json:"phase,omitempty"`
+	Revision          int32             `json:"revision,omitempty"`
+	Image             string            `json:"image,omitempty"`
+	DesiredReplicas   int32             `json:"desiredReplicas,omitempty"`
+	ReadyReplicas     int32             `json:"readyReplicas,omitempty"`
+	AvailableReplicas int32             `json:"availableReplicas,omitempty"`
+	UpdatedReplicas   int32             `json:"updatedReplicas,omitempty"`
+	Replicas          []ReplicaStatus   `json:"replicas,omitempty"`
+	PodSelector       map[string]string `json:"podSelector,omitempty"`
 }
 
 // RuntimeAuthSettings describes optional runtime-specific user authentication

@@ -93,7 +93,9 @@ type ComponentRole =
 function inferRole(name?: string, image?: string): ComponentRole {
   const hint = `${name ?? ""} ${image ?? ""}`.toLowerCase();
   if (
-    /(valkey|redis|postgres|mysql|mongo|db|cache|clickhouse|sqlite)/.test(hint)
+    /(valkey|redis|kv\b|postgres|database|mysql|mongo|db|cache|clickhouse|sqlite)/.test(
+      hint,
+    )
   ) {
     return "data";
   }

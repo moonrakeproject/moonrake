@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
@@ -34,6 +35,12 @@ const (
 // Tail returns up to opts.Limit log lines across matching pods of component in
 // namespace, sorted oldest first.
 func Tail(ctx context.Context, cs kubernetes.Interface, namespace, component string, opts spec.LogOptions) ([]spec.LogLine, error) {
+	return TailWithSelector(ctx, cs, namespace, component, nil, opts)
+}
+
+// TailWithSelector is like Tail but allows an optional label selector override
+// for operator-managed workloads (for example CloudNativePG clusters).
+func TailWithSelector(ctx context.Context, cs kubernetes.Interface, namespace, component string, selector map[string]string, opts spec.LogOptions) ([]spec.LogLine, error) {
 	if cs == nil {
 		return []spec.LogLine{}, nil
 	}
@@ -43,7 +50,7 @@ func Tail(ctx context.Context, cs kubernetes.Interface, namespace, component str
 		since = time.Now().Add(-DefaultSinceWindow)
 	}
 
-	pods, err := listPods(ctx, cs, namespace, component, opts.Replica)
+	pods, err := listPods(ctx, cs, namespace, component, selector, opts.Replica)
 	if err != nil {
 		return nil, err
 	}
@@ -78,13 +85,19 @@ func Tail(ctx context.Context, cs kubernetes.Interface, namespace, component str
 // Stream follows logs from matching pods of component in namespace until ctx is
 // canceled or all container streams close.
 func Stream(ctx context.Context, cs kubernetes.Interface, namespace, component string, opts spec.LogOptions) (<-chan spec.LogLine, error) {
+	return StreamWithSelector(ctx, cs, namespace, component, nil, opts)
+}
+
+// StreamWithSelector is like Stream but allows an optional label selector
+// override for operator-managed workloads.
+func StreamWithSelector(ctx context.Context, cs kubernetes.Interface, namespace, component string, selector map[string]string, opts spec.LogOptions) (<-chan spec.LogLine, error) {
 	if cs == nil {
 		ch := make(chan spec.LogLine)
 		close(ch)
 		return ch, nil
 	}
 
-	pods, err := listPods(ctx, cs, namespace, component, opts.Replica)
+	pods, err := listPods(ctx, cs, namespace, component, selector, opts.Replica)
 	if err != nil {
 		return nil, err
 	}
@@ -135,9 +148,13 @@ func Stream(ctx context.Context, cs kubernetes.Interface, namespace, component s
 	return ch, nil
 }
 
-func listPods(ctx context.Context, cs kubernetes.Interface, namespace, component, replica string) ([]corev1.Pod, error) {
+func listPods(ctx context.Context, cs kubernetes.Interface, namespace, component string, selector map[string]string, replica string) ([]corev1.Pod, error) {
+	labelSelector := LabelComponent + "=" + component
+	if len(selector) > 0 {
+		labelSelector = labels.Set(selector).String()
+	}
 	list, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: LabelComponent + "=" + component,
+		LabelSelector: labelSelector,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)

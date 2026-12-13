@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/big"
 	"net/url"
 	"path"
@@ -1017,139 +1016,11 @@ func RenderOutputs(
 	baseData map[string]any,
 	secrets map[string]string,
 ) (*OutputsResult, error) {
-	res := &OutputsResult{
-		StatusOutputs: map[string]spec.OutputValue{},
-		SecretData:    map[string][]byte{},
-	}
-	if len(declared) == 0 {
-		return res, nil
-	}
-
-	declaredSet := make(map[string]bool, len(declared))
-	for _, o := range declared {
-		declaredSet[o.Name] = true
-	}
-
-	resolved := make(map[string]string, len(declared))
-	sensitiveSet := make(map[string]bool)
-	pending := slices.Clone(declared)
-
-	for pass := 0; len(pending) > 0 && pass < len(declared)+1; pass++ {
-		var next []oci.OutputManifest
-		progressed := false
-
-		for _, o := range pending {
-			deps := extractOutputRefs(o.Value)
-			ready := true
-			for _, dep := range deps {
-				if declaredSet[dep] {
-					if _, ok := resolved[dep]; !ok {
-						ready = false
-						break
-					}
-				}
-			}
-			if !ready {
-				next = append(next, o)
-				continue
-			}
-
-			val, tainted, err := renderSingleOutput(o.Value, baseData, secrets, resolved, sensitiveSet)
-			if err != nil {
-				return nil, fmt.Errorf("output %q: %w", o.Name, err)
-			}
-			sensitive := o.Sensitive || tainted
-			resolved[o.Name] = val
-			if sensitive {
-				sensitiveSet[o.Name] = true
-				res.StatusOutputs[o.Name] = spec.OutputValue{Sensitive: true}
-				res.SecretData[o.Name] = []byte(val)
-			} else {
-				res.StatusOutputs[o.Name] = spec.OutputValue{Value: val, Sensitive: false}
-			}
-			progressed = true
-		}
-
-		pending = next
-		if !progressed {
-			break
-		}
-	}
-
-	if len(pending) > 0 {
-		if cyc := detectOutputCycle(pending); cyc != "" {
-			return nil, fmt.Errorf("output %q: cyclic output template dependency detected", cyc)
-		}
-		return nil, fmt.Errorf("output %q: unresolved output dependency", pending[0].Name)
-	}
-
-	return res, nil
-}
-
-func renderSingleOutput(
-	expr string,
-	baseData map[string]any,
-	secrets map[string]string,
-	resolved map[string]string,
-	sensitiveOutputs map[string]bool,
-) (val string, tainted bool, err error) {
-	if !strings.Contains(expr, "{{") {
-		return expr, false, nil
-	}
-	tmpl, err := template.New("output").Option("missingkey=zero").Funcs(TemplateFuncs()).Parse(expr)
-	if err != nil {
-		return "", false, fmt.Errorf("parse template %q: %w", expr, err)
-	}
-	data := maps.Clone(baseData)
-	data["outputs"] = resolved
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		return "", false, fmt.Errorf("execute template %q: %w", expr, err)
-	}
-	rendered := buf.String()
-
-	// Check direct sensitivity tainting first.
-	if secretRefPattern.MatchString(expr) {
-		return rendered, true, nil
-	}
-	for _, ref := range extractOutputRefs(expr) {
-		if sensitiveOutputs[ref] {
-			return rendered, true, nil
-		}
-	}
-
-	// Probe with mutated secrets and sensitive outputs to catch indirect access
-	// (e.g. {{with .secrets}} or {{index .outputs "SECRET"}}).
-	if len(secrets) > 0 || len(sensitiveOutputs) > 0 {
-		mutSecrets := make(map[string]string, len(secrets))
-		for k, v := range secrets {
-			marker := "__moonrake_secret_probe_" + k + "__"
-			if v == marker {
-				marker += "_alt"
-			}
-			mutSecrets[k] = marker
-		}
-		mutOutputs := maps.Clone(resolved)
-		for k, v := range resolved {
-			if !sensitiveOutputs[k] {
-				continue
-			}
-			marker := "__moonrake_output_probe_" + k + "__"
-			if v == marker {
-				marker += "_alt"
-			}
-			mutOutputs[k] = marker
-		}
-		probeData := maps.Clone(baseData)
-		probeData["secrets"] = mutSecrets
-		probeData["outputs"] = mutOutputs
-		var probeBuf bytes.Buffer
-		if err := tmpl.Execute(&probeBuf, probeData); err != nil || probeBuf.String() != rendered {
-			return rendered, true, nil
-		}
-	}
-
-	return rendered, false, nil
+	return RenderOutputsWithFacts(RenderOutputsWithFactsArgs{
+		Declared: declared,
+		BaseData: baseData,
+		Secrets:  secrets,
+	})
 }
 
 func extractOutputRefs(expr string) []string {

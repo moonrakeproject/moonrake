@@ -31,8 +31,8 @@
     },
     "databaseUrl": {
       "default": "",
-      "description": "PostgreSQL connection URL (wire a sibling database via ${{ postgres.DATABASE_URL }})",
-      "examples": ["${{ postgres.DATABASE_URL }}"],
+      "description": "PostgreSQL connection URL (wire a sibling database via ${{ database.DATABASE_URL }})",
+      "examples": ["${{ database.DATABASE_URL }}"],
       "title": "Database URL",
       "type": "string",
       "writeOnly": true,

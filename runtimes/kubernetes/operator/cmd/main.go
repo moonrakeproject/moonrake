@@ -42,6 +42,12 @@ func main() {
 	var gateway string
 	flag.StringVar(&gateway, "gateway", "",
 		"Gateway API Gateway that instance domains attach to, as namespace/name or namespace/name/listener.")
+	flag.StringVar(&opts.CoreProviders.DatabasePostgres, "database-provider", envOr("MOONRAKE_DATABASE_PROVIDER", "statefulset"),
+		"Kubernetes provider for core database (engine: postgres): statefulset or cnpg.")
+	flag.StringVar(&opts.CoreProviders.KV, "kv-provider", envOr("MOONRAKE_KV_PROVIDER", "valkey"),
+		"Kubernetes provider for core kv: valkey.")
+	flag.StringVar(&opts.CoreProviders.ObjectStorage, "object-storage-provider", envOr("MOONRAKE_OBJECT_STORAGE_PROVIDER", "seaweedfs"),
+		"Kubernetes provider for core object-storage: seaweedfs.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election so only one replica reconciles.")

@@ -223,6 +223,29 @@ importers:
         version: 6.0.3
 
   packages/cli:
+    dependencies:
+      '@clack/prompts':
+        specifier: ^1.9.0
+        version: 1.9.0
+      commander:
+        specifier: ^15.1.0
+        version: 15.1.0
+      picocolors:
+        specifier: ^1.1.1
+        version: 1.1.1
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+
+  packages/kubernetes:
+    dependencies:
+      '@moonrake/plugin':
+        specifier: ^0.1.0-alpha.2
+        version: link:../plugin
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -346,6 +369,9 @@ importers:
       '@keycloak/keycloak-admin-client':
         specifier: ^26.8.2
         version: 26.8.2
+      '@moonrake/kubernetes':
+        specifier: ^0.1.0-alpha.2
+        version: link:../packages/kubernetes
       '@moonrake/plugin':
         specifier: ^0.1.0-alpha.2
         version: link:../packages/plugin
@@ -3291,6 +3317,10 @@ packages:
   commander@14.0.3:
     resolution: {integrity: sha512-H+y0Jo/T1RZ9qPP4Eh1pkcQcLRglraJaSLoyOtHxu6AapkjWVCy2Sit1QQ4x3Dng8qDlSsZEet7g5Pq06MvTgw==}
     engines: {node: '>=20'}
+
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
 
   common-ancestor-path@2.0.0:
     resolution: {integrity: sha512-dnN3ibLeoRf2HNC+OlCiNc5d2zxbLJXOtiZUudNFSXZrNSydxcCsSpRzXwfu7BBWCIfHPw+xTayeBvJCP/D8Ng==}
@@ -7023,7 +7053,7 @@ snapshots:
 
   '@clack/core@1.4.3':
     dependencies:
-      fast-wrap-ansi: 0.2.0
+      fast-wrap-ansi: 0.2.4
       sisteransi: 1.0.5
 
   '@clack/core@1.6.0':
@@ -7036,7 +7066,7 @@ snapshots:
     dependencies:
       '@clack/core': 1.4.3
       fast-string-width: 3.0.2
-      fast-wrap-ansi: 0.2.0
+      fast-wrap-ansi: 0.2.4
       sisteransi: 1.0.5
 
   '@clack/prompts@1.9.0':
@@ -8903,6 +8933,8 @@ snapshots:
   commander@11.1.0: {}
 
   commander@14.0.3: {}
+
+  commander@15.1.0: {}
 
   common-ancestor-path@2.0.0: {}
 

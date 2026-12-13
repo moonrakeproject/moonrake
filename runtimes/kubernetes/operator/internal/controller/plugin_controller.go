@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/k8sbackend"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
@@ -259,17 +261,31 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 	setCond(v1alpha1.ConditionAPICompatible, metav1.ConditionTrue, v1alpha1.ReasonAPICompatible,
 		fmt.Sprintf("plugin API version %s is compatible", inspect.Manifest.PluginAPIVersion))
 
-	// Always expose newly declared capabilities so admins can review and approve
-	// them. On initial install (no prior version running yet), also surface the
-	// inspected metadata immediately. On upgrade, keep the prior running version
-	// metadata intact until capability approval succeeds.
+	// Always expose newly declared capabilities and runtime permissions so
+	// admins can review and approve them. On initial install (no prior version
+	// running yet), also surface the inspected metadata immediately. On upgrade,
+	// keep the prior running version metadata intact until approval succeeds.
 	declaredCaps := toV1Alpha1Capabilities(inspect.Summaries.DeclaredCapabilities)
 	status.DeclaredCapabilities = declaredCaps
+	approvedK8sCRDs := plugin.Spec.ApprovedRuntimePermissions[k8sbackend.RuntimeName]
+	provEval, evalErr := evaluateManifestProviders(inspect.Manifest, r.RESTMapper(), approvedK8sCRDs)
+	if evalErr != nil {
+		fail(v1alpha1.PluginPhaseFailed, v1alpha1.ReasonInspectFailed, evalErr.Error())
+		return ctrl.Result{}, nil
+	}
+	if len(provEval.declaredK8sCRDs) > 0 {
+		status.DeclaredRuntimePermissions = map[string][]string{
+			k8sbackend.RuntimeName: provEval.declaredK8sCRDs,
+		}
+	} else {
+		status.DeclaredRuntimePermissions = nil
+	}
 	if status.ResolvedDigest == "" {
 		applyInspectMetadata(status, inspect)
+		status.ComponentTypes = provEval.componentTypes
 	}
 
-	// 4. Capability validation & approval gate.
+	// 4. Capability & runtime permission approval gate.
 	if err := validateCapabilities(plugin.Spec.ApprovedCapabilities); err != nil {
 		setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionFalse, v1alpha1.ReasonPermissionsForbidden, err.Error())
 		fail(v1alpha1.PluginPhaseFailed, v1alpha1.ReasonPermissionsForbidden, err.Error())
@@ -284,9 +300,22 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		return ctrl.Result{}, nil
 	}
 
+	if len(provEval.blockingMissingCRDs) > 0 {
+		msg := fmt.Sprintf("required Kubernetes CRD(s) not installed: %s", strings.Join(provEval.blockingMissingCRDs, ", "))
+		fail(v1alpha1.PluginPhaseIncompatible, v1alpha1.ReasonMissingCRD, msg)
+		return ctrl.Result{}, nil
+	}
+
+	if len(provEval.blockingUnapprovedCRDs) > 0 {
+		msg := fmt.Sprintf("plugin declares unapproved Kubernetes CRDs: %s", strings.Join(provEval.blockingUnapprovedCRDs, ", "))
+		setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionFalse, v1alpha1.ReasonPermissionsNotApproved, msg)
+		fail(v1alpha1.PluginPhasePendingApproval, v1alpha1.ReasonPermissionsNotApproved, msg)
+		return ctrl.Result{}, nil
+	}
+
 	approvedMsg := "no platform capabilities declared"
-	if len(declaredCaps) > 0 {
-		approvedMsg = "all declared capabilities are approved"
+	if len(declaredCaps) > 0 || len(provEval.declaredK8sCRDs) > 0 {
+		approvedMsg = "all declared capabilities and runtime permissions are approved"
 	}
 	setCond(v1alpha1.ConditionPermissionsApproved, metav1.ConditionTrue, v1alpha1.ReasonPermissionsApproved, approvedMsg)
 
@@ -307,6 +336,14 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 	}
 
 	applyArtifactMetadata(status, artifact)
+	status.ComponentTypes = provEval.componentTypes
+	if len(provEval.declaredK8sCRDs) > 0 {
+		status.DeclaredRuntimePermissions = map[string][]string{
+			k8sbackend.RuntimeName: provEval.declaredK8sCRDs,
+		}
+	} else {
+		status.DeclaredRuntimePermissions = nil
+	}
 
 	pluginNS := v1alpha1.PluginNamespace(plugin.Name)
 	nsReason, nsMsg, err := r.reconcileRuntimeNamespace(ctx, plugin, pluginNS)
@@ -415,13 +452,30 @@ func toV1Alpha1ComponentTypes(in []spec.PluginComponentTypeSummary) []v1alpha1.P
 				}
 			}
 		}
+		var providers []v1alpha1.PluginProviderSummary
+		if len(ct.Providers) > 0 {
+			providers = make([]v1alpha1.PluginProviderSummary, len(ct.Providers))
+			for j, pr := range ct.Providers {
+				providers[j] = v1alpha1.PluginProviderSummary{
+					ID:                pr.ID,
+					DisplayName:       pr.DisplayName,
+					Description:       pr.Description,
+					Runtime:           pr.Runtime,
+					Available:         pr.Available,
+					UnavailableReason: pr.UnavailableReason,
+				}
+			}
+		}
 		out[i] = v1alpha1.PluginComponentTypeSummary{
-			ID:            ct.ID,
-			DisplayName:   ct.DisplayName,
-			Icon:          ct.Icon,
-			Description:   ct.Description,
-			SchemaVersion: ct.SchemaVersion,
-			Outputs:       outputs,
+			ID:                ct.ID,
+			DisplayName:       ct.DisplayName,
+			Icon:              ct.Icon,
+			Description:       ct.Description,
+			SchemaVersion:     ct.SchemaVersion,
+			CoreResource:      ct.CoreResource,
+			SupportedRuntimes: slices.Clone(ct.SupportedRuntimes),
+			Providers:         providers,
+			Outputs:           outputs,
 		}
 	}
 	return out

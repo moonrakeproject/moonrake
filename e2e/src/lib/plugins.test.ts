@@ -1,29 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { describe, it } from "node:test";
 
 import { type PluginSseEvent, plugins } from "./plugins.ts";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readRequestBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let raw = "";
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => {
-      raw += chunk;
-    });
-    req.on("end", () => resolve(raw));
-    req.on("error", reject);
-  });
-}
 
 function writeJson(
   res: ServerResponse,
@@ -179,8 +159,6 @@ describe("plugins CLI runner & isolated workspace", () => {
   it("runs @moonrake/cli against a mock API server using an isolated MOONRAKE_CONFIG_DIR", async () => {
     const seenRequests: Array<{ method: string; url: string; auth?: string }> =
       [];
-    let installedPostgres = false;
-    let forceDeleted = false;
 
     const server = createServer(async (req, res) => {
       const method = req.method ?? "GET";
@@ -198,131 +176,13 @@ describe("plugins CLI runner & isolated workspace", () => {
         return;
       }
 
-      if (method === "GET" && url === "/api/plugins") {
-        const list = installedPostgres
-          ? [
-              {
-                name: "postgres",
-                ref: "ghcr.io/moonrake/plugin-postgres:v0.1.0",
-                scope: { type: "Cluster" },
-                enabled: true,
-                approvedCapabilities: [],
-                status: {
-                  phase: "Ready",
-                  version: "0.1.0",
-                  componentTypes: [
-                    { id: "postgres", displayName: "PostgreSQL" },
-                  ],
-                  declaredCapabilities: [],
-                },
-              },
-            ]
-          : [];
-        writeJson(res, 200, list);
-        return;
-      }
-
-      if (method === "POST" && url === "/api/plugins/inspect") {
-        await readRequestBody(req);
+      if (method === "GET" && url === "/api/auth/me") {
         writeJson(res, 200, {
-          name: "postgres",
-          displayName: "PostgreSQL",
-          version: "0.1.0",
-          resolvedDigest: "sha256:deadbeef",
-          pluginApiVersion: "1.0",
-          compatible: true,
-          componentTypes: [{ id: "postgres", displayName: "PostgreSQL" }],
-          declaredCapabilities: ["jobs:run"],
+          user: "admin@example.com",
+          name: "Admin",
+          method: "oidc",
+          groups: ["admins"],
         });
-        return;
-      }
-
-      if (method === "POST" && url === "/api/plugins") {
-        await readRequestBody(req);
-        installedPostgres = true;
-        writeJson(res, 201, {
-          name: "postgres",
-          ref: "ghcr.io/moonrake/plugin-postgres:v0.1.0",
-          scope: { type: "Cluster" },
-          enabled: true,
-          approvedCapabilities: ["jobs:run"],
-          status: {
-            phase: "Ready",
-            version: "0.1.0",
-            componentTypes: [{ id: "postgres", displayName: "PostgreSQL" }],
-            declaredCapabilities: [],
-          },
-        });
-        return;
-      }
-
-      if (method === "GET" && url === "/api/plugins/postgres/dependents") {
-        writeJson(res, 200, {
-          plugin: "postgres",
-          totalComponents: 1,
-          projects: [
-            {
-              project: "demo",
-              environments: [
-                {
-                  environment: "production",
-                  components: ["pg"],
-                },
-              ],
-            },
-          ],
-        });
-        return;
-      }
-
-      if (method === "DELETE" && url.startsWith("/api/plugins/postgres")) {
-        if (url.includes("force=true")) {
-          forceDeleted = true;
-          installedPostgres = false;
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-        writeJson(res, 409, {
-          error: { code: "CONFLICT", message: "plugin has dependents" },
-        });
-        return;
-      }
-
-      if (
-        method === "POST" &&
-        url ===
-          "/api/projects/demo/environments/production/components/pg/actions/postgres/query"
-      ) {
-        const raw = await readRequestBody(req);
-        const parsed: unknown = JSON.parse(raw);
-        writeJson(res, 200, {
-          result: {
-            columns: ["ok"],
-            rows: [{ ok: 1 }],
-            echoSql: isRecord(parsed) ? parsed["sql"] : undefined,
-          },
-        });
-        return;
-      }
-
-      if (
-        method === "POST" &&
-        url ===
-          "/api/projects/demo/environments/production/components/mq/actions/nats/watch-subject"
-      ) {
-        await readRequestBody(req);
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
-        });
-        res.write(
-          'event: message\ndata: {"data":{"subject":"orders.1","payload":"first"}}\n\n',
-        );
-        res.write(
-          'event: message\ndata: {"data":{"subject":"orders.2","payload":"second"}}\n\n',
-        );
-        res.end();
         return;
       }
 
@@ -343,90 +203,43 @@ describe("plugins CLI runner & isolated workspace", () => {
     const workspace = plugins.createCliWorkspace({
       serverUrl,
       auth: { accessToken: "e2e-test-token", user: "admin" },
-      context: { project: "demo", environment: "production" },
     });
 
     try {
       assert.equal(existsSync(workspace.configPath), true);
 
-      // 1. Install plugin via CLI.
-      const installRes = await plugins.runCli({
+      // 1. Verify authenticated `moonrake auth whoami --json` carries the isolated Bearer token.
+      const whoamiRes = await plugins.runCli({
         workspace,
-        args: [
-          "plugin",
-          "install",
-          "ghcr.io/moonrake/plugin-postgres:v0.1.0",
-          "--yes",
-          "--json",
-        ],
+        args: ["auth", "whoami", "--json"],
       });
-      assert.equal(installRes.exitCode, 0, installRes.stderr);
+      assert.equal(whoamiRes.exitCode, 0, whoamiRes.stderr);
+      assert.match(whoamiRes.stdout, /admin@example\.com/);
 
-      // 2. List plugins via CLI.
-      const listRes = await plugins.runCli({
+      // 2. Verify `moonrake plugin --help` lists authoring subcommands.
+      const helpRes = await plugins.runCli({
         workspace,
-        args: ["plugin", "list", "--json"],
+        args: ["plugin", "--help"],
       });
-      assert.equal(listRes.exitCode, 0, listRes.stderr);
-      const listed = listRes.parseJson();
-      assert.ok(Array.isArray(listed));
-      assert.equal(listed.length, 1);
+      assert.equal(helpRes.exitCode, 0, helpRes.stderr);
+      assert.match(helpRes.stdout, /\binit\b/);
+      assert.match(helpRes.stdout, /\bbuild\b/);
 
-      // 3. Unary action via CLI.
-      const actionRes = await plugins.runCli({
+      // 3. Logout clears credentials and subsequent whoami fails.
+      const logoutRes = await plugins.runCli({
         workspace,
-        args: [
-          "action",
-          "pg",
-          "postgres/query",
-          "--input",
-          JSON.stringify({ sql: "SELECT 1;" }),
-          "--json",
-        ],
+        args: ["auth", "logout"],
       });
-      assert.equal(actionRes.exitCode, 0, actionRes.stderr);
-      assert.match(actionRes.stdout, /SELECT 1;/);
+      assert.equal(logoutRes.exitCode, 0, logoutRes.stderr);
 
-      // 4. Streaming SSE action via streamCli.
-      const streamRes = await plugins.streamCli({
+      const afterLogout = await plugins.runCli({
         workspace,
-        args: [
-          "action",
-          "mq",
-          "nats/watch-subject",
-          "--input",
-          JSON.stringify({ subject: "orders.>" }),
-          "--json",
-        ],
-        maxLines: 2,
-        timeoutMs: 10_000,
+        args: ["auth", "whoami"],
       });
-      assert.equal(streamRes.matched, true);
-      assert.equal(streamRes.lines.length, 2);
-      assert.match(streamRes.lines[0] ?? "", /orders\.1/);
-      assert.match(streamRes.lines[1] ?? "", /orders\.2/);
+      assert.notEqual(afterLogout.exitCode, 0);
 
-      // 5. Blocked removal without --force, then forced removal with --force --yes.
-      const blockedRes = await plugins.runCli({
-        workspace,
-        args: ["plugin", "remove", "postgres"],
-      });
-      assert.notEqual(blockedRes.exitCode, 0);
-      assert.match(blockedRes.stderr, /demo/);
-      assert.match(blockedRes.stderr, /pg/);
-
-      const forceRes = await plugins.runCli({
-        workspace,
-        args: ["plugin", "remove", "postgres", "--force", "--yes"],
-      });
-      assert.equal(forceRes.exitCode, 0, forceRes.stderr);
-      assert.equal(forceDeleted, true);
-
-      // Every request carried the isolated Bearer token.
-      assert.ok(seenRequests.length >= 6);
-      for (const req of seenRequests) {
-        assert.equal(req.auth, "Bearer e2e-test-token");
-      }
+      assert.equal(seenRequests.length, 1);
+      assert.equal(seenRequests[0]?.auth, "Bearer e2e-test-token");
     } finally {
       workspace.cleanup();
       assert.equal(existsSync(workspace.rootDir), false);

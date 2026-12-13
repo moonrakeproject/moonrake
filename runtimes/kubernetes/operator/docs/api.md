@@ -120,6 +120,7 @@ Rules:
 | `spec.healthCheck.port` | integer | Port to probe. Defaults to the Component's port. | min 1; max 65535 |
 | `spec.plugin` | string | Plugin names the installed Plugin that provides this Component's type. Required when componentType is set; mutually exclusive with source and port. | min length 1; max length 47; pattern `^[a-z]([-a-z0-9]*[a-z0-9])?$` |
 | `spec.port` | integer | Port the container listens on for legacy app Components. Mutually exclusive with plugin and componentType. | min 1; max 65535 |
+| `spec.provider` | string | Provider optionally selects a specific provisioning provider ID declared by the plugin component type (for example "cnpg" or "core"). When omitted, the runtime picks the first available provider. | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |
 | `spec.replicas` | integer | Replicas is the default replica count of every instance. | default `1`; min 0 |
 | `spec.resources` | object | Resources are the default resources of every instance. |  |
 | `spec.resources.cpu` | quantity | CPU per replica, e.g. 250m. |  |
@@ -177,6 +178,7 @@ Rules:
 | `spec.env[].valueFrom.secretRef` | object | SecretRef reads a key of a Secret in the Environment's namespace. |  |
 | `spec.env[].valueFrom.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.env[].valueFrom.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.provider` | string | Provider optionally overrides the Component's provisioning provider ID for this Environment (for example "core" in dev and "cnpg" in prod). Once an Instance has been provisioned, changing its provider is rejected. | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |
 | `spec.release` | object | Release says which image version to run for legacy app Components. Optional for plugin-backed Components. | `self.type != 'track' \|\| !has(self.config) \|\| !has(self.config.digest)`: digest is not allowed when release type is track; `self.type != 'pin' \|\| (has(self.config) && has(self.config.digest))`: digest is required when release type is pin; `self.type != 'pin' \|\| !has(self.config) \|\| !has(self.config.tag)`: tag is not allowed when release type is pin |
 | `spec.release.config` | object | Config holds the tag to track or the digest to pin. |  |
 | `spec.release.config.digest` | string | Digest to run, e.g. sha256:4f1c.... | pattern `^sha256:[a-f0-9]{64}$` |
@@ -206,6 +208,7 @@ Rules:
 | `status.outputs.port` | integer | Port is the Component's port. |  |
 | `status.outputs.url` | string | URL is the public URL of the first domain, if any. It uses https when the Gateway listener serving that domain is HTTPS. |  |
 | `status.phase` | string | Phase summarises the conditions: Pending while waiting on something, Deploying while rolling out, Running once available, Failed when it cannot proceed without a change. | one of `Pending`, `Deploying`, `Running`, `Failed` |
+| `status.provider` | string | Provider is the pinned provisioning provider ID reconciled for this Instance. |  |
 | `status.readyReplicas` | integer | ReadyReplicas is the number of ready pods. |  |
 | `status.revisions` | []object | Revisions records up to the last 10 deployed revisions of this Instance. | max items 10 |
 | `status.revisions[].createdAt` | date-time | CreatedAt is when this revision was created. | required |
@@ -216,6 +219,7 @@ Rules:
 | `status.runtime.availableReplicas` | integer | AvailableReplicas is the number of available Pods. |  |
 | `status.runtime.desiredReplicas` | integer | DesiredReplicas is the desired replica count. |  |
 | `status.runtime.image` | string | Image is the primary container image currently reconciled. |  |
+| `status.runtime.podSelector` | object | PodSelector optionally overrides the default moonrake.io/component label selector when querying logs and events for operator-managed workloads. |  |
 | `status.runtime.pods` | []object | Pods lists the current Pods belonging to this Instance. |  |
 | `status.runtime.pods[].image` | string | Image is the primary container image running in the Pod. |  |
 | `status.runtime.pods[].name` | string | Name of the Pod. | required |
@@ -244,6 +248,7 @@ Rules:
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `spec.approvedCapabilities` | []string | ApprovedCapabilities lists the platform capabilities approved by a cluster admin for this plugin. | max items 16; each item: one of `component:read`, `component:write`, `jobs:run` |
+| `spec.approvedRuntimePermissions` | object | ApprovedRuntimePermissions maps runtime name (e.g. "kubernetes") to approved runtime-specific permissions (for Kubernetes, third-party CRD GVK strings such as "postgresql.cnpg.io/v1/Cluster"). |  |
 | `spec.enabled` | boolean | Enabled controls whether the plugin is active. | default `true` |
 | `spec.pullSecretRef` | object | PullSecretRef names a kubernetes.io/dockerconfigjson Secret in the operator's namespace used to pull the plugin OCI artifact. |  |
 | `spec.pullSecretRef.name` | string | Name of the referenced object. | required; min length 1; max length 253 |
@@ -266,6 +271,7 @@ Rules:
 | `status.actions[].streaming` | boolean | Streaming indicates whether this action uses server-streaming responses. |  |
 | `status.backendEndpoint` | string | BackendEndpoint is the in-cluster URL of the plugin's ConnectRPC backend, if it deploys one. |  |
 | `status.componentTypes` | []object | ComponentTypes summarises the component types contributed by this plugin. |  |
+| `status.componentTypes[].coreResource` | string | CoreResource names the portable core semantic resource kind when backed by one. |  |
 | `status.componentTypes[].description` | string | Description summarises what this component type runs. |  |
 | `status.componentTypes[].displayName` | string | DisplayName is the label shown in the UI. |  |
 | `status.componentTypes[].icon` | string | Icon is the icon identifier shown in the UI. |  |
@@ -274,9 +280,18 @@ Rules:
 | `status.componentTypes[].outputs[].description` | string | Description explains what the output contains. |  |
 | `status.componentTypes[].outputs[].name` | string | Name of the output key. | required |
 | `status.componentTypes[].outputs[].sensitive` | boolean | Sensitive marks outputs stored in a Secret rather than status.outputs. |  |
+| `status.componentTypes[].providers` | []object | Providers lists the ordered provisioning options and their availability. |  |
+| `status.componentTypes[].providers[].available` | boolean | Available reports whether this provider's prerequisites are satisfied. |  |
+| `status.componentTypes[].providers[].description` | string | Description explains what this provider runs. |  |
+| `status.componentTypes[].providers[].displayName` | string | DisplayName is the human-readable label shown in the UI picker. |  |
+| `status.componentTypes[].providers[].id` | string | ID is the unique provider identifier within the component type. | required |
+| `status.componentTypes[].providers[].runtime` | string | Runtime is the required runtime name (empty means portable). |  |
+| `status.componentTypes[].providers[].unavailableReason` | string | UnavailableReason explains why this provider is disabled in the UI. |  |
 | `status.componentTypes[].schemaVersion` | integer | SchemaVersion is the current settings schema version for this component type. | min 1 |
+| `status.componentTypes[].supportedRuntimes` | []string | SupportedRuntimes lists the runtimes this component type supports when it has no portable fallback (empty means portable across all runtimes). |  |
 | `status.conditions` | []object | Conditions report detailed readiness and reconciliation state. |  |
 | `status.declaredCapabilities` | []string | DeclaredCapabilities lists the platform capabilities requested by the plugin manifest. | each item: one of `component:read`, `component:write`, `jobs:run` |
+| `status.declaredRuntimePermissions` | object | DeclaredRuntimePermissions maps runtime name (e.g. "kubernetes") to runtime-specific permissions requested by the plugin manifest. |  |
 | `status.description` | string | Description summarises what this plugin provides. |  |
 | `status.displayName` | string | DisplayName is the human-readable name reported by the plugin manifest. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |

@@ -200,10 +200,43 @@ function CreateComponentDrawer({
     [pluginTypeOptions, selectedKey],
   );
 
+  // Common fields
+  const [name, setName] = useState("");
+  const [displayName, setDisplayName] = useState("");
+
+  // Legacy app fields
+  const [repo, setRepo] = useState("");
+  const [image, setImage] = useState("");
+  const [tag, setTag] = useState("latest");
+  const [pullSecret, setPullSecret] = useState<api.PullSecretRef>();
+  const [port, setPort] = useState("8080");
+  const [healthPath, setHealthPath] = useState("");
+  const [replicas, setReplicas] = useState("1");
+
+  // Plugin schema fields
+  const [selectedProvider, setSelectedProvider] = useState<string>("");
+  const [pluginSettings, setPluginSettings] = useState<Record<string, unknown>>(
+    {},
+  );
+  const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
+  const initializedSchemaKeyRef = useRef<string | null>(null);
+
+  const providers = selectedPluginOption?.componentType.providers ?? [];
+  const availableProviders = providers.filter((p) => p.available);
+  const hasUnavailableOnly =
+    providers.length > 0 && availableProviders.length === 0;
+  const showProviderPicker = providers.length > 1 || hasUnavailableOnly;
+  const effectiveSelectedProvider = availableProviders.some(
+    (p) => p.id === selectedProvider,
+  )
+    ? selectedProvider
+    : (availableProviders[0]?.id ?? "");
+
   const schemaQuery = useQuery({
     ...api.plugins.schema(
       selectedPluginOption?.plugin.name ?? "",
       selectedPluginOption?.componentType.id ?? "",
+      effectiveSelectedProvider || undefined,
     ),
     enabled: selectedPluginOption !== null,
   });
@@ -221,36 +254,21 @@ function CreateComponentDrawer({
     [existingComponents, instancesByName, plugins],
   );
 
-  // Common fields
-  const [name, setName] = useState("");
-  const [displayName, setDisplayName] = useState("");
-
-  // Legacy app fields
-  const [repo, setRepo] = useState("");
-  const [image, setImage] = useState("");
-  const [tag, setTag] = useState("latest");
-  const [pullSecret, setPullSecret] = useState<api.PullSecretRef>();
-  const [port, setPort] = useState("8080");
-  const [healthPath, setHealthPath] = useState("");
-  const [replicas, setReplicas] = useState("1");
-
-  // Plugin schema fields
-  const [pluginSettings, setPluginSettings] = useState<Record<string, unknown>>(
-    {},
-  );
-  const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
-  const initializedSchemaKeyRef = useRef<string | null>(null);
+  const schemaInitKey = selectedPluginOption
+    ? `${selectedPluginOption.key}:${effectiveSelectedProvider}`
+    : null;
 
   useEffect(() => {
-    if (!selectedPluginOption || !schemaQuery.data) return;
-    if (initializedSchemaKeyRef.current === selectedPluginOption.key) return;
-    initializedSchemaKeyRef.current = selectedPluginOption.key;
+    if (!schemaInitKey || !schemaQuery.data) return;
+    if (initializedSchemaKeyRef.current === schemaInitKey) return;
+    initializedSchemaKeyRef.current = schemaInitKey;
     setPluginSettings(schemaForm.getDefaultValues({ schema: schemaQuery.data }));
     setSchemaErrors({});
-  }, [selectedPluginOption, schemaQuery.data]);
+  }, [schemaInitKey, schemaQuery.data]);
 
   const selectType = (key: string) => {
     setSelectedKey(key);
+    setSelectedProvider("");
     initializedSchemaKeyRef.current = null;
     setPluginSettings({});
     setSchemaErrors({});
@@ -265,6 +283,12 @@ function CreateComponentDrawer({
     }
 
     if (selectedPluginOption) {
+      if (hasUnavailableOnly) {
+        toast.error(
+          "No available provider is configured on this cluster for this component type",
+        );
+        return;
+      }
       if (schemaQuery.data) {
         const errs = schemaForm.validate({
           schema: schemaQuery.data,
@@ -276,6 +300,10 @@ function CreateComponentDrawer({
           return;
         }
       }
+      const chosenProvider =
+        showProviderPicker && effectiveSelectedProvider.trim().length > 0
+          ? effectiveSelectedProvider.trim()
+          : undefined;
       try {
         if (canStage) {
           await stageChange.mutateAsync({
@@ -292,6 +320,9 @@ function CreateComponentDrawer({
               ...(createPosition ? { position: createPosition } : {}),
               plugin: selectedPluginOption.plugin.name,
               componentType: selectedPluginOption.componentType.id,
+              ...(chosenProvider !== undefined
+                ? { provider: chosenProvider }
+                : {}),
               schemaVersion: selectedPluginOption.componentType.schemaVersion,
               settings: pluginSettings,
             },
@@ -305,6 +336,9 @@ function CreateComponentDrawer({
             position: createPosition,
             plugin: selectedPluginOption.plugin.name,
             componentType: selectedPluginOption.componentType.id,
+            ...(chosenProvider !== undefined
+              ? { provider: chosenProvider }
+              : {}),
             schemaVersion: selectedPluginOption.componentType.schemaVersion,
             settings: pluginSettings,
           });
@@ -536,6 +570,73 @@ function CreateComponentDrawer({
                 className="space-y-3"
                 data-testid="plugin-component-schema-section"
               >
+                {showProviderPicker && (
+                  <Field data-testid="component-provider-picker">
+                    <FieldLabel>Provider</FieldLabel>
+                    <div className="space-y-1.5">
+                      {providers.map((prov) => {
+                        const isSelected =
+                          effectiveSelectedProvider === prov.id;
+                        return (
+                          <button
+                            key={prov.id}
+                            type="button"
+                            disabled={!prov.available}
+                            onClick={() => {
+                              if (prov.available) {
+                                setSelectedProvider(prov.id);
+                              }
+                            }}
+                            data-testid={`component-provider-option-${prov.id}`}
+                            className={cn(
+                              "flex w-full items-start justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors",
+                              !prov.available
+                                ? "cursor-not-allowed border-border/60 bg-muted/25 opacity-65"
+                                : isSelected
+                                  ? "border-primary bg-primary/[0.06]"
+                                  : "border-border bg-surface hover:border-border-strong",
+                            )}
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">
+                                  {prov.displayName || prov.id}
+                                </span>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  {prov.id}
+                                </span>
+                                {prov.runtime && (
+                                  <MonoChip tone="muted">
+                                    {prov.runtime}
+                                  </MonoChip>
+                                )}
+                              </div>
+                              {prov.description && (
+                                <p className="text-[11px] text-muted-foreground">
+                                  {prov.description}
+                                </p>
+                              )}
+                              {!prov.available && prov.unavailableReason && (
+                                <p
+                                  className="text-[11px] text-severity-warning-text"
+                                  data-testid={`component-provider-hint-${prov.id}`}
+                                >
+                                  {prov.unavailableReason}
+                                </p>
+                              )}
+                            </div>
+                            {!prov.available && (
+                              <MonoChip tone="warning" className="shrink-0">
+                                Unavailable
+                              </MonoChip>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Field>
+                )}
+
                 {schemaQuery.isPending ? (
                   <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
                     <Spinner className="size-3.5" />
@@ -664,7 +765,7 @@ function CreateComponentDrawer({
   const disableSubmit =
     isCreating ||
     (selectedPluginOption !== null &&
-      (schemaQuery.isPending || schemaQuery.isError));
+      (schemaQuery.isPending || schemaQuery.isError || hasUnavailableOnly));
 
   return (
     <ComponentDrawerShell
@@ -1225,6 +1326,20 @@ function InspectComponentDrawer({
               {component.spec.componentType}
             </MonoChip>
           )}
+          {pluginBacked &&
+            (instance?.status.provider ||
+              instance?.spec.provider ||
+              component?.spec.provider) && (
+              <MonoChip
+                tone="muted"
+                className="shrink-0"
+                title="Provisioning provider"
+              >
+                {instance?.status.provider ||
+                  instance?.spec.provider ||
+                  component?.spec.provider}
+              </MonoChip>
+            )}
         </span>
       }
       tabs={tabs}

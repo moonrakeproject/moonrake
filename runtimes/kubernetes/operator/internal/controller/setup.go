@@ -16,6 +16,7 @@ import (
 
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	settingsschema "github.com/moonrakeproject/moonrake/packages/core/schema"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/k8sbackend"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
@@ -54,6 +55,9 @@ type Options struct {
 	PluginPuller PluginPuller
 	// DependentsChecker optionally overrides the default plugin dependents checker.
 	DependentsChecker DependentsChecker
+	// CoreProviders selects which Kubernetes provider template backs each
+	// portable core semantic resource (database, kv, object-storage).
+	CoreProviders k8sbackend.CoreProviderOptions
 }
 
 // Gateway identifies a Gateway, and optionally one of its listeners.

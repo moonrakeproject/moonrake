@@ -67,6 +67,7 @@ export interface PlanMigrationArgs {
   yes?: boolean;
   noRenames?: boolean;
   prompt?: PromptReader;
+  confirm?: (question: string) => Promise<boolean>;
 }
 
 export interface PlannedMigration {
@@ -500,21 +501,29 @@ export async function planMigration(
       const removedNames = diff.removed.map((f) => f.path).join(", ");
       const addedNames = diff.added.map((f) => f.path).join(", ");
       throw new CliError(
-        `Ambiguous schema change for "${args.componentType}": removed [${removedNames}] and added [${addedNames}]. Re-run "moonrake migrate" interactively, or pass "--no-renames" or "--yes".`,
+        `Ambiguous schema change for "${args.componentType}": removed [${removedNames}] and added [${addedNames}]. Re-run "moonrake plugin migrate" interactively, or pass "--no-renames" or "--yes".`,
       );
-    } else if (!args.prompt) {
+    } else if (!args.confirm && !args.prompt) {
       throw new CliError(
         "Interactive prompt is required to resolve ambiguous schema changes.",
       );
     } else {
+      const promptFn = args.prompt;
+      const confirmRename =
+        args.confirm ??
+        (promptFn ? (q: string) => confirmDefaultYes(q, promptFn) : undefined);
+      if (!confirmRename) {
+        throw new CliError(
+          "Interactive prompt is required to resolve ambiguous schema changes.",
+        );
+      }
       for (const oldField of diff.removed) {
         for (const newField of diff.added) {
           if (matchedAdded.has(newField.path)) {
             continue;
           }
-          const isRename = await confirmDefaultYes(
+          const isRename = await confirmRename(
             `Renamed "${oldField.path}" to "${newField.path}"?`,
-            args.prompt,
           );
           if (isRename) {
             matchedRemoved.add(oldField.path);

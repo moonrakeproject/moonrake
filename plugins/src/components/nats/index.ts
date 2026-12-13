@@ -1,4 +1,5 @@
-import { defineComponent, PluginError } from "@moonrake/plugin";
+import { k8s } from "@moonrake/kubernetes";
+import { defineComponent, PluginError, workload } from "@moonrake/plugin";
 import {
   type ConnectionOptions,
   connect,
@@ -6,7 +7,7 @@ import {
   type JetStreamManager,
   type NatsConnection,
 } from "nats";
-import { settings } from "./settings.ts";
+import { natsHelmSettings, settings } from "./settings.ts";
 
 const NATS_CONFIG_TEMPLATE = [
   "port: 4222",
@@ -82,40 +83,124 @@ export const nats = defineComponent({
   displayName: "NATS",
   icon: "radio",
   description: "Managed NATS & JetStream messaging broker",
-  workload: {
-    kind: "stateful",
-    image: "nats:{{ .settings.version }}-alpine",
-    ports: [
-      { name: "client", port: 4222 },
-      { name: "monitor", port: 8222 },
-    ],
-    secrets: {
-      token: { generate: "alphanumeric", length: 32 },
-    },
-    files: [
-      {
-        path: "/etc/nats/nats.conf",
-        secret: true,
-        content: NATS_CONFIG_TEMPLATE,
+  provision: [
+    k8s.helm("nats", {
+      id: "helm",
+      displayName: "NATS Helm Chart (Official)",
+      description:
+        "Official NATS Kubernetes Helm chart with clustered JetStream & PodDisruptionBudget",
+      repo: "https://nats-io.github.io/k8s/helm/charts/",
+      version: "2.15.3",
+      releaseName: "{{ .instance }}",
+      secrets: {
+        token: { generate: "alphanumeric", length: 32 },
       },
-    ],
-    args: ["-c", "/etc/nats/nats.conf"],
-    volumes: [
-      {
-        name: "jetstream",
-        mountPath: "/data/jetstream",
-        size: "{{ .settings.storageSize }}",
-        when: ".jetstreamEnabled",
+      podSelector: {
+        "app.kubernetes.io/instance": "{{ .instance }}",
+        "app.kubernetes.io/name": "nats",
       },
-    ],
-    probes: {
-      readiness: {
-        httpGet: { path: "/healthz", port: "monitor" },
-        initialDelaySeconds: 3,
-        periodSeconds: 10,
+      settings: natsHelmSettings,
+      values: {
+        fullnameOverride: "{{ .instance }}",
+        serviceAccount: { enabled: false },
+        natsBox: { enabled: false },
+        container: {
+          image: {
+            tag: "{{ .settings.version }}-alpine",
+          },
+        },
+        config: {
+          cluster: {
+            enabled: true,
+            replicas: "{{ .settings.replicas }}",
+          },
+          jetstream: {
+            enabled: "{{ .settings.jetstreamEnabled }}",
+            memoryStore: {
+              enabled: true,
+              maxSize: "{{ .settings.maxMemoryMb }}Mi",
+            },
+            fileStore: {
+              enabled: true,
+              maxSize: "{{ .settings.maxStorageGb }}Gi",
+              pvc: {
+                size: "{{ .settings.storageSize }}",
+              },
+            },
+          },
+          merge: {
+            max_payload: "{{ .settings.maxPayloadKb }}KB",
+            authorization: {
+              token: "{{ .secrets.token }}",
+            },
+          },
+        },
       },
-    },
-  },
+      outputs: {
+        NATS_HOST: {
+          description: "Cluster DNS hostname for NATS",
+          value: "{{ .instance }}.{{ .namespace }}.svc",
+        },
+        NATS_PORT: {
+          description: "NATS client TCP port",
+          value: "4222",
+        },
+        NATS_MONITOR_URL: {
+          description: "NATS HTTP monitoring endpoint URL",
+          value: "http://{{ .instance }}.{{ .namespace }}.svc:8222",
+        },
+        NATS_TOKEN: {
+          description: "NATS client authentication token",
+          sensitive: true,
+          value: "{{ .secrets.token }}",
+        },
+        NATS_URL: {
+          description: "Authenticated NATS connection URL",
+          sensitive: true,
+          value:
+            "nats://{{ .secrets.token }}@{{ .instance }}.{{ .namespace }}.svc:4222",
+        },
+      },
+    }),
+    workload({
+      id: "standard",
+      displayName: "Standard NATS",
+      description: "Single-instance NATS & JetStream container",
+      kind: "stateful",
+      image: "nats:{{ .settings.version }}-alpine",
+      ports: [
+        { name: "client", port: 4222 },
+        { name: "monitor", port: 8222 },
+      ],
+      secrets: {
+        token: { generate: "alphanumeric", length: 32 },
+      },
+      files: [
+        {
+          path: "/etc/nats/nats.conf",
+          secret: true,
+          content: NATS_CONFIG_TEMPLATE,
+        },
+      ],
+      args: ["-c", "/etc/nats/nats.conf"],
+      volumes: [
+        {
+          name: "jetstream",
+          mountPath: "/data/jetstream",
+          size: "{{ .settings.storageSize }}",
+          when: ".jetstreamEnabled",
+        },
+      ],
+      probes: {
+        readiness: {
+          httpGet: { path: "/healthz", port: "monitor" },
+          initialDelaySeconds: 3,
+          periodSeconds: 10,
+        },
+      },
+      settings,
+    }),
+  ],
   settings,
   outputs: {
     NATS_HOST: {

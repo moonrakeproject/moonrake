@@ -313,7 +313,7 @@ describe("build command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["migrate", "--dir", pluginDir],
+          argv: ["plugin", "migrate", "--dir", pluginDir],
           runtime: capInitMig.runtime,
         }),
         0,
@@ -328,13 +328,13 @@ describe("build command", () => {
         cwd: pluginDir,
       });
       const failCode = await runCli({
-        argv: ["build", "--dir", pluginDir, "--out", outDir],
+        argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
         runtime: capFail.runtime,
       });
       assert.equal(failCode, 1);
       assert.match(
         capFail.getStderr(),
-        /Schema for component type 'cache' changed without a migration\. Run 'moonrake migrate' and commit the generated migration\./,
+        /Schema for component type 'cache' changed without a migration\. Run 'moonrake plugin migrate' and commit the generated migration\./,
       );
 
       // 2. Run migrate -> generates migrations/cache/0002_add_max_memory.jq and updates _journal.json.
@@ -343,7 +343,7 @@ describe("build command", () => {
         cwd: pluginDir,
       });
       const migCode = await runCli({
-        argv: ["migrate", "--dir", pluginDir, "--non-interactive"],
+        argv: ["plugin", "migrate", "--dir", pluginDir, "--non-interactive"],
         runtime: capMigrate.runtime,
       });
       assert.equal(migCode, 0, capMigrate.getStderr());
@@ -355,6 +355,7 @@ describe("build command", () => {
       });
       const latestCode = await runCli({
         argv: [
+          "plugin",
           "build",
           "--dir",
           pluginDir,
@@ -375,6 +376,7 @@ describe("build command", () => {
       });
       const pushCode = await runCli({
         argv: [
+          "plugin",
           "build",
           "--dir",
           pluginDir,
@@ -494,7 +496,7 @@ describe("build command", () => {
         cwd: pluginDir,
       });
       const brokenCode = await runCli({
-        argv: ["build", "--dir", pluginDir, "--out", outDir],
+        argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
         runtime: capBrokenChain.runtime,
       });
       assert.equal(brokenCode, 1);
@@ -529,7 +531,7 @@ describe("build command", () => {
         cwd: pluginDir,
       });
       const code1 = await runCli({
-        argv: ["build", "--dir", pluginDir],
+        argv: ["plugin", "build", "--dir", pluginDir],
         runtime: capBadWidget.runtime,
       });
       assert.equal(code1, 1);
@@ -555,7 +557,7 @@ describe("build command", () => {
         cwd: pluginDir,
       });
       const code2 = await runCli({
-        argv: ["build", "--dir", pluginDir],
+        argv: ["plugin", "build", "--dir", pluginDir],
         runtime: capBadScope.runtime,
       });
       assert.equal(code2, 1);
@@ -595,7 +597,7 @@ describe("build command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["build", "--dir", pluginDir, "--out", outDir],
+          argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
           runtime: cap1.runtime,
         }),
         0,
@@ -619,6 +621,7 @@ describe("build command", () => {
       assert.equal(
         await runCli({
           argv: [
+            "plugin",
             "build",
             "--dir",
             pluginDir,
@@ -658,6 +661,7 @@ describe("build command", () => {
       assert.equal(
         await runCli({
           argv: [
+            "plugin",
             "build",
             "--dir",
             pluginDir,
@@ -679,6 +683,7 @@ describe("build command", () => {
       assert.equal(
         await runCli({
           argv: [
+            "plugin",
             "build",
             "--dir",
             pluginDir,
@@ -717,7 +722,7 @@ describe("build command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["build", "--dir", pluginDir, "--out", outDir],
+          argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
           runtime: capBadHealth.runtime,
         }),
         1,
@@ -800,7 +805,7 @@ export default function Overview() {
         cwd: pluginDir,
       });
       const code = await runCli({
-        argv: ["build", "--dir", pluginDir, "--out", outDir],
+        argv: ["plugin", "build", "--dir", pluginDir, "--out", outDir],
         runtime: cap.runtime,
       });
       assert.equal(code, 0, cap.getStderr());
@@ -1018,6 +1023,7 @@ export default function Overview() {
       });
       const code = await runCli({
         argv: [
+          "plugin",
           "build",
           "--dir",
           pluginDir,
@@ -1064,7 +1070,14 @@ export default function Overview() {
         cwd: pluginDir,
       });
       const badCode = await runCli({
-        argv: ["build", "--dir", pluginDir, "--version", "not-a-semver"],
+        argv: [
+          "plugin",
+          "build",
+          "--dir",
+          pluginDir,
+          "--version",
+          "not-a-semver",
+        ],
         runtime: bad.runtime,
       });
       assert.equal(badCode, 1);

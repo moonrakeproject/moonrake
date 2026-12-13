@@ -7,6 +7,7 @@ export interface UpdateInstanceArgs {
   project: string;
   env: string;
   component: string;
+  provider?: string;
   release?: Release;
   schemaVersion?: number;
   settings?: Record<string, unknown>;

@@ -297,6 +297,7 @@ function synthesizeStagedComponent({
   const position = readPosition(patch, "position");
   const plugin = readString(patch, "plugin");
   const componentType = readString(patch, "componentType");
+  const provider = readString(patch, "provider");
   const schemaVersion = readNumber(patch, "schemaVersion");
   const settings = readRecord(patch, "settings");
   const source = readSource(patch, "source");
@@ -314,6 +315,7 @@ function synthesizeStagedComponent({
       ...(displayName !== undefined ? { displayName } : {}),
       ...(plugin !== undefined ? { plugin } : {}),
       ...(componentType !== undefined ? { componentType } : {}),
+      ...(provider !== undefined ? { provider } : {}),
       ...(schemaVersion !== undefined ? { schemaVersion } : {}),
       ...(settings !== undefined ? { settings } : {}),
       ...(source !== undefined ? { source } : {}),

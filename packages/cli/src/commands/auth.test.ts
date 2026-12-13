@@ -12,7 +12,7 @@ import {
 import { isRecord, readString } from "../types.ts";
 
 describe("auth commands", () => {
-  it("completes PKCE loopback login, validates S256 verifier, runs use, whoami, and logout", async () => {
+  it("completes PKCE loopback login, validates S256 verifier, runs whoami and logout", async () => {
     const temp = createTempConfigDir();
     let capturedChallenge = "";
     let capturedState = "";
@@ -77,19 +77,6 @@ describe("auth commands", () => {
         return;
       }
 
-      if (req.method === "GET" && req.pathname === "/api/projects/shop") {
-        sendJson(res, 200, { name: "shop" });
-        return;
-      }
-
-      if (
-        req.method === "GET" &&
-        req.pathname === "/api/projects/shop/environments/staging"
-      ) {
-        sendJson(res, 200, { name: "staging" });
-        return;
-      }
-
       sendJson(res, 404, { code: "NOT_FOUND", message: "not found" });
     });
 
@@ -106,7 +93,7 @@ describe("auth commands", () => {
       });
 
       const loginCode = await runCli({
-        argv: ["login", "--url", server.url],
+        argv: ["auth", "login", "--url", server.url],
         runtime: loginRun.runtime,
       });
       assert.equal(loginCode, 0, loginRun.getStderr());
@@ -116,19 +103,10 @@ describe("auth commands", () => {
       );
       assert.equal(loginRun.openedUrls.length, 1);
 
-      // Set context using `moonrake use shop staging`
-      const useRun = createCapturedRuntime({ configDir: temp.dir });
-      const useCode = await runCli({
-        argv: ["use", "shop", "staging"],
-        runtime: useRun.runtime,
-      });
-      assert.equal(useCode, 0, useRun.getStderr());
-      assert.match(useRun.getStdout(), /project "shop", environment "staging"/);
-
-      // Verify `moonrake whoami`
+      // Verify `moonrake auth whoami`
       const whoamiRun = createCapturedRuntime({ configDir: temp.dir });
       const whoamiCode = await runCli({
-        argv: ["whoami"],
+        argv: ["auth", "whoami"],
         runtime: whoamiRun.runtime,
       });
       assert.equal(whoamiCode, 0, whoamiRun.getStderr());
@@ -137,13 +115,11 @@ describe("auth commands", () => {
       assert.match(whoOut, /Method:\s+oidc/);
       assert.match(whoOut, /Groups:\s+platform, admins/);
       assert.match(whoOut, new RegExp(`Server:\\s+${server.url}`));
-      assert.match(whoOut, /Project:\s+shop/);
-      assert.match(whoOut, /Environment:\s+staging/);
 
       // Logout clears credentials
       const logoutRun = createCapturedRuntime({ configDir: temp.dir });
       const logoutCode = await runCli({
-        argv: ["logout"],
+        argv: ["auth", "logout"],
         runtime: logoutRun.runtime,
       });
       assert.equal(logoutCode, 0);
@@ -152,7 +128,7 @@ describe("auth commands", () => {
       // Subsequent whoami fails cleanly
       const whoAfterRun = createCapturedRuntime({ configDir: temp.dir });
       const whoAfterCode = await runCli({
-        argv: ["whoami"],
+        argv: ["auth", "whoami"],
         runtime: whoAfterRun.runtime,
       });
       assert.equal(whoAfterCode, 1);
@@ -183,7 +159,7 @@ describe("auth commands", () => {
       });
 
       const code = await runCli({
-        argv: ["login", "--url", server.url],
+        argv: ["auth", "login", "--url", server.url],
         runtime: loginRun.runtime,
       });
       assert.equal(code, 1);
@@ -236,7 +212,7 @@ describe("auth commands", () => {
         promptAnswers: ["pasted-code-77"],
       });
       const code = await runCli({
-        argv: ["login", "--url", server.url, "--no-browser"],
+        argv: ["auth", "login", "--url", server.url, "--no-browser"],
         runtime: run.runtime,
       });
       assert.equal(code, 0, run.getStderr());
@@ -296,7 +272,7 @@ describe("auth commands", () => {
         pollIntervalMs: 10,
       });
       const code = await runCli({
-        argv: ["login", "--url", server.url, "--no-browser"],
+        argv: ["auth", "login", "--url", server.url, "--no-browser"],
         runtime: run.runtime,
       });
       assert.equal(code, 0, run.getStderr());

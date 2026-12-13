@@ -1,16 +1,17 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { parseCommandArgs } from "../args.ts";
 import { pluginLoader } from "../plugin_loader.ts";
 import {
   MIGRATIONS_JOURNAL_VERSION,
   schemaSnapshot,
 } from "../schema_snapshot.ts";
 import { CliError, type CliRuntime, type JsonObject } from "../types.ts";
+import { cliUi } from "../ui.ts";
 
 export interface InitCommandArgs {
-  argv: readonly string[];
   runtime: CliRuntime;
+  name?: string;
+  dir?: string;
 }
 
 function toDisplayName(slug: string): string {
@@ -95,10 +96,9 @@ function buildPackageJson(name: string): string {
     private: true,
     type: "module",
     scripts: {
-      dev: "moonrake dev",
-      serve: "moonrake serve",
-      build: "moonrake build",
-      migrate: "moonrake migrate",
+      serve: "moonrake plugin serve",
+      build: "moonrake plugin build",
+      migrate: "moonrake plugin migrate",
       typecheck: "tsc --noEmit",
       test: "node --test src/**/*.test.ts",
     },
@@ -470,18 +470,12 @@ function buildReadme(name: string, displayName: string): string {
 
 Moonrake plugin providing the \`${name}\` component type, \`status\` action, and \`overview\` UI panel.
 
-## Development
+## Serving the Backend
+
+\`moonrake plugin serve\` starts the ConnectRPC backend locally from \`src/plugin.ts\` (in production, the \`Dockerfile\` runs \`moonrake-serve\` from \`@moonrake/plugin\`):
 
 \`\`\`bash
 npm install
-npm run dev
-\`\`\`
-
-## Serving the Backend
-
-\`moonrake serve\` starts the ConnectRPC backend locally from \`src/plugin.ts\` (in production, the \`Dockerfile\` runs \`moonrake-serve\` from \`@moonrake/plugin\`):
-
-\`\`\`bash
 npm run serve
 \`\`\`
 
@@ -497,7 +491,7 @@ Migrations live under \`migrations/${name}/\` with snapshots and \`migrations/me
 
 ## Building & Publishing
 
-\`moonrake build\` bundles \`src/panels.ts\` into a single lazy ESM entry and packages the plugin manifest, UI bundle, and \`migrations/\` into an OCI 1.1 artifact:
+\`moonrake plugin build\` bundles \`src/panels.ts\` into a single lazy ESM entry and packages the plugin manifest, UI bundle, and \`migrations/\` into an OCI 1.1 artifact:
 
 \`\`\`bash
 npm run build
@@ -506,46 +500,57 @@ npm run build -- --push ghcr.io/<org>/moonrake-plugin-${name}:v0.1.0
 `;
 }
 
-function printHelp(runtime: CliRuntime): void {
-  runtime.stdout.write(
-    [
-      "Usage: moonrake init <name> [options]",
-      "",
-      "Scaffold a new Moonrake plugin repository.",
-      "",
-      "Options:",
-      "  --dir <path>  Target directory (defaults to ./<name>)",
-      "  -h, --help    Show help",
-      "",
-    ].join("\n"),
-  );
-}
-
 async function run(args: InitCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      dir: { kind: "string", short: "d" },
-      help: { kind: "boolean", short: "h" },
-    },
-  });
+  const ui = cliUi.create(args.runtime);
+  ui.intro("moonrake plugin init");
 
-  if (parsed.booleans["help"]) {
-    printHelp(args.runtime);
-    return 0;
+  let name = args.name?.trim();
+  let dir = args.dir?.trim();
+
+  if (!name && ui.interactive) {
+    name = (
+      await ui.text({
+        message: "Plugin name (lowercase DNS-1035 label)",
+        placeholder: "my-plugin",
+        validate: (value) => {
+          const trimmed = value?.trim() ?? "";
+          if (trimmed.length === 0) {
+            return "Plugin name is required.";
+          }
+          try {
+            pluginLoader.assertDns1035Label(trimmed, "plugin name", 47);
+            return undefined;
+          } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+          }
+        },
+      })
+    ).trim();
+
+    if (!dir) {
+      const enteredDir = (
+        await ui.text({
+          message: "Target directory",
+          placeholder: `./${name}`,
+          defaultValue: name,
+        })
+      ).trim();
+      if (enteredDir.length > 0) {
+        dir = enteredDir;
+      }
+    }
   }
 
-  const name = parsed.positionals[0];
   if (!name) {
     throw new CliError(
-      'Missing plugin name. Usage: "moonrake init <name> [--dir <path>]".',
+      'Missing plugin name. Usage: "moonrake plugin init <name> [--dir <path>]".',
     );
   }
 
   pluginLoader.assertDns1035Label(name, "plugin name", 47);
 
-  const targetDir = parsed.strings["dir"]
-    ? resolve(args.runtime.cwd, parsed.strings["dir"])
+  const targetDir = dir
+    ? resolve(args.runtime.cwd, dir)
     : resolve(args.runtime.cwd, name);
 
   if (existsSync(targetDir)) {
@@ -558,6 +563,9 @@ async function run(args: InitCommandArgs): Promise<number> {
   } else {
     mkdirSync(targetDir, { recursive: true });
   }
+
+  const spin = ui.spinner();
+  spin.start(`Scaffolding "${name}" in ${targetDir}...`);
 
   const displayName = toDisplayName(name);
   const varName = toCamelCase(name);
@@ -630,16 +638,16 @@ async function run(args: InitCommandArgs): Promise<number> {
     buildReleaseWorkflowYaml(),
   );
 
-  args.runtime.stdout.write(
-    [
-      `Initialized Moonrake plugin "${name}" in ${targetDir}`,
-      "",
-      "Next steps:",
-      `  cd ${parsed.strings["dir"] ?? name}`,
-      "  npm install",
-      "  npm run dev",
-      "",
-    ].join("\n"),
+  spin.stop(`Initialized Moonrake plugin "${name}" in ${targetDir}`);
+
+  ui.note(
+    [`cd ${dir ?? name}`, "npm install", "npm run build"].join("\n"),
+    "Next steps",
+  );
+  ui.outro(
+    ui.interactive
+      ? `Plugin ${ui.pc.cyan(name)} is ready!`
+      : `Initialized Moonrake plugin "${name}" in ${targetDir}`,
   );
 
   return 0;

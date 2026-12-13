@@ -71,7 +71,7 @@ func (r *Runtime) TailLogs(ctx context.Context, target driver.Target, opts spec.
 	if err != nil {
 		return nil, err
 	}
-	lines, err := logs.Tail(ctx, cs, r.namespaceFor(target), target.Component, opts)
+	lines, err := logs.TailWithSelector(ctx, cs, r.namespaceFor(target), target.Component, target.Selector, opts)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -84,7 +84,7 @@ func (r *Runtime) StreamLogs(ctx context.Context, target driver.Target, opts spe
 	if err != nil {
 		return nil, err
 	}
-	ch, err := logs.Stream(ctx, cs, r.namespaceFor(target), target.Component, opts)
+	ch, err := logs.StreamWithSelector(ctx, cs, r.namespaceFor(target), target.Component, target.Selector, opts)
 	if err != nil {
 		return nil, mapError(err)
 	}

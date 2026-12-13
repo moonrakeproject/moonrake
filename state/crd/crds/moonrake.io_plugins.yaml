@@ -73,6 +73,16 @@ spec:
                 maxItems: 16
                 type: array
                 x-kubernetes-list-type: set
+              approvedRuntimePermissions:
+                additionalProperties:
+                  items:
+                    type: string
+                  type: array
+                description: |-
+                  ApprovedRuntimePermissions maps runtime name (e.g. "kubernetes") to
+                  approved runtime-specific permissions (for Kubernetes, third-party CRD
+                  GVK strings such as "postgresql.cnpg.io/v1/Cluster").
+                type: object
               enabled:
                 default: true
                 description: Enabled controls whether the plugin is active.
@@ -204,6 +214,10 @@ spec:
                   description: PluginComponentTypeSummary summarises a component type
                     contributed by a Plugin.
                   properties:
+                    coreResource:
+                      description: CoreResource names the portable core semantic resource
+                        kind when backed by one.
+                      type: string
                     description:
                       description: Description summarises what this component type
                         runs.
@@ -242,12 +256,58 @@ spec:
                       x-kubernetes-list-map-keys:
                       - name
                       x-kubernetes-list-type: map
+                    providers:
+                      description: Providers lists the ordered provisioning options
+                        and their availability.
+                      items:
+                        description: |-
+                          PluginProviderSummary summarizes one provisioning option declared by a
+                          plugin component type and whether it is available on the current runtime.
+                        properties:
+                          available:
+                            description: Available reports whether this provider's
+                              prerequisites are satisfied.
+                            type: boolean
+                          description:
+                            description: Description explains what this provider runs.
+                            type: string
+                          displayName:
+                            description: DisplayName is the human-readable label shown
+                              in the UI picker.
+                            type: string
+                          id:
+                            description: ID is the unique provider identifier within
+                              the component type.
+                            type: string
+                          runtime:
+                            description: Runtime is the required runtime name (empty
+                              means portable).
+                            type: string
+                          unavailableReason:
+                            description: UnavailableReason explains why this provider
+                              is disabled in the UI.
+                            type: string
+                        required:
+                        - id
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - id
+                      x-kubernetes-list-type: map
                     schemaVersion:
                       description: SchemaVersion is the current settings schema version
                         for this component type.
                       format: int32
                       minimum: 1
                       type: integer
+                    supportedRuntimes:
+                      description: |-
+                        SupportedRuntimes lists the runtimes this component type supports when it
+                        has no portable fallback (empty means portable across all runtimes).
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
                   required:
                   - id
                   type: object
@@ -331,6 +391,15 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              declaredRuntimePermissions:
+                additionalProperties:
+                  items:
+                    type: string
+                  type: array
+                description: |-
+                  DeclaredRuntimePermissions maps runtime name (e.g. "kubernetes") to
+                  runtime-specific permissions requested by the plugin manifest.
+                type: object
               description:
                 description: Description summarises what this plugin provides.
                 type: string

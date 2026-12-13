@@ -179,6 +179,9 @@ const (
 	ReasonPluginNotFound         = "PluginNotFound"
 	ReasonPluginNotInScope       = "PluginNotInScope"
 	ReasonPluginNotReady         = "PluginNotReady"
+	ReasonMissingCRD             = "MissingCRD"
+	ReasonProviderUnavailable    = "ProviderUnavailable"
+	ReasonProviderImmutable      = "ProviderImmutable"
 )
 
 // EnvVar is an environment variable: a name plus exactly one of value or

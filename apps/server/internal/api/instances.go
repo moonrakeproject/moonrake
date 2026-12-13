@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +33,7 @@ type InstanceResponse struct {
 	Namespace        string                             `json:"namespace"`
 	CreatedAt        time.Time                          `json:"createdAt"`
 	LastActor        string                             `json:"lastActor,omitempty"`
+	Provider         string                             `json:"provider,omitempty"`
 	SchemaVersion    int32                              `json:"schemaVersion,omitempty"`
 	Settings         json.RawMessage                    `json:"settings,omitempty"`
 	ComponentOutputs map[string]ComponentOutputResponse `json:"componentOutputs,omitempty"`
@@ -63,11 +65,16 @@ func toInstanceResponse(inst spec.Instance) InstanceResponse {
 	if safeStatusOutputs != nil {
 		statusCopy.ComponentOutputs = safeStatusOutputs
 	}
+	activeProvider := inst.Status.Provider
+	if activeProvider == "" {
+		activeProvider = inst.Spec.Provider
+	}
 	return InstanceResponse{
 		Name:             inst.Name,
 		Namespace:        envNamespaceName(inst.Project, inst.Environment),
 		CreatedAt:        inst.CreatedAt,
 		LastActor:        inst.Annotations[annotationLastActor],
+		Provider:         activeProvider,
 		SchemaVersion:    inst.Spec.SchemaVersion,
 		Settings:         cloneRawJSON(inst.Spec.Settings),
 		ComponentOutputs: outputsResp,
@@ -125,6 +132,7 @@ func (h *Handler) getInstance(w http.ResponseWriter, r *http.Request) error {
 
 type patchInstanceRequest struct {
 	Release        *spec.Release    `json:"release,omitempty"`
+	Provider       *string          `json:"provider,omitempty"`
 	Settings       *json.RawMessage `json:"settings,omitempty"`
 	ClearSettings  bool             `json:"clearSettings,omitempty"`
 	Replicas       *int32           `json:"replicas,omitempty"`
@@ -145,7 +153,7 @@ func (req patchInstanceRequest) permissions(r *http.Request) []driver.Permission
 	if req.Replicas != nil || req.ClearReplicas {
 		perms = append(perms, scaleInstances.permission(r))
 	}
-	if req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
+	if req.Provider != nil || req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
 		perms = append(perms, patchInstances.permission(r))
 	}
 	return perms
@@ -161,6 +169,13 @@ func (h *Handler) applyInstancePatch(
 	if req.Release != nil {
 		rel := *req.Release
 		si.Spec.Release = &rel
+	}
+	if req.Provider != nil {
+		want := strings.TrimSpace(*req.Provider)
+		if si.Status.Provider != "" && want != si.Status.Provider {
+			return spec.Instance{}, apierr.BadRequest(fmt.Sprintf("provider is locked to %q after provisioning and cannot be changed to %q", si.Status.Provider, want))
+		}
+		si.Spec.Provider = want
 	}
 	if req.ClearSettings {
 		si.Spec.Settings = nil

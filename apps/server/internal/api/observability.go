@@ -38,9 +38,10 @@ func (h *Handler) tailComponentLogs(w http.ResponseWriter, r *http.Request) erro
 	if h.runtime == nil {
 		return apierr.ServiceUnavailable("runtime is not configured")
 	}
+	target := h.runtimeTarget(r.Context(), project, env, component)
 	lines, err := h.runtime.TailLogs(
 		r.Context(),
-		driver.Target{Project: project, Environment: env, Component: component},
+		target,
 		spec.LogOptions{Since: since, Limit: limit},
 	)
 	if err != nil {

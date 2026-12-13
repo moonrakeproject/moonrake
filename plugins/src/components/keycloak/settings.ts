@@ -8,10 +8,10 @@ export const settings = z.object({
       title: "Database URL",
       description:
         // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
-        "PostgreSQL connection URL (wire a sibling database via ${{ postgres.DATABASE_URL }})",
+        "PostgreSQL connection URL (wire a sibling database via ${{ database.DATABASE_URL }})",
       writeOnly: true,
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Moonrake varRef syntax
-      examples: ["${{ postgres.DATABASE_URL }}"],
+      examples: ["${{ database.DATABASE_URL }}"],
       varRef: true,
       scope: "environment",
       group: "Database",
@@ -73,4 +73,13 @@ export const settings = z.object({
       scope: "environment",
       group: "Resources",
     }),
+});
+
+export const keycloakOperatorSettings = settings.extend({
+  replicas: z.number().int().min(1).max(10).default(2).meta({
+    title: "Instances",
+    description: "Number of HA Keycloak instances managed by the operator",
+    scope: "environment",
+    group: "Scaling",
+  }),
 });

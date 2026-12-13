@@ -172,6 +172,7 @@ describe("serve command", () => {
 
       const runPromise = runCli({
         argv: [
+          "plugin",
           "serve",
           "--dir",
           pluginDir,
@@ -209,7 +210,7 @@ describe("serve command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["serve", "--dir", pluginDir, "--port", "8080abc"],
+          argv: ["plugin", "serve", "--dir", pluginDir, "--port", "8080abc"],
           runtime: capBadPort.runtime,
         }),
         1,

@@ -19,6 +19,13 @@ const (
 	MediaTypeUI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip"
 	// MediaTypeMigrations identifies the gzipped tar archive of gojq settings migrations.
 	MediaTypeMigrations = "application/vnd.moonrake.plugin.migrations.v1+tar+gzip"
+	// MediaTypeRuntimeBundle identifies an opaque gzipped tar archive of
+	// runtime-specific assets (for example Kubernetes manifests or vendored Helm
+	// charts). The target runtime name is carried in AnnotationRuntimeName.
+	MediaTypeRuntimeBundle = "application/vnd.moonrake.plugin.runtime.v1+tar+gzip"
+
+	// AnnotationRuntimeName identifies the target runtime for a MediaTypeRuntimeBundle layer.
+	AnnotationRuntimeName = "org.moonrake.runtime"
 
 	// DefaultBackendPort is the default ConnectRPC backend port when omitted.
 	DefaultBackendPort int32 = 8080
@@ -54,15 +61,17 @@ type ComponentTypeManifest struct {
 	SchemaVersion  int32            `json:"schemaVersion,omitempty"`
 	SettingsSchema json.RawMessage  `json:"settingsSchema,omitempty"`
 	Workload       WorkloadSpec     `json:"workload,omitempty,omitzero"`
+	Provisions     []ProvisionSpec  `json:"provisions,omitempty"`
 	Outputs        []OutputManifest `json:"outputs,omitempty"`
 }
 
 // OutputManifest describes a single output published by a component type.
 type OutputManifest struct {
-	Name        string `json:"name"`
-	Value       string `json:"value,omitempty"`
-	Description string `json:"description,omitempty"`
-	Sensitive   bool   `json:"sensitive,omitempty"`
+	Name        string                     `json:"name"`
+	Value       string                     `json:"value,omitempty"`
+	Backends    map[string]json.RawMessage `json:"backends,omitempty"`
+	Description string                     `json:"description,omitempty"`
+	Sensitive   bool                       `json:"sensitive,omitempty"`
 }
 
 // PanelManifest describes a UI panel contributed by a plugin.
@@ -185,21 +194,30 @@ func (m *Manifest) Validate() error {
 		}
 		seenComponentTypes[ct.ID] = struct{}{}
 
+		if !ct.Workload.IsZero() && len(ct.Provisions) > 0 {
+			return fmt.Errorf("plugin manifest componentTypes[%d] (%q) cannot set both \"workload\" and \"provisions\"", i, ct.ID)
+		}
 		if !ct.Workload.IsZero() {
 			if err := ct.Workload.Validate(); err != nil {
 				return fmt.Errorf("plugin manifest componentTypes[%d] (%q): %w", i, ct.ID, err)
 			}
 		}
+		if len(ct.Provisions) > 0 {
+			seenProvIDs := make(map[string]struct{}, len(ct.Provisions))
+			for j := range ct.Provisions {
+				if err := ct.Provisions[j].Validate(); err != nil {
+					return fmt.Errorf("plugin manifest componentTypes[%d] (%q) provisions[%d]: %w", i, ct.ID, j, err)
+				}
+				effID := ct.Provisions[j].EffectiveID(j)
+				if _, dup := seenProvIDs[effID]; dup {
+					return fmt.Errorf("plugin manifest componentTypes[%d] (%q) has duplicate provision id %q", i, ct.ID, effID)
+				}
+				seenProvIDs[effID] = struct{}{}
+			}
+		}
 
-		seenOutputs := make(map[string]struct{}, len(ct.Outputs))
-		for j, o := range ct.Outputs {
-			if strings.TrimSpace(o.Name) == "" {
-				return fmt.Errorf("plugin manifest componentTypes[%d] (%q) outputs[%d] missing required field \"name\"", i, ct.ID, j)
-			}
-			if _, dup := seenOutputs[o.Name]; dup {
-				return fmt.Errorf("plugin manifest componentTypes[%d] (%q) has duplicate output name %q", i, ct.ID, o.Name)
-			}
-			seenOutputs[o.Name] = struct{}{}
+		if err := validateOutputs(ct.Outputs); err != nil {
+			return fmt.Errorf("plugin manifest componentTypes[%d] (%q): %w", i, ct.ID, err)
 		}
 	}
 
@@ -270,6 +288,39 @@ func (m *Manifest) ToStatusSummaries() StatusSummaries {
 				Icon:          ct.Icon,
 				Description:   ct.Description,
 				SchemaVersion: ct.SchemaVersion,
+			}
+			provs := ct.EffectiveProvisions()
+			if len(provs) > 0 {
+				var portable bool
+				runtimeSet := make(map[string]struct{})
+				providers := make([]spec.PluginProviderSummary, 0, len(provs))
+				for idx := range provs {
+					p := &provs[idx]
+					if p.Runtime == "" {
+						portable = true
+					} else {
+						runtimeSet[p.Runtime] = struct{}{}
+					}
+					if p.Resource != nil && summary.CoreResource == "" {
+						summary.CoreResource = p.Resource.Kind
+					}
+					providers = append(providers, spec.PluginProviderSummary{
+						ID:          p.EffectiveID(idx),
+						DisplayName: p.DisplayName,
+						Description: p.Description,
+						Runtime:     p.Runtime,
+						Available:   p.Runtime == "",
+					})
+				}
+				summary.Providers = providers
+				if !portable && len(runtimeSet) > 0 {
+					runtimes := make([]string, 0, len(runtimeSet))
+					for rt := range runtimeSet {
+						runtimes = append(runtimes, rt)
+					}
+					slices.Sort(runtimes)
+					summary.SupportedRuntimes = runtimes
+				}
 			}
 			if len(ct.Outputs) > 0 {
 				summary.Outputs = make([]spec.PluginOutputSummary, 0, len(ct.Outputs))

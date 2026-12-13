@@ -15,14 +15,13 @@ This guide shows how to create a new Moonrake plugin with portable `workload`, `
 
 - Node.js 24 or newer
 - `@moonrake/cli` installed locally or available via `npx`
-- A running Moonrake server (required only for live development with `moonrake dev`)
 
 ## 1. Scaffold the plugin repository
 
-Run `moonrake init` with a lowercase DNS-1035 plugin name:
+Run `moonrake plugin init` with a lowercase DNS-1035 plugin name:
 
 ```bash
-moonrake init cache
+moonrake plugin init cache
 cd cache
 npm install
 ```
@@ -110,6 +109,62 @@ export const cache = defineComponent({
 });
 ```
 
+### Portable core resources & Kubernetes providers
+
+Instead of `workload`, you can pass an ordered `provision: [...]` array to `defineComponent`. Each entry can be:
+
+- A portable **core resource** from `@moonrake/plugin` (`resource.database({ engine: "postgres", ... })`, `resource.kv(...)`, or `resource.objectStorage(...)`), implemented natively by every Moonrake runtime and exposing canonical `{{ .resource.* }}` template values.
+- A portable container **workload** via `workload({ kind, image, ... })`.
+- A **Kubernetes-native** manifest, operator CRD, or Helm chart via `@moonrake/kubernetes` (`k8s.manifests(...)`, `k8s.helm(...)`), reading runtime outputs with `k8s.secret(name, key)` or `k8s.field({ apiVersion, kind, name, jsonPath })`.
+
+You can combine multiple providers in a single component so users can choose between available options on their cluster (for example, an installed operator CRD with a portable core fallback). Each option can also supply its own `settings` schema (for instance, HA replica counts or provider-specific version lists), falling back to the component's top-level `settings` when omitted:
+
+```ts
+import { defineComponent, resource } from "@moonrake/plugin";
+import { k8s } from "@moonrake/kubernetes";
+
+export const postgres = defineComponent({
+  displayName: "PostgreSQL",
+  provision: [
+    k8s.manifests("./cnpg.yaml", {
+      id: "cnpg",
+      displayName: "CloudNativePG",
+      podSelector: { "cnpg.io/cluster": "{{ .instance }}" },
+      outputs: {
+        PGHOST: "{{ .instance }}-rw.{{ .namespace }}.svc",
+        PGPASSWORD: k8s.secret("{{ .instance }}-app", "password"),
+      },
+    }),
+    resource.database({
+      id: "core",
+      displayName: "Standard",
+      engine: "postgres",
+    }),
+  ],
+  outputs: {
+    PGHOST: "{{ .resource.host }}",
+    PGPASSWORD: { value: "{{ .resource.password }}", sensitive: true },
+  },
+});
+```
+
+Remote Helm charts (`oci://...` or `{ repo, version }`) must specify a pinned semantic version and are vendored offline into the plugin's OCI runtime bundle during `moonrake plugin build`. Non-standard Kubernetes CRDs are automatically detected at build time and require explicit admin approval when installing the plugin.
+
+To allow the Moonrake Kubernetes operator to reconcile third-party operator CRDs on a cluster, a cluster administrator creates an aggregated `ClusterRole` labeled `moonrake.io/aggregate-to-operator-crds: "true"` for each installed operator:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: moonrake-operator-crd-cnpg
+  labels:
+    moonrake.io/aggregate-to-operator-crds: "true"
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+```
+
 ## 3. Register components, actions, and panels
 
 `src/plugin.ts` combines your components, backend actions, and lazy-loaded UI panels with `definePlugin`:
@@ -143,27 +198,17 @@ npm test
 
 The generated `src/plugin.test.ts` runs `testPlugin(plugin).validate()` to check your manifest, settings schemas, actions, and panels completely offline, without a running Moonrake server or runtime backend.
 
-## 5. Run live development
+## 5. Generate schema migrations
 
-Start `moonrake dev` to run your local UI bundle and ConnectRPC backend through a dev tunnel to a Moonrake server:
-
-```bash
-npm run dev
-```
-
-Save changes in `src/` to rebuild UI panels and reload backend handlers automatically.
-
-## 6. Generate schema migrations
-
-Whenever you change `settings.ts`, run `moonrake migrate` to diff your schema against the snapshot and generate a `gojq` (`.jq`) migration:
+Whenever you change `settings.ts`, run `moonrake plugin migrate` to diff your schema against the snapshot and generate a `gojq` (`.jq`) migration:
 
 ```bash
 npm run migrate
 ```
 
-Commit the updated files in `migrations/` together with your schema changes. `moonrake build` checks for unmigrated schema drift before packaging.
+Commit the updated files in `migrations/` together with your schema changes. `moonrake plugin build` checks for unmigrated schema drift before packaging.
 
-## 7. Build and push the OCI artifact
+## 6. Build and push the OCI artifact
 
 Package the plugin manifest, UI bundle, and migrations into an OCI 1.1 artifact:
 

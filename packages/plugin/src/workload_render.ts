@@ -6,6 +6,7 @@ import type {
   WorkloadSecretSpec,
   WorkloadSpec,
 } from "./define.js";
+import type { CoreResourceSpec } from "./provision.js";
 
 const ALPHANUMERIC_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -76,7 +77,8 @@ export interface RenderedWorkload {
 }
 
 export interface RenderWorkloadArgs {
-  readonly workload: WorkloadSpec;
+  readonly workload?: WorkloadSpec;
+  readonly resource?: CoreResourceSpec;
   readonly outputs: readonly OutputDefinition[];
   readonly settings: Readonly<Record<string, unknown>>;
   readonly knownSettingsKeys?: ReadonlySet<string>;
@@ -1486,13 +1488,17 @@ export function renderOutputs(args: {
       throw new Error(`Unknown output reference ".outputs.${name}"`);
     }
     visiting.add(name);
-    for (const ref of extractOutputRefs(def.value)) {
-      evalOutput(ref);
+    if (def.value !== undefined) {
+      for (const ref of extractOutputRefs(def.value)) {
+        evalOutput(ref);
+      }
+      args.data["outputs"] = resolved;
+      resolved[name] = renderTemplate(def.value, args.data, {
+        knownSettingsKeys: args.knownSettingsKeys,
+      });
+    } else {
+      resolved[name] = "";
     }
-    args.data["outputs"] = resolved;
-    resolved[name] = renderTemplate(def.value, args.data, {
-      knownSettingsKeys: args.knownSettingsKeys,
-    });
     visiting.delete(name);
     visited.add(name);
   };
@@ -1502,6 +1508,330 @@ export function renderOutputs(args: {
   }
 
   return resolved;
+}
+
+interface ExpandedCoreResource {
+  readonly workload: WorkloadSpec;
+  readonly buildFacts: (args: {
+    readonly secrets: Readonly<Record<string, string>>;
+    readonly serviceHost: string;
+    readonly servicePorts: Readonly<Record<string, string>>;
+    readonly routeUrl: string;
+  }) => Readonly<Record<string, string>>;
+}
+
+function renderOptString(
+  raw: string | undefined,
+  fallback: string,
+  data: Readonly<Record<string, unknown>>,
+  knownSettingsKeys?: ReadonlySet<string>,
+): string {
+  if (raw === undefined || raw.trim().length === 0) {
+    return fallback;
+  }
+  const rendered = renderTemplate(raw, data, { knownSettingsKeys }).trim();
+  return rendered.length > 0 ? rendered : fallback;
+}
+
+function renderOptInt(
+  raw: string | number | undefined,
+  fallback: number,
+  data: Readonly<Record<string, unknown>>,
+  knownSettingsKeys?: ReadonlySet<string>,
+  label = "integer",
+): number {
+  if (raw === undefined) {
+    return fallback;
+  }
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw)) {
+      throw new Error(`Invalid ${label}: "${raw}"`);
+    }
+    return raw;
+  }
+  if (raw.trim().length === 0) {
+    return fallback;
+  }
+  const rendered = renderTemplate(raw, data, { knownSettingsKeys }).trim();
+  if (rendered.length === 0) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(rendered, 10);
+  if (!Number.isInteger(parsed)) {
+    throw new Error(`Invalid ${label}: rendered "${rendered}" from "${raw}"`);
+  }
+  return parsed;
+}
+
+function expandCoreResource(
+  core: CoreResourceSpec,
+  data: Readonly<Record<string, unknown>>,
+  knownSettingsKeys?: ReadonlySet<string>,
+): ExpandedCoreResource {
+  if (core.kind === "database") {
+    const db = core.database;
+    if (db === undefined || db.engine !== "postgres") {
+      throw new Error(
+        `Unsupported database engine "${String(db?.engine)}" in core resource`,
+      );
+    }
+    const version = renderOptString(db.version, "17", data, knownSettingsKeys);
+    const database = renderOptString(
+      db.database,
+      "app",
+      data,
+      knownSettingsKeys,
+    );
+    const username = renderOptString(
+      db.username,
+      "postgres",
+      data,
+      knownSettingsKeys,
+    );
+    const storageSize = renderOptString(
+      db.storageSize,
+      "10Gi",
+      data,
+      knownSettingsKeys,
+    );
+    const cpu = renderOptString(db.cpu, "500m", data, knownSettingsKeys);
+    const memory = renderOptString(db.memory, "512Mi", data, knownSettingsKeys);
+    const maxConnections = renderOptInt(
+      db.maxConnections,
+      100,
+      data,
+      knownSettingsKeys,
+      "maxConnections",
+    );
+    const sharedBuffers = renderOptString(
+      db.sharedBuffers,
+      "128MB",
+      data,
+      knownSettingsKeys,
+    );
+
+    const workload: WorkloadSpec = {
+      kind: "stateful",
+      image: `postgres:${version}-alpine`,
+      ports: [{ name: "postgres", port: 5432 }],
+      secrets: {
+        password: { generate: "alphanumeric", length: 32 },
+      },
+      args: [
+        "postgres",
+        "-c",
+        `max_connections=${maxConnections}`,
+        "-c",
+        `shared_buffers=${sharedBuffers}`,
+      ],
+      env: {
+        POSTGRES_DB: database,
+        POSTGRES_USER: username,
+        POSTGRES_PASSWORD: "{{ .secrets.password }}",
+        PGDATA: "/var/lib/postgresql/data/pgdata",
+      },
+      volumes: [
+        {
+          name: "data",
+          mountPath: "/var/lib/postgresql/data",
+          size: storageSize,
+        },
+      ],
+      resources: { cpu, memory },
+      probes: {
+        readiness: {
+          exec: ["pg_isready", "-U", username, "-d", database],
+          initialDelaySeconds: 5,
+          periodSeconds: 10,
+        },
+      },
+    };
+
+    return {
+      workload,
+      buildFacts: ({ secrets, serviceHost, servicePorts }) => {
+        const pw = secrets["password"] ?? "";
+        const port = servicePorts["postgres"] ?? "5432";
+        return {
+          host: serviceHost,
+          port,
+          database,
+          username,
+          password: pw,
+          url: `postgresql://${username}:${pw}@${serviceHost}:${port}/${database}`,
+        };
+      },
+    };
+  }
+
+  if (core.kind === "kv") {
+    const kv = core.kv ?? {};
+    const version = renderOptString(kv.version, "8", data, knownSettingsKeys);
+    const memoryMb = renderOptInt(
+      kv.memoryMb,
+      256,
+      data,
+      knownSettingsKeys,
+      "memoryMb",
+    );
+    const maxmemoryPolicy = renderOptString(
+      kv.maxmemoryPolicy,
+      "noeviction",
+      data,
+      knownSettingsKeys,
+    );
+    const persistence = renderOptString(
+      kv.persistence,
+      "rdb",
+      data,
+      knownSettingsKeys,
+    );
+    const storageSize = renderOptString(
+      kv.storageSize,
+      "1Gi",
+      data,
+      knownSettingsKeys,
+    );
+
+    const cmdArgs: string[] = [
+      "valkey-server",
+      "--requirepass",
+      "{{ .secrets.password }}",
+      "--maxmemory",
+      `${memoryMb}mb`,
+      "--maxmemory-policy",
+      maxmemoryPolicy,
+    ];
+    const volumes: { name: string; mountPath: string; size: string }[] = [];
+    if (persistence === "rdb") {
+      cmdArgs.push("--save", "60", "1");
+      volumes.push({ name: "data", mountPath: "/data", size: storageSize });
+    } else if (persistence === "aof") {
+      cmdArgs.push("--appendonly", "yes");
+      volumes.push({ name: "data", mountPath: "/data", size: storageSize });
+    } else {
+      cmdArgs.push("--save", "");
+    }
+
+    const workload: WorkloadSpec = {
+      kind: "stateful",
+      image: `valkey/valkey:${version}-alpine`,
+      ports: [{ name: "valkey", port: 6379 }],
+      secrets: {
+        password: { generate: "alphanumeric", length: 32 },
+      },
+      args: cmdArgs,
+      ...(volumes.length > 0 ? { volumes } : {}),
+      probes: {
+        readiness: { tcpSocket: { port: "valkey" } },
+      },
+    };
+
+    return {
+      workload,
+      buildFacts: ({ secrets, serviceHost, servicePorts }) => {
+        const pw = secrets["password"] ?? "";
+        const port = servicePorts["valkey"] ?? "6379";
+        return {
+          host: serviceHost,
+          port,
+          password: pw,
+          url: `redis://:${pw}@${serviceHost}:${port}`,
+        };
+      },
+    };
+  }
+
+  const obj = core.objectStorage ?? {};
+  const version = renderOptString(obj.version, "4.21", data, knownSettingsKeys);
+  const storageSize = renderOptString(
+    obj.storageSize,
+    "10Gi",
+    data,
+    knownSettingsKeys,
+  );
+  const region = renderOptString(
+    obj.region,
+    "us-east-1",
+    data,
+    knownSettingsKeys,
+  );
+  const publicDomain = renderOptString(
+    obj.publicDomain,
+    "",
+    data,
+    knownSettingsKeys,
+  );
+  const port = renderOptInt(obj.port, 8333, data, knownSettingsKeys, "port");
+  const volumeSizeLimitMb = renderOptInt(
+    obj.volumeSizeLimitMb,
+    1024,
+    data,
+    knownSettingsKeys,
+    "volumeSizeLimitMb",
+  );
+
+  const workload: WorkloadSpec = {
+    kind: "stateful",
+    image: `chrislusf/seaweedfs:${version}`,
+    ports: [
+      { name: "s3", port },
+      { name: "master", port: 9333 },
+      { name: "filer", port: 8888 },
+    ],
+    secrets: {
+      accessKeyId: { generate: "alphanumeric", length: 20 },
+      secretAccessKey: { generate: "alphanumeric", length: 40 },
+    },
+    files: [
+      {
+        path: "/etc/seaweedfs/s3.json",
+        secret: true,
+        content:
+          '{"identities":[{"name":"admin","credentials":[{"accessKey":"{{ .secrets.accessKeyId }}","secretKey":"{{ .secrets.secretAccessKey }}"}],"actions":["Admin","Read","List","Tagging","Write"]}]}',
+      },
+    ],
+    args: [
+      "server",
+      "-dir=/data",
+      "-s3",
+      `-s3.port=${port}`,
+      "-s3.config=/etc/seaweedfs/s3.json",
+      "-volume.max=0",
+      `-master.volumeSizeLimitMB=${volumeSizeLimitMb}`,
+    ],
+    volumes: [{ name: "data", mountPath: "/data", size: storageSize }],
+    ...(publicDomain.length > 0
+      ? { route: { host: publicDomain, port: "s3" } }
+      : {}),
+    probes: {
+      readiness: {
+        tcpSocket: { port: "s3" },
+        initialDelaySeconds: 5,
+        periodSeconds: 10,
+      },
+      liveness: {
+        tcpSocket: { port: "s3" },
+        initialDelaySeconds: 15,
+        periodSeconds: 20,
+      },
+    },
+  };
+
+  return {
+    workload,
+    buildFacts: ({ secrets, serviceHost, servicePorts, routeUrl }) => {
+      const s3Port = servicePorts["s3"] ?? String(port);
+      const endpoint = `http://${serviceHost}:${s3Port}`;
+      return {
+        endpoint,
+        region,
+        publicUrl: routeUrl.length > 0 ? routeUrl : endpoint,
+        accessKeyId: secrets["accessKeyId"] ?? "",
+        secretAccessKey: secrets["secretAccessKey"] ?? "",
+      };
+    },
+  };
 }
 
 export function renderComponentWorkload(
@@ -1514,7 +1844,26 @@ export function renderComponentWorkload(
   const instance = args.instance ?? component;
   const serviceHost = args.serviceHost ?? `${instance}.${namespace}.svc`;
   const routeScheme = args.routeScheme ?? "http";
-  const spec = args.workload;
+
+  const baseData: Record<string, unknown> = {
+    settings: args.settings,
+    instance,
+    component,
+    environment,
+    project,
+    namespace,
+  };
+
+  const expandedCore =
+    args.resource !== undefined
+      ? expandCoreResource(args.resource, baseData, args.knownSettingsKeys)
+      : undefined;
+  const spec = args.workload ?? expandedCore?.workload;
+  if (spec === undefined) {
+    throw new Error(
+      "renderComponentWorkload requires either a workload or a core resource",
+    );
+  }
 
   const secrets: Record<string, string> = {};
   if (spec.secrets !== undefined) {
@@ -1757,6 +2106,14 @@ export function renderComponentWorkload(
   };
 
   // 10. Outputs
+  if (expandedCore !== undefined) {
+    data["resource"] = expandedCore.buildFacts({
+      secrets,
+      serviceHost,
+      servicePorts,
+      routeUrl: route?.url ?? "",
+    });
+  }
   const outputs = renderOutputs({
     outputs: args.outputs,
     data,

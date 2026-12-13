@@ -46,13 +46,8 @@ describe("configStore", () => {
           user: "alice",
         },
       });
-      const withContext = configStore.setContext({
-        config: withAuth,
-        project: "acme",
-        environment: "production",
-      });
 
-      const savedPath = configStore.save({ config: withContext, env });
+      const savedPath = configStore.save({ config: withAuth, env });
       assert.equal(savedPath, join(temp.dir, "config.json"));
 
       const files = readdirSync(temp.dir);
@@ -68,33 +63,13 @@ describe("configStore", () => {
       const active = configStore.getActiveServer(loaded);
       assert.equal(active?.auth?.accessToken, "tok_123");
       assert.equal(active?.auth?.refreshToken, "ref_456");
-      assert.equal(active?.context?.project, "acme");
-      assert.equal(active?.context?.environment, "production");
 
-      // Switching to a different project without specifying environment clears stale environment.
-      const switched = configStore.setContext({
-        config: loaded,
-        project: "billing",
-      });
-      assert.equal(
-        configStore.getActiveServer(switched)?.context?.project,
-        "billing",
-      );
-      assert.equal(
-        configStore.getActiveServer(switched)?.context?.environment,
-        undefined,
-      );
-
-      // Logout clears token while keeping server/context intact.
-      const loggedOut = configStore.clearServerAuth({ config: switched });
+      // Logout clears token while keeping server entry intact.
+      const loggedOut = configStore.clearServerAuth({ config: loaded });
       assert.equal(loggedOut.hadToken, true);
       assert.equal(
         configStore.getActiveServer(loggedOut.config)?.auth,
         undefined,
-      );
-      assert.equal(
-        configStore.getActiveServer(loggedOut.config)?.context?.project,
-        "billing",
       );
     } finally {
       temp.cleanup();

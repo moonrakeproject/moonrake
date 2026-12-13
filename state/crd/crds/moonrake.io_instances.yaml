@@ -157,6 +157,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              provider:
+                description: |-
+                  Provider optionally overrides the Component's provisioning provider ID for
+                  this Environment (for example "core" in dev and "cnpg" in prod). Once an
+                  Instance has been provisioned, changing its provider is rejected.
+                maxLength: 63
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               release:
                 description: |-
                   Release says which image version to run for legacy app Components.
@@ -372,6 +381,10 @@ spec:
                 - Running
                 - Failed
                 type: string
+              provider:
+                description: Provider is the pinned provisioning provider ID reconciled
+                  for this Instance.
+                type: string
               readyReplicas:
                 description: ReadyReplicas is the number of ready pods.
                 format: int32
@@ -426,6 +439,13 @@ spec:
                   image:
                     description: Image is the primary container image currently reconciled.
                     type: string
+                  podSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      PodSelector optionally overrides the default moonrake.io/component label
+                      selector when querying logs and events for operator-managed workloads.
+                    type: object
                   pods:
                     description: Pods lists the current Pods belonging to this Instance.
                     items:

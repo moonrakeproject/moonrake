@@ -134,6 +134,9 @@ export default function PluginDetail() {
       !a.componentTypes.some((id) => typeIds.has(id)),
   );
   const capabilities = plugin.approvedCapabilities ?? [];
+  const runtimePermissions = Object.entries(
+    plugin.approvedRuntimePermissions ?? {},
+  ).filter(([, perms]) => perms.length > 0);
   const scopeProjects = plugin.scope.projects ?? [];
 
   return (
@@ -284,18 +287,29 @@ export default function PluginDetail() {
                     const ctActions = actions.filter((a) =>
                       a.componentTypes.includes(ct.id),
                     );
+                    const runtimes = ct.supportedRuntimes ?? [];
+                    const isPortable =
+                      runtimes.length === 0 ||
+                      runtimes.includes("*") ||
+                      Boolean(ct.coreResource);
+                    const providers = ct.providers ?? [];
                     return (
                       <div key={ct.id} className="space-y-3 px-5 py-4">
                         <div className="flex items-start gap-3">
                           <PluginIconTile name={ct.id} size="sm" />
                           <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-baseline gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="text-[13.5px] font-medium text-foreground">
                                 {ct.displayName || ct.id}
                               </span>
                               <span className="font-mono text-[11px] text-muted-foreground">
                                 {ct.id}
                               </span>
+                              <MonoChip tone={isPortable ? "muted" : "warning"}>
+                                {isPortable
+                                  ? "Portable"
+                                  : `${runtimes.join(", ")} only`}
+                              </MonoChip>
                             </div>
                             {ct.description && (
                               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
@@ -305,8 +319,31 @@ export default function PluginDetail() {
                           </div>
                         </div>
 
-                        {(ctPanels.length > 0 || ctActions.length > 0) && (
+                        {(providers.length > 0 ||
+                          ctPanels.length > 0 ||
+                          ctActions.length > 0) && (
                           <div className="space-y-2.5 pl-11">
+                            {providers.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="mr-1 text-[11px] font-medium text-muted-foreground">
+                                  Providers
+                                </span>
+                                {providers.map((p) => (
+                                  <MonoChip
+                                    key={p.id}
+                                    tone={p.available ? "muted" : "warning"}
+                                    title={
+                                      p.available
+                                        ? p.description || p.displayName || p.id
+                                        : p.unavailableReason || "Unavailable"
+                                    }
+                                  >
+                                    {p.displayName || p.id}
+                                    {!p.available ? " (unavailable)" : ""}
+                                  </MonoChip>
+                                ))}
+                              </div>
+                            )}
                             {ctPanels.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="mr-1 text-[11px] font-medium text-muted-foreground">
@@ -462,38 +499,64 @@ export default function PluginDetail() {
 
           <SectionCard>
             <SectionCardHeader title="Permissions" />
-            <SectionCardContent>
-              {capabilities.length === 0 ? (
+            <SectionCardContent className="space-y-4">
+              {capabilities.length === 0 && runtimePermissions.length === 0 ? (
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   This plugin requires no elevated cluster permissions.
                 </p>
               ) : (
-                <ul className="space-y-3">
-                  {capabilities.map((cap) => {
-                    const meta = pluginUtils.getCapabilityMeta(cap);
-                    return (
-                      <li
-                        key={cap}
-                        className="flex items-start gap-2.5 text-xs"
-                      >
-                        <ShieldCheck
-                          weight="regular"
-                          className="mt-0.5 size-4 shrink-0 text-foreground/75"
-                        />
-                        <div className="min-w-0">
-                          <div className="font-medium text-foreground">
-                            {meta.label}
+                <>
+                  {capabilities.length > 0 && (
+                    <ul className="space-y-3">
+                      {capabilities.map((cap) => {
+                        const meta = pluginUtils.getCapabilityMeta(cap);
+                        return (
+                          <li
+                            key={cap}
+                            className="flex items-start gap-2.5 text-xs"
+                          >
+                            <ShieldCheck
+                              weight="regular"
+                              className="mt-0.5 size-4 shrink-0 text-foreground/75"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-medium text-foreground">
+                                {meta.label}
+                              </div>
+                              {meta.description && (
+                                <p className="mt-0.5 text-muted-foreground">
+                                  {meta.description}
+                                </p>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+
+                  {runtimePermissions.length > 0 && (
+                    <div className="space-y-2 border-t border-border pt-3">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        Approved runtime resources
+                      </div>
+                      {runtimePermissions.map(([rt, perms]) => (
+                        <div key={rt} className="space-y-1">
+                          <div className="text-[11px] font-medium capitalize text-foreground">
+                            {rt}
                           </div>
-                          {meta.description && (
-                            <p className="mt-0.5 text-muted-foreground">
-                              {meta.description}
-                            </p>
-                          )}
+                          <div className="flex flex-wrap gap-1">
+                            {perms.map((perm) => (
+                              <MonoChip key={perm} tone="muted">
+                                {perm}
+                              </MonoChip>
+                            ))}
+                          </div>
                         </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </SectionCardContent>
           </SectionCard>

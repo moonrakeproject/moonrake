@@ -169,6 +169,15 @@ type ComponentSpec struct {
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9_-]*$`
 	ComponentType string `json:"componentType,omitempty"`
 
+	// Provider optionally selects a specific provisioning provider ID declared
+	// by the plugin component type (for example "cnpg" or "core"). When omitted,
+	// the runtime picks the first available provider.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Provider string `json:"provider,omitempty"`
+
 	// SchemaVersion is the settings schema version that spec.settings conforms to.
 	// +optional
 	// +kubebuilder:validation:Minimum=1

@@ -1,0 +1,24 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: { { .instance } }
+spec:
+  instances: { { .settings.instances } }
+  imageName: ghcr.io/cloudnative-pg/postgresql:{{ .settings.version }}
+  bootstrap:
+    initdb:
+      database: { { .settings.database } }
+      owner: { { .settings.username } }
+  postgresql:
+    parameters:
+      max_connections: "{{ .settings.maxConnections }}"
+      shared_buffers: "{{ .settings.sharedBuffers }}"
+  storage:
+    size: { { .settings.storageSize } }
+  resources:
+    requests:
+      cpu: { { .settings.cpu } }
+      memory: { { .settings.memory } }
+    limits:
+      cpu: { { .settings.cpu } }
+      memory: { { .settings.memory } }

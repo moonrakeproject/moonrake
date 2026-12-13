@@ -1,10 +1,5 @@
 import { normalizeServerUrl } from "./config.ts";
-import {
-  isRecord,
-  readString,
-  type SseEvent,
-  type StoredAuth,
-} from "./types.ts";
+import { isRecord, readString, type StoredAuth } from "./types.ts";
 
 export interface ApiErrorArgs {
   status: number;
@@ -47,12 +42,6 @@ export interface RequestArgs {
   signal?: AbortSignal;
   skipAuth?: boolean;
 }
-
-export type StreamOrUnaryResult =
-  | { kind: "sse"; stream: AsyncGenerator<SseEvent, void, void> }
-  | { kind: "json"; data: unknown }
-  | { kind: "text"; text: string }
-  | { kind: "empty" };
 
 function buildUrl(
   baseUrl: string,
@@ -140,112 +129,6 @@ function parseRefreshedAuth(
     auth.user = user;
   }
   return auth;
-}
-
-export async function* parseSseStream(
-  body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal,
-): AsyncGenerator<SseEvent, void, void> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let eventName: string | undefined;
-  let eventId: string | undefined;
-  let dataLines: string[] = [];
-
-  const flushEvent = (): SseEvent | undefined => {
-    if (dataLines.length === 0) {
-      eventName = undefined;
-      eventId = undefined;
-      return undefined;
-    }
-    const event: SseEvent = {
-      data: dataLines.join("\n"),
-    };
-    if (eventName !== undefined) {
-      event.event = eventName;
-    }
-    if (eventId !== undefined) {
-      event.id = eventId;
-    }
-    eventName = undefined;
-    eventId = undefined;
-    dataLines = [];
-    return event;
-  };
-
-  const processLine = (rawLine: string): SseEvent | undefined => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (line.length === 0) {
-      return flushEvent();
-    }
-    if (line.startsWith(":")) {
-      return undefined;
-    }
-    const colonIdx = line.indexOf(":");
-    const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
-    let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
-    if (value.startsWith(" ")) {
-      value = value.slice(1);
-    }
-
-    switch (field) {
-      case "data":
-        dataLines.push(value);
-        break;
-      case "event":
-        eventName = value;
-        break;
-      case "id":
-        eventId = value;
-        break;
-      default:
-        break;
-    }
-    return undefined;
-  };
-
-  try {
-    while (true) {
-      if (signal?.aborted) {
-        break;
-      }
-      const chunk = await reader.read();
-      if (chunk.done) {
-        break;
-      }
-      buffer += decoder.decode(chunk.value, { stream: true });
-      let newlineIdx = buffer.indexOf("\n");
-      while (newlineIdx !== -1) {
-        const line = buffer.slice(0, newlineIdx);
-        buffer = buffer.slice(newlineIdx + 1);
-        const ready = processLine(line);
-        if (ready !== undefined) {
-          yield ready;
-        }
-        newlineIdx = buffer.indexOf("\n");
-      }
-    }
-
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      const ready = processLine(buffer);
-      if (ready !== undefined) {
-        yield ready;
-      }
-    }
-    const trailing = flushEvent();
-    if (trailing !== undefined) {
-      yield trailing;
-    }
-  } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // Ignore cancel errors when stream already ended or aborted.
-    }
-    reader.releaseLock();
-  }
 }
 
 export class MoonrakeClient {
@@ -398,48 +281,6 @@ export class MoonrakeClient {
       return JSON.parse(text);
     } catch {
       return text;
-    }
-  }
-
-  async requestStream(args: RequestArgs): Promise<StreamOrUnaryResult> {
-    const response = await this.execute(
-      {
-        ...args,
-        accept: args.accept ?? "text/event-stream, application/json",
-      },
-      true,
-    );
-    if (!response.ok) {
-      throw await parseApiError(response);
-    }
-    if (response.status === 204) {
-      return { kind: "empty" };
-    }
-
-    const contentType = (
-      response.headers.get("content-type") ?? ""
-    ).toLowerCase();
-    if (contentType.includes("text/event-stream")) {
-      if (!response.body) {
-        return { kind: "empty" };
-      }
-      return {
-        kind: "sse",
-        stream: parseSseStream(response.body, args.signal),
-      };
-    }
-
-    const text = await response.text();
-    if (text.trim().length === 0) {
-      return { kind: "empty" };
-    }
-    if (contentType.includes("application/json")) {
-      return { kind: "json", data: JSON.parse(text) };
-    }
-    try {
-      return { kind: "json", data: JSON.parse(text) };
-    } catch {
-      return { kind: "text", text };
     }
   }
 }

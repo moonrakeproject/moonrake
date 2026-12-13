@@ -212,3 +212,53 @@ func TestTaskReconcilerCreatesHardenedJobAndMirrorsStatus(t *testing.T) {
 		return nil
 	})
 }
+
+func TestTaskReconcilerOutputsSecretEnv(t *testing.T) {
+	ctx := t.Context()
+	newProject(t, "tskout", "prod")
+
+	task := &v1alpha1.Task{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "tskout-prod",
+			Name:      "db-backup-outputs",
+		},
+		Spec: v1alpha1.TaskSpec{
+			Component: "primary-db",
+			Plugin:    "moonrake",
+			Image:     "postgres:16-alpine",
+			Command:   []string{"pg_dump"},
+			SecretEnv: map[string]string{
+				"PGPASSWORD":   "outputs:PGPASSWORD",
+				"LEGACY_TOKEN": "token",
+			},
+		},
+	}
+	create(t, task)
+
+	var job batchv1.Job
+	eventually(t, func() error {
+		return k8s.Get(ctx, client.ObjectKey{Namespace: "tskout-prod", Name: "db-backup-outputs"}, &job)
+	})
+
+	if len(job.Spec.Template.Spec.Containers) != 1 {
+		t.Fatalf("expected 1 container, got %d", len(job.Spec.Template.Spec.Containers))
+	}
+	envByName := map[string]corev1.EnvVar{}
+	for _, ev := range job.Spec.Template.Spec.Containers[0].Env {
+		envByName[ev.Name] = ev
+	}
+
+	pgPw := envByName["PGPASSWORD"]
+	if pgPw.ValueFrom == nil || pgPw.ValueFrom.SecretKeyRef == nil ||
+		pgPw.ValueFrom.SecretKeyRef.Name != "primary-db-outputs" ||
+		pgPw.ValueFrom.SecretKeyRef.Key != "PGPASSWORD" {
+		t.Fatalf("PGPASSWORD must mount from primary-db-outputs/PGPASSWORD, got %+v", pgPw)
+	}
+
+	legacy := envByName["LEGACY_TOKEN"]
+	if legacy.ValueFrom == nil || legacy.ValueFrom.SecretKeyRef == nil ||
+		legacy.ValueFrom.SecretKeyRef.Name != "primary-db-secrets" ||
+		legacy.ValueFrom.SecretKeyRef.Key != "token" {
+		t.Fatalf("LEGACY_TOKEN must mount from primary-db-secrets/token, got %+v", legacy)
+	}
+}

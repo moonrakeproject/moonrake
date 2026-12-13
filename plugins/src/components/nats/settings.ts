@@ -41,3 +41,17 @@ export const settings = z.object({
 });
 
 export const natsSettings = settings;
+
+export const natsHelmSettings = settings.extend({
+  version: z.enum(["2.15.3", "2.11.0"]).default("2.15.3").meta({
+    title: "NATS Version",
+    description: "NATS server version deployed by the official Helm chart",
+    group: "Runtime",
+  }),
+  replicas: z.number().int().min(1).max(7).default(3).meta({
+    title: "Cluster Replicas",
+    description:
+      "Number of NATS cluster nodes (use odd numbers like 3 or 5 for JetStream RAFT)",
+    group: "High Availability",
+  }),
+});

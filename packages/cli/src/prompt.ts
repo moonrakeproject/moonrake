@@ -4,6 +4,7 @@ import type { OutputStream, PromptReader } from "./types.ts";
 export interface ConfirmPromptArgs {
   question: string;
   prompt: PromptReader;
+  defaultValue?: boolean;
 }
 
 export function createTerminalPrompt(stdout: OutputStream): PromptReader {
@@ -25,7 +26,11 @@ export function createTerminalPrompt(stdout: OutputStream): PromptReader {
 }
 
 export async function confirmPrompt(args: ConfirmPromptArgs): Promise<boolean> {
-  const answer = await args.prompt(`${args.question} [y/N] `);
+  const hint = args.defaultValue ? "[Y/n]" : "[y/N]";
+  const answer = await args.prompt(`${args.question} ${hint} `);
   const normalized = answer.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return args.defaultValue === true;
+  }
   return normalized === "y" || normalized === "yes";
 }

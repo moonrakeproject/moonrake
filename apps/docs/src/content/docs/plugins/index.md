@@ -27,59 +27,21 @@ Moonrake ships all eight official components in a single built-in plugin (`ghcr.
 | Component | Purpose |
 | --- | --- |
 | `app` | Deploy containerized applications from container images or GitHub repositories. |
-| `postgres` | Run managed PostgreSQL databases with a SQL console, table browser, and `pg_dump` backup jobs. |
-| `valkey` | Run managed Valkey in-memory data stores with an interactive key browser. |
+| `database` | Run managed PostgreSQL databases with a SQL console, table browser, and `pg_dump` backup jobs. |
+| `kv` | Run managed Redis-compatible key-value stores with an interactive key browser. |
 | `nats` | Run managed NATS JetStream messaging with a stream explorer and live subject watcher. |
 | `clickhouse` | Run managed ClickHouse analytics databases with a SQL console and storage views. |
 | `meilisearch` | Run managed Meilisearch search engines with an interactive search playground. |
-| `seaweedfs` | Run managed SeaweedFS S3-compatible object storage with a bucket browser. |
+| `object-storage` | Run managed S3-compatible object storage with a bucket browser. |
 | `keycloak` | Run managed Keycloak identity servers with realm, user, and client administration. |
 
 ## Manage installed plugins
 
-Use the Moonrake CLI to inspect, install, update, and remove plugins.
+Install, inspect, upgrade, and remove plugins from the **Plugins** page in the Moonrake dashboard:
 
-### List installed plugins
-
-```bash
-moonrake plugin list
-```
-
-To filter by project, pass `--project`:
-
-```bash
-moonrake plugin list --project acme
-```
-
-### Install a plugin
-
-Run `moonrake plugin install` with a pinned OCI reference. Moonrake rejects mutable `:latest` tags.
-
-```bash
-moonrake plugin install ghcr.io/moonrakeproject/plugins:v0.1.0 --scope cluster
-```
-
-To restrict a plugin (such as a custom internal plugin) to specific projects, pass `--scope projects` and `--projects`:
-
-```bash
-moonrake plugin install ghcr.io/acme/my-plugin:v1.0.0 \
-  --scope projects \
-  --projects acme,staging
-```
-
-### Update or remove a plugin
-
-Update an installed plugin to a new pinned version:
-
-```bash
-moonrake plugin update moonrake ghcr.io/moonrakeproject/plugins:v0.2.0
-```
-
-Remove an installed plugin:
-
-```bash
-moonrake plugin remove my-plugin
-```
+- **Install:** Paste a pinned OCI reference (for example `ghcr.io/acme/my-plugin:v1.0.0`; Moonrake rejects mutable `:latest` tags), choose cluster-wide or per-project scope, and review any requested platform capabilities or Kubernetes CRD permissions before approving.
+- **Update:** Upgrade an installed plugin to a new pinned version tag; Moonrake highlights any newly added capabilities or runtime permissions for approval.
+- **Remove:** Uninstall a plugin once no components depend on it (or force-remove if needed).
 
 ## Build your own plugin
 

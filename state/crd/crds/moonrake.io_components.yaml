@@ -176,6 +176,15 @@ spec:
                 maximum: 65535
                 minimum: 1
                 type: integer
+              provider:
+                description: |-
+                  Provider optionally selects a specific provisioning provider ID declared
+                  by the plugin component type (for example "cnpg" or "core"). When omitted,
+                  the runtime picks the first available provider.
+                maxLength: 63
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               replicas:
                 default: 1
                 description: Replicas is the default replica count of every instance.

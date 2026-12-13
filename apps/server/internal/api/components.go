@@ -25,6 +25,7 @@ type ComponentResponse struct {
 	Position      *Position            `json:"position,omitempty"`
 	Plugin        string               `json:"plugin,omitempty"`
 	ComponentType string               `json:"componentType,omitempty"`
+	Provider      string               `json:"provider,omitempty"`
 	SchemaVersion int32                `json:"schemaVersion,omitempty"`
 	Settings      json.RawMessage      `json:"settings,omitempty"`
 	Spec          spec.ComponentSpec   `json:"spec"`
@@ -50,6 +51,7 @@ func toComponentResponse(c spec.Component) ComponentResponse {
 		Position:      pos,
 		Plugin:        c.Spec.Plugin,
 		ComponentType: c.Spec.ComponentType,
+		Provider:      c.Spec.Provider,
 		SchemaVersion: c.Spec.SchemaVersion,
 		Settings:      cloneRawJSON(c.Spec.Settings),
 		Spec:          c.Spec,
@@ -82,6 +84,7 @@ type createComponentRequest struct {
 	Plugin        string            `json:"plugin,omitempty"`
 	ComponentType string            `json:"componentType,omitempty"`
 	Type          string            `json:"type,omitempty"`
+	Provider      string            `json:"provider,omitempty"`
 	Settings      json.RawMessage   `json:"settings,omitempty"`
 	Source        *spec.Source      `json:"source,omitempty"`
 	Port          int32             `json:"port,omitempty"`
@@ -131,10 +134,17 @@ func (h *Handler) buildComponentFromCreate(
 		if err != nil {
 			return spec.Component{}, createComponentRequest{}, err
 		}
+		providerID := strings.TrimSpace(req.Provider)
+		if providerID != "" {
+			if err := h.validatePluginComponentProvider(ctx, pluginName, componentType, providerID); err != nil {
+				return spec.Component{}, createComponentRequest{}, err
+			}
+		}
 
 		normalized.Plugin = pluginName
 		normalized.ComponentType = componentType
 		normalized.Type = ""
+		normalized.Provider = providerID
 		normalized.Settings = normalizedSettings
 
 		comp := spec.Component{
@@ -146,6 +156,7 @@ func (h *Handler) buildComponentFromCreate(
 				DisplayName:   displayName,
 				Plugin:        pluginName,
 				ComponentType: componentType,
+				Provider:      providerID,
 				SchemaVersion: schemaVersion,
 				Settings:      normalizedSettings,
 				HealthCheck:   req.HealthCheck,
