@@ -730,6 +730,22 @@ func computeAggregateHealth(
 		case "Service", "ConfigMap", "Secret", "PersistentVolumeClaim", "PodDisruptionBudget", "HorizontalPodAutoscaler", "HTTPRoute":
 			// Non-workload supporting objects are considered ready once applied.
 
+		case "CronJob":
+			// Scheduled CronJobs are considered ready once applied.
+			if image == "" {
+				image = firstContainerImage(obj, "spec", "jobTemplate", "spec", "template", "spec", "containers")
+			}
+
+		case "Job":
+			if image == "" {
+				image = firstContainerImage(obj, "spec", "template", "spec", "containers")
+			}
+			jobReady, msg := evaluateJobReadiness(obj)
+			if !jobReady {
+				allReady = false
+				pendingMsgs = append(pendingMsgs, fmt.Sprintf("Job %q: %s", obj.GetName(), msg))
+			}
+
 		default:
 			// Third-party CRD (e.g. CloudNativePG Cluster, Strimzi Kafka, etc.).
 			if reps, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "instances"); ok && reps > 0 {
@@ -750,6 +766,103 @@ func computeAggregateHealth(
 		return false, v1alpha1.ReasonDeploying, strings.Join(pendingMsgs, "; "), desiredReplicas, readyReplicas, image
 	}
 	return true, v1alpha1.ReasonAvailable, fmt.Sprintf("%d objects reconciled and ready", len(applied)), desiredReplicas, readyReplicas, image
+}
+
+func evaluateJobReadiness(obj *unstructured.Unstructured) (bool, string) {
+	statusMap, ok, _ := unstructured.NestedMap(obj.Object, "status")
+	if !ok || len(statusMap) == 0 {
+		return false, "waiting for job completion"
+	}
+
+	var (
+		hasFailed        bool
+		failedMsg        string
+		hasFailureTarget bool
+		failureTargetMsg string
+		complete         bool
+		suspended        bool
+		suspendMsg       string
+	)
+	if conds, ok := statusMap["conditions"].([]any); ok {
+		for _, raw := range conds {
+			cm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			if cstatus != "True" {
+				continue
+			}
+			cmsg, _ := cm["message"].(string)
+			creason, _ := cm["reason"].(string)
+			switch ctype {
+			case "Failed":
+				hasFailed = true
+				if msg := firstNonEmpty(cmsg, creason); msg != "" {
+					failedMsg = msg
+				}
+			case "FailureTarget":
+				hasFailureTarget = true
+				if msg := firstNonEmpty(cmsg, creason); msg != "" {
+					failureTargetMsg = msg
+				}
+			case "Complete":
+				complete = true
+			case "Suspended":
+				suspended = true
+				if suspendMsg == "" {
+					suspendMsg = firstNonEmpty(cmsg, creason, "job suspended")
+				}
+			}
+		}
+	}
+	if hasFailed {
+		return false, firstNonEmpty(failedMsg, "job failed")
+	}
+	if hasFailureTarget {
+		return false, firstNonEmpty(failureTargetMsg, "job failed")
+	}
+	if complete {
+		return true, ""
+	}
+	if suspended {
+		return false, suspendMsg
+	}
+
+	failed, _, _ := unstructured.NestedInt64(obj.Object, "status", "failed")
+	active, _, _ := unstructured.NestedInt64(obj.Object, "status", "active")
+	succeeded, _, _ := unstructured.NestedInt64(obj.Object, "status", "succeeded")
+
+	if failed > 0 {
+		if active > 0 {
+			return false, fmt.Sprintf("job retrying (%d active, %d failed)", active, failed)
+		}
+		return false, fmt.Sprintf("job has %d failed attempt(s)", failed)
+	}
+	if active > 0 {
+		return false, "job running"
+	}
+	if succeeded > 0 {
+		want, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "completions")
+		if !ok || want <= 0 {
+			want = 1
+		}
+		if succeeded >= want {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%d/%d completions succeeded", succeeded, want)
+	}
+	return false, "waiting for job completion"
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func evaluateCRDReadiness(obj *unstructured.Unstructured) (bool, string) {
