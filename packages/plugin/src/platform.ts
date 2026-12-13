@@ -285,10 +285,18 @@ export function createDisabledPlatformClient(): PluginPlatformClient {
   };
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") {
+    end--;
+  }
+  return value.slice(0, end);
+}
+
 export function createHttpPlatformClient(
   args: CreateHttpPlatformClientArgs,
 ): PluginPlatformClient {
-  const baseUrl = args.baseUrl.trim().replace(/\/+$/, "");
+  const baseUrl = stripTrailingSlashes(args.baseUrl.trim());
   const token = args.token.trim();
   if (baseUrl.length === 0 || token.length === 0) {
     return createDisabledPlatformClient();

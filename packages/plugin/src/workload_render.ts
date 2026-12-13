@@ -1129,18 +1129,38 @@ function splitTemplateChunks(tmpl: string): TemplateChunk[] {
     if (chunk.trimLeft) {
       const prev = chunks[i - 1];
       if (prev?.kind === "text") {
-        prev.value = prev.value.replace(/[ \t\r\n]+$/, "");
+        prev.value = trimTemplateSpaceEnd(prev.value);
       }
     }
     if (chunk.trimRight) {
       const nextChunk = chunks[i + 1];
       if (nextChunk?.kind === "text") {
-        nextChunk.value = nextChunk.value.replace(/^[ \t\r\n]+/, "");
+        nextChunk.value = trimTemplateSpaceStart(nextChunk.value);
       }
     }
   }
 
   return chunks;
+}
+
+function isTemplateSpace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
+}
+
+function trimTemplateSpaceEnd(value: string): string {
+  let end = value.length;
+  while (end > 0 && isTemplateSpace(value[end - 1] ?? "")) {
+    end--;
+  }
+  return value.slice(0, end);
+}
+
+function trimTemplateSpaceStart(value: string): string {
+  let start = 0;
+  while (start < value.length && isTemplateSpace(value[start] ?? "")) {
+    start++;
+  }
+  return value.slice(start);
 }
 
 type TemplateNode =
