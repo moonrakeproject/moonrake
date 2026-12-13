@@ -590,13 +590,14 @@ func buildPodTemplateSpec(
 				Optional:             ptr.To(true),
 			},
 		})
+		// Delete overridden entries before appending so ExtraEnv preserves its
+		// relative order (e.g., SecretKeyRef helper env vars stay before any
+		// composed env var that references them via $(VAR)).
 		for _, extra := range args.ExtraEnv {
-			idx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == extra.Name })
-			if idx >= 0 {
-				env[idx] = extra
-			} else {
-				env = append(env, extra)
+			if idx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == extra.Name }); idx >= 0 {
+				env = slices.Delete(env, idx, idx+1)
 			}
+			env = append(env, extra)
 		}
 	}
 
