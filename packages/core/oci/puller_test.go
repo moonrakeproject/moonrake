@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -1438,4 +1439,112 @@ func TestRefWithDigest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPullerTimeouts(t *testing.T) {
+	t.Parallel()
+
+	newHangingRegistry := func(t *testing.T) string {
+		t.Helper()
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(func() {
+			close(release)
+			srv.Close()
+		})
+		return strings.TrimPrefix(srv.URL, "http://")
+	}
+
+	t.Run("inspect times out against hanging registry", func(t *testing.T) {
+		t.Parallel()
+		host := newHangingRegistry(t)
+		p := NewPuller(t.TempDir())
+		p.Insecure = true
+		p.InspectTimeout = 50 * time.Millisecond
+
+		start := time.Now()
+		_, err := p.Inspect(context.Background(), host+"/plugins/demo:1.0.0", nil)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Inspect() error = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("Inspect() took %v, expected prompt timeout", elapsed)
+		}
+	})
+
+	t.Run("fetch times out against hanging registry", func(t *testing.T) {
+		t.Parallel()
+		host := newHangingRegistry(t)
+		p := NewPuller(t.TempDir())
+		p.Insecure = true
+		p.FetchTimeout = 50 * time.Millisecond
+
+		start := time.Now()
+		_, err := p.Fetch(context.Background(), host+"/plugins/demo:1.0.0", nil)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Fetch() error = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("Fetch() took %v, expected prompt timeout", elapsed)
+		}
+	})
+
+	t.Run("fetch assets times out against hanging registry", func(t *testing.T) {
+		t.Parallel()
+		host := newHangingRegistry(t)
+		p := NewPuller(t.TempDir())
+		p.Insecure = true
+		p.FetchTimeout = 50 * time.Millisecond
+
+		start := time.Now()
+		_, err := p.FetchAssets(context.Background(), host+"/plugins/demo:1.0.0", nil)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("FetchAssets() error = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("FetchAssets() took %v, expected prompt timeout", elapsed)
+		}
+	})
+
+	t.Run("respects shorter caller deadline", func(t *testing.T) {
+		t.Parallel()
+		host := newHangingRegistry(t)
+		p := NewPuller(t.TempDir())
+		p.Insecure = true
+		p.InspectTimeout = 30 * time.Second
+		p.FetchTimeout = 2 * time.Minute
+
+		inspectCtx, cancelInspect := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancelInspect()
+		start := time.Now()
+		_, err := p.Inspect(inspectCtx, host+"/plugins/demo:1.0.0", nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Inspect() error = %v, want context.DeadlineExceeded", err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("Inspect() did not respect shorter caller deadline")
+		}
+
+		fetchCtx, cancelFetch := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancelFetch()
+		start = time.Now()
+		_, err = p.Fetch(fetchCtx, host+"/plugins/demo:1.0.0", nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Fetch() error = %v, want context.DeadlineExceeded", err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("Fetch() did not respect shorter caller deadline")
+		}
+	})
 }

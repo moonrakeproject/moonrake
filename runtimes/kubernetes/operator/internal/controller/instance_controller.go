@@ -30,7 +30,10 @@ import (
 
 // retryAfter is how long to wait before retrying a registry or pull secret
 // problem the operator cannot watch for.
-const retryAfter = 30 * time.Second
+const (
+	retryAfter           = 30 * time.Second
+	resolveDigestTimeout = 30 * time.Second
+)
 
 // DigestResolver resolves image:tag to a digest.
 type DigestResolver interface {
@@ -319,7 +322,9 @@ func (r *InstanceReconciler) resolve(ctx context.Context, inst *v1alpha1.Instanc
 		return
 	}
 
-	digest, err := r.Resolver.Digest(ctx, image, tag, pullSecret)
+	resolveCtx, cancelResolve := context.WithTimeout(ctx, resolveDigestTimeout)
+	defer cancelResolve()
+	digest, err := r.Resolver.Digest(resolveCtx, image, tag, pullSecret)
 	if err != nil {
 		st.source(false, v1alpha1.ReasonResolveFailed, err.Error())
 		return

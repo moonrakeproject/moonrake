@@ -115,7 +115,9 @@ func resolvePluginForComponent(
 		}
 		fetchRef = pinnedRef
 	}
-	artifact, err := puller.Fetch(ctx, fetchRef, pullSecretBytes)
+	fetchCtx, cancelFetch := context.WithTimeout(ctx, pluginFetchTimeout)
+	defer cancelFetch()
+	artifact, err := puller.Fetch(fetchCtx, fetchRef, pullSecretBytes)
 	if err != nil {
 		return nil, v1alpha1.ReasonFetchFailed, fmt.Sprintf("fetch plugin %q: %v", plugin.Name, err), true, nil
 	}
