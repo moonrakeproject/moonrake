@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -29,6 +30,13 @@ const (
 	DefaultMaxLayerBytes    = 128 << 20 // 128 MiB per compressed layer
 	DefaultMaxExtractBytes  = 256 << 20 // 256 MiB total extracted per archive
 	DefaultMaxExtractFiles  = 4096      // maximum entries per tar.gz archive
+
+	// DefaultInspectTimeout bounds remote OCI manifest inspection calls when
+	// Puller.InspectTimeout is not set.
+	DefaultInspectTimeout = 30 * time.Second
+	// DefaultFetchTimeout bounds remote OCI artifact fetch calls when
+	// Puller.FetchTimeout is not set.
+	DefaultFetchTimeout = 2 * time.Minute
 )
 
 const (
@@ -74,6 +82,14 @@ type Puller struct {
 
 	// MaxExtractFiles caps the number of tar entries in any tar.gz archive.
 	MaxExtractFiles int
+
+	// InspectTimeout bounds remote OCI calls in Inspect. Defaults to
+	// DefaultInspectTimeout when <= 0.
+	InspectTimeout time.Duration
+
+	// FetchTimeout bounds remote OCI calls in Fetch and FetchAssets. Defaults
+	// to DefaultFetchTimeout when <= 0.
+	FetchTimeout time.Duration
 
 	cacheMu sync.RWMutex
 }
@@ -263,6 +279,9 @@ func (p *Puller) Inspect(ctx context.Context, ref string, pullSecretBytes []byte
 		return nil, err
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, p.inspectTimeout())
+	defer cancel()
+
 	remoteOpts, err := p.remoteOptions(ctx, pullSecretBytes)
 	if err != nil {
 		return nil, err
@@ -405,6 +424,9 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 			return cached, nil
 		}
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.fetchTimeout())
+	defer cancel()
 
 	remoteOpts, err := p.remoteOptions(ctx, pullSecretBytes)
 	if err != nil {
@@ -702,6 +724,20 @@ func (p *Puller) maxExtractFiles() int {
 		return p.MaxExtractFiles
 	}
 	return DefaultMaxExtractFiles
+}
+
+func (p *Puller) inspectTimeout() time.Duration {
+	if p.InspectTimeout > 0 {
+		return p.InspectTimeout
+	}
+	return DefaultInspectTimeout
+}
+
+func (p *Puller) fetchTimeout() time.Duration {
+	if p.FetchTimeout > 0 {
+		return p.FetchTimeout
+	}
+	return DefaultFetchTimeout
 }
 
 // findPluginManifestDescriptor locates the manifest.json descriptor in either
