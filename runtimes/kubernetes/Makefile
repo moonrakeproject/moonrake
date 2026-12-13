@@ -77,7 +77,7 @@ chart-lint: manifests ## Lint and render the Helm chart.
 
 .PHONY: e2e
 e2e: manifests ## Install Moonrake on a kind cluster and deploy the samples.
-	operator/hack/e2e-kind.sh
+	bash operator/hack/e2e-kind.sh
 
 $(LOCALBIN)/golangci-lint:
 	GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
