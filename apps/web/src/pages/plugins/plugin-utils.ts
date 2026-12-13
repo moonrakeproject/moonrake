@@ -1,5 +1,5 @@
 import type { StatusTone, TreeNode } from "@moonrake/ui";
-import { BoxIcon, FolderIcon, LayersIcon } from "lucide-react";
+import { Cube, Folder, Stack } from "@phosphor-icons/react";
 import { createElement } from "react";
 import type * as api from "@/lib/api";
 
@@ -175,16 +175,16 @@ function buildDependentsTree(
       id: `project:${proj.project}`,
       label: proj.project,
       description: `${projectComponentCount} ${projectComponentCount === 1 ? "component" : "components"}`,
-      icon: createElement(FolderIcon, { className: "size-3.5" }),
+      icon: createElement(Folder, { className: "size-3.5" }),
       children: proj.environments.map((env) => ({
         id: `project:${proj.project}:env:${env.environment}`,
         label: env.environment,
         description: `${env.components.length} ${env.components.length === 1 ? "component" : "components"}`,
-        icon: createElement(LayersIcon, { className: "size-3.5" }),
+        icon: createElement(Stack, { className: "size-3.5" }),
         children: env.components.map((componentName) => ({
           id: `project:${proj.project}:env:${env.environment}:component:${componentName}`,
           label: componentName,
-          icon: createElement(BoxIcon, { className: "size-3.5" }),
+          icon: createElement(Cube, { className: "size-3.5" }),
         })),
       })),
     };

@@ -14,10 +14,8 @@ function SectionCard({
     <section
       data-slot="section-card"
       className={cn(
-        "overflow-hidden rounded-[10px] border border-border",
-        tone === "default"
-          ? "bg-card shadow-[0_1px_2px_rgba(14,22,23,0.03)] dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.04)]"
-          : "bg-surface/70",
+        "overflow-hidden rounded-lg border border-border",
+        tone === "default" ? "bg-card" : "bg-surface/70",
         className,
       )}
       {...props}
@@ -48,7 +46,7 @@ function SectionCardHeader({
     <div
       data-slot="section-card-header"
       className={cn(
-        "flex flex-col gap-2 border-b border-border px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-2 border-b border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between",
         className,
       )}
       {...props}
@@ -63,7 +61,7 @@ function SectionCardHeader({
             )}
             {title && (
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[14px] font-medium tracking-[-0.014em] text-foreground">
+                <h2 className="text-[13px] font-medium tracking-[-0.01em] text-foreground">
                   {title}
                 </h2>
                 {badge}
@@ -91,7 +89,7 @@ function SectionCardContent({
   return (
     <div
       data-slot="section-card-content"
-      className={cn("p-5", className)}
+      className={cn("p-4", className)}
       {...props}
     />
   );
@@ -105,7 +103,7 @@ function SectionCardFooter({
     <div
       data-slot="section-card-footer"
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface/65 px-5 py-3",
+        "flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface/65 px-4 py-3",
         className,
       )}
       {...props}

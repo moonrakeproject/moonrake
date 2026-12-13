@@ -177,16 +177,23 @@ export function PluginIconTile({ name, size = "default" }: PluginIconTileArgs) {
       <PuzzlePiece weight="regular" className={iconClass} />
     );
 
+  if (size === "sm") {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-flex shrink-0 items-center justify-center text-muted-foreground"
+      >
+        {icon}
+      </span>
+    );
+  }
+
   return (
     <div
       aria-hidden="true"
       className={cn(
-        "flex shrink-0 items-center justify-center border border-border bg-muted/45 text-foreground/80",
-        size === "sm"
-          ? "size-8 rounded-md"
-          : size === "lg"
-            ? "size-11 rounded-lg"
-            : "size-9 rounded-md",
+        "flex shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground/85",
+        size === "lg" ? "size-10" : "size-9",
       )}
     >
       {icon}
@@ -212,6 +219,7 @@ export function PluginStatusPill({
 
   const badge = (
     <StatusBadge
+      variant="plain"
       size={size}
       tone={tone}
       dot

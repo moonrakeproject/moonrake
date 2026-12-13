@@ -18,69 +18,29 @@ import {
   FieldError,
   FieldLabel,
   Input,
-  MonoChip,
   PageHeader,
+  PageSection,
+  SearchInput,
   SectionCard,
-  SectionCardContent,
   Skeleton,
   Spinner,
 } from "@moonrake/ui";
-import { ArrowLeft, Package, Plus, Trash } from "@phosphor-icons/react";
+import {
+  ArrowLeft,
+  FolderSimple,
+  Globe,
+  Package,
+  Plus,
+  Trash,
+} from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type * as React from "react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { useGlobalCan } from "@/lib/auth";
 import { type RegistryPreset, registryPresets } from "@/lib/registry-presets";
-
-interface RegistrySectionArgs {
-  eyebrow: string;
-  title: string;
-  badge?: React.ReactNode;
-  description: React.ReactNode;
-  action?: React.ReactNode;
-  bordered?: boolean;
-  children: React.ReactNode;
-}
-
-function RegistrySection({
-  eyebrow,
-  title,
-  badge,
-  description,
-  action,
-  bordered = true,
-  children,
-}: RegistrySectionArgs) {
-  return (
-    <section
-      className={
-        bordered
-          ? "grid grid-cols-1 gap-6 border-t border-border pt-8 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-12"
-          : "grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-12"
-      }
-    >
-      <div className="space-y-1.5">
-        <div className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
-          {eyebrow}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[15px] font-medium tracking-[-0.015em] text-foreground">
-            {title}
-          </h2>
-          {badge}
-        </div>
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
-          {description}
-        </p>
-        {action && <div className="pt-2">{action}</div>}
-      </div>
-      <div className="min-w-0">{children}</div>
-    </section>
-  );
-}
 
 export default function GlobalRegistries() {
   const canGlobal = useGlobalCan();
@@ -96,7 +56,7 @@ export default function GlobalRegistries() {
   return (
     <RegistryList
       title="Registries"
-      description="Shared container registry credentials. Limit one to specific projects when you add it."
+      description="Shared container registry credentials."
     />
   );
 }
@@ -129,6 +89,35 @@ export function RegistryList({
   const query = project ? own : shared;
   const { data: registryList, isLoading, isError, error, refetch } = query;
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+
+  const registries = useMemo(() => registryList ?? [], [registryList]);
+  const showSearch = !project && registries.length > 5;
+
+  const filteredRegistries = useMemo(() => {
+    if (!showSearch) return registries;
+    const normalized = filterQuery.trim().toLowerCase();
+    if (!normalized) return registries;
+    return registries.filter((reg) => {
+      const preset = registryPresets.find((p) => p.id === reg.name);
+      if (reg.name.toLowerCase().includes(normalized)) return true;
+      if (preset?.name.toLowerCase().includes(normalized)) return true;
+      if (reg.server.toLowerCase().includes(normalized)) return true;
+      if (reg.username.toLowerCase().includes(normalized)) return true;
+      if (
+        (reg.projects ?? []).some((p) => p.toLowerCase().includes(normalized))
+      ) {
+        return true;
+      }
+      if (
+        (!reg.projects || reg.projects.length === 0) &&
+        "all projects cluster".includes(normalized)
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [registries, showSearch, filterQuery]);
 
   const sharedForProject = (available.data ?? []).filter(
     (r) => r.scope === "Cluster",
@@ -136,7 +125,9 @@ export function RegistryList({
 
   const countBadge =
     !isLoading && registryList ? (
-      <MonoChip tone="muted">{registryList.length}</MonoChip>
+      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+        {registryList.length}
+      </span>
     ) : undefined;
 
   const addButton = (
@@ -155,116 +146,88 @@ export function RegistryList({
     return (
       <>
         <div className="space-y-8">
-          <RegistrySection
+          <PageSection
             bordered={false}
-            eyebrow="Project"
             title="Project registries"
             badge={countBadge}
             description={
               <>
-                Private registry credentials scoped to{" "}
-                <span className="font-mono text-foreground/80">{project}</span>{" "}
-                and available only to its components.
+                Private credentials scoped to{" "}
+                <span className="font-mono text-foreground/80">{project}</span>.
               </>
             }
             action={addButton}
           >
-            <SectionCard>
-              <SectionCardContent className="p-0">
-                {isLoading ? (
-                  <div className="space-y-2 p-5">
-                    {Array.from({ length: 2 }).map((_, i) => (
-                      <Skeleton key={i} className="h-12 w-full rounded-md" />
-                    ))}
-                  </div>
-                ) : isError ? (
-                  <div className="p-4">
-                    <ErrorState
-                      compact
-                      title="Unable to load registries"
-                      error={error}
-                      onRetry={() => {
-                        void refetch();
-                      }}
-                    />
-                  </div>
-                ) : !registryList || registryList.length === 0 ? (
-                  <EmptyState
-                    compact
-                    icon={<Package weight="regular" />}
-                    title="No project registries"
-                    description="Add credentials here to pull private images for this project."
-                    action={
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onPress={() => setDialogOpen(true)}
-                      >
-                        <Plus className="size-3.5" weight="regular" />
-                        Add registry
-                      </Button>
-                    }
+            {isLoading ? (
+              <div className="space-y-2 border-t border-border pt-3">
+                {["sk-1", "sk-2"].map((key) => (
+                  <Skeleton key={key} className="h-11 w-full rounded-md" />
+                ))}
+              </div>
+            ) : isError ? (
+              <ErrorState
+                compact
+                title="Unable to load registries"
+                error={error}
+                onRetry={() => {
+                  void refetch();
+                }}
+              />
+            ) : registries.length === 0 ? (
+              <p className="border-t border-border pt-3 text-xs text-muted-foreground">
+                No project registries configured.
+              </p>
+            ) : (
+              <div className="divide-y divide-border border-t border-border">
+                {registries.map((reg) => (
+                  <ProjectRegistryRow
+                    key={reg.name}
+                    registry={reg}
+                    project={project}
                   />
-                ) : (
-                  <div className="divide-y divide-border">
-                    {registryList.map((reg) => (
-                      <RegistryRow
-                        key={reg.name}
-                        registry={reg}
-                        project={project}
-                      />
-                    ))}
-                  </div>
-                )}
-              </SectionCardContent>
-            </SectionCard>
-          </RegistrySection>
+                ))}
+              </div>
+            )}
+          </PageSection>
 
-          <RegistrySection
-            eyebrow="Shared"
+          <PageSection
             title="Cluster registries"
             badge={
               !available.isLoading && !available.isError ? (
-                <MonoChip tone="muted">{sharedForProject.length}</MonoChip>
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                  {sharedForProject.length}
+                </span>
               ) : undefined
             }
-            description="Shared pull credentials managed by workspace admins and inherited read-only by this project."
+            description="Shared pull credentials inherited read-only."
           >
-            <SectionCard>
-              <SectionCardContent className="p-0">
-                {available.isLoading ? (
-                  <div className="space-y-2 p-5">
-                    <Skeleton className="h-12 w-full rounded-md" />
-                    <Skeleton className="h-12 w-full rounded-md" />
-                  </div>
-                ) : available.isError ? (
-                  <div className="p-4">
-                    <ErrorState
-                      compact
-                      title="Unable to load shared registries"
-                      error={available.error}
-                      onRetry={() => {
-                        void available.refetch();
-                      }}
-                    />
-                  </div>
-                ) : sharedForProject.length === 0 ? (
-                  <EmptyState
-                    compact
-                    icon={<Package weight="regular" />}
-                    title="No cluster registries"
-                    description="Workspace admins can configure shared registries accessible to this project."
-                  />
-                ) : (
-                  <div className="divide-y divide-border">
-                    {sharedForProject.map((reg) => (
-                      <SharedRegistryRow key={reg.name} registry={reg} />
-                    ))}
-                  </div>
-                )}
-              </SectionCardContent>
-            </SectionCard>
-          </RegistrySection>
+            {available.isLoading ? (
+              <div className="space-y-2 border-t border-border pt-3">
+                {["sk-1", "sk-2"].map((key) => (
+                  <Skeleton key={key} className="h-11 w-full rounded-md" />
+                ))}
+              </div>
+            ) : available.isError ? (
+              <ErrorState
+                compact
+                title="Unable to load shared registries"
+                error={available.error}
+                onRetry={() => {
+                  void available.refetch();
+                }}
+              />
+            ) : sharedForProject.length === 0 ? (
+              <p className="border-t border-border pt-3 text-xs text-muted-foreground">
+                No shared cluster registries available.
+              </p>
+            ) : (
+              <div className="divide-y divide-border border-t border-border">
+                {sharedForProject.map((reg) => (
+                  <SharedRegistryRow key={reg.name} registry={reg} />
+                ))}
+              </div>
+            )}
+          </PageSection>
         </div>
 
         <AddRegistryDialog
@@ -277,108 +240,221 @@ export function RegistryList({
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <PageHeader
-        eyebrow="Workspace"
         title={title}
         badge={countBadge}
         description={description}
         actions={addButton}
       />
 
-      <RegistrySection
-        bordered={false}
-        eyebrow="Shared"
-        title="Cluster registries"
-        badge={countBadge}
-        description="Cluster-wide credentials available to every project by default, or restricted to selected projects."
-      >
-        {isLoading ? (
-          <SectionCard>
-            <SectionCardContent className="space-y-2">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <Skeleton key={i} className="h-12 w-full rounded-md" />
-              ))}
-            </SectionCardContent>
-          </SectionCard>
-        ) : isError ? (
-          <ErrorState
-            title="Unable to load registries"
-            error={error}
-            onRetry={() => {
-              void refetch();
-            }}
-          />
-        ) : !registryList || registryList.length === 0 ? (
-          <SectionCard>
-            <SectionCardContent className="p-0">
-              <EmptyState
-                compact
-                icon={<Package weight="regular" />}
-                title="No registries configured"
-                description="Add container registry credentials to pull private images in your deployments."
-                action={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onPress={() => setDialogOpen(true)}
-                  >
-                    <Plus className="size-3.5" weight="regular" />
-                    Add registry
-                  </Button>
-                }
-              />
-            </SectionCardContent>
-          </SectionCard>
-        ) : (
-          <SectionCard>
-            <div className="divide-y divide-border">
-              {registryList.map((reg) => (
-                <RegistryRow key={reg.name} registry={reg} />
-              ))}
+      {isLoading ? (
+        <SectionCard
+          role="status"
+          aria-busy="true"
+          aria-label="Loading registries"
+          className="divide-y divide-border"
+        >
+          {["sk-1", "sk-2", "sk-3"].map((key) => (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-6 px-4 py-3"
+            >
+              <div className="flex items-center gap-3">
+                <Skeleton className="size-4 rounded-sm" />
+                <Skeleton className="h-3.5 w-36 rounded-sm" />
+              </div>
+              <Skeleton className="h-3.5 w-40 rounded-sm" />
             </div>
-          </SectionCard>
-        )}
-      </RegistrySection>
+          ))}
+        </SectionCard>
+      ) : isError ? (
+        <ErrorState
+          title="Unable to load registries"
+          error={error}
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      ) : registries.length === 0 ? (
+        <EmptyState
+          framed
+          icon={<Package weight="regular" />}
+          title="No registries"
+          description="Add credentials to pull private container images."
+        />
+      ) : (
+        <div className="space-y-4">
+          {showSearch && (
+            <SearchInput
+              value={filterQuery}
+              onValueChange={setFilterQuery}
+              placeholder="Filter registries..."
+              aria-label="Filter registries"
+            />
+          )}
+
+          {filteredRegistries.length === 0 ? (
+            <div className="border-t border-border py-10 text-center">
+              <p className="text-[13px] font-medium text-foreground">
+                No matches for &ldquo;{filterQuery.trim()}&rdquo;
+              </p>
+              <Button
+                size="xs"
+                variant="outline"
+                className="mt-3"
+                onPress={() => setFilterQuery("")}
+              >
+                Clear
+              </Button>
+            </div>
+          ) : (
+            <SectionCard>
+              <div className="hidden grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_160px_148px_36px] items-center gap-4 border-b border-border bg-surface/60 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
+                <span>Registry</span>
+                <span>Server</span>
+                <span>Username</span>
+                <span>Scope</span>
+                <span className="sr-only">Actions</span>
+              </div>
+
+              <div className="divide-y divide-border">
+                {filteredRegistries.map((reg) => (
+                  <RegistryRow key={reg.name} registry={reg} />
+                ))}
+              </div>
+            </SectionCard>
+          )}
+        </div>
+      )}
 
       <AddRegistryDialog open={dialogOpen} onOpenChange={setDialogOpen} />
     </div>
   );
 }
 
-interface RegistryRowArgs {
-  registry: api.Registry;
-  project?: string;
+function formatRegistryScope(projects?: readonly string[]): string {
+  if (!projects || projects.length === 0) return "All projects";
+  if (projects.length === 1) return projects[0] ?? "1 project";
+  return `${projects.length} projects`;
 }
 
-function RegistryRow({ registry, project }: RegistryRowArgs) {
+interface RegistryRowArgs {
+  registry: api.Registry;
+}
+
+function RegistryRow({ registry }: RegistryRowArgs) {
   const preset = registryPresets.find((p) => p.id === registry.name);
   const Icon = preset?.icon;
   const label = preset?.name ?? registry.name;
+  const showSlug = label.toLowerCase() !== registry.name.toLowerCase();
+  const isCluster = !registry.projects || registry.projects.length === 0;
   const deleteShared = useMutation(api.registries.remove);
+
+  return (
+    <div
+      className="grid grid-cols-1 items-center gap-2 px-4 py-3 transition-colors hover:bg-muted/25 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_160px_148px_36px] md:gap-4"
+      data-testid="registry-row"
+      data-name={registry.name}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="inline-flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-4">
+          {Icon ? <Icon /> : <Package weight="regular" />}
+        </span>
+        <div className="flex min-w-0 items-baseline gap-2">
+          <p className="truncate text-[13.5px] font-medium text-foreground">
+            {label}
+          </p>
+          {showSlug && (
+            <span className="truncate font-mono text-[11px] text-muted-foreground/75">
+              {registry.name}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div
+        className="truncate font-mono text-xs text-muted-foreground"
+        title={registry.server}
+      >
+        {registry.server}
+      </div>
+
+      <div
+        className="truncate font-mono text-xs text-muted-foreground"
+        title={registry.username || undefined}
+      >
+        {registry.username || "—"}
+      </div>
+
+      <div
+        className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        title={
+          !isCluster && registry.projects
+            ? registry.projects.join(", ")
+            : undefined
+        }
+      >
+        {isCluster ? (
+          <Globe weight="regular" className="size-3.5 shrink-0 opacity-70" />
+        ) : (
+          <FolderSimple
+            weight="regular"
+            className="size-3.5 shrink-0 opacity-70"
+          />
+        )}
+        <span className="truncate">
+          {formatRegistryScope(registry.projects)}
+        </span>
+      </div>
+
+      <div className="flex md:justify-end">
+        <ActionButton
+          size="icon-xs"
+          variant="ghost"
+          aria-label={`Delete ${label}`}
+          className="text-muted-foreground hover:text-destructive"
+          icon={<Trash className="size-3.5" weight="regular" />}
+          onAction={async () => {
+            await deleteShared.mutateAsync(registry.name);
+          }}
+          onError={(err) =>
+            toast.error(
+              err instanceof Error ? err.message : `Failed to remove ${label}`,
+            )
+          }
+          data-testid="registry-row-delete"
+        />
+      </div>
+    </div>
+  );
+}
+
+interface ProjectRegistryRowArgs {
+  registry: api.Registry;
+  project: string;
+}
+
+function ProjectRegistryRow({ registry, project }: ProjectRegistryRowArgs) {
+  const preset = registryPresets.find((p) => p.id === registry.name);
+  const Icon = preset?.icon;
+  const label = preset?.name ?? registry.name;
   const deleteOwn = useMutation(api.registries.removeForProject);
 
   return (
     <div
-      className="flex items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-muted/35"
+      className="flex items-center justify-between gap-4 py-3"
       data-testid="registry-row"
       data-name={registry.name}
     >
       <div className="flex min-w-0 items-center gap-3">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted-foreground [&_svg]:size-4">
+        <span className="inline-flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-4">
           {Icon ? <Icon /> : <Package weight="regular" />}
-        </div>
+        </span>
         <div className="min-w-0 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="truncate text-[13.5px] font-medium text-foreground">
-              {label}
-            </p>
-            {registry.projects && registry.projects.length > 0 && (
-              <MonoChip tone="muted">
-                only {registry.projects.join(", ")}
-              </MonoChip>
-            )}
-          </div>
+          <p className="truncate text-[13.5px] font-medium text-foreground">
+            {label}
+          </p>
           <p className="truncate font-mono text-xs text-muted-foreground">
             {registry.server}
             {registry.username ? ` · ${registry.username}` : ""}
@@ -393,12 +469,7 @@ function RegistryRow({ registry, project }: RegistryRowArgs) {
         className="shrink-0 text-muted-foreground hover:text-destructive"
         icon={<Trash className="size-3.5" weight="regular" />}
         onAction={async () => {
-          if (project) {
-            await deleteOwn.mutateAsync({ project, name: registry.name });
-          } else {
-            await deleteShared.mutateAsync(registry.name);
-          }
-          toast.success(`Removed ${label}`);
+          await deleteOwn.mutateAsync({ project, name: registry.name });
         }}
         onError={(err) =>
           toast.error(
@@ -422,14 +493,14 @@ function SharedRegistryRow({ registry }: SharedRegistryRowArgs) {
 
   return (
     <div
-      className="flex items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-muted/35"
+      className="flex items-center justify-between gap-4 py-3"
       data-testid="shared-registry-row"
       data-name={registry.name}
     >
       <div className="flex min-w-0 items-center gap-3">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted-foreground [&_svg]:size-4">
+        <span className="inline-flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-4">
           {Icon ? <Icon /> : <Package weight="regular" />}
-        </div>
+        </span>
         <div className="min-w-0 space-y-0.5">
           <p className="truncate text-[13.5px] font-medium text-foreground">
             {label}
@@ -440,9 +511,9 @@ function SharedRegistryRow({ registry }: SharedRegistryRowArgs) {
         </div>
       </div>
 
-      <MonoChip tone="muted" className="shrink-0">
+      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
         Inherited
-      </MonoChip>
+      </span>
     </div>
   );
 }
@@ -586,7 +657,6 @@ function RegistryForm({
       } else {
         await createShared.mutateAsync({ ...args, projects });
       }
-      toast.success("Registry added");
       onSuccess();
     } catch (err) {
       setSubmitError(
@@ -611,7 +681,7 @@ function RegistryForm({
         <DialogTitle>{preset.name}</DialogTitle>
       </DialogHeader>
 
-      <div className="space-y-3.5">
+      <div className="space-y-4">
         {submitError && (
           <div
             role="alert"
@@ -644,9 +714,7 @@ function RegistryForm({
               )}
             </Field>
             <Field
-              data-invalid={
-                showError("customServer") && !!errors.customServer
-              }
+              data-invalid={showError("customServer") && !!errors.customServer}
             >
               <FieldLabel htmlFor="registry-url">Registry host</FieldLabel>
               <Input

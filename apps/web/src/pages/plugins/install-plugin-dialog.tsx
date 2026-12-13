@@ -65,7 +65,7 @@ export function InstallPluginDialog({
 function StepIndicator({ step }: { step: "input" | "review" }) {
   const isReview = step === "review";
   return (
-    <div
+    <nav
       aria-label="Installation progress"
       className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-[0.08em]"
     >
@@ -106,7 +106,7 @@ function StepIndicator({ step }: { step: "input" | "review" }) {
         </span>
         <span>2. Review &amp; Approve</span>
       </div>
-    </div>
+    </nav>
   );
 }
 

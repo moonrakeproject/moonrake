@@ -25,17 +25,14 @@ function EmptyState({
       data-slot="empty-state"
       className={cn(
         "flex flex-col items-center justify-center text-center",
-        compact ? "gap-2 px-4 py-8" : "gap-3 px-6 py-12",
-        framed &&
-          "rounded-[10px] border border-border bg-card shadow-[0_1px_2px_rgba(14,22,23,0.03)] dark:shadow-[0_2px_10px_-4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.03)]",
+        compact ? "gap-2 px-4 py-8" : "gap-2.5 px-6 py-12",
+        framed && "rounded-lg border border-border bg-card",
         className,
       )}
       {...props}
     >
       {icon && (
-        <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] [&_svg]:size-4.5">
-          {icon}
-        </div>
+        <div className="text-muted-foreground/65 [&_svg]:size-5">{icon}</div>
       )}
       <div className="max-w-sm space-y-1">
         <p className="text-[13.5px] font-medium tracking-[-0.01em] text-foreground">

@@ -19,7 +19,10 @@ function Select({
   return (
     <div
       data-slot="select"
-      className={cn("relative inline-flex w-full items-center", wrapperClassName)}
+      className={cn(
+        "relative inline-flex w-full items-center",
+        wrapperClassName,
+      )}
     >
       <select
         className={cn(
@@ -244,20 +247,16 @@ export interface MonoChipProps extends React.ComponentProps<"span"> {
   tone?: "default" | "accent" | "warning" | "muted";
 }
 
-function MonoChip({
-  tone = "default",
-  className,
-  ...props
-}: MonoChipProps) {
+function MonoChip({ tone = "default", className, ...props }: MonoChipProps) {
   return (
     <span
       data-slot="mono-chip"
       className={cn(
         "inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 font-mono text-[11px] leading-tight",
         tone === "accent"
-          ? "border-primary/25 bg-primary/8 text-primary"
+          ? "border-border-strong bg-surface text-foreground"
           : tone === "warning"
-            ? "border-severity-warning/30 bg-severity-warning/10 text-severity-warning-text"
+            ? "border-border-strong bg-surface text-foreground"
             : tone === "muted"
               ? "border-transparent bg-muted/60 text-muted-foreground"
               : "border-border bg-muted/45 text-foreground/85 dark:bg-white/[0.04]",
@@ -324,11 +323,4 @@ function CopyButton({
   );
 }
 
-export {
-  Checkbox,
-  CopyButton,
-  MonoChip,
-  SegmentedControl,
-  Select,
-  Switch,
-};
+export { Checkbox, CopyButton, MonoChip, SegmentedControl, Select, Switch };

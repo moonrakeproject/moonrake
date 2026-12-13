@@ -52,6 +52,18 @@ export function useMe() {
   return useQuery(api.auth.me()).data;
 }
 
+const EMPTY_FEATURES: Readonly<Record<string, boolean>> = {};
+
+/** Server-advertised extension feature flags returned on GET /api/auth/me. */
+export function useFeatures(): Readonly<Record<string, boolean>> {
+  return useMe()?.features ?? EMPTY_FEATURES;
+}
+
+/** Whether a named server extension feature flag is currently active. */
+export function useFeature(name: string): boolean {
+  return useFeatures()[name] === true;
+}
+
 /** Whether the current user may do a global action, such as creating projects. */
 export function useGlobalCan(): (capability: api.GlobalCapability) => boolean {
   const me = useMe();

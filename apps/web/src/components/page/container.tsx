@@ -13,7 +13,9 @@ export default function PageContainer({ wide }: { wide?: boolean }) {
 
   return (
     <ScrollArea className="h-full">
-      <div className={cn("mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8")}>
+      <div
+        className={cn("mx-auto max-w-6xl px-4 pt-12 pb-6 sm:px-8 sm:pt-12 sm:pb-8")}
+      >
         <Outlet />
       </div>
     </ScrollArea>

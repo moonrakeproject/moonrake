@@ -4,6 +4,7 @@ import {
   ErrorState,
   FieldLabel,
   PageHeader,
+  PageSection,
   Select,
   Skeleton,
 } from "@moonrake/ui";
@@ -59,38 +60,26 @@ export default function AdminAccess() {
       : (projects[0]?.name ?? "");
 
   return (
-    <div className="space-y-8" data-testid="admin-access-page">
+    <div className="space-y-6" data-testid="admin-access-page">
       <PageHeader
-        eyebrow="Admin"
         title="Access"
-        description="Manage cluster-wide access roles and inspect project or environment permissions."
+        description="Cluster-wide and project-scoped role bindings."
       />
 
-      {/* Section 1 — Cluster-wide access */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-12">
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <div className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
-              CLUSTER
-            </div>
-            <div className="flex items-baseline gap-2">
-              <h2 className="text-[15px] font-medium tracking-[-0.015em] text-foreground">
-                Cluster-wide bindings
-              </h2>
-              {!clusterQuery.isLoading && !clusterQuery.isError && (
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {clusterBindings.length}
-                </span>
-              )}
-            </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              ClusterRoleBindings grant built-in Moonrake roles that inherit
-              across all projects and environments.
-            </p>
-          </div>
-
-          {canManage && (
-            <div className="pt-0.5">
+      <div className="space-y-8">
+        <PageSection
+          bordered={false}
+          title="Cluster-wide bindings"
+          badge={
+            !clusterQuery.isLoading && !clusterQuery.isError ? (
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                {clusterBindings.length}
+              </span>
+            ) : undefined
+          }
+          description="Inherited across all projects and environments."
+          action={
+            canManage ? (
               <Button
                 size="sm"
                 onPress={() => setDialogOpen(true)}
@@ -99,11 +88,9 @@ export default function AdminAccess() {
                 <Plus weight="regular" className="size-3.5" />
                 Add binding
               </Button>
-            </div>
-          )}
-        </div>
-
-        <div className="min-w-0">
+            ) : undefined
+          }
+        >
           {clusterQuery.isError ? (
             <ErrorState
               compact
@@ -119,62 +106,48 @@ export default function AdminAccess() {
               isLoading={clusterQuery.isLoading}
               canManage={canManage}
               emptyTitle="No cluster bindings"
-              emptyDescription="Add a ClusterRoleBinding to grant cluster-wide Moonrake access."
+              emptyDescription="Add a ClusterRoleBinding to grant cluster-wide access."
               onDelete={handleDeleteClusterBinding}
             />
           )}
-        </div>
-      </section>
+        </PageSection>
 
-      {/* Section 2 — Project & environment access */}
-      <section className="grid grid-cols-1 gap-6 border-t border-border pt-8 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-12">
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <div className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
-              SCOPED
-            </div>
-            <h2 className="text-[15px] font-medium tracking-[-0.015em] text-foreground">
-              Project access
-            </h2>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              Select a project to inspect and manage its project-wide and
-              environment-specific bindings.
-            </p>
-          </div>
-
-          {projectsQuery.isLoading ? (
-            <div className="space-y-1.5">
-              <Skeleton className="h-3 w-14 rounded" />
-              <Skeleton className="h-8 w-full rounded-md" />
-            </div>
-          ) : projects.length > 0 ? (
-            <div className="space-y-1.5">
-              <FieldLabel
-                htmlFor="admin-access-project-picker"
-                className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground/80"
-              >
-                Project
-              </FieldLabel>
-              <Select
-                id="admin-access-project-picker"
-                selectSize="sm"
-                value={activeProject}
-                onChange={(e) => setPickedProject(e.target.value)}
-                data-testid="admin-access-project-picker"
-              >
-                {projects.map((project) => (
-                  <option key={project.name} value={project.name}>
-                    {project.spec.displayName
-                      ? `${project.spec.displayName} (${project.name})`
-                      : project.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="min-w-0">
+        <PageSection
+          title="Project access"
+          description="Inspect and manage project and environment bindings."
+          action={
+            projectsQuery.isLoading ? (
+              <div className="space-y-1.5">
+                <Skeleton className="h-3 w-14 rounded" />
+                <Skeleton className="h-8 w-full rounded-md" />
+              </div>
+            ) : projects.length > 0 ? (
+              <div className="space-y-1.5">
+                <FieldLabel
+                  htmlFor="admin-access-project-picker"
+                  className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground/80"
+                >
+                  Project
+                </FieldLabel>
+                <Select
+                  id="admin-access-project-picker"
+                  selectSize="sm"
+                  value={activeProject}
+                  onChange={(e) => setPickedProject(e.target.value)}
+                  data-testid="admin-access-project-picker"
+                >
+                  {projects.map((project) => (
+                    <option key={project.name} value={project.name}>
+                      {project.spec.displayName
+                        ? `${project.spec.displayName} (${project.name})`
+                        : project.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            ) : undefined
+          }
+        >
           {projectsQuery.isLoading ? (
             <div className="space-y-4">
               <Skeleton className="h-36 w-full rounded-[10px]" />
@@ -199,8 +172,8 @@ export default function AdminAccess() {
           ) : activeProject ? (
             <ProjectAccessPanel project={activeProject} />
           ) : null}
-        </div>
-      </section>
+        </PageSection>
+      </div>
 
       <AddBindingDialog
         scope="cluster"

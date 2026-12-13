@@ -62,11 +62,7 @@ export function AddBindingDialog({
   onOpenChange,
 }: AddBindingDialogArgs) {
   return (
-    <Dialog
-      isOpen={open}
-      onOpenChange={onOpenChange}
-      className="sm:max-w-md"
-    >
+    <Dialog isOpen={open} onOpenChange={onOpenChange} className="sm:max-w-md">
       {open && (
         <AddBindingForm
           scope={scope}
@@ -171,7 +167,6 @@ function AddBindingForm({
             name: trimmedName,
           });
         }
-        toast.success("Access binding created");
         onClose();
       } catch (err) {
         toast.error(
@@ -204,7 +199,6 @@ function AddBindingForm({
           name: trimmedName,
         });
       }
-      toast.success("Access binding created");
       onClose();
     } catch (err) {
       toast.error(
