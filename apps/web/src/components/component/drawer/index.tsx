@@ -32,6 +32,7 @@ import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { pluginPanels } from "@/lib/plugins/panels";
 import { useUserPreferences } from "@/lib/preferences";
+import { externalUrl } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
 import { LogsPanel } from "../logs/panel";
 import { ComponentIcon } from "../node";
@@ -1387,9 +1388,7 @@ function OverviewTab({
       : "");
 
   const imageRepo = runningImage.split("@")[0]?.split(":")[0] || runningImage;
-  const host = instance?.status.url
-    ? instance.status.url.replace(/^https?:\/\//, "")
-    : null;
+  const safeUrl = externalUrl.format(instance?.status.url);
   const pinnedDigest =
     instance?.spec.release?.type === "pin"
       ? instance.spec.release.config?.digest?.replace(/^sha256:/, "").slice(0, 7)
@@ -1409,19 +1408,19 @@ function OverviewTab({
 
       {/* Single compact inline metadata bar — zero boilerplate labels or empty grid cells */}
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-b border-border px-5 py-2.5 text-[12px] shrink-0">
-        {instance?.status.url && host && (
+        {safeUrl && (
           <a
-            href={instance.status.url}
+            href={safeUrl.href}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-mono font-medium text-foreground hover:text-primary transition-colors"
           >
-            <span>{host}</span>
+            <span>{safeUrl.host}</span>
             <ArrowUpRight className="size-3 text-muted-foreground/65" weight="regular" />
           </a>
         )}
 
-        {instance?.status.url && host && imageRepo && (
+        {safeUrl && imageRepo && (
           <span className="text-muted-foreground/30 select-none">&middot;</span>
         )}
 

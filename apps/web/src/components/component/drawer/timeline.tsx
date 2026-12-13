@@ -18,6 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import type { ComponentEvent, EventCategory, EventSeverity } from "@/lib/api";
+import { externalUrl } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
 import { componentEvents } from "./events";
 
@@ -269,6 +270,7 @@ function DeploymentEntry({ deployment }: { deployment: Deployment }) {
   );
   const duration = formatDuration(deployment.startedAt, deployment.completedAt);
   const hasEvents = deployment.events.length > 0;
+  const commitUrl = externalUrl.parse(deployment.commit?.url);
 
   return (
     <div>
@@ -324,9 +326,9 @@ function DeploymentEntry({ deployment }: { deployment: Deployment }) {
           <div className="flex items-center gap-1.5 mt-0.5">
             {deployment.commit && (
               <span className="text-[10px] text-muted-foreground font-mono">
-                {deployment.commit.url ? (
+                {commitUrl ? (
                   <a
-                    href={deployment.commit.url}
+                    href={commitUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:underline underline-offset-2 hover:text-foreground transition-colors"
