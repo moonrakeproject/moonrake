@@ -62,6 +62,21 @@ export function normalizeServerUrl(raw: string): string {
       `Unsupported server URL protocol "${parsed.protocol}". Expected http: or https:.`,
     );
   }
+  if (parsed.username || parsed.password) {
+    throw new CliError(
+      "Server URL must not contain embedded username or password credentials.",
+    );
+  }
+  if (
+    parsed.search ||
+    parsed.hash ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    throw new CliError(
+      `Invalid server URL "${raw}": query strings and fragments are not supported.`,
+    );
+  }
   const normalized = parsed.toString();
   return normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
 }
