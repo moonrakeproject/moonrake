@@ -89,8 +89,7 @@ describe("@moonrake/plugins (clickhouse)", () => {
       "clickhouse-tables",
     ]);
     await assert.rejects(
-      () =>
-        viewer.actions.clickhouse.sql.execute({ sql: "DROP TABLE events" }),
+      () => viewer.actions.clickhouse.sql.execute({ sql: "DROP TABLE events" }),
       (err: unknown) => err instanceof PluginError && err.code === "FORBIDDEN",
     );
 

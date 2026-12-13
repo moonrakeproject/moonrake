@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .instance }}-minio-env
+type: Opaque
+stringData:
+  config.env: |
+    export MINIO_ROOT_USER="{{ .secrets.accessKeyId }}"
+    export MINIO_ROOT_PASSWORD="{{ .secrets.secretAccessKey }}"
+    export MINIO_REGION_NAME="{{ .settings.region }}"
+---
+apiVersion: minio.min.io/v2
+kind: Tenant
+metadata:
+  name: {{ .instance }}
+spec:
+  image: quay.io/minio/minio:{{ .settings.version }}
+  configuration:
+    name: {{ .instance }}-minio-env
+  requestAutoCert: false
+  pools:
+    - name: pool-0
+      servers: {{ .settings.servers }}
+      volumesPerServer: {{ .settings.volumesPerServer }}
+      volumeClaimTemplate:
+        metadata:
+          name: data
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: {{ .settings.storageSize }}

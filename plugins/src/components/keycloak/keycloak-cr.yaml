@@ -1,0 +1,44 @@
+{{ if .settings.databaseUrl -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .instance }}-kc-db
+type: Opaque
+stringData:
+  username: "{{ pgUser .settings.databaseUrl }}"
+  password: "{{ pgPassword .settings.databaseUrl }}"
+---
+{{ end -}}
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: Keycloak
+metadata:
+  name: {{ .instance }}
+spec:
+  instances: {{ .settings.replicas }}
+  image: quay.io/keycloak/keycloak:{{ .settings.version }}
+  http:
+    httpEnabled: true
+  {{ if .settings.hostname -}}
+  hostname:
+    hostname: {{ .settings.hostname }}
+  {{ end -}}
+  proxy:
+    headers: {{ .settings.proxyHeaders }}
+  {{ if .settings.databaseUrl -}}
+  db:
+    vendor: postgres
+    url: "{{ pgToJdbc .settings.databaseUrl }}"
+    usernameSecret:
+      name: {{ .instance }}-kc-db
+      key: username
+    passwordSecret:
+      name: {{ .instance }}-kc-db
+      key: password
+  {{ end -}}
+  resources:
+    requests:
+      cpu: {{ .settings.cpu }}
+      memory: {{ .settings.memory }}
+    limits:
+      cpu: {{ .settings.cpu }}
+      memory: {{ .settings.memory }}

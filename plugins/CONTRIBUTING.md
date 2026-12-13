@@ -11,21 +11,20 @@ Thank you for your interest in contributing to the official Moonrake plugins bun
 
 ## Commands
 
-| Command                    | Description                                                            |
-| -------------------------- | ---------------------------------------------------------------------- |
-| `npm run dev`              | Start the local Moonrake plugin dev server with hot-reloading UI       |
-| `npm run serve`            | Run the ConnectRPC plugin backend directly from `src/plugin.ts`        |
-| `npm run typecheck`        | Type-check TypeScript sources (`tsc --noEmit`)                         |
-| `npm test`                 | Run unit tests (`src/tests/*.test.ts`)                                 |
+| Command                    | Description                                                                      |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `npm run serve`            | Run the ConnectRPC plugin backend directly from `src/plugin.ts`                  |
+| `npm run typecheck`        | Type-check TypeScript sources (`tsc --noEmit`)                                   |
+| `npm test`                 | Run unit tests (`src/tests/*.test.ts`)                                           |
 | `npm run test:integration` | Run ConnectRPC and Testcontainers integration tests (`src/integration/*.test.ts`) |
-| `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact |
-| `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes      |
+| `npm run build`            | Bundle UI panels, package migrations, and generate the plugin artifact           |
+| `npm run migrate`          | Generate a `gojq` (`.jq`) migration after settings schema changes                |
 
 ## Code Conventions
 
 - **No `as` casts**: Use explicit runtime checks, type guards, or proper typing instead of TypeScript `as` assertions.
 - **Conventional Commits**: Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, etc.).
-- **Settings Schema Migrations**: Whenever you modify `settings` in `src/components/<component>/settings.ts`, run `npm run migrate` (`moonrake migrate`) to generate a Drizzle-style `.jq` migration and update `migrations/meta/_journal.json`.
+- **Settings Schema Migrations**: Whenever you modify `settings` in `src/components/<component>/settings.ts`, run `npm run migrate` (`moonrake plugin migrate`) to generate a Drizzle-style `.jq` migration and update `migrations/meta/_journal.json`.
 - **Keep it simple**: Avoid unnecessary abstractions or over-engineering.
 
 ## Pull Request Checklist

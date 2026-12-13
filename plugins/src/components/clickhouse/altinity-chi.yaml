@@ -1,0 +1,40 @@
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+metadata:
+  name: { { .instance } }
+spec:
+  configuration:
+    users:
+      "{{ .settings.username }}/password": "{{ .secrets.password }}"
+      "{{ .settings.username }}/networks/ip": "::/0"
+    clusters:
+      - name: default
+        layout:
+          shardsCount: { { .settings.shardsCount } }
+          replicasCount: { { .settings.replicasCount } }
+  defaults:
+    templates:
+      podTemplate: default-pod
+      dataVolumeClaimTemplate: default-volume
+  templates:
+    podTemplates:
+      - name: default-pod
+        spec:
+          containers:
+            - name: clickhouse
+              image: clickhouse/clickhouse-server:{{ .settings.version }}-alpine
+              resources:
+                requests:
+                  cpu: { { .settings.cpu } }
+                  memory: { { .settings.memory } }
+                limits:
+                  cpu: { { .settings.cpu } }
+                  memory: { { .settings.memory } }
+    volumeClaimTemplates:
+      - name: default-volume
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: { { .settings.storageSize } }

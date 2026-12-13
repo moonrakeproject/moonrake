@@ -39,3 +39,11 @@ export const settings = z.object({
     group: "Privacy",
   }),
 });
+
+export const meilisearchHelmSettings = settings.extend({
+  version: z.enum(["1.56.0", "1.13.3"]).default("1.56.0").meta({
+    title: "Version",
+    description: "Pinned Meilisearch image version for the official Helm chart",
+    group: "Runtime",
+  }),
+});

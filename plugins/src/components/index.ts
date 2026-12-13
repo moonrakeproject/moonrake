@@ -1,19 +1,19 @@
 import { app } from "./app/index.ts";
 import { clickhouse } from "./clickhouse/index.ts";
+import { database } from "./database/index.ts";
 import { keycloak } from "./keycloak/index.ts";
+import { kv } from "./kv/index.ts";
 import { meilisearch } from "./meilisearch/index.ts";
 import { nats } from "./nats/index.ts";
-import { postgres } from "./postgres/index.ts";
-import { seaweedfs } from "./seaweedfs/index.ts";
-import { valkey } from "./valkey/index.ts";
+import { objectStorage } from "./object-storage/index.ts";
 
 export const components = {
   app,
-  postgres,
-  valkey,
+  database,
+  kv,
   nats,
   clickhouse,
   meilisearch,
-  seaweedfs,
+  "object-storage": objectStorage,
   keycloak,
 };

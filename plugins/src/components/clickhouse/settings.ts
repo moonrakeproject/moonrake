@@ -62,3 +62,28 @@ export const settings = z.object({
       group: "Resources",
     }),
 });
+
+export const altinitySettings = settings.extend({
+  shardsCount: z.number().int().min(1).max(8).default(1).meta({
+    title: "Shards",
+    description: "Number of ClickHouse shards in the cluster",
+    scope: "environment",
+    group: "Clustering",
+  }),
+  replicasCount: z.number().int().min(1).max(5).default(2).meta({
+    title: "Replicas per Shard",
+    description: "Number of ClickHouse replicas per shard",
+    scope: "environment",
+    group: "Clustering",
+  }),
+});
+
+export const clickhouseOperatorSettings = altinitySettings.extend({
+  keeperReplicas: z.enum(["1", "3", "5"]).default("3").meta({
+    title: "Keeper Replicas",
+    description:
+      "Number of ClickHouse Keeper ensemble nodes for cluster coordination",
+    scope: "environment",
+    group: "Clustering",
+  }),
+});

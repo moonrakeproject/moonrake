@@ -19,9 +19,7 @@ describe("@moonrake/plugins (app)", () => {
       ["overview", "deployments"],
     );
     assert.deepEqual(
-      manifest.actions
-        .filter((a) => a.id.startsWith("app-"))
-        .map((a) => a.id),
+      manifest.actions.filter((a) => a.id.startsWith("app-")).map((a) => a.id),
       [
         "app-runtime-status",
         "app-runtime-scale",
@@ -96,9 +94,12 @@ describe("@moonrake/plugins (app)", () => {
     );
 
     const deployer = app.with({ role: "deployer" });
-    assert.deepEqual(await deployer.actions.app.runtime.scale({ replicas: 2 }), {
-      replicas: 2,
-    });
+    assert.deepEqual(
+      await deployer.actions.app.runtime.scale({ replicas: 2 }),
+      {
+        replicas: 2,
+      },
+    );
 
     const none = app.with({ role: "none" });
     assert.deepEqual(none.visiblePanels(), []);

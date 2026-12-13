@@ -17,9 +17,7 @@ describe("@moonrake/plugins (nats)", () => {
       ["streams"],
     );
     assert.deepEqual(
-      manifest.actions
-        .filter((a) => a.id.startsWith("nats-"))
-        .map((a) => a.id),
+      manifest.actions.filter((a) => a.id.startsWith("nats-")).map((a) => a.id),
       [
         "nats-streams-list",
         "nats-streams-consumers",
