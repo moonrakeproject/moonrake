@@ -12,13 +12,14 @@ import { join, posix, win32 } from "node:path";
 import { describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  buildHelmPullArgs,
   isPathInsideDir,
   mergeDetectedK8sResourcesIntoManifest,
   provisionDetectionKey,
   scanYamlForCustomResources,
   stageRuntimeBundles,
 } from "./runtime_bundle.ts";
-import { isRecord } from "./types.ts";
+import { CliError, isRecord } from "./types.ts";
 
 describe("runtimeBundle", () => {
   it("scans multi-doc YAML and detects only non-default custom resources", () => {
@@ -159,6 +160,18 @@ metadata:
       });
 
       assert.equal(helmCalls.length, 1);
+      assert.deepEqual(helmCalls[0], [
+        "pull",
+        "--version",
+        "20.1.0",
+        "--untar",
+        "--untardir",
+        join(workDir, "helm-tmp", "chart-1", "unpacked"),
+        "--repository-config",
+        join(workDir, "helm-tmp", "chart-1", "repositories.yaml"),
+        "--",
+        "oci://registry-1.docker.io/bitnamicharts/redis",
+      ]);
       assert.equal(staged.bundles.length, 1);
       const bundle0 = staged.bundles[0];
       assert.ok(bundle0 !== undefined);
@@ -714,6 +727,295 @@ metadata:
       assert.equal(existsSync(join(workDir, "evil")), false);
       assert.equal(existsSync(join(root, "evil")), false);
       assert.equal(existsSync(join(root, "escape")), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("builds safe helm pull args with option terminator and validated inputs", () => {
+    assert.deepEqual(
+      buildHelmPullArgs({
+        chart: "oci://registry-1.docker.io/bitnamicharts/redis",
+        version: "20.1.0",
+        untarDir: "/tmp/unpacked",
+        repoConfigPath: "/tmp/repositories.yaml",
+      }),
+      [
+        "pull",
+        "--version",
+        "20.1.0",
+        "--untar",
+        "--untardir",
+        "/tmp/unpacked",
+        "--repository-config",
+        "/tmp/repositories.yaml",
+        "--",
+        "oci://registry-1.docker.io/bitnamicharts/redis",
+      ],
+    );
+
+    assert.deepEqual(
+      buildHelmPullArgs({
+        chart: "  my-chart  ",
+        repo: "  https://charts.example.com/stable  ",
+        version: " 1.2.3-rc.1+build.4 ",
+        untarDir: "/tmp/unpacked",
+        repoConfigPath: "/tmp/repositories.yaml",
+      }),
+      [
+        "pull",
+        "--repo",
+        "https://charts.example.com/stable",
+        "--version",
+        "1.2.3-rc.1+build.4",
+        "--untar",
+        "--untardir",
+        "/tmp/unpacked",
+        "--repository-config",
+        "/tmp/repositories.yaml",
+        "--",
+        "my-chart",
+      ],
+    );
+
+    assert.deepEqual(
+      buildHelmPullArgs({
+        chart: "redis",
+        repo: "http://localhost:8080/charts",
+        version: "1.0.0",
+        untarDir: "/tmp/unpacked",
+        repoConfigPath: "/tmp/repositories.yaml",
+      }),
+      [
+        "pull",
+        "--repo",
+        "http://localhost:8080/charts",
+        "--version",
+        "1.0.0",
+        "--untar",
+        "--untardir",
+        "/tmp/unpacked",
+        "--repository-config",
+        "/tmp/repositories.yaml",
+        "--",
+        "redis",
+      ],
+    );
+
+    // Whitespace-only repo omits --repo
+    assert.deepEqual(
+      buildHelmPullArgs({
+        chart: "oci://ghcr.io/org/charts/demo",
+        repo: "   ",
+        version: "0.1.0",
+        untarDir: "/tmp/unpacked",
+        repoConfigPath: "/tmp/repositories.yaml",
+      }),
+      [
+        "pull",
+        "--version",
+        "0.1.0",
+        "--untar",
+        "--untardir",
+        "/tmp/unpacked",
+        "--repository-config",
+        "/tmp/repositories.yaml",
+        "--",
+        "oci://ghcr.io/org/charts/demo",
+      ],
+    );
+  });
+
+  it("rejects option injection and malformed inputs in buildHelmPullArgs", () => {
+    const base = {
+      untarDir: "/tmp/unpacked",
+      repoConfigPath: "/tmp/repositories.yaml",
+    };
+
+    const invalidCharts = [
+      "",
+      "   ",
+      "-",
+      "-f",
+      "--post-renderer=/bin/sh",
+      "--repo=https://evil.example",
+      " --version=1.0.0",
+      "my chart",
+      "redis\tchart",
+      "redis\n--evil",
+      "redis\0",
+      "\x1bredis",
+      "redis\x7f",
+    ];
+    for (const chart of invalidCharts) {
+      assert.throws(
+        () =>
+          buildHelmPullArgs({
+            ...base,
+            chart,
+            version: "1.0.0",
+          }),
+        (err: unknown) =>
+          err instanceof CliError &&
+          /Invalid remote Helm chart reference/.test(err.message),
+        `expected chart "${chart}" to be rejected`,
+      );
+    }
+
+    const invalidVersions = [
+      "",
+      "   ",
+      "latest",
+      "LATEST",
+      " Latest ",
+      "-v",
+      "--devel",
+      "--repo=https://evil.example",
+      " -1.0.0",
+      "1.0.0 --devel",
+      "1.0.0\n2.0.0",
+      "1.0.0\0",
+    ];
+    for (const version of invalidVersions) {
+      assert.throws(
+        () =>
+          buildHelmPullArgs({
+            ...base,
+            chart: "redis",
+            version,
+          }),
+        (err: unknown) =>
+          err instanceof CliError &&
+          /requires a pinned version/.test(err.message),
+        `expected version "${version}" to be rejected`,
+      );
+    }
+
+    const malformedRepos = [
+      "not-a-url",
+      "--insecure-skip-tls-verify",
+      "-r",
+      "http://",
+      "://missing-scheme",
+      "https://charts.example.com --evil",
+      "https://charts.example.com/my repo",
+      "https://charts.example.com\n",
+      "https://charts.example.com\r\n",
+      "https://charts.example.com\0",
+      "\n",
+    ];
+    for (const repo of malformedRepos) {
+      assert.throws(
+        () =>
+          buildHelmPullArgs({
+            ...base,
+            chart: "redis",
+            version: "1.0.0",
+            repo,
+          }),
+        (err: unknown) =>
+          err instanceof CliError &&
+          /Invalid Helm repository URL/.test(err.message),
+        `expected repo "${repo}" to be rejected as invalid URL`,
+      );
+    }
+
+    const unsupportedProtocolRepos = [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "ftp://charts.example.com",
+      "oci://registry.example.com/charts",
+      "data:text/plain,hello",
+    ];
+    for (const repo of unsupportedProtocolRepos) {
+      assert.throws(
+        () =>
+          buildHelmPullArgs({
+            ...base,
+            chart: "redis",
+            version: "1.0.0",
+            repo,
+          }),
+        (err: unknown) =>
+          err instanceof CliError &&
+          /Unsupported Helm repository URL protocol/.test(err.message),
+        `expected repo "${repo}" to be rejected for unsupported protocol`,
+      );
+    }
+  });
+
+  it("rejects malicious helm-remote assets in stageRuntimeBundles without invoking helm", () => {
+    const root = mkdtempSync(join(tmpdir(), "moonrake-rt-helm-inj-"));
+    try {
+      const pluginDir = join(root, "plugin");
+      const workDir = join(root, "work");
+      mkdirSync(pluginDir, { recursive: true });
+
+      let helmInvocations = 0;
+      const cases = [
+        {
+          chart: "--post-renderer=/bin/sh",
+          version: "1.0.0",
+          pattern: /Invalid remote Helm chart reference/,
+        },
+        {
+          chart: "redis",
+          version: "--devel",
+          pattern: /requires a pinned version/,
+        },
+        {
+          chart: "redis",
+          repo: "file:///etc/passwd",
+          version: "1.0.0",
+          pattern: /Unsupported Helm repository URL protocol/,
+        },
+        {
+          chart: "redis",
+          repo: "not-a-valid-url",
+          version: "1.0.0",
+          pattern: /Invalid Helm repository URL/,
+        },
+      ];
+
+      for (const tc of cases) {
+        assert.throws(
+          () =>
+            stageRuntimeBundles({
+              pluginDir,
+              workDir,
+              componentTypes: [
+                {
+                  id: "helm-inj",
+                  displayName: "HelmInjection",
+                  schemaVersion: 1,
+                  settingsSchema: { type: "object", properties: {} },
+                  outputs: [],
+                  provisions: [
+                    {
+                      runtime: "kubernetes",
+                      assets: [
+                        {
+                          kind: "helm-remote",
+                          chart: tc.chart,
+                          ...(tc.repo !== undefined ? { repo: tc.repo } : {}),
+                          version: tc.version,
+                          dest: "charts/redis",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              execHelmPull: () => {
+                helmInvocations += 1;
+              },
+            }),
+          (err: unknown) =>
+            err instanceof CliError && tc.pattern.test(err.message),
+        );
+      }
+
+      assert.equal(helmInvocations, 0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

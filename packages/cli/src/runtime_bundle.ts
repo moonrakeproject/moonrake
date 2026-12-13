@@ -216,6 +216,89 @@ function defaultExecHelmPull(args: {
   }
 }
 
+export interface BuildHelmPullArgs {
+  chart: string;
+  version: string;
+  repo?: string;
+  untarDir: string;
+  repoConfigPath: string;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildHelmPullArgs(args: BuildHelmPullArgs): string[] {
+  const chart = args.chart.trim();
+  const version = args.version.trim();
+  const repo = args.repo?.trim();
+
+  if (
+    chart.length === 0 ||
+    chart.startsWith("-") ||
+    /\s/.test(chart) ||
+    hasControlChar(args.chart)
+  ) {
+    throw new CliError(`Invalid remote Helm chart reference "${args.chart}".`);
+  }
+
+  if (
+    version.length === 0 ||
+    version.toLowerCase() === "latest" ||
+    version.startsWith("-") ||
+    /\s/.test(version) ||
+    hasControlChar(args.version)
+  ) {
+    throw new CliError(
+      `Remote Helm chart "${args.chart}" requires a pinned version (":latest" is forbidden).`,
+    );
+  }
+
+  if (args.repo !== undefined && hasControlChar(args.repo)) {
+    throw new CliError(`Invalid Helm repository URL "${args.repo}".`);
+  }
+
+  if (repo && repo.length > 0) {
+    if (/\s/.test(repo)) {
+      throw new CliError(`Invalid Helm repository URL "${args.repo}".`);
+    }
+    let parsedRepo: URL;
+    try {
+      parsedRepo = new URL(repo);
+    } catch {
+      throw new CliError(`Invalid Helm repository URL "${args.repo}".`);
+    }
+    if (parsedRepo.protocol !== "https:" && parsedRepo.protocol !== "http:") {
+      throw new CliError(
+        `Unsupported Helm repository URL protocol "${parsedRepo.protocol}".`,
+      );
+    }
+  }
+
+  const argv: string[] = ["pull"];
+  if (repo && repo.length > 0) {
+    argv.push("--repo", repo);
+  }
+  argv.push(
+    "--version",
+    version,
+    "--untar",
+    "--untardir",
+    args.untarDir,
+    "--repository-config",
+    args.repoConfigPath,
+    "--",
+    chart,
+  );
+  return argv;
+}
+
 function vendorRemoteHelmChart(args: {
   asset: Extract<LoadedRuntimeAssetSource, { kind: "helm-remote" }>;
   destDir: string;
@@ -224,35 +307,20 @@ function vendorRemoteHelmChart(args: {
   execHelmPull: (args: { argv: readonly string[]; cwd: string }) => void;
 }): void {
   const { asset, destDir, tmpRoot, pluginDir, execHelmPull } = args;
-  if (
-    asset.version.trim().length === 0 ||
-    asset.version.trim().toLowerCase() === "latest"
-  ) {
-    throw new CliError(
-      `Remote Helm chart "${asset.chart}" requires a pinned version (":latest" is forbidden).`,
-    );
-  }
+  const repoConfigPath = join(tmpRoot, "repositories.yaml");
+  const untarDir = join(tmpRoot, "unpacked");
+  const argv = buildHelmPullArgs({
+    chart: asset.chart,
+    version: asset.version,
+    ...(asset.repo !== undefined ? { repo: asset.repo } : {}),
+    untarDir,
+    repoConfigPath,
+  });
 
   rmSync(tmpRoot, { recursive: true, force: true });
   mkdirSync(tmpRoot, { recursive: true });
-  const repoConfigPath = join(tmpRoot, "repositories.yaml");
   writeFileSync(repoConfigPath, "", "utf8");
-  const untarDir = join(tmpRoot, "unpacked");
   mkdirSync(untarDir, { recursive: true });
-
-  const argv: string[] = ["pull", asset.chart];
-  if (asset.repo && asset.repo.trim().length > 0) {
-    argv.push("--repo", asset.repo.trim());
-  }
-  argv.push(
-    "--version",
-    asset.version.trim(),
-    "--untar",
-    "--untardir",
-    untarDir,
-    "--repository-config",
-    repoConfigPath,
-  );
 
   execHelmPull({ argv, cwd: pluginDir });
 
@@ -551,6 +619,7 @@ export function mergeDetectedK8sResourcesIntoManifest(
 }
 
 export const runtimeBundle = {
+  buildHelmPullArgs,
   isPathInsideDir,
   scanYamlForCustomResources,
   stageRuntimeBundles,
