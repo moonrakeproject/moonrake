@@ -6,13 +6,7 @@ import * as api from "@/lib/api";
 import { setUnauthorizedHandler } from "@/lib/api/client";
 import { queryClient } from "@/lib/reactquery";
 
-/** A path on this site to return to after login, else "/". */
-export function safeRedirect(target: string | null): string {
-  if (!target || !target.startsWith("/") || target.startsWith("//") || target.startsWith("/\\")) {
-    return "/";
-  }
-  return target;
-}
+export { safeRedirect } from "./safe-redirect";
 
 function loginPath(pathname: string, search: string): string {
   return `/login?redirect=${encodeURIComponent(pathname + search)}`;
