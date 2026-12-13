@@ -16,8 +16,10 @@ export interface Condition {
 }
 
 export interface SecretKeyRef {
-  name: string;
   key: string;
+  name?: string;
+  scope?: "instance" | "environment" | "project" | "store";
+  store?: string;
 }
 
 export type ComponentOutput = "host" | "port" | "internalUrl" | "url";
@@ -65,6 +67,7 @@ export interface ProjectStatus {
 
 export interface Project {
   name: string;
+  labels?: Record<string, string>;
   createdAt: string;
   spec: ProjectSpec;
   status: ProjectStatus;
@@ -86,6 +89,7 @@ export interface EnvironmentStatus {
 
 export interface Environment {
   name: string;
+  labels?: Record<string, string>;
   createdAt: string;
   spec: EnvironmentSpec;
   status: EnvironmentStatus;
@@ -169,11 +173,7 @@ export interface Release {
   config?: ReleaseConfig;
 }
 
-export type InstancePhase =
-  | "Pending"
-  | "Deploying"
-  | "Running"
-  | "Failed";
+export type InstancePhase = "Pending" | "Deploying" | "Running" | "Failed";
 
 export interface Outputs {
   host?: string;
@@ -276,6 +276,8 @@ export interface AuthProviders {
 export type GlobalCapability =
   | "projects.create"
   | "registries.manage"
+  | "secretStores.list"
+  | "secretStores.manage"
   | "plugins.list"
   | "plugins.manage"
   | "admin.settings.read"
@@ -286,6 +288,8 @@ export type GlobalCapability =
 export type ProjectCapability =
   | "project.update"
   | "project.delete"
+  | "project.secrets.list"
+  | "project.secrets.manage"
   | "environments.create"
   | "environments.delete"
   | "components.create"
@@ -372,12 +376,27 @@ export interface Me {
   groups: string[];
   expiresAt: string;
   capabilities: Partial<Record<GlobalCapability, boolean>>;
+  features?: Readonly<Record<string, boolean>>;
 }
 
-export interface EnvSecret {
-  name: string;
-  keys: string[];
-  createdAt: string;
+export type SecretKeyScope = "project" | "environment" | "instance" | "store";
+
+export interface SecretKey {
+  key: string;
+  scope: SecretKeyScope;
+  updatedAt?: string;
+  overridesProject?: boolean;
+}
+
+export interface SealingKey {
+  keyId: string;
+  algorithm: string;
+  publicKey: string;
+}
+
+export interface SecretPublicKeyResponse {
+  supported: boolean;
+  key?: SealingKey;
 }
 
 export interface LogLine {
@@ -478,6 +497,7 @@ export interface PluginCondition {
   status: string;
   reason?: string;
   message?: string;
+  lastTransitionTime?: string;
 }
 
 export interface PluginPullSecretRef {
@@ -511,6 +531,7 @@ export interface Plugin {
   approvedCapabilities: PluginCapability[];
   approvedRuntimePermissions?: Record<string, string[]>;
   status: PluginStatus;
+  createdAt?: string;
 }
 
 export interface PluginInspectResponse {
@@ -556,6 +577,7 @@ export type StagedChangeKind =
   | "component"
   | "instance"
   | "secret"
+  | "instanceSecret"
   | "environment";
 
 export type StagedChangeOp = "create" | "update" | "delete";
@@ -580,6 +602,81 @@ export interface Changeset {
   updatedAt?: string;
 }
 
+export interface DeployChangeSelector {
+  kind: StagedChangeKind;
+  name: string;
+}
+
 export interface DeployChangesetResponse {
   applied: number;
+  remaining?: number;
+}
+
+export type SecretStorePhase = "Pending" | "Ready" | "Degraded";
+
+export interface SecretStoreAccess {
+  allProjects?: boolean;
+  projects?: string[];
+  projectSelector?: Record<string, string>;
+  environmentSelector?: Record<string, string>;
+}
+
+export interface SecretStoreSpec {
+  displayName?: string;
+  provider: string;
+  delivery?: string;
+  writable?: boolean;
+  access?: SecretStoreAccess;
+  config?: Record<string, unknown>;
+}
+
+export interface SecretStoreKeyMeta {
+  key: string;
+  updatedAt?: string;
+}
+
+export interface SecretStoreStatus {
+  phase?: SecretStorePhase;
+  matchedProjects?: string[];
+  keyCount?: number;
+  keys?: SecretStoreKeyMeta[];
+  conditions?: Condition[];
+  observedGeneration?: number;
+}
+
+export interface SecretStore {
+  name: string;
+  createdAt: string;
+  spec: SecretStoreSpec;
+  status: SecretStoreStatus;
+}
+
+export interface SecretStoreProviderSummary {
+  id: string;
+  displayName: string;
+  description?: string;
+  delivery?: string;
+  writable: boolean;
+  clientSealing: boolean;
+  available: boolean;
+  unavailableReason?: string;
+}
+
+export interface SharedSecretKey {
+  key: string;
+  store: string;
+  storeDisplayName?: string;
+  updatedAt?: string;
+}
+
+export interface SecretStorePreviewProject {
+  name: string;
+  displayName?: string;
+  matchedEnvironments: string[];
+}
+
+export interface SecretStorePreviewResponse {
+  matchedProjects: SecretStorePreviewProject[];
+  totalProjects: number;
+  totalEnvironments: number;
 }

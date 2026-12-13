@@ -1,7 +1,6 @@
 import type {
   Component,
   ComponentOutput,
-  EnvSecret,
   EnvVar,
   Environment,
   HealthCheck,
@@ -11,6 +10,8 @@ import type {
   RegistryScope,
   Release,
   Resources,
+  SecretKey,
+  SecretKeyRef,
   Source,
   StagedChange,
   StagedChangeKind,
@@ -192,10 +193,23 @@ function readEnvVars(
           };
         }
       } else if (secRef) {
-        const refName = readString(secRef, "name");
         const refKey = readString(secRef, "key");
-        if (refName && refKey) {
-          entry.valueFrom = { secretRef: { name: refName, key: refKey } };
+        if (refKey) {
+          const refName = readString(secRef, "name");
+          const refScopeRaw = readString(secRef, "scope");
+          const refStore = readString(secRef, "store");
+          const parsedRef: SecretKeyRef = { key: refKey };
+          if (refName) parsedRef.name = refName;
+          if (
+            refScopeRaw === "instance" ||
+            refScopeRaw === "environment" ||
+            refScopeRaw === "project" ||
+            refScopeRaw === "store"
+          ) {
+            parsedRef.scope = refScopeRaw;
+          }
+          if (refStore) parsedRef.store = refStore;
+          entry.valueFrom = { secretRef: parsedRef };
         }
       }
     }
@@ -225,12 +239,6 @@ function readRelease(
     };
   }
   return { type: typeVal };
-}
-
-function readSecretKeys(patch: Record<string, unknown> | undefined): string[] {
-  const keys = readStringArray(patch, "keys");
-  if (keys) return [...new Set(keys)].sort((a, b) => a.localeCompare(b));
-  return [];
 }
 
 // ─── Indexing & lookup ──────────────────────────────────────────────
@@ -507,7 +515,8 @@ function envVarSignature(v: EnvVar): string {
     return `c:${v.valueFrom.componentRef.name}.${v.valueFrom.componentRef.output}`;
   }
   if (v.valueFrom?.secretRef) {
-    return `s:${v.valueFrom.secretRef.name}/${v.valueFrom.secretRef.key}`;
+    const r = v.valueFrom.secretRef;
+    return `s:${r.store ?? ""}:${r.scope ?? ""}:${r.name ?? ""}/${r.key}`;
   }
   return "";
 }
@@ -568,58 +577,97 @@ function mergeEnvironmentVariables({
 }
 
 export interface MergedSecretRow {
-  secret: EnvSecret;
+  secretKey: SecretKey;
   stagedOp?: StagedChangeOp;
 }
 
 export interface MergeSecretsArgs {
-  live: readonly EnvSecret[];
+  live: readonly SecretKey[];
+  changes: readonly StagedChange[];
+}
+
+export interface MergeInstanceSecretsArgs {
+  instance: string;
+  live: readonly SecretKey[];
   changes: readonly StagedChange[];
 }
 
 function mergeSecrets({ live, changes }: MergeSecretsArgs): MergedSecretRow[] {
-  const byName = new Map<string, MergedSecretRow>();
-  for (const secret of live) {
-    byName.set(secret.name, { secret });
+  const byKey = new Map<string, MergedSecretRow>();
+  for (const secretKey of live) {
+    byKey.set(secretKey.key, { secretKey });
   }
 
   for (const change of changes) {
     if (change.kind !== "secret") continue;
-    const existing = byName.get(change.name);
-    const stagedKeys = readSecretKeys(change.patch);
-
+    const existing = byKey.get(change.name);
     if (change.operation === "delete") {
       if (existing) {
-        byName.set(change.name, {
-          secret: existing.secret,
+        byKey.set(change.name, {
+          secretKey: existing.secretKey,
           stagedOp: "delete",
         });
       }
       continue;
     }
-
     if (existing) {
-      const mergedKeys = Array.from(
-        new Set([...existing.secret.keys, ...stagedKeys]),
-      ).sort((a, b) => a.localeCompare(b));
-      byName.set(change.name, {
-        secret: { ...existing.secret, keys: mergedKeys },
+      byKey.set(change.name, {
+        secretKey: existing.secretKey,
         stagedOp: "update",
       });
     } else {
-      byName.set(change.name, {
-        secret: {
-          name: change.name,
-          keys: stagedKeys,
-          createdAt: change.updatedAt ?? "",
+      byKey.set(change.name, {
+        secretKey: {
+          key: change.name,
+          scope: "environment",
+          updatedAt: change.updatedAt,
         },
         stagedOp: "create",
       });
     }
   }
 
-  return Array.from(byName.values()).sort((a, b) =>
-    a.secret.name.localeCompare(b.secret.name),
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.secretKey.key.localeCompare(b.secretKey.key),
+  );
+}
+
+function mergeInstanceSecrets({
+  instance,
+  live,
+  changes,
+}: MergeInstanceSecretsArgs): MergedSecretRow[] {
+  const byKey = new Map<string, MergedSecretRow>();
+  for (const secretKey of live) {
+    byKey.set(secretKey.key, { secretKey });
+  }
+
+  const prefix = `${instance}:`;
+  for (const change of changes) {
+    if (change.kind !== "instanceSecret" || !change.name.startsWith(prefix)) {
+      continue;
+    }
+    const key = change.name.slice(prefix.length);
+    if (!key) continue;
+    const existing = byKey.get(key);
+    if (change.operation === "delete") {
+      if (existing) {
+        byKey.set(key, { secretKey: existing.secretKey, stagedOp: "delete" });
+      }
+      continue;
+    }
+    if (existing) {
+      byKey.set(key, { secretKey: existing.secretKey, stagedOp: "update" });
+    } else {
+      byKey.set(key, {
+        secretKey: { key, scope: "instance", updatedAt: change.updatedAt },
+        stagedOp: "create",
+      });
+    }
+  }
+
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.secretKey.key.localeCompare(b.secretKey.key),
   );
 }
 
@@ -637,7 +685,7 @@ export interface BuildDiffRowsArgs {
   liveComponent?: Component;
   liveInstance?: Instance;
   liveEnvironment?: Environment;
-  liveSecret?: EnvSecret;
+  liveSecret?: SecretKey;
 }
 
 function formatValue(val: unknown): string {
@@ -660,7 +708,10 @@ function formatEnvVar(v: EnvVar): string {
     return `${v.valueFrom.componentRef.name}.${v.valueFrom.componentRef.output}`;
   }
   if (v.valueFrom?.secretRef) {
-    return `secret:${v.valueFrom.secretRef.name}/${v.valueFrom.secretRef.key}`;
+    const r = v.valueFrom.secretRef;
+    if (r.name) return `secret:${r.name}/${r.key}`;
+    if (r.scope) return `secret:${r.key} (${r.scope})`;
+    return `secret:${r.key}`;
   }
   return "";
 }
@@ -743,37 +794,39 @@ function buildDiffRows({
 }: BuildDiffRowsArgs): DiffRow[] {
   const patch = change.patch;
 
-  if (change.kind === "secret") {
+  if (change.kind === "secret" || change.kind === "instanceSecret") {
+    const label =
+      change.kind === "instanceSecret"
+        ? change.name.replace(":", " / ")
+        : change.name;
     if (change.operation === "delete") {
-      const liveKeys = liveSecret?.keys ?? [];
+      const reverts = Boolean(liveSecret?.overridesProject);
       return [
         {
-          field: "secret",
-          before:
-            liveKeys.length > 0
-              ? `keys: ${liveKeys.join(", ")}`
-              : change.name,
-          after: "(deleted)",
+          field: label,
+          before: "••••••••",
+          after: reverts ? "(reverted to project)" : "(deleted)",
+          masked: true,
         },
       ];
     }
-    const stagedKeys = readSecretKeys(patch);
-    const liveKeySet = new Set(liveSecret?.keys ?? []);
-    if (stagedKeys.length === 0) {
+    if (change.operation === "update") {
       return [
         {
-          field: "secret",
+          field: label,
+          before: "••••••••",
           after: "••••••••",
           masked: true,
         },
       ];
     }
-    return stagedKeys.map((key) => ({
-      field: key,
-      ...(liveKeySet.has(key) ? { before: "••••••••" } : {}),
-      after: "••••••••",
-      masked: true,
-    }));
+    return [
+      {
+        field: label,
+        after: "••••••••",
+        masked: true,
+      },
+    ];
   }
 
   if (change.kind === "environment") {
@@ -1077,6 +1130,7 @@ export const changesetUtils = {
   mergeInstances,
   mergeEnvironmentVariables,
   mergeSecrets,
+  mergeInstanceSecrets,
   envVarsEqual,
   buildDiffRows,
   formatRelativeTime,

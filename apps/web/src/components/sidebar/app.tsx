@@ -1,18 +1,4 @@
 import {
-  BookOpen,
-  Cube,
-  GearSix,
-  Graph,
-  Key,
-  Package,
-  PuzzlePiece,
-  ShieldCheck,
-  SidebarSimple,
-} from "@phosphor-icons/react";
-import { useEffect } from "react";
-import type * as React from "react";
-import { useLocation, useParams } from "react-router";
-import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
@@ -24,7 +10,23 @@ import {
   SidebarRail,
   useSidebar,
 } from "@moonrake/ui";
-import { useGlobalCan } from "@/lib/auth";
+import {
+  BookOpen,
+  Cube,
+  GearSix,
+  Graph,
+  Key,
+  LockKey,
+  Package,
+  PuzzlePiece,
+  ShieldCheck,
+  SidebarSimple,
+} from "@phosphor-icons/react";
+import type * as React from "react";
+import { useEffect } from "react";
+import { useLocation, useParams } from "react-router";
+import { extensionHelpers, useExtensions } from "@/extensions";
+import { useFeatures, useGlobalCan } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 function navButtonClass(active: boolean): string {
@@ -55,13 +57,19 @@ export function AppSidebar({
   const { pathname } = useLocation();
   const { setOpenMobile, open, toggleSidebar } = useSidebar();
   const canGlobal = useGlobalCan();
+  const features = useFeatures();
+  const extensions = useExtensions();
 
   useEffect(() => {
-    setOpenMobile(false);
+    if (pathname) {
+      setOpenMobile(false);
+    }
   }, [pathname, setOpenMobile]);
 
   const base = `/projects/${project}`;
   const envBase = env ? `${base}/environments/${env}` : base;
+
+  const sidebarCtx = { pathname, project, env, canGlobal, features };
 
   const projectNavItems = project
     ? [
@@ -77,6 +85,16 @@ export function AppSidebar({
           active: pathname === `${envBase}/variables`,
           icon: <Key weight="regular" />,
         },
+        ...extensionHelpers
+          .collectSidebarItems(extensions, "project", sidebarCtx)
+          .map((item) => ({
+            title: item.title,
+            url: item.url,
+            active: item.isActive
+              ? item.isActive(pathname)
+              : pathname === item.url,
+            icon: item.icon,
+          })),
       ]
     : [];
 
@@ -88,6 +106,16 @@ export function AppSidebar({
             url: "/registries",
             active: pathname === "/registries",
             icon: <Package weight="regular" />,
+          },
+        ]
+      : []),
+    ...(canGlobal("secretStores.list")
+      ? [
+          {
+            title: "Secrets",
+            url: "/secrets",
+            active: pathname === "/secrets",
+            icon: <LockKey weight="regular" />,
           },
         ]
       : []),
@@ -121,6 +149,14 @@ export function AppSidebar({
           },
         ]
       : []),
+    ...extensionHelpers
+      .collectSidebarItems(extensions, "manage", sidebarCtx)
+      .map((item) => ({
+        title: item.title,
+        url: item.url,
+        active: item.isActive ? item.isActive(pathname) : pathname === item.url,
+        icon: item.icon,
+      })),
   ];
 
   const projectsActive = pathname === "/" || pathname === "/projects";
@@ -230,7 +266,9 @@ export function AppSidebar({
             </SidebarMenuItem>
             <SidebarMenuItem className="hidden md:block">
               <SidebarMenuButton
-                tooltip={open ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
+                tooltip={
+                  open ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"
+                }
                 onPress={toggleSidebar}
                 className={navButtonClass(false)}
               >

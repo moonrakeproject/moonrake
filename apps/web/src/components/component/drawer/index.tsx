@@ -5,6 +5,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  FieldError,
   FieldLabel,
   Input,
   MonoChip,
@@ -18,20 +19,21 @@ import {
   Separator,
   Spinner,
   StatusBadge,
-  Textarea,
   schemaForm,
+  Textarea,
 } from "@moonrake/ui";
 import { ArrowUpRight, Eye, Plus, Trash } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { changesetUtils } from "@/components/changeset";
-import { envLabel } from "@/components/project/env-switcher";
 import { PullSecretSelect } from "@/components/component/pull-secret-select";
+import { envLabel } from "@/components/project/env-switcher";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { pluginPanels } from "@/lib/plugins/panels";
 import { useUserPreferences } from "@/lib/preferences";
+import { slug } from "@/lib/slug";
 import { cn } from "@/lib/utils";
 import { LogsPanel } from "../logs/panel";
 import { ComponentIcon } from "../node";
@@ -40,10 +42,8 @@ import {
   CustomizeVisibilityPopover,
 } from "./customize-popover";
 import { EventsTab } from "./events-tab";
-import {
-  PluginPanelHost,
-  useLoadedPluginEntries,
-} from "./plugin-panel-host";
+import { InstanceSecretsSection } from "./instance-secrets-section";
+import { PluginPanelHost, useLoadedPluginEntries } from "./plugin-panel-host";
 import {
   collectSiblingOutputs,
   PluginSettingsTab,
@@ -201,8 +201,28 @@ function CreateComponentDrawer({
   );
 
   // Common fields
-  const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [componentSlug, setComponentSlug] = useState("");
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [slugError, setSlugError] = useState<string | null>(null);
+  const slugEditedRef = useRef(false);
+  const slugInputRef = useRef<HTMLInputElement>(null);
+
+  const existingComponentSlugs = useMemo(
+    () => existingComponents.map((c) => c.name),
+    [existingComponents],
+  );
+
+  const liveSlugConflict = useMemo(() => {
+    const trimmed = componentSlug.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (existingComponentSlugs.some((s) => s.toLowerCase() === trimmed)) {
+      return `Slug "${trimmed}" is already in use — modify the slug to continue`;
+    }
+    return null;
+  }, [componentSlug, existingComponentSlugs]);
+
+  const visibleSlugError = slugError ?? liveSlugConflict;
 
   // Legacy app fields
   const [repo, setRepo] = useState("");
@@ -262,7 +282,9 @@ function CreateComponentDrawer({
     if (!schemaInitKey || !schemaQuery.data) return;
     if (initializedSchemaKeyRef.current === schemaInitKey) return;
     initializedSchemaKeyRef.current = schemaInitKey;
-    setPluginSettings(schemaForm.getDefaultValues({ schema: schemaQuery.data }));
+    setPluginSettings(
+      schemaForm.getDefaultValues({ schema: schemaQuery.data }),
+    );
     setSchemaErrors({});
   }, [schemaInitKey, schemaQuery.data]);
 
@@ -276,11 +298,24 @@ function CreateComponentDrawer({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim().toLowerCase();
-    if (!cleanName) {
-      toast.error("Component name is required");
+    const cleanDisplayName = displayName.trim();
+    const cleanSlug = componentSlug.trim().toLowerCase();
+    if (!cleanDisplayName && !cleanSlug) {
+      setNameError("Name is required");
       return;
     }
+    const slugValidationError = slug.validate({
+      value: cleanSlug,
+      kind: "component",
+      existing: existingComponentSlugs,
+    });
+    if (slugValidationError) {
+      setSlugError(slugValidationError);
+      slugInputRef.current?.focus();
+      return;
+    }
+    setNameError(null);
+    setSlugError(null);
 
     if (selectedPluginOption) {
       if (hasUnavailableOnly) {
@@ -310,13 +345,11 @@ function CreateComponentDrawer({
             project,
             env,
             kind: "component",
-            name: cleanName,
+            name: cleanSlug,
             operation: "create",
             patch: {
-              name: cleanName,
-              ...(displayName.trim()
-                ? { displayName: displayName.trim() }
-                : {}),
+              name: cleanSlug,
+              ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
               ...(createPosition ? { position: createPosition } : {}),
               plugin: selectedPluginOption.plugin.name,
               componentType: selectedPluginOption.componentType.id,
@@ -327,12 +360,12 @@ function CreateComponentDrawer({
               settings: pluginSettings,
             },
           });
-          toast.success(`Staged ${cleanName} — deploy to apply`);
+          toast.success(`Staged ${cleanSlug} — deploy to apply`);
         } else {
           await createComponent.mutateAsync({
             project,
-            name: cleanName,
-            displayName: displayName.trim() || undefined,
+            name: cleanSlug,
+            displayName: cleanDisplayName || undefined,
             position: createPosition,
             plugin: selectedPluginOption.plugin.name,
             componentType: selectedPluginOption.componentType.id,
@@ -346,6 +379,14 @@ function CreateComponentDrawer({
         }
         onCreated();
       } catch (err) {
+        if (slug.isConflictError(err)) {
+          slugEditedRef.current = true;
+          setSlugError(
+            `Slug "${cleanSlug}" is already in use — modify the slug to continue`,
+          );
+          slugInputRef.current?.focus();
+          return;
+        }
         toast.error(
           err instanceof Error ? err.message : "Failed to create component",
         );
@@ -356,7 +397,7 @@ function CreateComponentDrawer({
     const parsedPort = Number.parseInt(port, 10);
     const parsedReplicas = Number.parseInt(replicas, 10);
     if (!repo.trim() || !image.trim() || Number.isNaN(parsedPort)) {
-      toast.error("Name, GitHub repo, image, and port are required");
+      toast.error("GitHub repo, image, and port are required");
       return;
     }
     try {
@@ -381,11 +422,11 @@ function CreateComponentDrawer({
           project,
           env,
           kind: "component",
-          name: cleanName,
+          name: cleanSlug,
           operation: "create",
           patch: {
-            name: cleanName,
-            ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+            name: cleanSlug,
+            ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
             ...(createPosition ? { position: createPosition } : {}),
             port: parsedPort,
             replicas: resolvedReplicas,
@@ -395,12 +436,12 @@ function CreateComponentDrawer({
             source: resolvedSource,
           },
         });
-        toast.success(`Staged ${cleanName} — deploy to apply`);
+        toast.success(`Staged ${cleanSlug} — deploy to apply`);
       } else {
         await createComponent.mutateAsync({
           project,
-          name: cleanName,
-          displayName: displayName.trim() || undefined,
+          name: cleanSlug,
+          displayName: cleanDisplayName || undefined,
           position: createPosition,
           port: parsedPort,
           replicas: resolvedReplicas,
@@ -411,6 +452,14 @@ function CreateComponentDrawer({
       }
       onCreated();
     } catch (err) {
+      if (slug.isConflictError(err)) {
+        slugEditedRef.current = true;
+        setSlugError(
+          `Slug "${cleanSlug}" is already in use — modify the slug to continue`,
+        );
+        slugInputRef.current?.focus();
+        return;
+      }
       toast.error(
         err instanceof Error ? err.message : "Failed to create component",
       );
@@ -521,7 +570,10 @@ function CreateComponentDrawer({
                             {opt.componentType.displayName ||
                               opt.componentType.id}
                           </span>
-                          <MonoChip tone="muted" className="shrink-0 text-[10px]">
+                          <MonoChip
+                            tone="muted"
+                            className="shrink-0 text-[10px]"
+                          >
                             {opt.plugin.name}
                           </MonoChip>
                         </div>
@@ -538,30 +590,56 @@ function CreateComponentDrawer({
               </div>
             )}
 
-            <Field>
-              <FieldLabel>Name (slug)</FieldLabel>
+            <Field data-invalid={Boolean(nameError)}>
+              <FieldLabel>Name</FieldLabel>
               <Input
                 inputSize="sm"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                value={displayName}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDisplayName(next);
+                  if (!slugEditedRef.current) {
+                    setComponentSlug(
+                      slug.derive({ name: next, kind: "component" }),
+                    );
+                  }
+                  if (nameError) setNameError(null);
+                  if (slugError) setSlugError(null);
+                }}
+                placeholder={
+                  selectedPluginOption
+                    ? selectedPluginOption.componentType.displayName ||
+                      selectedPluginOption.componentType.id
+                    : "API"
+                }
+                autoFocus
+                data-testid="component-name-input"
+                aria-invalid={Boolean(nameError)}
+              />
+              {nameError && <FieldError>{nameError}</FieldError>}
+            </Field>
+            <Field data-invalid={Boolean(visibleSlugError)}>
+              <FieldLabel>Slug</FieldLabel>
+              <Input
+                ref={slugInputRef}
+                inputSize="sm"
+                value={componentSlug}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  slugEditedRef.current = next.trim().length > 0;
+                  setComponentSlug(next);
+                  if (slugError) setSlugError(null);
+                }}
                 placeholder={
                   selectedPluginOption
                     ? selectedPluginOption.componentType.id
                     : "api"
                 }
                 className="font-mono"
-                autoFocus
-                data-testid="component-name-input"
+                data-testid="component-slug-input"
+                aria-invalid={Boolean(visibleSlugError)}
               />
-            </Field>
-            <Field>
-              <FieldLabel>Display name</FieldLabel>
-              <Input
-                inputSize="sm"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Optional display name"
-              />
+              {visibleSlugError && <FieldError>{visibleSlugError}</FieldError>}
             </Field>
             <Separator />
 
@@ -764,6 +842,7 @@ function CreateComponentDrawer({
   const isCreating = createComponent.isPending || stageChange.isPending;
   const disableSubmit =
     isCreating ||
+    Boolean(liveSlugConflict) ||
     (selectedPluginOption !== null &&
       (schemaQuery.isPending || schemaQuery.isError || hasUnavailableOnly));
 
@@ -939,8 +1018,7 @@ function InspectComponentDrawer({
   const envDisplay = activeEnv ? envLabel(activeEnv) : env;
   const phase = instance?.status.phase ?? "Pending";
   const readyCount = instance?.status.readyReplicas ?? 0;
-  const desiredCount =
-    instance?.spec.replicas ?? component?.spec.replicas ?? 1;
+  const desiredCount = instance?.spec.replicas ?? component?.spec.replicas ?? 1;
 
   const instancesByName = useMemo(
     () =>
@@ -1378,7 +1456,9 @@ function OverviewTab({
   component?: api.Component;
   instance?: api.Instance;
 }) {
-  const readyCond = instance?.status.conditions?.find((c) => c.type === "Ready");
+  const readyCond = instance?.status.conditions?.find(
+    (c) => c.type === "Ready",
+  );
   const sourceConfig = component?.spec.source?.config;
   const runningImage =
     instance?.status.image ||
@@ -1392,12 +1472,12 @@ function OverviewTab({
     : null;
   const pinnedDigest =
     instance?.spec.release?.type === "pin"
-      ? instance.spec.release.config?.digest?.replace(/^sha256:/, "").slice(0, 7)
+      ? instance.spec.release.config?.digest
+          ?.replace(/^sha256:/, "")
+          .slice(0, 7)
       : null;
   const trackTag =
-    instance?.spec.release?.config?.tag ||
-    sourceConfig?.tag ||
-    "latest";
+    instance?.spec.release?.config?.tag || sourceConfig?.tag || "latest";
 
   return (
     <div className="flex flex-col h-full">
@@ -1417,7 +1497,10 @@ function OverviewTab({
             className="inline-flex items-center gap-1 font-mono font-medium text-foreground hover:text-primary transition-colors"
           >
             <span>{host}</span>
-            <ArrowUpRight className="size-3 text-muted-foreground/65" weight="regular" />
+            <ArrowUpRight
+              className="size-3 text-muted-foreground/65"
+              weight="regular"
+            />
           </a>
         )}
 
@@ -1479,9 +1562,7 @@ function pullSecretEquals(
 ): boolean {
   if (!a && !b) return true;
   if (!a || !b) return false;
-  return (
-    a.name === b.name && (a.scope ?? "Project") === (b.scope ?? "Project")
-  );
+  return a.name === b.name && (a.scope ?? "Project") === (b.scope ?? "Project");
 }
 
 function envVarsEqual(
@@ -1506,7 +1587,12 @@ function envVarsEqual(
     const rs = right.valueFrom?.secretRef;
     if (
       Boolean(ls) !== Boolean(rs) ||
-      (ls && rs && (ls.name !== rs.name || ls.key !== rs.key))
+      (ls &&
+        rs &&
+        ((ls.name ?? "") !== (rs.name ?? "") ||
+          ls.key !== rs.key ||
+          (ls.scope ?? "") !== (rs.scope ?? "") ||
+          (ls.store ?? "") !== (rs.store ?? "")))
     ) {
       return false;
     }
@@ -1534,10 +1620,57 @@ function SettingsTab({
   onDeleted: () => void;
 }) {
   const { data: registries = [] } = useQuery(api.registries.available(project));
+  const can = useCan(project, env);
+  const envSecretsQuery = useQuery({
+    ...api.secrets.list(project, env),
+    enabled: Boolean(project && env && can("secrets.list")),
+  });
+  const projSecretsQuery = useQuery({
+    ...api.secrets.listProject(project),
+    enabled: Boolean(project && can("project.secrets.list")),
+  });
+  const sharedSecretsQuery = useQuery({
+    ...api.secrets.listShared(project, env),
+    enabled: Boolean(project && env && can("secrets.list")),
+  });
+  const availableSecretKeys = useMemo(() => {
+    const out: Array<{
+      id: string;
+      key: string;
+      scope: "env" | "project" | "store";
+      store?: string;
+      pinStore?: boolean;
+    }> = [];
+    const seenNonStore = new Set<string>();
+    for (const s of envSecretsQuery.data ?? []) {
+      seenNonStore.add(s.key);
+      out.push({ id: `env:${s.key}`, key: s.key, scope: "env" });
+    }
+    for (const s of projSecretsQuery.data ?? []) {
+      if (seenNonStore.has(s.key)) continue;
+      seenNonStore.add(s.key);
+      out.push({ id: `project:${s.key}`, key: s.key, scope: "project" });
+    }
+    const sharedCounts = new Map<string, number>();
+    for (const s of sharedSecretsQuery.data ?? []) {
+      sharedCounts.set(s.key, (sharedCounts.get(s.key) ?? 0) + 1);
+    }
+    for (const s of sharedSecretsQuery.data ?? []) {
+      if (seenNonStore.has(s.key)) continue;
+      const multi = (sharedCounts.get(s.key) ?? 0) > 1;
+      out.push({
+        id: `store:${s.store}:${s.key}`,
+        key: s.key,
+        scope: "store",
+        store: s.store,
+        pinStore: multi,
+      });
+    }
+    return out.sort((a, b) => a.key.localeCompare(b.key));
+  }, [envSecretsQuery.data, projSecretsQuery.data, sharedSecretsQuery.data]);
   const updateComponent = useMutation(api.components.update);
   const deleteComponent = useMutation(api.components.remove);
   const stageChange = useMutation(api.changesets.stage);
-  const can = useCan(project, env);
   const canEditComponent = can("components.update");
   const canStage = Boolean(env) && can("changesets.write");
 
@@ -1690,7 +1823,7 @@ function SettingsTab({
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field>
-                  <FieldLabel>Display name</FieldLabel>
+                  <FieldLabel>Name</FieldLabel>
                   <Input
                     inputSize="sm"
                     value={displayName}
@@ -1700,16 +1833,34 @@ function SettingsTab({
                   />
                 </Field>
                 <Field>
-                  <FieldLabel>GitHub repository</FieldLabel>
-                  <Input
-                    inputSize="sm"
-                    value={repo}
-                    onChange={(e) => setRepo(e.target.value)}
-                    disabled={!canEditComponent}
-                    className="font-mono"
-                  />
+                  <FieldLabel>Slug</FieldLabel>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      inputSize="sm"
+                      value={component.name}
+                      readOnly
+                      className="font-mono text-muted-foreground"
+                    />
+                    <CopyButton
+                      value={component.name}
+                      variant="outline"
+                      size="icon-xs"
+                      className="size-8 shrink-0"
+                      title="Copy component slug"
+                    />
+                  </div>
                 </Field>
               </div>
+              <Field>
+                <FieldLabel>GitHub repository</FieldLabel>
+                <Input
+                  inputSize="sm"
+                  value={repo}
+                  onChange={(e) => setRepo(e.target.value)}
+                  disabled={!canEditComponent}
+                  className="font-mono"
+                />
+              </Field>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <Field
@@ -1822,6 +1973,7 @@ function SettingsTab({
                 vars={compEnv}
                 onChange={setCompEnv}
                 otherComponents={otherComponents}
+                availableSecretKeys={availableSecretKeys}
                 readOnly={!canEditComponent}
               />
             </div>
@@ -1873,6 +2025,14 @@ function SettingsTab({
             env={env}
             component={component}
             instance={instance}
+          />
+        )}
+
+        {instance && (
+          <InstanceSecretsSection
+            project={project}
+            env={env}
+            instanceName={instance.name}
           />
         )}
 
@@ -2159,11 +2319,19 @@ function EnvVarEditor({
   vars,
   onChange,
   otherComponents,
+  availableSecretKeys = [],
   readOnly = false,
 }: {
   vars: api.EnvVar[];
   onChange: (next: api.EnvVar[]) => void;
   otherComponents: api.Component[];
+  availableSecretKeys?: readonly {
+    id: string;
+    key: string;
+    scope: "env" | "project" | "store";
+    store?: string;
+    pinStore?: boolean;
+  }[];
   readOnly?: boolean;
 }) {
   const keyInputRef = useRef<HTMLInputElement>(null);
@@ -2177,8 +2345,7 @@ function EnvVarEditor({
   );
   const [refOutput, setRefOutput] =
     useState<api.ComponentOutput>("internalUrl");
-  const [secretName, setSecretName] = useState("");
-  const [secretKey, setSecretKey] = useState("");
+  const [secretChoiceId, setSecretChoiceId] = useState("");
 
   const addVar = () => {
     const cleanName = newName.trim();
@@ -2191,11 +2358,16 @@ function EnvVarEditor({
         valueFrom: { componentRef: { name: refComponent, output: refOutput } },
       };
     } else if (kind === "secretRef") {
-      if (!secretName.trim() || !secretKey.trim()) return;
+      const picked = availableSecretKeys.find((s) => s.id === secretChoiceId);
+      const cleanKey = picked ? picked.key : secretChoiceId.trim();
+      if (!cleanKey) return;
       entry = {
         name: cleanName,
         valueFrom: {
-          secretRef: { name: secretName.trim(), key: secretKey.trim() },
+          secretRef:
+            picked?.pinStore && picked.store
+              ? { key: cleanKey, scope: "store", store: picked.store }
+              : { key: cleanKey },
         },
       };
     } else {
@@ -2205,8 +2377,7 @@ function EnvVarEditor({
     onChange([...filtered, entry]);
     setNewName("");
     setNewValue("");
-    setSecretName("");
-    setSecretKey("");
+    setSecretChoiceId("");
     keyInputRef.current?.focus();
   };
 
@@ -2242,8 +2413,11 @@ function EnvVarEditor({
                   </MonoChip>
                 ) : v.valueFrom?.secretRef ? (
                   <MonoChip tone="muted">
-                    secret:{v.valueFrom.secretRef.name}/
-                    {v.valueFrom.secretRef.key}
+                    {v.valueFrom.secretRef.name
+                      ? `secret:${v.valueFrom.secretRef.name}/${v.valueFrom.secretRef.key}`
+                      : v.valueFrom.secretRef.store
+                        ? `secret:${v.valueFrom.secretRef.store}/${v.valueFrom.secretRef.key}`
+                        : `secret:${v.valueFrom.secretRef.key}`}
                   </MonoChip>
                 ) : (
                   ""
@@ -2254,7 +2428,9 @@ function EnvVarEditor({
                   type="button"
                   aria-label={`Remove ${v.name}`}
                   className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-destructive transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
-                  onClick={() => onChange(vars.filter((x) => x.name !== v.name))}
+                  onClick={() =>
+                    onChange(vars.filter((x) => x.name !== v.name))
+                  }
                 >
                   <Trash className="size-3.5" weight="regular" />
                 </button>
@@ -2342,22 +2518,40 @@ function EnvVarEditor({
           )}
           {kind === "secretRef" && (
             <div className="col-span-4 flex gap-1">
-              <Input
-                inputSize="sm"
-                className="font-mono"
-                placeholder="secret"
-                value={secretName}
-                onChange={(e) => setSecretName(e.target.value)}
-                onKeyDown={handleEnter}
-              />
-              <Input
-                inputSize="sm"
-                className="font-mono"
-                placeholder="key"
-                value={secretKey}
-                onChange={(e) => setSecretKey(e.target.value)}
-                onKeyDown={handleEnter}
-              />
+              {availableSecretKeys.length > 0 ? (
+                <Select
+                  selectSize="sm"
+                  wrapperClassName="flex-1"
+                  value={secretChoiceId}
+                  onChange={(e) => {
+                    const pickedId = e.target.value;
+                    setSecretChoiceId(pickedId);
+                    const picked = availableSecretKeys.find(
+                      (s) => s.id === pickedId,
+                    );
+                    if (!newName.trim() && picked) {
+                      setNewName(picked.key);
+                    }
+                  }}
+                >
+                  <option value="">Select secret key...</option>
+                  {availableSecretKeys.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.key} (
+                      {s.scope === "store" ? `shared: ${s.store}` : s.scope})
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Input
+                  inputSize="sm"
+                  className="font-mono"
+                  placeholder="SECRET_KEY"
+                  value={secretChoiceId}
+                  onChange={(e) => setSecretChoiceId(e.target.value)}
+                  onKeyDown={handleEnter}
+                />
+              )}
             </div>
           )}
           <Button

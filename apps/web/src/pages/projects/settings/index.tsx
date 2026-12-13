@@ -9,9 +9,8 @@ import {
   FieldError,
   FieldLabel,
   Input,
-  MonoChip,
   PageHeader,
-  ScrollArea,
+  PageSection,
   SectionCard,
   SectionCardContent,
   SectionCardFooter,
@@ -24,20 +23,19 @@ import {
   TabsList,
   TabsTrigger,
 } from "@moonrake/ui";
-import { Plus, Trash } from "@phosphor-icons/react";
+import { Plus, Trash, X } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type * as React from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { ProjectAccessPanel } from "@/components/access/project-access-panel";
 import { NoAccess } from "@/components/no-access";
 import { envLabel } from "@/components/project/env-switcher";
+import { ProjectSettingsSlot } from "@/extensions";
 import * as api from "@/lib/api";
-import { useCan } from "@/lib/auth";
+import { useCan, useGlobalCan } from "@/lib/auth";
+import { slug } from "@/lib/slug";
 import { RegistryList } from "@/pages/registries/index";
-
-const ENV_NAME_RE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 
 const tabTriggerClasses =
   "-mb-px h-full flex-none px-0.5 text-[13.5px] font-medium group-data-horizontal/tabs:after:h-[2px]";
@@ -53,50 +51,6 @@ function envPhaseTone(phase?: api.EnvironmentPhase): StatusTone {
     default:
       return "neutral";
   }
-}
-
-interface EditorialSectionArgs {
-  eyebrow: string;
-  title: string;
-  badge?: React.ReactNode;
-  description: React.ReactNode;
-  bordered?: boolean;
-  children: React.ReactNode;
-}
-
-function EditorialSection({
-  eyebrow,
-  title,
-  badge,
-  description,
-  bordered = true,
-  children,
-}: EditorialSectionArgs) {
-  return (
-    <section
-      className={
-        bordered
-          ? "grid grid-cols-1 gap-6 border-t border-border pt-8 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-12"
-          : "grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-12"
-      }
-    >
-      <div className="space-y-1.5">
-        <div className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
-          {eyebrow}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[15px] font-medium tracking-[-0.015em] text-foreground">
-            {title}
-          </h2>
-          {badge}
-        </div>
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
-          {description}
-        </p>
-      </div>
-      <div className="min-w-0">{children}</div>
-    </section>
-  );
 }
 
 function GeneralTab() {
@@ -120,15 +74,78 @@ function GeneralTab() {
   const isDirty = !!projectData && displayName.trim() !== currentLabel;
   const canSave = isDirty && !!displayName.trim() && !projectQuery.isLoading;
 
-  const [newEnvName, setNewEnvName] = useState("");
   const [newEnvDisplay, setNewEnvDisplay] = useState("");
+  const [newEnvSlug, setNewEnvSlug] = useState("");
   const [envFormError, setEnvFormError] = useState<string | null>(null);
+  const envSlugEditedRef = useRef(false);
+  const envSlugInputRef = useRef<HTMLInputElement>(null);
+
+  const existingEnvSlugs = environments.map((e) => e.name);
+  const liveEnvSlugConflict = (() => {
+    const trimmed = newEnvSlug.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (existingEnvSlugs.some((s) => s.toLowerCase() === trimmed)) {
+      return `Slug "${trimmed}" is already in use — modify the slug to continue`;
+    }
+    return null;
+  })();
+  const visibleEnvError = envFormError ?? liveEnvSlugConflict;
 
   const updateProject = useMutation(api.projects.update);
   const deleteProject = useMutation(api.projects.remove);
   const createEnv = useMutation(api.environments.create);
   const deleteEnv = useMutation(api.environments.remove);
   const can = useCan(project);
+  const canGlobal = useGlobalCan();
+  const canManageLabels = canGlobal("secretStores.manage");
+
+  const [draftLabels, setDraftLabels] = useState<Array<{
+    id: string;
+    key: string;
+    value: string;
+  }> | null>(null);
+  const labelIdRef = useRef(1);
+  const serverLabelEntries = Object.entries(projectData?.labels ?? {}).sort(
+    ([a], [b]) => a.localeCompare(b),
+  );
+  const labelPairs =
+    draftLabels ??
+    serverLabelEntries.map(([key, value], idx) => ({
+      id: `lbl-${idx}-${key}`,
+      key,
+      value,
+    }));
+  const labelsRecord: Record<string, string> = {};
+  for (const p of labelPairs) {
+    const k = p.key.trim();
+    if (k) labelsRecord[k] = p.value.trim();
+  }
+  const labelsDirty =
+    draftLabels !== null &&
+    JSON.stringify(
+      Object.entries(labelsRecord).sort(([a], [b]) => a.localeCompare(b)),
+    ) !== JSON.stringify(serverLabelEntries);
+
+  const handleSaveLabels = () => {
+    if (
+      !projectData ||
+      !canManageLabels ||
+      !labelsDirty ||
+      updateProject.isPending
+    ) {
+      return;
+    }
+    updateProject.mutate(
+      { name: projectData.name, labels: labelsRecord },
+      {
+        onSuccess: () => setDraftLabels(null),
+        onError: (err) =>
+          toast.error(
+            err instanceof Error ? err.message : "Failed to update labels",
+          ),
+      },
+    );
+  };
 
   const handleSaveProject = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -152,13 +169,21 @@ function GeneralTab() {
 
   const handleCreateEnv = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const slug = newEnvName.trim().toLowerCase();
-    if (!slug) {
+    const displayTrimmed = newEnvDisplay.trim();
+    const cleanSlug = newEnvSlug.trim().toLowerCase();
+    if (!displayTrimmed && !cleanSlug) {
       setEnvFormError("Environment name is required.");
       return;
     }
-    if (!ENV_NAME_RE.test(slug)) {
-      setEnvFormError("Use lowercase letters, digits, and hyphens only.");
+    const slugErr = slug.validate({
+      value: cleanSlug,
+      kind: "environment",
+      projectSlug: project,
+      existing: existingEnvSlugs,
+    });
+    if (slugErr) {
+      setEnvFormError(slugErr);
+      envSlugInputRef.current?.focus();
       return;
     }
     if (!project || createEnv.isPending) return;
@@ -166,16 +191,24 @@ function GeneralTab() {
     createEnv.mutate(
       {
         project,
-        name: slug,
-        displayName: newEnvDisplay.trim() || undefined,
+        name: cleanSlug,
+        displayName: displayTrimmed || undefined,
       },
       {
         onSuccess: () => {
-          setNewEnvName("");
           setNewEnvDisplay("");
-          toast.success(`Created environment ${slug}`);
+          setNewEnvSlug("");
+          envSlugEditedRef.current = false;
         },
         onError: (err) => {
+          if (slug.isConflictError(err)) {
+            envSlugEditedRef.current = true;
+            setEnvFormError(
+              `Slug "${cleanSlug}" is already in use — modify the slug to continue`,
+            );
+            envSlugInputRef.current?.focus();
+            return;
+          }
           const message =
             err instanceof Error ? err.message : "Failed to create environment";
           setEnvFormError(message);
@@ -187,15 +220,14 @@ function GeneralTab() {
 
   return (
     <div className="space-y-8">
-      <EditorialSection
+      <PageSection
         bordered={false}
-        eyebrow="Identity"
         title="Project identity"
-        description="The display name appears across the workspace. The project slug is immutable and prefixes every environment."
+        description="Name and immutable project slug."
       >
         <SectionCard>
           <form onSubmit={handleSaveProject}>
-            <SectionCardContent className="space-y-5">
+            <SectionCardContent className="space-y-4">
               {projectQuery.isLoading ? (
                 <div className="space-y-4">
                   <div className="space-y-2">
@@ -210,9 +242,7 @@ function GeneralTab() {
               ) : (
                 <>
                   <Field className="max-w-md">
-                    <FieldLabel htmlFor="project-display-name">
-                      Display name
-                    </FieldLabel>
+                    <FieldLabel htmlFor="project-display-name">Name</FieldLabel>
                     <Input
                       id="project-display-name"
                       inputSize="sm"
@@ -266,22 +296,154 @@ function GeneralTab() {
             )}
           </form>
         </SectionCard>
-      </EditorialSection>
+      </PageSection>
 
-      <EditorialSection
-        eyebrow="Environments"
-        title="Deployment targets"
+      {(canManageLabels || serverLabelEntries.length > 0) && (
+        <PageSection
+          title="Labels"
+          description="Cluster-admin labels used to match shared secret stores."
+        >
+          <SectionCard>
+            <SectionCardContent className="space-y-3">
+              {labelPairs.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No labels configured.
+                </p>
+              ) : (
+                <div className="max-w-md space-y-1.5">
+                  {labelPairs.map((pair) => (
+                    <div key={pair.id} className="flex items-center gap-2">
+                      <Input
+                        inputSize="sm"
+                        value={pair.key}
+                        disabled={!canManageLabels || updateProject.isPending}
+                        placeholder="team"
+                        aria-label="Project label key"
+                        className="font-mono"
+                        onChange={(e) =>
+                          setDraftLabels(
+                            labelPairs.map((item) =>
+                              item.id === pair.id
+                                ? { ...item, key: e.target.value }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                      <span className="font-mono text-xs text-muted-foreground">
+                        =
+                      </span>
+                      <Input
+                        inputSize="sm"
+                        value={pair.value}
+                        disabled={!canManageLabels || updateProject.isPending}
+                        placeholder="payments"
+                        aria-label="Project label value"
+                        className="font-mono"
+                        onChange={(e) =>
+                          setDraftLabels(
+                            labelPairs.map((item) =>
+                              item.id === pair.id
+                                ? { ...item, value: e.target.value }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                      {canManageLabels && (
+                        <button
+                          type="button"
+                          aria-label="Remove label"
+                          disabled={updateProject.isPending}
+                          onClick={() =>
+                            setDraftLabels(
+                              labelPairs.filter((item) => item.id !== pair.id),
+                            )
+                          }
+                          className="cursor-pointer rounded p-1 text-muted-foreground hover:text-destructive"
+                        >
+                          <X className="size-3.5" weight="regular" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {canManageLabels && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  isDisabled={updateProject.isPending}
+                  onPress={() =>
+                    setDraftLabels([
+                      ...labelPairs,
+                      {
+                        id: `lbl-new-${labelIdRef.current++}`,
+                        key: "",
+                        value: "",
+                      },
+                    ])
+                  }
+                >
+                  <Plus className="size-3" weight="regular" />
+                  Add label
+                </Button>
+              )}
+            </SectionCardContent>
+            {canManageLabels && (
+              <SectionCardFooter>
+                <span className="text-xs text-muted-foreground">
+                  {labelsDirty
+                    ? "You have unsaved changes."
+                    : "All changes saved."}
+                </span>
+                <div className="flex items-center gap-2">
+                  {labelsDirty && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={updateProject.isPending}
+                      onPress={() => setDraftLabels(null)}
+                    >
+                      Discard
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    isDisabled={!labelsDirty || updateProject.isPending}
+                    onPress={handleSaveLabels}
+                    data-testid="project-labels-save"
+                  >
+                    {updateProject.isPending && (
+                      <Spinner className="size-3.5" />
+                    )}
+                    Save labels
+                  </Button>
+                </div>
+              </SectionCardFooter>
+            )}
+          </SectionCard>
+        </PageSection>
+      )}
+
+      <PageSection
+        title="Environments"
         badge={
           !envsQuery.isLoading ? (
-            <MonoChip tone="muted">{environments.length}</MonoChip>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {environments.length}
+            </span>
           ) : undefined
         }
-        description="Each deployment target provisions an isolated environment for your components."
+        description="Isolated deployment targets for your components."
       >
         <SectionCard>
           <SectionCardContent className="p-0">
             {envsQuery.isLoading ? (
-              <div className="space-y-2 p-5">
+              <div className="space-y-2 p-4">
                 <Skeleton className="h-11 w-full rounded-md" />
                 <Skeleton className="h-11 w-full rounded-md" />
               </div>
@@ -311,14 +473,15 @@ function GeneralTab() {
                   return (
                     <div
                       key={env.name}
-                      className="flex items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-muted/35"
+                      className="flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-muted/35"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <p className="truncate text-[13.5px] font-medium text-foreground">
                             {envLabel(env)}
                           </p>
                           <StatusBadge
+                            variant="plain"
                             tone={envPhaseTone(env.status.phase)}
                             size="sm"
                             dot
@@ -345,7 +508,6 @@ function GeneralTab() {
                               project,
                               env: env.name,
                             });
-                            toast.success(`Deleted ${env.name}`);
                           }}
                           onError={(err) =>
                             toast.error(
@@ -376,28 +538,49 @@ function GeneralTab() {
               >
                 <Input
                   inputSize="sm"
-                  placeholder="staging"
-                  value={newEnvName}
+                  placeholder="Staging"
+                  value={newEnvDisplay}
                   onChange={(e) => {
-                    setNewEnvName(e.target.value);
+                    const next = e.target.value;
+                    setNewEnvDisplay(next);
+                    if (!envSlugEditedRef.current) {
+                      setNewEnvSlug(
+                        slug.derive({
+                          name: next,
+                          kind: "environment",
+                          projectSlug: project,
+                        }),
+                      );
+                    }
                     if (envFormError) setEnvFormError(null);
                   }}
                   aria-label="New environment name"
-                  aria-invalid={!!envFormError}
-                  className="font-mono sm:max-w-44"
+                  className="flex-1"
                 />
                 <Input
+                  ref={envSlugInputRef}
                   inputSize="sm"
-                  placeholder="Display name (optional)"
-                  value={newEnvDisplay}
-                  onChange={(e) => setNewEnvDisplay(e.target.value)}
-                  aria-label="New environment display name"
-                  className="flex-1"
+                  placeholder="staging"
+                  value={newEnvSlug}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    envSlugEditedRef.current = next.trim().length > 0;
+                    setNewEnvSlug(next);
+                    if (envFormError) setEnvFormError(null);
+                  }}
+                  aria-label="New environment slug"
+                  aria-invalid={Boolean(visibleEnvError)}
+                  className="font-mono sm:max-w-44"
                 />
                 <Button
                   type="submit"
                   size="sm"
-                  isDisabled={!newEnvName.trim() || createEnv.isPending}
+                  variant="outline"
+                  isDisabled={
+                    (!newEnvDisplay.trim() && !newEnvSlug.trim()) ||
+                    Boolean(liveEnvSlugConflict) ||
+                    createEnv.isPending
+                  }
                 >
                   {createEnv.isPending ? (
                     <Spinner className="size-3.5" />
@@ -407,21 +590,22 @@ function GeneralTab() {
                   Add environment
                 </Button>
               </form>
-              {envFormError && <FieldError>{envFormError}</FieldError>}
+              {visibleEnvError && <FieldError>{visibleEnvError}</FieldError>}
             </SectionCardFooter>
           )}
         </SectionCard>
-      </EditorialSection>
+      </PageSection>
+
+      <ProjectSettingsSlot project={project} />
 
       {can("project.delete") && (
-        <EditorialSection
-          eyebrow="Danger zone"
+        <PageSection
           title="Delete project"
-          description="Irreversible action. Permanently deletes this project, every environment, and all components owned by it."
+          description="Permanently delete this project and all environments."
         >
           <DangerZone
             title="Delete project"
-            description="Permanently delete this project and all of its environments and components."
+            description="Deletes this project, every environment, and all components."
             action="Delete project"
             onAction={async () => {
               if (!projectData) return;
@@ -433,7 +617,7 @@ function GeneralTab() {
             confirmDescription="This will permanently delete this project and cascade-delete all of its environments and components."
             confirmInput={project}
           />
-        </EditorialSection>
+        </PageSection>
       )}
     </div>
   );
@@ -498,71 +682,63 @@ export default function Settings() {
   }
 
   return (
-    <ScrollArea className="h-full">
-      <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-8 sm:py-8">
-        <PageHeader
-          eyebrow="Project"
-          title="Settings"
-          badge={project ? <MonoChip>{project}</MonoChip> : undefined}
-          description="Manage project identity, environments, image registries, and access control."
-          bordered={false}
-        />
-
-        <Tabs
-          selectedKey={activeTab}
-          className="gap-0"
-          onSelectionChange={(tab) => {
-            const key = String(tab);
-            if (key === "general") {
-              searchParams.delete("tab");
-            } else {
-              searchParams.set("tab", key);
-            }
-            setSearchParams(searchParams, { replace: true });
-          }}
-        >
-          <div className="border-b border-border">
-            <TabsList
-              variant="line"
-              className="gap-6 p-0 group-data-horizontal/tabs:h-10"
-            >
-              <TabsTrigger id="general" className={tabTriggerClasses}>
-                General
-              </TabsTrigger>
-              {canRegistries && (
-                <TabsTrigger id="registries" className={tabTriggerClasses}>
-                  Registries
-                </TabsTrigger>
-              )}
-              {canAccess && (
-                <TabsTrigger
-                  id="access"
-                  className={tabTriggerClasses}
-                  data-testid="project-settings-tab-access"
-                >
-                  Access
-                </TabsTrigger>
-              )}
-            </TabsList>
-          </div>
-
-          <div className="min-w-0 pt-8">
-            <TabsContent id="general">
-              <GeneralTab />
-            </TabsContent>
+    <Tabs
+      selectedKey={activeTab}
+      className="gap-0"
+      onSelectionChange={(tab) => {
+        const key = String(tab);
+        if (key === "general") {
+          searchParams.delete("tab");
+        } else {
+          searchParams.set("tab", key);
+        }
+        setSearchParams(searchParams, { replace: true });
+      }}
+    >
+      <PageHeader
+        title="Settings"
+        description="Identity, environments, registries, and access."
+        tabs={
+          <TabsList
+            variant="line"
+            className="gap-6 p-0 group-data-horizontal/tabs:h-10"
+          >
+            <TabsTrigger id="general" className={tabTriggerClasses}>
+              General
+            </TabsTrigger>
             {canRegistries && (
-              <TabsContent id="registries">
-                <RegistriesTab />
-              </TabsContent>
+              <TabsTrigger id="registries" className={tabTriggerClasses}>
+                Registries
+              </TabsTrigger>
             )}
             {canAccess && (
-              <TabsContent id="access">
-                <AccessTab />
-              </TabsContent>
+              <TabsTrigger
+                id="access"
+                className={tabTriggerClasses}
+                data-testid="project-settings-tab-access"
+              >
+                Access
+              </TabsTrigger>
             )}
-          </div>
-        </Tabs>
+          </TabsList>
+        }
+      />
+
+      <div className="min-w-0 pt-6">
+        <TabsContent id="general">
+          <GeneralTab />
+        </TabsContent>
+        {canRegistries && (
+          <TabsContent id="registries">
+            <RegistriesTab />
+          </TabsContent>
+        )}
+        {canAccess && (
+          <TabsContent id="access">
+            <AccessTab />
+          </TabsContent>
+        )}
       </div>
-    </ScrollArea>
+    </Tabs>
   );
 }

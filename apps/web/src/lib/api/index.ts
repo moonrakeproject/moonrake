@@ -13,5 +13,6 @@ export * as observability from "./observability";
 export * as plugins from "./plugins";
 export * as projects from "./projects";
 export * as registries from "./registries";
+export * as secretStores from "./secret-stores";
 export * as secrets from "./secrets";
 export type * from "./types";
