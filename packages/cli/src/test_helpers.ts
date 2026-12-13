@@ -62,14 +62,14 @@ export async function startMockServer(
     requests.push(recorded);
     try {
       await handler(recorded, res, req);
-    } catch (err) {
+    } catch {
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader("Content-Type", "application/json");
         res.end(
           JSON.stringify({
             code: "INTERNAL",
-            message: err instanceof Error ? err.message : String(err),
+            message: "Internal mock server error",
           }),
         );
       }

@@ -214,7 +214,8 @@ async function startMockOciRegistry(expectedAuth: {
       const actual = `sha256:${createHash("sha256").update(body).digest("hex")}`;
       if (actual !== digest) {
         res.statusCode = 400;
-        res.end(`digest mismatch: expected ${digest}, got ${actual}`);
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end(`digest mismatch: got ${actual}`);
         return;
       }
       blobs.set(digest, body);
