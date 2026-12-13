@@ -437,7 +437,7 @@ func (r *InstanceReconciler) route(ctx context.Context, w *appWorkload) (reason,
 	}
 	gatewayFound := err == nil
 	if gatewayFound {
-		w.scheme = schemeFor(&gw, r.Gateway.Listener, inst.Spec.Domains[0])
+		w.scheme = workload.SchemeFor(&gw, r.Gateway.Listener, inst.Spec.Domains[0])
 	}
 	if err := r.apply(ctx, w.httpRoute(r.Gateway)); err != nil {
 		return "", "", fmt.Errorf("apply httproute: %w", err)
@@ -450,7 +450,11 @@ func (r *InstanceReconciler) route(ctx context.Context, w *appWorkload) (reason,
 	if err := r.Get(ctx, client.ObjectKeyFromObject(inst), &route); client.IgnoreNotFound(err) != nil {
 		return "", "", err
 	}
-	if msg := routeRejection(&route, r.Gateway); msg != "" {
+	if msg := workload.RouteRejection(&route, workload.GatewayConfig{
+		Namespace: r.Gateway.Namespace,
+		Name:      r.Gateway.Name,
+		Listener:  r.Gateway.Listener,
+	}); msg != "" {
 		return v1alpha1.ReasonRouteNotAccepted, fmt.Sprintf("gateway %s rejected the route: %s", r.Gateway, msg), nil
 	}
 	return "", "", nil

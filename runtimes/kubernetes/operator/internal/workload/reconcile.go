@@ -173,7 +173,7 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	if err != nil {
 		return nil, err
 	}
-	if rendered.Route != nil && gw != nil && schemeFor(gw, args.Gateway.Listener, rendered.Route.Host) == "https" {
+	if rendered.Route != nil && gw != nil && SchemeFor(gw, args.Gateway.Listener, rendered.Route.Host) == "https" {
 		renderArgs.RouteScheme = "https"
 		rendered, err = coreworkload.Render(ctx, renderArgs)
 		if err != nil {
@@ -900,13 +900,18 @@ func reconcileHTTPRoute(
 	if !gatewayFound {
 		return v1alpha1.ReasonGatewayNotFound, fmt.Sprintf("gateway %s/%s does not exist", args.Gateway.Namespace, args.Gateway.Name), nil
 	}
-	if msg := routeRejection(httpRoute, args.Gateway); msg != "" {
+	if msg := RouteRejection(httpRoute, args.Gateway); msg != "" {
 		return v1alpha1.ReasonRouteNotAccepted, fmt.Sprintf("gateway %s/%s rejected the route: %s", args.Gateway.Namespace, args.Gateway.Name, msg), nil
 	}
 	return "", "", nil
 }
 
-func schemeFor(gw *gatewayv1.Gateway, listener, host string) string {
+// SchemeFor returns https when a listener of gw that can serve host uses
+// HTTPS, and http otherwise. listener limits the search to one listener.
+func SchemeFor(gw *gatewayv1.Gateway, listener, host string) string {
+	if gw == nil {
+		return "http"
+	}
 	for _, l := range gw.Spec.Listeners {
 		if listener != "" && string(l.Name) != listener {
 			continue
@@ -918,6 +923,8 @@ func schemeFor(gw *gatewayv1.Gateway, listener, host string) string {
 	return "http"
 }
 
+// hostMatches reports whether a listener hostname, which may be empty or a
+// "*." wildcard, matches host.
 func hostMatches(listener *gatewayv1.Hostname, host string) bool {
 	if listener == nil || *listener == "" {
 		return true
@@ -929,7 +936,12 @@ func hostMatches(listener *gatewayv1.Hostname, host string) bool {
 	return pattern == host
 }
 
-func routeRejection(route *gatewayv1.HTTPRoute, gw GatewayConfig) string {
+// RouteRejection returns the message of an Accepted=False condition the
+// Gateway's controller set on route, or "" when it was not rejected.
+func RouteRejection(route *gatewayv1.HTTPRoute, gw GatewayConfig) string {
+	if route == nil {
+		return ""
+	}
 	for _, p := range route.Status.Parents {
 		if p.ParentRef.Name != gatewayv1.ObjectName(gw.Name) ||
 			p.ParentRef.Namespace == nil || string(*p.ParentRef.Namespace) != gw.Namespace {

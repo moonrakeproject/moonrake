@@ -13,8 +13,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	coreworkload "github.com/moonrakeproject/moonrake/packages/core/workload"
@@ -285,5 +287,372 @@ func TestReconcilePopulatesSecretsOnResult(t *testing.T) {
 	}
 	if pwEnv.ValueFrom.SecretKeyRef.Name != SecretsSecretName(inst.Name) || pwEnv.ValueFrom.SecretKeyRef.Key != "password" {
 		t.Fatalf("VALKEY_PASSWORD SecretKeyRef = %+v, want %s/password", pwEnv.ValueFrom.SecretKeyRef, SecretsSecretName(inst.Name))
+	}
+}
+
+func TestSchemeFor(t *testing.T) {
+	t.Parallel()
+
+	gw := &gatewayv1.Gateway{
+		Spec: gatewayv1.GatewaySpec{
+			Listeners: []gatewayv1.Listener{
+				{
+					Name:     "http",
+					Protocol: gatewayv1.HTTPProtocolType,
+				},
+				{
+					Name:     "https-exact",
+					Protocol: gatewayv1.HTTPSProtocolType,
+					Hostname: ptr.To(gatewayv1.Hostname("exact.example.com")),
+				},
+				{
+					Name:     "https-wild",
+					Protocol: gatewayv1.HTTPSProtocolType,
+					Hostname: ptr.To(gatewayv1.Hostname("*.apps.example.com")),
+				},
+				{
+					Name:     "https-empty-host",
+					Protocol: gatewayv1.HTTPSProtocolType,
+					Hostname: ptr.To(gatewayv1.Hostname("")),
+				},
+			},
+		},
+	}
+
+	gwNoCatchAll := &gatewayv1.Gateway{
+		Spec: gatewayv1.GatewaySpec{
+			Listeners: []gatewayv1.Listener{
+				{
+					Name:     "http",
+					Protocol: gatewayv1.HTTPProtocolType,
+				},
+				{
+					Name:     "https-exact",
+					Protocol: gatewayv1.HTTPSProtocolType,
+					Hostname: ptr.To(gatewayv1.Hostname("exact.example.com")),
+				},
+				{
+					Name:     "https-wild",
+					Protocol: gatewayv1.HTTPSProtocolType,
+					Hostname: ptr.To(gatewayv1.Hostname("*.apps.example.com")),
+				},
+			},
+		},
+	}
+
+	gwNilHostname := &gatewayv1.Gateway{
+		Spec: gatewayv1.GatewaySpec{
+			Listeners: []gatewayv1.Listener{
+				{
+					Name:     "https",
+					Protocol: gatewayv1.HTTPSProtocolType,
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name     string
+		gw       *gatewayv1.Gateway
+		listener string
+		host     string
+		want     string
+	}{
+		{
+			name: "nil gateway returns http",
+			gw:   nil,
+			host: "api.apps.example.com",
+			want: "http",
+		},
+		{
+			name: "http-only listener returns http",
+			gw: &gatewayv1.Gateway{
+				Spec: gatewayv1.GatewaySpec{
+					Listeners: []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType}},
+				},
+			},
+			host: "api.example.com",
+			want: "http",
+		},
+		{
+			name: "nil hostname on https listener matches any host",
+			gw:   gwNilHostname,
+			host: "anything.example.org",
+			want: "https",
+		},
+		{
+			name:     "empty hostname on https listener matches any host",
+			gw:       gw,
+			listener: "https-empty-host",
+			host:     "anything.example.org",
+			want:     "https",
+		},
+		{
+			name: "exact hostname matches https listener",
+			gw:   gwNoCatchAll,
+			host: "exact.example.com",
+			want: "https",
+		},
+		{
+			name: "wildcard hostname matches subdomain",
+			gw:   gwNoCatchAll,
+			host: "api.apps.example.com",
+			want: "https",
+		},
+		{
+			name: "wildcard hostname does not match apex domain",
+			gw:   gwNoCatchAll,
+			host: "apps.example.com",
+			want: "http",
+		},
+		{
+			name: "wildcard hostname does not match bare suffix",
+			gw:   gwNoCatchAll,
+			host: ".apps.example.com",
+			want: "http",
+		},
+		{
+			name: "non-matching host falls back to http",
+			gw:   gwNoCatchAll,
+			host: "other.example.com",
+			want: "http",
+		},
+		{
+			name:     "listener filter restricts to http listener",
+			gw:       gw,
+			listener: "http",
+			host:     "exact.example.com",
+			want:     "http",
+		},
+		{
+			name:     "listener filter matches named https listener",
+			gw:       gwNoCatchAll,
+			listener: "https-wild",
+			host:     "web.apps.example.com",
+			want:     "https",
+		},
+		{
+			name:     "listener filter rejects non-matching host on named listener",
+			gw:       gwNoCatchAll,
+			listener: "https-exact",
+			host:     "web.apps.example.com",
+			want:     "http",
+		},
+		{
+			name:     "unknown listener returns http",
+			gw:       gw,
+			listener: "nonexistent",
+			host:     "exact.example.com",
+			want:     "http",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := SchemeFor(tc.gw, tc.listener, tc.host)
+			if got != tc.want {
+				t.Fatalf("SchemeFor(..., %q, %q) = %q, want %q", tc.listener, tc.host, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRouteRejection(t *testing.T) {
+	t.Parallel()
+
+	gw := GatewayConfig{Namespace: "gateway-system", Name: "public"}
+
+	tests := []struct {
+		name  string
+		route *gatewayv1.HTTPRoute
+		want  string
+	}{
+		{
+			name:  "nil route returns empty",
+			route: nil,
+			want:  "",
+		},
+		{
+			name:  "no parent statuses returns empty",
+			route: &gatewayv1.HTTPRoute{},
+			want:  "",
+		},
+		{
+			name: "accepted parent returns empty",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{{
+							ParentRef: gatewayv1.ParentReference{
+								Namespace: ptr.To(gatewayv1.Namespace("gateway-system")),
+								Name:      "public",
+							},
+							Conditions: []metav1.Condition{{
+								Type:    string(gatewayv1.RouteConditionAccepted),
+								Status:  metav1.ConditionTrue,
+								Reason:  "Accepted",
+								Message: "route accepted",
+							}},
+						}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "rejected parent returns reason and message",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{{
+							ParentRef: gatewayv1.ParentReference{
+								Namespace: ptr.To(gatewayv1.Namespace("gateway-system")),
+								Name:      "public",
+							},
+							Conditions: []metav1.Condition{{
+								Type:    string(gatewayv1.RouteConditionAccepted),
+								Status:  metav1.ConditionFalse,
+								Reason:  "NotAllowedByListeners",
+								Message: "namespace not allowed",
+							}},
+						}},
+					},
+				},
+			},
+			want: "NotAllowedByListeners: namespace not allowed",
+		},
+		{
+			name: "rejection on different gateway name is ignored",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{{
+							ParentRef: gatewayv1.ParentReference{
+								Namespace: ptr.To(gatewayv1.Namespace("gateway-system")),
+								Name:      "other",
+							},
+							Conditions: []metav1.Condition{{
+								Type:    string(gatewayv1.RouteConditionAccepted),
+								Status:  metav1.ConditionFalse,
+								Reason:  "NotAllowedByListeners",
+								Message: "other gateway",
+							}},
+						}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "rejection on different gateway namespace is ignored",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{{
+							ParentRef: gatewayv1.ParentReference{
+								Namespace: ptr.To(gatewayv1.Namespace("other-ns")),
+								Name:      "public",
+							},
+							Conditions: []metav1.Condition{{
+								Type:    string(gatewayv1.RouteConditionAccepted),
+								Status:  metav1.ConditionFalse,
+								Reason:  "NotAllowedByListeners",
+								Message: "wrong namespace",
+							}},
+						}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "nil parent namespace is ignored",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{{
+							ParentRef: gatewayv1.ParentReference{
+								Name: "public",
+							},
+							Conditions: []metav1.Condition{{
+								Type:    string(gatewayv1.RouteConditionAccepted),
+								Status:  metav1.ConditionFalse,
+								Reason:  "NotAllowedByListeners",
+								Message: "no namespace",
+							}},
+						}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "non-Accepted false condition is ignored",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{{
+							ParentRef: gatewayv1.ParentReference{
+								Namespace: ptr.To(gatewayv1.Namespace("gateway-system")),
+								Name:      "public",
+							},
+							Conditions: []metav1.Condition{{
+								Type:    string(gatewayv1.RouteConditionResolvedRefs),
+								Status:  metav1.ConditionFalse,
+								Reason:  "BackendNotFound",
+								Message: "service missing",
+							}},
+						}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "matches rejected parent among multiple parents",
+			route: &gatewayv1.HTTPRoute{
+				Status: gatewayv1.HTTPRouteStatus{
+					RouteStatus: gatewayv1.RouteStatus{
+						Parents: []gatewayv1.RouteParentStatus{
+							{
+								ParentRef: gatewayv1.ParentReference{
+									Namespace: ptr.To(gatewayv1.Namespace("gateway-system")),
+									Name:      "internal",
+								},
+								Conditions: []metav1.Condition{{
+									Type:   string(gatewayv1.RouteConditionAccepted),
+									Status: metav1.ConditionTrue,
+									Reason: "Accepted",
+								}},
+							},
+							{
+								ParentRef: gatewayv1.ParentReference{
+									Namespace: ptr.To(gatewayv1.Namespace("gateway-system")),
+									Name:      "public",
+								},
+								Conditions: []metav1.Condition{{
+									Type:    string(gatewayv1.RouteConditionAccepted),
+									Status:  metav1.ConditionFalse,
+									Reason:  "NoMatchingListenerHostname",
+									Message: "hostname not allowed",
+								}},
+							},
+						},
+					},
+				},
+			},
+			want: "NoMatchingListenerHostname: hostname not allowed",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := RouteRejection(tc.route, gw)
+			if got != tc.want {
+				t.Fatalf("RouteRejection(...) = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
