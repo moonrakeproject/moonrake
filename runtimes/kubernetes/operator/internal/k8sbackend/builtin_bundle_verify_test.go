@@ -190,3 +190,176 @@ func TestBuiltinPluginBundleRendersAndPassesGuard(t *testing.T) {
 		t.Fatalf("expected 10 k8s providers tested, got %d", tested)
 	}
 }
+
+func TestBuiltinPluginSourceManifestsRenderCleanly(t *testing.T) {
+	t.Parallel()
+
+	componentsDir := filepath.Join("..", "..", "..", "..", "..", "plugins", "src", "components")
+
+	t.Run("database/cnpg.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		raw, err := os.ReadFile(filepath.Join(componentsDir, "database", "cnpg.yaml"))
+		if err != nil {
+			t.Fatalf("read cnpg.yaml: %v", err)
+		}
+
+		objs, err := RenderInlineManifests("database/cnpg.yaml", string(raw), map[string]any{
+			"instance": "demo",
+			"settings": map[string]any{
+				"version":        "17",
+				"instances":      3,
+				"database":       "app",
+				"username":       "postgres",
+				"storageSize":    "10Gi",
+				"cpu":            "500m",
+				"memory":         "512Mi",
+				"maxConnections": 100,
+				"sharedBuffers":  "256MB",
+			},
+		})
+		if err != nil {
+			t.Fatalf("RenderInlineManifests(cnpg.yaml) failed: %v", err)
+		}
+		if len(objs) != 1 {
+			t.Fatalf("got %d objects, want 1", len(objs))
+		}
+
+		obj := objs[0]
+		if err := ValidateObject(ValidateObjectArgs{
+			Object:       obj,
+			Namespace:    "acme-prod",
+			InstanceName: "demo",
+			DeclaredCRDs: []ResourceRef{{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster"}},
+			ApprovedCRDs: []string{"postgresql.cnpg.io/v1/Cluster"},
+		}); err != nil {
+			t.Fatalf("ValidateObject failed: %v", err)
+		}
+
+		assertNestedString(t, obj.Object, "demo", "metadata", "name")
+		assertNestedInt64(t, obj.Object, 3, "spec", "instances")
+		assertNestedString(t, obj.Object, "ghcr.io/cloudnative-pg/postgresql:17", "spec", "imageName")
+		assertNestedString(t, obj.Object, "app", "spec", "bootstrap", "initdb", "database")
+		assertNestedString(t, obj.Object, "postgres", "spec", "bootstrap", "initdb", "owner")
+		assertNestedString(t, obj.Object, "100", "spec", "postgresql", "parameters", "max_connections")
+		assertNestedString(t, obj.Object, "256MB", "spec", "postgresql", "parameters", "shared_buffers")
+		assertNestedString(t, obj.Object, "10Gi", "spec", "storage", "size")
+		assertNestedString(t, obj.Object, "500m", "spec", "resources", "requests", "cpu")
+		assertNestedString(t, obj.Object, "512Mi", "spec", "resources", "requests", "memory")
+		assertNestedString(t, obj.Object, "500m", "spec", "resources", "limits", "cpu")
+		assertNestedString(t, obj.Object, "512Mi", "spec", "resources", "limits", "memory")
+	})
+
+	t.Run("clickhouse/altinity-chi.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		raw, err := os.ReadFile(filepath.Join(componentsDir, "clickhouse", "altinity-chi.yaml"))
+		if err != nil {
+			t.Fatalf("read altinity-chi.yaml: %v", err)
+		}
+
+		password := `s3cr3t: "quoted"`
+		objs, err := RenderInlineManifests("clickhouse/altinity-chi.yaml", string(raw), map[string]any{
+			"instance": "demo",
+			"settings": map[string]any{
+				"version":       "25.3",
+				"database":      "default",
+				"username":      "default",
+				"storageSize":   "20Gi",
+				"cpu":           "1000m",
+				"memory":        "2Gi",
+				"shardsCount":   1,
+				"replicasCount": 2,
+			},
+			"secrets": map[string]string{
+				"password": password,
+			},
+		})
+		if err != nil {
+			t.Fatalf("RenderInlineManifests(altinity-chi.yaml) failed: %v", err)
+		}
+		if len(objs) != 1 {
+			t.Fatalf("got %d objects, want 1", len(objs))
+		}
+
+		obj := objs[0]
+		if err := ValidateObject(ValidateObjectArgs{
+			Object:       obj,
+			Namespace:    "acme-prod",
+			InstanceName: "demo",
+			DeclaredCRDs: []ResourceRef{{APIVersion: "clickhouse.altinity.com/v1", Kind: "ClickHouseInstallation"}},
+			ApprovedCRDs: []string{"clickhouse.altinity.com/v1/ClickHouseInstallation"},
+		}); err != nil {
+			t.Fatalf("ValidateObject failed: %v", err)
+		}
+
+		assertNestedString(t, obj.Object, "demo", "metadata", "name")
+		assertNestedString(t, obj.Object, password, "spec", "configuration", "users", "default/password")
+		assertNestedString(t, obj.Object, "::/0", "spec", "configuration", "users", "default/networks/ip")
+
+		clusters, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "clusters")
+		if err != nil || !found || len(clusters) != 1 {
+			t.Fatalf("spec.configuration.clusters = %v (found=%v, err=%v)", clusters, found, err)
+		}
+		cluster, ok := clusters[0].(map[string]any)
+		if !ok {
+			t.Fatalf("cluster[0] is %T, want map[string]any", clusters[0])
+		}
+		assertNestedInt64(t, cluster, 1, "layout", "shardsCount")
+		assertNestedInt64(t, cluster, 2, "layout", "replicasCount")
+
+		podTemplates, found, err := unstructured.NestedSlice(obj.Object, "spec", "templates", "podTemplates")
+		if err != nil || !found || len(podTemplates) != 1 {
+			t.Fatalf("spec.templates.podTemplates = %v (found=%v, err=%v)", podTemplates, found, err)
+		}
+		podTemplate, ok := podTemplates[0].(map[string]any)
+		if !ok {
+			t.Fatalf("podTemplates[0] is %T, want map[string]any", podTemplates[0])
+		}
+		containers, found, err := unstructured.NestedSlice(podTemplate, "spec", "containers")
+		if err != nil || !found || len(containers) != 1 {
+			t.Fatalf("containers = %v (found=%v, err=%v)", containers, found, err)
+		}
+		container, ok := containers[0].(map[string]any)
+		if !ok {
+			t.Fatalf("containers[0] is %T, want map[string]any", containers[0])
+		}
+		assertNestedString(t, container, "clickhouse/clickhouse-server:25.3-alpine", "image")
+		assertNestedString(t, container, "1000m", "resources", "requests", "cpu")
+		assertNestedString(t, container, "2Gi", "resources", "requests", "memory")
+		assertNestedString(t, container, "1000m", "resources", "limits", "cpu")
+		assertNestedString(t, container, "2Gi", "resources", "limits", "memory")
+
+		vcts, found, err := unstructured.NestedSlice(obj.Object, "spec", "templates", "volumeClaimTemplates")
+		if err != nil || !found || len(vcts) != 1 {
+			t.Fatalf("volumeClaimTemplates = %v (found=%v, err=%v)", vcts, found, err)
+		}
+		vct, ok := vcts[0].(map[string]any)
+		if !ok {
+			t.Fatalf("volumeClaimTemplates[0] is %T, want map[string]any", vcts[0])
+		}
+		assertNestedString(t, vct, "20Gi", "spec", "resources", "requests", "storage")
+	})
+}
+
+func assertNestedString(t *testing.T, obj map[string]any, want string, fields ...string) {
+	t.Helper()
+	got, found, err := unstructured.NestedString(obj, fields...)
+	if err != nil || !found {
+		t.Fatalf("field %v: found=%v err=%v", fields, found, err)
+	}
+	if got != want {
+		t.Errorf("field %v = %q, want %q", fields, got, want)
+	}
+}
+
+func assertNestedInt64(t *testing.T, obj map[string]any, want int64, fields ...string) {
+	t.Helper()
+	got, found, err := unstructured.NestedInt64(obj, fields...)
+	if err != nil || !found {
+		t.Fatalf("field %v: found=%v err=%v", fields, found, err)
+	}
+	if got != want {
+		t.Errorf("field %v = %d, want %d", fields, got, want)
+	}
+}
