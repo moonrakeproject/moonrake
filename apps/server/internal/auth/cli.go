@@ -30,6 +30,7 @@ const (
 	cliCodeTTL            = 2 * time.Minute
 	cliTokenTTL           = 12 * time.Hour
 	cliRefreshTTL         = 7 * 24 * time.Hour
+	cliRefreshMaxTTL      = 30 * 24 * time.Hour
 	cliDeviceTTL          = 10 * time.Minute
 	cliDevicePollInterval = 2
 
@@ -63,6 +64,7 @@ type cliRefreshPayload struct {
 	Session          Session   `json:"s"`
 	OIDCRefreshToken string    `json:"ort,omitempty"`
 	Exp              time.Time `json:"exp"`
+	MaxExp           time.Time `json:"maxExp,omitempty"`
 }
 
 type cliStartPostRequest struct {
@@ -542,7 +544,7 @@ func (s *Service) cliToken(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		resp, err := s.issueCLITokens(entry.session, entry.idToken, entry.idTokenExpiry, entry.refreshToken)
+		resp, err := s.issueCLITokens(entry.session, entry.idToken, entry.idTokenExpiry, entry.refreshToken, time.Time{})
 		if err != nil {
 			httpx.WriteError(w, r, apierr.Internal(err))
 			return
@@ -596,7 +598,7 @@ func (s *Service) cliToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.issueCLITokens(session, payload.BearerToken, payload.IDTokenExpiry, payload.RefreshToken)
+	resp, err := s.issueCLITokens(session, payload.BearerToken, payload.IDTokenExpiry, payload.RefreshToken, time.Time{})
 	if err != nil {
 		httpx.WriteError(w, r, apierr.Internal(err))
 		return
@@ -627,6 +629,14 @@ func (s *Service) cliRefresh(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apierr.Unauthorized("refresh token expired"))
 		return
 	}
+	maxExp := payload.MaxExp
+	if maxExp.IsZero() {
+		maxExp = payload.Exp
+	}
+	if !now.Before(maxExp) {
+		httpx.WriteError(w, r, apierr.Unauthorized("refresh token expired"))
+		return
+	}
 
 	// Re-validate auth method and admin password tag against current config.
 	checkSession := payload.Session
@@ -642,18 +652,25 @@ func (s *Service) cliRefresh(w http.ResponseWriter, r *http.Request) {
 		idTokenExpiry time.Time
 		oidcRT        = payload.OIDCRefreshToken
 	)
-	if checkSession.Method == "oidc" && oidcRT != "" && s.OIDC != nil {
-		ts, err := s.OIDC.Refresh(r.Context(), checkSession.SID, oidcRT)
-		if err != nil {
+	if checkSession.Method == "oidc" {
+		if oidcRT == "" || s.OIDC == nil {
+			httpx.WriteError(w, r, apierr.Unauthorized("OIDC session cannot be refreshed; log in again"))
+			return
+		}
+		ts, refreshedID, err := s.OIDC.RefreshWithIdentity(r.Context(), checkSession.SID, oidcRT)
+		if err != nil || refreshedID.User != checkSession.User {
 			httpx.WriteError(w, r, apierr.Unauthorized("failed to refresh OIDC token"))
 			return
 		}
+		checkSession.Groups = refreshedID.Groups
+		checkSession.Name = refreshedID.Name
+		checkSession.Email = refreshedID.Email
 		idToken = ts.IDToken
 		idTokenExpiry = ts.IDTokenExpiry
 		oidcRT = ts.RefreshToken
 	}
 
-	resp, err := s.issueCLITokens(checkSession, idToken, idTokenExpiry, oidcRT)
+	resp, err := s.issueCLITokens(checkSession, idToken, idTokenExpiry, oidcRT, maxExp)
 	if err != nil {
 		httpx.WriteError(w, r, apierr.Internal(err))
 		return
@@ -666,11 +683,17 @@ func (s *Service) cliRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) issueCLITokens(session Session, idToken string, idTokenExpiry time.Time, oidcRefreshToken string) (cliTokenResponse, error) {
+func (s *Service) issueCLITokens(session Session, idToken string, idTokenExpiry time.Time, oidcRefreshToken string, maxExp time.Time) (cliTokenResponse, error) {
 	now := s.Codec.now()
+	if maxExp.IsZero() {
+		maxExp = now.Add(cliRefreshMaxTTL)
+	}
 	cliSess := session
 	cliSess.IssuedAt = now
 	cliSess.Expiry = now.Add(cliTokenTTL)
+	if cliSess.Expiry.After(maxExp) {
+		cliSess.Expiry = maxExp
+	}
 
 	accessPayload := cliTokenPayload{
 		Session:       cliSess,
@@ -683,10 +706,15 @@ func (s *Service) issueCLITokens(session Session, idToken string, idTokenExpiry 
 		return cliTokenResponse{}, err
 	}
 
+	refreshExp := now.Add(cliRefreshTTL)
+	if refreshExp.After(maxExp) {
+		refreshExp = maxExp
+	}
 	refreshPayload := cliRefreshPayload{
 		Session:          cliSess,
 		OIDCRefreshToken: oidcRefreshToken,
-		Exp:              now.Add(cliRefreshTTL),
+		Exp:              refreshExp,
+		MaxExp:           maxExp,
 	}
 	refreshToken, err := s.Codec.sealRaw(cliRefreshAAD, refreshPayload)
 	if err != nil {
