@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -141,6 +141,15 @@ interface LoopbackResult {
   code: string;
 }
 
+function timingSafeEqualString(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.byteLength !== bBuf.byteLength) {
+    return false;
+  }
+  return timingSafeEqual(aBuf, bBuf);
+}
+
 async function waitForLoopbackCallback(args: {
   expectedState: string;
   serverUrl: string;
@@ -160,11 +169,56 @@ async function waitForLoopbackCallback(args: {
   callbackPromise.catch(() => {});
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+
+    const bound = server.address();
+    const expectedHost =
+      bound && typeof bound !== "string" ? `127.0.0.1:${bound.port}` : "";
+    const hostHeader = req.headers.host?.toLowerCase();
+    if (
+      !expectedHost ||
+      (hostHeader !== expectedHost && hostHeader !== "127.0.0.1")
+    ) {
+      res.statusCode = 403;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("Forbidden");
+      return;
+    }
+
+    if (req.method !== "GET") {
+      res.statusCode = 405;
+      res.setHeader("Allow", "GET");
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("Method not allowed");
+      return;
+    }
+
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url ?? "/", `http://${expectedHost}`);
+    } catch {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("Invalid request URL.");
+      return;
+    }
+
     if (reqUrl.pathname !== "/callback") {
       res.statusCode = 404;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
       res.end("Not found");
+      return;
+    }
+
+    const state = reqUrl.searchParams.get("state");
+    if (!state || !timingSafeEqualString(state, args.expectedState)) {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("Invalid state parameter.");
+      rejectCallback?.(
+        new CliError("Authentication failed: OAuth state mismatch."),
+      );
       return;
     }
 
@@ -181,19 +235,7 @@ async function waitForLoopbackCallback(args: {
       return;
     }
 
-    const state = reqUrl.searchParams.get("state");
     const code = reqUrl.searchParams.get("code");
-
-    if (!state || state !== args.expectedState) {
-      res.statusCode = 400;
-      res.setHeader("Content-Type", "text/plain; charset=utf-8");
-      res.end("Invalid state parameter.");
-      rejectCallback?.(
-        new CliError("Authentication failed: OAuth state mismatch."),
-      );
-      return;
-    }
-
     if (!code) {
       res.statusCode = 400;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
