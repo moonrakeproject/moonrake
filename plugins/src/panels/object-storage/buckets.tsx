@@ -19,6 +19,10 @@ import {
   useState,
 } from "react";
 import { api } from "../../api.ts";
+import {
+  downloadAccumulator,
+  type PendingDownload,
+} from "./download-accumulator.ts";
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -29,12 +33,6 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     binary += String.fromCharCode(...slice);
   }
   return btoa(binary);
-}
-
-function copyToArrayBuffer(chunk: Uint8Array): ArrayBuffer {
-  const buf = new ArrayBuffer(chunk.byteLength);
-  new Uint8Array(buf).set(chunk);
-  return buf;
 }
 
 function entryNameFromKey(key: string, prefix: string): string {
@@ -59,10 +57,14 @@ export default function BucketBrowserPanel() {
   );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const pendingDownloadRef = useRef<{
-    fileName: string;
-    completed: boolean;
-  } | null>(null);
+  const pendingDownloadRef = useRef<PendingDownload | null>(null);
+
+  useEffect(() => {
+    return () => {
+      downloadAccumulator.clear(pendingDownloadRef.current);
+      pendingDownloadRef.current = null;
+    };
+  }, []);
 
   const listBucketsQuery = api.objectStorage.buckets.list.useQuery();
   const buckets = listBucketsQuery.data?.buckets ?? [];
@@ -124,44 +126,40 @@ export default function BucketBrowserPanel() {
     },
   });
 
-  const downloadStream = api.objectStorage.objects.download.useStream();
+  const downloadStream = api.objectStorage.objects.download.useStream(
+    undefined,
+    {
+      maxEvents: 1,
+      onEvent: (ev) => {
+        const completed = downloadAccumulator.push({
+          pending: pendingDownloadRef.current,
+          event: ev,
+        });
+        if (!completed) return;
+
+        pendingDownloadRef.current = null;
+        const objectUrl = URL.createObjectURL(completed.blob);
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = completed.fileName;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(objectUrl);
+
+        setStatusNotice(
+          `Downloaded "${completed.fileName}" (${completed.blob.size} bytes).`,
+        );
+      },
+      onError: () => {
+        downloadAccumulator.clear(pendingDownloadRef.current);
+        pendingDownloadRef.current = null;
+      },
+    },
+  );
 
   const endpoint = outputs.S3_ENDPOINT ?? "";
   const region = outputs.S3_REGION || "us-east-1";
-
-  // Trigger browser file save when download stream yields its "done" event.
-  useEffect(() => {
-    const pending = pendingDownloadRef.current;
-    if (!pending || pending.completed) return;
-
-    const doneEvent = downloadStream.events.find((ev) => ev.event === "done");
-    if (!doneEvent) return;
-
-    pending.completed = true;
-    const metaEvent = downloadStream.events.find((ev) => ev.event === "meta");
-    const contentType =
-      metaEvent?.data?.contentType ?? "application/octet-stream";
-
-    const parts: ArrayBuffer[] = [];
-    for (const ev of downloadStream.events) {
-      if (ev.binaryChunk && ev.binaryChunk.byteLength > 0) {
-        parts.push(copyToArrayBuffer(ev.binaryChunk));
-      }
-    }
-
-    const blob = new Blob(parts, { type: contentType });
-    const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = objectUrl;
-    anchor.download = pending.fileName;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(objectUrl);
-
-    setStatusNotice(`Downloaded "${pending.fileName}" (${blob.size} bytes).`);
-    downloadStream.clear();
-  }, [downloadStream.clear, downloadStream.events]);
 
   const handleCreateBucket = async () => {
     const name = newBucketName.trim().toLowerCase();
@@ -228,11 +226,12 @@ export default function BucketBrowserPanel() {
     if (!selectedBucket || entry.isDirectory) return;
     setStatusError(null);
     setStatusNotice(`Downloading "${entry.name}"...`);
+    downloadStream.stop();
     downloadStream.clear();
-    pendingDownloadRef.current = {
+    downloadAccumulator.clear(pendingDownloadRef.current);
+    pendingDownloadRef.current = downloadAccumulator.create({
       fileName: entry.name,
-      completed: false,
-    };
+    });
     void downloadStream.start({
       bucket: selectedBucket,
       key: entry.key,
