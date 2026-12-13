@@ -656,15 +656,22 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			},
 		},
 	}
-	if plugin.Spec.Scope.Type == v1alpha1.PluginScopeProjects && len(plugin.Spec.Scope.Projects) > 0 {
-		projects := slices.Clone(plugin.Spec.Scope.Projects)
-		slices.Sort(projects)
-		envNamespaceSelector.MatchExpressions = append(envNamespaceSelector.MatchExpressions,
-			metav1.LabelSelectorRequirement{
-				Key:      v1alpha1.LabelProject,
-				Operator: metav1.LabelSelectorOpIn,
-				Values:   projects,
-			})
+	allowEnvEgress := false
+	switch plugin.Spec.Scope.Type {
+	case "", v1alpha1.PluginScopeCluster:
+		allowEnvEgress = true
+	case v1alpha1.PluginScopeProjects:
+		if len(plugin.Spec.Scope.Projects) > 0 {
+			allowEnvEgress = true
+			projects := slices.Clone(plugin.Spec.Scope.Projects)
+			slices.Sort(projects)
+			envNamespaceSelector.MatchExpressions = append(envNamespaceSelector.MatchExpressions,
+				metav1.LabelSelectorRequirement{
+					Key:      v1alpha1.LabelProject,
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   projects,
+				})
+		}
 	}
 
 	egress := []networkingv1.NetworkPolicyEgressRule{
@@ -685,12 +692,14 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			},
 		})
 	}
-	// In-scope Moonrake environment namespaces (database/broker traffic).
-	egress = append(egress, networkingv1.NetworkPolicyEgressRule{
-		To: []networkingv1.NetworkPolicyPeer{
-			{NamespaceSelector: envNamespaceSelector},
-		},
-	})
+	if allowEnvEgress {
+		// In-scope Moonrake environment namespaces (database/broker traffic).
+		egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+			To: []networkingv1.NetworkPolicyPeer{
+				{NamespaceSelector: envNamespaceSelector},
+			},
+		})
+	}
 
 	want := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{

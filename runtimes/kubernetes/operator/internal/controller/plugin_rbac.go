@@ -82,10 +82,14 @@ func pluginAggregateRoleLabel(role v1alpha1.PluginActionRole) string {
 }
 
 func pluginScopeAllowsProject(scope v1alpha1.PluginScope, project string) bool {
-	if scope.Type == "" || scope.Type == v1alpha1.PluginScopeCluster {
+	switch scope.Type {
+	case "", v1alpha1.PluginScopeCluster:
 		return true
+	case v1alpha1.PluginScopeProjects:
+		return slices.Contains(scope.Projects, project)
+	default:
+		return false
 	}
-	return slices.Contains(scope.Projects, project)
 }
 
 // validateCapabilities checks that every capability is a known Moonrake
