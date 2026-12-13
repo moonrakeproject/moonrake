@@ -1,0 +1,310 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/packages/core/driver"
+	"github.com/moonrakeproject/moonrake/packages/core/rbac"
+	"github.com/moonrakeproject/moonrake/packages/core/schema"
+	"github.com/moonrakeproject/moonrake/packages/core/spec"
+)
+
+// ComponentOutputResponse represents one output published by a plugin-backed
+// Instance. Value is strictly omitted whenever Sensitive is true.
+type ComponentOutputResponse struct {
+	Value     string `json:"value,omitempty"`
+	Sensitive bool   `json:"sensitive"`
+}
+
+type InstanceResponse struct {
+	Name             string                             `json:"name"`
+	Namespace        string                             `json:"namespace"`
+	CreatedAt        time.Time                          `json:"createdAt"`
+	LastActor        string                             `json:"lastActor,omitempty"`
+	SchemaVersion    int32                              `json:"schemaVersion,omitempty"`
+	Settings         json.RawMessage                    `json:"settings,omitempty"`
+	ComponentOutputs map[string]ComponentOutputResponse `json:"componentOutputs,omitempty"`
+	Spec             spec.InstanceSpec                  `json:"spec"`
+	Status           spec.InstanceStatus                `json:"status"`
+}
+
+func sanitizeComponentOutputs(raw map[string]spec.OutputValue) (map[string]ComponentOutputResponse, map[string]spec.OutputValue) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	resp := make(map[string]ComponentOutputResponse, len(raw))
+	safeStatus := make(map[string]spec.OutputValue, len(raw))
+	for k, v := range raw {
+		if v.Sensitive {
+			resp[k] = ComponentOutputResponse{Sensitive: true}
+			safeStatus[k] = spec.OutputValue{Sensitive: true}
+		} else {
+			resp[k] = ComponentOutputResponse{Value: v.Value, Sensitive: false}
+			safeStatus[k] = spec.OutputValue{Value: v.Value, Sensitive: false}
+		}
+	}
+	return resp, safeStatus
+}
+
+func toInstanceResponse(inst spec.Instance) InstanceResponse {
+	outputsResp, safeStatusOutputs := sanitizeComponentOutputs(inst.Status.ComponentOutputs)
+	statusCopy := inst.Status
+	if safeStatusOutputs != nil {
+		statusCopy.ComponentOutputs = safeStatusOutputs
+	}
+	return InstanceResponse{
+		Name:             inst.Name,
+		Namespace:        envNamespaceName(inst.Project, inst.Environment),
+		CreatedAt:        inst.CreatedAt,
+		LastActor:        inst.Annotations[annotationLastActor],
+		SchemaVersion:    inst.Spec.SchemaVersion,
+		Settings:         cloneRawJSON(inst.Spec.Settings),
+		ComponentOutputs: outputsResp,
+		Spec:             inst.Spec,
+		Status:           statusCopy,
+	}
+}
+
+func (h *Handler) loadInstance(r *http.Request, env string) (spec.Instance, error) {
+	st, err := h.requireState()
+	if err != nil {
+		return spec.Instance{}, err
+	}
+	project := r.PathValue("project")
+	if _, err := h.requireEnvironment(r.Context(), project, env); err != nil {
+		return spec.Instance{}, err
+	}
+	inst, err := st.Instances().Get(r.Context(), project, env, r.PathValue("instance"))
+	if err != nil {
+		return spec.Instance{}, apierr.FromDriver(err)
+	}
+	return inst, nil
+}
+
+func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if _, err := h.requireEnvironment(r.Context(), project, env); err != nil {
+		return err
+	}
+	list, err := st.Instances().List(r.Context(), project, env)
+	if err != nil {
+		return apierr.FromDriver(err)
+	}
+	out := make([]InstanceResponse, 0, len(list))
+	for i := range list {
+		out = append(out, toInstanceResponse(list[i]))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (h *Handler) getInstance(w http.ResponseWriter, r *http.Request) error {
+	si, err := h.loadInstance(r, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(si))
+	return nil
+}
+
+type patchInstanceRequest struct {
+	Release        *spec.Release    `json:"release,omitempty"`
+	Settings       *json.RawMessage `json:"settings,omitempty"`
+	ClearSettings  bool             `json:"clearSettings,omitempty"`
+	Replicas       *int32           `json:"replicas,omitempty"`
+	ClearReplicas  bool             `json:"clearReplicas,omitempty"`
+	Resources      *spec.Resources  `json:"resources,omitempty"`
+	ClearResources bool             `json:"clearResources,omitempty"`
+	Env            *[]spec.EnvVar   `json:"env,omitempty"`
+	Domains        *[]string        `json:"domains,omitempty"`
+}
+
+// permissions returns what the patch needs: deploy for the release, scale for
+// replicas, and write for everything else.
+func (req patchInstanceRequest) permissions(r *http.Request) []driver.Permission {
+	var perms []driver.Permission
+	if req.Release != nil {
+		perms = append(perms, deployInstances.permission(r))
+	}
+	if req.Replicas != nil || req.ClearReplicas {
+		perms = append(perms, scaleInstances.permission(r))
+	}
+	if req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
+		perms = append(perms, patchInstances.permission(r))
+	}
+	return perms
+}
+
+func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	var req patchInstanceRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		return err
+	}
+	if err := h.require(r.Context(), req.permissions(r)...); err != nil {
+		return err
+	}
+	si, err := h.loadInstance(r, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+
+	if req.Release != nil {
+		rel := *req.Release
+		si.Spec.Release = &rel
+	}
+	if req.ClearSettings {
+		si.Spec.Settings = nil
+	} else if req.Settings != nil {
+		project := r.PathValue("project")
+		comp, err := h.requireComponent(r.Context(), project, r.PathValue("instance"))
+		if err != nil {
+			return err
+		}
+		if comp.Spec.Plugin == "" || comp.Spec.ComponentType == "" {
+			return apierr.BadRequest("settings can only be updated on plugin-backed components")
+		}
+		normalizedOverride, err := schema.NormalizeObject(*req.Settings)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		mergedSettings, err := schema.DeepMergeObjects(comp.Spec.Settings, normalizedOverride)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, comp.Spec.Plugin, comp.Spec.ComponentType, mergedSettings)
+		if err != nil {
+			return err
+		}
+		si.Spec.Settings = normalizedOverride
+		if schemaVersion > 0 {
+			si.Spec.SchemaVersion = schemaVersion
+		}
+	}
+	if req.ClearReplicas {
+		si.Spec.Replicas = nil
+	} else if req.Replicas != nil {
+		si.Spec.Replicas = req.Replicas
+	}
+	if req.ClearResources {
+		si.Spec.Resources = nil
+	} else if req.Resources != nil {
+		si.Spec.Resources = req.Resources
+	}
+	if req.Env != nil {
+		si.Spec.Env = *req.Env
+	}
+	if req.Domains != nil {
+		si.Spec.Domains = *req.Domains
+	}
+	setLastActor(&si, identity(r.Context()))
+
+	updated, err := st.Instances().Update(r.Context(), si)
+	if err != nil {
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
+	return nil
+}
+
+// redeployInstance stamps moonrake.io/resolve-requested with a fresh UUID so the
+// reconciler resolves the tracked tag again and rolls out any new digest.
+func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	si, err := h.loadInstance(r, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+	si.Annotations = maps.Clone(si.Annotations)
+	if si.Annotations == nil {
+		si.Annotations = map[string]string{}
+	}
+	si.Annotations[annotationResolveRequested] = uuid.NewString()
+	setLastActor(&si, identity(r.Context()))
+
+	updated, err := st.Instances().Update(r.Context(), si)
+	if err != nil {
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
+	return nil
+}
+
+type promoteInstanceRequest struct {
+	FromEnvironment string `json:"fromEnvironment"`
+}
+
+// promoteInstance pins the target environment's Instance to the exact
+// digest running in fromEnvironment.
+func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	var req promoteInstanceRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		return err
+	}
+	if req.FromEnvironment == "" {
+		return apierr.BadRequest("fromEnvironment is required")
+	}
+	project, instanceName := r.PathValue("project"), r.PathValue("instance")
+	if err := h.require(r.Context(), driver.Permission{
+		Action:   rbac.ActionInstancesRead,
+		Scope:    driver.Scope{Level: driver.ScopeEnvironment, Project: project, Environment: req.FromEnvironment},
+		Resource: instanceName,
+	}); err != nil {
+		return err
+	}
+
+	src, err := h.loadInstance(r, req.FromEnvironment)
+	if err != nil {
+		return err
+	}
+	if src.Status.Digest == "" {
+		return apierr.Conflict(fmt.Sprintf("component %q in %q has no resolved digest to promote", instanceName, req.FromEnvironment))
+	}
+	dst, err := h.loadInstance(r, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+	dst.Spec.Release = &spec.Release{
+		Type:   spec.ReleasePin,
+		Config: &spec.ReleaseConfig{Digest: src.Status.Digest},
+	}
+	setLastActor(&dst, identity(r.Context()))
+	updated, err := st.Instances().Update(r.Context(), dst)
+	if err != nil {
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
+	return nil
+}
+
+func setLastActor(inst *spec.Instance, id spec.Identity) {
+	inst.Annotations = maps.Clone(inst.Annotations)
+	if inst.Annotations == nil {
+		inst.Annotations = map[string]string{}
+	}
+	inst.Annotations[annotationLastActor] = id.User
+}

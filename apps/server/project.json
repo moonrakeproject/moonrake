@@ -1,0 +1,56 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "@moonrake/server",
+  "projectType": "application",
+  "implicitDependencies": [
+    "web"
+  ],
+  "sourceRoot": "apps/server",
+  "targets": {
+    "dev": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "go run ./cmd/server",
+        "cwd": "apps/server",
+        "env": {
+          "ADDR": "127.0.0.1:8080",
+          "KUBECONFIG": "../../.kube/config"
+        }
+      }
+    },
+    "build": {
+      "executor": "nx:run-commands",
+      "dependsOn": [
+        {
+          "projects": "web",
+          "target": "build"
+        }
+      ],
+      "outputs": [
+        "{projectRoot}/dist"
+      ],
+      "options": {
+        "parallel": false,
+        "commands": [
+          "rm -rf ./internal/web/dist/*",
+          "mkdir -p ./internal/web/dist",
+          "cp -R ../../apps/web/dist/. ./internal/web/dist/",
+          "go build -o ./dist/server ./cmd/server"
+        ],
+        "cwd": "apps/server"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "go test ./...",
+        "cwd": "apps/server"
+      }
+    }
+  },
+  "release": {
+    "version": {
+      "versionActions": "tools/git-tag-version-actions.cjs"
+    }
+  }
+}

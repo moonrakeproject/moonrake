@@ -4,7 +4,7 @@ package moonrake.plugin.v1;
 
 import "google/protobuf/struct.proto";
 
-option go_package = "github.com/moonrakeproject/moonrake/apps/backend/pkg/pluginv1;pluginv1";
+option go_package = "github.com/moonrakeproject/moonrake/apps/server/pkg/pluginv1;pluginv1";
 
 // PluginService defines the ConnectRPC contract implemented by Moonrake plugins.
 service PluginService {

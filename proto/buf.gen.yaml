@@ -1,13 +1,13 @@
 version: v2
 plugins:
   - remote: buf.build/protocolbuffers/go:v1.36.12
-    out: ../apps/backend
+    out: ../apps/server
     opt:
-      - module=github.com/moonrakeproject/moonrake/apps/backend
+      - module=github.com/moonrakeproject/moonrake/apps/server
   - remote: buf.build/connectrpc/go:v1.21.1
-    out: ../apps/backend
+    out: ../apps/server
     opt:
-      - module=github.com/moonrakeproject/moonrake/apps/backend
+      - module=github.com/moonrakeproject/moonrake/apps/server
   - remote: buf.build/bufbuild/es:v2.17.0
     out: ../packages/plugin/src/gen
     opt:
