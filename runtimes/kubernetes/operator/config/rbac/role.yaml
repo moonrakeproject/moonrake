@@ -24,27 +24,15 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - events
-  - pods/log
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - ""
-  resources:
   - pods
   verbs:
-  - delete
   - get
   - list
   - watch
 - apiGroups:
   - apps
   resources:
-  - daemonsets
   - deployments
-  - replicasets
   - statefulsets
   verbs:
   - create
@@ -109,6 +97,12 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
+  - '*'
+  verbs:
+  - execute
+- apiGroups:
+  - moonrake.io
+  resources:
   - components
   - environments
   - plugins
@@ -155,12 +149,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - moonrake.io
-  resources:
-  - '*'
-  verbs:
-  - execute
 - apiGroups:
   - networking.k8s.io
   resources:
