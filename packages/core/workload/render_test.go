@@ -290,3 +290,98 @@ func TestRenderOutputsDetectsCycles(t *testing.T) {
 		t.Fatalf("expected cyclic output error, got %v", err)
 	}
 }
+
+func TestRenderFilesUniqueKeysOnCollision(t *testing.T) {
+	t.Parallel()
+
+	spec := oci.WorkloadSpec{
+		Kind:  oci.WorkloadKindStateless,
+		Image: "nginx:1.27",
+		Files: []oci.WorkloadFile{
+			// Config files with a pre-claimed suffixed key (/b/2-conf) and chained collisions.
+			{Path: "/a/conf", Content: "config-a"},
+			{Path: "/b/2-conf", Content: "config-b"},
+			{Path: "/c/conf", Content: "config-c"},
+			{Path: "/d/3-conf", Content: "config-d"},
+			{Path: "/e/conf", Content: "config-e"},
+			// Secret files with the same collision pattern.
+			{Path: "/sa/token", Content: "secret-a", Secret: true},
+			{Path: "/sb/7-token", Content: "secret-b", Secret: true},
+			{Path: "/sc/token", Content: "secret-c", Secret: true},
+		},
+	}
+
+	rendered, err := workload.Render(t.Context(), workload.RenderArgs{
+		Spec:        spec,
+		Instance:    "web",
+		Component:   "web",
+		Environment: "prod",
+		Project:     "acme",
+		Namespace:   "acme-prod",
+	})
+	if err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+
+	wantConfigByPath := map[string]string{
+		"/a/conf":   "config-a",
+		"/b/2-conf": "config-b",
+		"/c/conf":   "config-c",
+		"/d/3-conf": "config-d",
+		"/e/conf":   "config-e",
+	}
+	if len(rendered.ConfigFiles) != len(wantConfigByPath) {
+		t.Fatalf("len(ConfigFiles) = %d, want %d: %+v", len(rendered.ConfigFiles), len(wantConfigByPath), rendered.ConfigFiles)
+	}
+	if len(rendered.ConfigMounts) != len(wantConfigByPath) {
+		t.Fatalf("len(ConfigMounts) = %d, want %d: %+v", len(rendered.ConfigMounts), len(wantConfigByPath), rendered.ConfigMounts)
+	}
+	seenConfigKeys := map[string]bool{}
+	for _, m := range rendered.ConfigMounts {
+		if seenConfigKeys[m.SubPath] {
+			t.Fatalf("duplicate ConfigMount SubPath %q", m.SubPath)
+		}
+		seenConfigKeys[m.SubPath] = true
+		wantContent, ok := wantConfigByPath[m.MountPath]
+		if !ok {
+			t.Fatalf("unexpected ConfigMount path %q", m.MountPath)
+		}
+		gotContent, exists := rendered.ConfigFiles[m.SubPath]
+		if !exists {
+			t.Fatalf("ConfigFiles missing key %q for mount %q", m.SubPath, m.MountPath)
+		}
+		if gotContent != wantContent {
+			t.Errorf("ConfigFiles[%q] (mount %q) = %q, want %q", m.SubPath, m.MountPath, gotContent, wantContent)
+		}
+	}
+
+	wantSecretByPath := map[string]string{
+		"/sa/token":   "secret-a",
+		"/sb/7-token": "secret-b",
+		"/sc/token":   "secret-c",
+	}
+	if len(rendered.SecretFiles) != len(wantSecretByPath) {
+		t.Fatalf("len(SecretFiles) = %d, want %d: %+v", len(rendered.SecretFiles), len(wantSecretByPath), rendered.SecretFiles)
+	}
+	if len(rendered.SecretMounts) != len(wantSecretByPath) {
+		t.Fatalf("len(SecretMounts) = %d, want %d: %+v", len(rendered.SecretMounts), len(wantSecretByPath), rendered.SecretMounts)
+	}
+	seenSecretKeys := map[string]bool{}
+	for _, m := range rendered.SecretMounts {
+		if seenSecretKeys[m.SubPath] {
+			t.Fatalf("duplicate SecretMount SubPath %q", m.SubPath)
+		}
+		seenSecretKeys[m.SubPath] = true
+		wantContent, ok := wantSecretByPath[m.MountPath]
+		if !ok {
+			t.Fatalf("unexpected SecretMount path %q", m.MountPath)
+		}
+		gotContent, exists := rendered.SecretFiles[m.SubPath]
+		if !exists {
+			t.Fatalf("SecretFiles missing key %q for mount %q", m.SubPath, m.MountPath)
+		}
+		if string(gotContent) != wantContent {
+			t.Errorf("SecretFiles[%q] (mount %q) = %q, want %q", m.SubPath, m.MountPath, string(gotContent), wantContent)
+		}
+	}
+}
