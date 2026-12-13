@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -348,4 +352,528 @@ func TestChangesetStoreWatchAndUserClientRouting(t *testing.T) {
 	if userCalls < 6 {
 		t.Fatalf("expected all operations to invoke userClient, got %d calls", userCalls)
 	}
+}
+
+func TestChangesetStoreDeleteOrderingAndFailureHandling(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deletes changeset before companion secret", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		var deleteOrder []string
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				switch obj.(type) {
+				case *v1alpha1.Changeset:
+					deleteOrder = append(deleteOrder, "changeset")
+				case *corev1.Secret:
+					deleteOrder = append(deleteOrder, "secret")
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		if _, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "app-secrets",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{
+			"app-secrets": {"API_KEY": "secret-1"},
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+
+		if err := store.Changesets().Delete(ctx, "acme", "staging"); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		wantOrder := []string{"changeset", "secret"}
+		if !slices.Equal(deleteOrder, wantOrder) {
+			t.Fatalf("delete order = %v, want %v", deleteOrder, wantOrder)
+		}
+		if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("Get after Delete = %v, want ErrNotFound", err)
+		}
+		var sec corev1.Secret
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSecretsName}, &sec); !k8serrors.IsNotFound(err) {
+			t.Fatalf("companion secret after Delete = %v, want NotFound", err)
+		}
+	})
+
+	t.Run("changeset delete failure preserves companion secret", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		var secretDeleteCalled bool
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				switch obj.(type) {
+				case *v1alpha1.Changeset:
+					return k8serrors.NewForbidden(
+						schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "changesets"},
+						v1alpha1.ChangesetPendingName,
+						errors.New("cannot delete changesets"),
+					)
+				case *corev1.Secret:
+					secretDeleteCalled = true
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		if _, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "app-secrets",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{
+			"app-secrets": {"API_KEY": "secret-1"},
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+
+		if err := store.Changesets().Delete(ctx, "acme", "staging"); !errors.Is(err, driver.ErrForbidden) {
+			t.Fatalf("Delete = %v, want ErrForbidden", err)
+		}
+		if secretDeleteCalled {
+			t.Fatalf("companion secret delete must not be attempted when changeset delete fails")
+		}
+		if _, err := store.Changesets().Get(ctx, "acme", "staging"); err != nil {
+			t.Fatalf("changeset should still exist: %v", err)
+		}
+		staged, err := store.Changesets().GetStagedSecrets(ctx, "acme", "staging")
+		if err != nil || staged["app-secrets"]["API_KEY"] != "secret-1" {
+			t.Fatalf("companion secret should remain intact, got %+v, err=%v", staged, err)
+		}
+	})
+
+	t.Run("changeset missing returns ErrNotFound without deleting secret", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		var secretDeleteCalled bool
+		baseClient := newTestFakeClient()
+		orphanSec := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "acme-staging",
+				Name:      v1alpha1.ChangesetSecretsName,
+				Labels:    map[string]string{crd.LabelSecretType: v1alpha1.SecretTypeChangeset},
+			},
+			Data: map[string][]byte{"app-secrets": []byte(`{"K":"V"}`)},
+		}
+		if err := baseClient.Create(ctx, orphanSec); err != nil {
+			t.Fatalf("seed secret: %v", err)
+		}
+		cl := interceptor.NewClient(baseClient, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					secretDeleteCalled = true
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		if err := store.Changesets().Delete(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("Delete missing changeset = %v, want ErrNotFound", err)
+		}
+		if secretDeleteCalled {
+			t.Fatalf("secret delete should not be called when changeset delete fails with NotFound")
+		}
+	})
+
+	t.Run("secret missing or forbidden after changeset delete returns nil", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		// Missing companion Secret.
+		storeMissing := crd.NewStore(crd.Options{Discovery: newTestFakeClient()})
+		if _, err := storeMissing.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindComponent,
+				Name:      "api",
+				Operation: spec.StagedChangeCreate,
+			}},
+		}, nil); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+		if err := storeMissing.Changesets().Delete(ctx, "acme", "staging"); err != nil {
+			t.Fatalf("Delete with missing secret = %v, want nil", err)
+		}
+
+		// Forbidden companion Secret delete (OwnerReference GC cleans it up).
+		clForbidden := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return k8serrors.NewForbidden(
+						schema.GroupResource{Resource: "secrets"},
+						v1alpha1.ChangesetSecretsName,
+						errors.New("cannot delete secrets"),
+					)
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		storeForbidden := crd.NewStore(crd.Options{Discovery: clForbidden})
+		if _, err := storeForbidden.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "app-secrets",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{
+			"app-secrets": {"K": "V"},
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+		if err := storeForbidden.Changesets().Delete(ctx, "acme", "staging"); err != nil {
+			t.Fatalf("Delete with forbidden secret = %v, want nil", err)
+		}
+		if _, err := storeForbidden.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("changeset should be deleted, got err=%v", err)
+		}
+	})
+
+	t.Run("unexpected secret delete error returns mapped error", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return k8serrors.NewInternalError(errors.New("apiserver secret delete failure"))
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		if _, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "app-secrets",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{
+			"app-secrets": {"K": "V"},
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+
+		err := store.Changesets().Delete(ctx, "acme", "staging")
+		if err == nil || !strings.Contains(err.Error(), "apiserver secret delete failure") {
+			t.Fatalf("Delete = %v, want internal error", err)
+		}
+		if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("changeset should already be deleted, got err=%v", err)
+		}
+	})
+}
+
+func TestChangesetStoreUpsertRollbackOnSecretSyncFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("initial create rolls back changeset when secret create fails", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if cs, ok := obj.(*v1alpha1.Changeset); ok && cs.UID == "" {
+					cs.UID = types.UID("cs-uid-create-fail")
+				}
+				if _, ok := obj.(*corev1.Secret); ok {
+					return k8serrors.NewForbidden(
+						schema.GroupResource{Resource: "secrets"},
+						v1alpha1.ChangesetSecretsName,
+						errors.New("cannot create secrets"),
+					)
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		_, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "app-secrets",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{
+			"app-secrets": {"API_KEY": "secret-1"},
+		})
+		if !errors.Is(err, driver.ErrForbidden) {
+			t.Fatalf("Upsert = %v, want ErrForbidden", err)
+		}
+		if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("Changeset/pending should be rolled back (deleted), got err=%v", err)
+		}
+		var sec corev1.Secret
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSecretsName}, &sec); !k8serrors.IsNotFound(err) {
+			t.Fatalf("companion secret should not exist, got err=%v", err)
+		}
+	})
+
+	t.Run("update restores previous changeset spec when secret sync fails", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		failSecretUpdate := false
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if cs, ok := obj.(*v1alpha1.Changeset); ok && cs.UID == "" {
+					cs.UID = types.UID("cs-uid-update-fail")
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if failSecretUpdate {
+					if _, ok := obj.(*corev1.Secret); ok {
+						return k8serrors.NewForbidden(
+							schema.GroupResource{Resource: "secrets"},
+							v1alpha1.ChangesetSecretsName,
+							errors.New("cannot update secrets"),
+						)
+					}
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		initial, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{
+				{
+					Kind:      spec.StagedKindComponent,
+					Name:      "api",
+					Operation: spec.StagedChangeCreate,
+					Patch:     json.RawMessage(`{"port":8080}`),
+					Actor:     "alice",
+				},
+				{
+					Kind:      spec.StagedKindSecret,
+					Name:      "s1",
+					Operation: spec.StagedChangeCreate,
+					SecretRef: v1alpha1.ChangesetSecretsName,
+					Actor:     "alice",
+				},
+			},
+		}, map[string]map[string]string{
+			"s1": {"K1": "V1"},
+		})
+		if err != nil {
+			t.Fatalf("initial Upsert: %v", err)
+		}
+
+		failSecretUpdate = true
+		_, err = store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:         "acme",
+			Environment:     "staging",
+			ResourceVersion: initial.ResourceVersion,
+			Changes: append(slices.Clone(initial.Changes), spec.StagedChange{
+				Kind:      spec.StagedKindSecret,
+				Name:      "s2",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+				Actor:     "bob",
+			}),
+		}, map[string]map[string]string{
+			"s1": {"K1": "V1"},
+			"s2": {"K2": "V2"},
+		})
+		if !errors.Is(err, driver.ErrForbidden) {
+			t.Fatalf("second Upsert = %v, want ErrForbidden", err)
+		}
+
+		got, err := store.Changesets().Get(ctx, "acme", "staging")
+		if err != nil {
+			t.Fatalf("Get after rollback: %v", err)
+		}
+		if len(got.Changes) != 2 || got.Changes[0].Name != "api" || got.Changes[1].Name != "s1" {
+			t.Fatalf("Changeset/pending was not restored to previous changes: %+v", got.Changes)
+		}
+		staged, err := store.Changesets().GetStagedSecrets(ctx, "acme", "staging")
+		if err != nil || len(staged) != 1 || staged["s1"]["K1"] != "V1" {
+			t.Fatalf("staged secrets should remain at initial state, got %+v, err=%v", staged, err)
+		}
+	})
+
+	t.Run("update restores previous changeset when deleting companion secret fails", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		failSecretDelete := false
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if failSecretDelete {
+					if _, ok := obj.(*corev1.Secret); ok {
+						return k8serrors.NewInternalError(errors.New("secret delete failed"))
+					}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		initial, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{
+				{
+					Kind:      spec.StagedKindComponent,
+					Name:      "api",
+					Operation: spec.StagedChangeCreate,
+				},
+				{
+					Kind:      spec.StagedKindSecret,
+					Name:      "s1",
+					Operation: spec.StagedChangeCreate,
+					SecretRef: v1alpha1.ChangesetSecretsName,
+				},
+			},
+		}, map[string]map[string]string{
+			"s1": {"K1": "V1"},
+		})
+		if err != nil {
+			t.Fatalf("initial Upsert: %v", err)
+		}
+
+		failSecretDelete = true
+		_, err = store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:         "acme",
+			Environment:     "staging",
+			ResourceVersion: initial.ResourceVersion,
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindComponent,
+				Name:      "api",
+				Operation: spec.StagedChangeCreate,
+			}},
+		}, map[string]map[string]string{})
+		if err == nil || !strings.Contains(err.Error(), "secret delete failed") {
+			t.Fatalf("Upsert with empty stagedSecrets = %v, want secret delete failed", err)
+		}
+
+		got, err := store.Changesets().Get(ctx, "acme", "staging")
+		if err != nil {
+			t.Fatalf("Get after rollback: %v", err)
+		}
+		if len(got.Changes) != 2 || got.Changes[1].Name != "s1" {
+			t.Fatalf("Changeset/pending should be restored with s1 change, got %+v", got.Changes)
+		}
+	})
+
+	t.Run("rollback failure preserves primary secret sync error sentinel", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return k8serrors.NewForbidden(
+						schema.GroupResource{Resource: "secrets"},
+						v1alpha1.ChangesetSecretsName,
+						errors.New("cannot create secrets"),
+					)
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*v1alpha1.Changeset); ok {
+					return k8serrors.NewConflict(
+						schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "changesets"},
+						v1alpha1.ChangesetPendingName,
+						errors.New("concurrently modified"),
+					)
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		_, err := store.Changesets().Upsert(ctx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "s1",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{"s1": {"K": "V"}})
+		if !errors.Is(err, driver.ErrForbidden) {
+			t.Fatalf("Upsert = %v, want primary sentinel ErrForbidden", err)
+		}
+		if errors.Is(err, driver.ErrConflict) {
+			t.Fatalf("Upsert = %v, rollback conflict must not override primary sentinel", err)
+		}
+		if !strings.Contains(err.Error(), "rollback failed") {
+			t.Fatalf("Upsert = %v, expected rollback failure context in error message", err)
+		}
+	})
+
+	t.Run("rollback completes when caller context is canceled during secret sync", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		reqCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		cl := interceptor.NewClient(newTestFakeClient(), interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					cancel()
+					return context.Canceled
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		store := crd.NewStore(crd.Options{Discovery: cl})
+
+		_, err := store.Changesets().Upsert(reqCtx, spec.Changeset{
+			Project:     "acme",
+			Environment: "staging",
+			Changes: []spec.StagedChange{{
+				Kind:      spec.StagedKindSecret,
+				Name:      "s1",
+				Operation: spec.StagedChangeCreate,
+				SecretRef: v1alpha1.ChangesetSecretsName,
+			}},
+		}, map[string]map[string]string{"s1": {"K": "V"}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Upsert = %v, want context.Canceled", err)
+		}
+		if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("Changeset/pending should be rolled back despite canceled caller context, got err=%v", err)
+		}
+	})
 }
