@@ -1445,13 +1445,43 @@ func TestChangesetStagedNewSecretMergesKeysAndDeploys(t *testing.T) {
 }
 
 func TestChangesetStagedInstanceMergePreservesProviderAndDeploys(t *testing.T) {
+	pgPlugin := spec.Plugin{
+		Name: "postgres",
+		Spec: spec.PluginSpec{
+			Ref:     "ghcr.io/moonrakeproject/plugin-postgres:1.0.0",
+			Scope:   spec.PluginScope{Type: spec.PluginScopeCluster},
+			Enabled: boolPtr(true),
+		},
+		Status: spec.PluginStatus{
+			Phase:   spec.PluginPhaseReady,
+			Version: "1.0.0",
+			ComponentTypes: []spec.PluginComponentTypeSummary{{
+				ID:          "postgres",
+				DisplayName: "PostgreSQL",
+				Providers: []spec.PluginProviderSummary{
+					{ID: "aws-rds", DisplayName: "AWS RDS", Available: true},
+					{ID: "gcp-sql", DisplayName: "Cloud SQL", Available: true},
+				},
+			}},
+		},
+	}
+	dbComp := spec.Component{
+		Name:    "db",
+		Project: "demo",
+		Labels:  map[string]string{"moonrake.io/plugin": "postgres"},
+		Spec: spec.ComponentSpec{
+			Plugin:        "postgres",
+			ComponentType: "postgres",
+		},
+	}
 	s := newTestServer(
 		t,
 		admin,
 		adminPolicy,
 		project("demo"),
 		environment("demo", "staging"),
-		component("demo", "db"),
+		pgPlugin,
+		dbComp,
 		instance("demo", "staging", "db", spec.InstanceStatus{}),
 	)
 	base := "/api/projects/demo/environments/staging/changeset"
