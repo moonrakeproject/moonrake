@@ -210,25 +210,33 @@ func splitTokenChunks(s string, maxLen int) []string {
 // per-session singleflight group if it expires within 60 seconds and a refresh
 // token is present. When refreshed, rotated token cookie(s) are written to w.
 func (s *Service) EnsureFreshToken(ctx context.Context, w http.ResponseWriter, r *http.Request, session Session) (string, error) {
-	ts, err := s.Codec.ReadTokens(r)
+	ts, err := s.ensureFreshTokenSet(ctx, w, r, session)
 	if err != nil {
 		return "", err
 	}
+	return ts.IDToken, nil
+}
+
+func (s *Service) ensureFreshTokenSet(ctx context.Context, w http.ResponseWriter, r *http.Request, session Session) (TokenSet, error) {
+	ts, err := s.Codec.ReadTokens(r)
+	if err != nil {
+		return TokenSet{}, err
+	}
 	if session.SID != "" && ts.SID != session.SID {
-		return "", ErrInvalidTokens
+		return TokenSet{}, ErrInvalidTokens
 	}
 
 	now := s.Codec.now()
 	needsRefresh := ts.IDTokenExpiry.Sub(now) <= tokenRefreshWindow
 	if !needsRefresh {
-		return ts.IDToken, nil
+		return ts, nil
 	}
 
 	if ts.RefreshToken == "" || s.OIDC == nil {
 		if !now.Before(ts.IDTokenExpiry) {
-			return "", ErrTokenExpired
+			return TokenSet{}, ErrTokenExpired
 		}
-		return ts.IDToken, nil
+		return ts, nil
 	}
 
 	// Deduplicate concurrent refreshes for the same session ID.
@@ -255,15 +263,15 @@ func (s *Service) EnsureFreshToken(ctx context.Context, w http.ResponseWriter, r
 		return next, nil
 	})
 	if err != nil {
-		return "", err
+		return TokenSet{}, err
 	}
 
 	if w != nil {
 		if err := s.Codec.WriteTokens(w, r, refreshed, session.Expiry); err != nil {
-			return "", fmt.Errorf("write refreshed token cookies: %w", err)
+			return TokenSet{}, fmt.Errorf("write refreshed token cookies: %w", err)
 		}
 	}
-	return refreshed.IDToken, nil
+	return refreshed, nil
 }
 
 func refreshCacheKey(sid, refreshToken string, expiry time.Time) string {
