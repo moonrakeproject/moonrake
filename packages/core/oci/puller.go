@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -31,10 +32,11 @@ const (
 )
 
 const (
-	manifestFileName  = "manifest.json"
-	uiDirName         = "ui"
-	migrationsDirName = "migrations"
-	runtimesDirName   = "runtimes"
+	manifestFileName    = "manifest.json"
+	fullCacheMarkerFile = ".complete"
+	uiDirName           = "ui"
+	migrationsDirName   = "migrations"
+	runtimesDirName     = "runtimes"
 )
 
 // PluginRegistry inspects Moonrake OCI 1.1 plugin manifests and fetches their
@@ -72,6 +74,8 @@ type Puller struct {
 
 	// MaxExtractFiles caps the number of tar entries in any tar.gz archive.
 	MaxExtractFiles int
+
+	cacheMu sync.RWMutex
 }
 
 // NewPuller constructs a Puller rooted at cacheDir with default settings.
@@ -312,6 +316,16 @@ func (p *Puller) Inspect(ctx context.Context, ref string, pullSecretBytes []byte
 // without contacting any registry. The boolean reports whether the digest was
 // present in CacheDir.
 func (p *Puller) GetCached(digest string) (*CachedArtifact, bool, error) {
+	return p.getCached(digest, false)
+}
+
+func (p *Puller) getCached(digest string, requireFull bool) (*CachedArtifact, bool, error) {
+	p.cacheMu.RLock()
+	defer p.cacheMu.RUnlock()
+	return p.getCachedUnlocked(digest, requireFull)
+}
+
+func (p *Puller) getCachedUnlocked(digest string, requireFull bool) (*CachedArtifact, bool, error) {
 	if p.CacheDir == "" {
 		return nil, false, fmt.Errorf("oci puller cache directory is required")
 	}
@@ -322,6 +336,15 @@ func (p *Puller) GetCached(digest string) (*CachedArtifact, bool, error) {
 	}
 
 	dir := filepath.Join(p.CacheDir, hexDigest)
+	if requireFull {
+		if _, err := os.Stat(filepath.Join(dir, fullCacheMarkerFile)); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, false, nil
+			}
+			return nil, false, fmt.Errorf("stat cache marker %s: %w", digest, err)
+		}
+	}
+
 	rawManifest, err := os.ReadFile(filepath.Join(dir, manifestFileName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -348,8 +371,9 @@ func (p *Puller) GetCached(digest string) (*CachedArtifact, bool, error) {
 }
 
 // Fetch resolves ref to an immutable digest, checks the local digest-keyed
-// cache, and if missing pulls and unpacks all artifact layers (UI and
-// migrations) atomically into <CacheDir>/<sha256-hex>/.
+// cache, and if missing (or only assets-cached) pulls and unpacks all artifact
+// layers (UI, migrations, and runtime bundles) atomically into
+// <CacheDir>/<sha256-hex>/.
 func (p *Puller) Fetch(ctx context.Context, ref string, pullSecretBytes []byte) (*CachedArtifact, error) {
 	return p.fetch(ctx, ref, pullSecretBytes, true)
 }
@@ -373,7 +397,7 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 
 	// Fast offline path: digest references already carry the cache key.
 	if digestRef, ok := parsedRef.(name.Digest); ok {
-		cached, hit, cacheErr := p.GetCached(digestRef.DigestStr())
+		cached, hit, cacheErr := p.getCached(digestRef.DigestStr(), includeMigrations)
 		if cacheErr != nil {
 			return nil, cacheErr
 		}
@@ -399,7 +423,7 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 	}
 
 	// Cache hit after tag -> digest resolution: skip downloading any blobs.
-	if cached, hit, cacheErr := p.GetCached(digest); cacheErr != nil {
+	if cached, hit, cacheErr := p.getCached(digest, includeMigrations); cacheErr != nil {
 		return nil, cacheErr
 	} else if hit {
 		return cached, nil
@@ -449,21 +473,98 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 		return nil, err
 	}
 
+	if includeMigrations {
+		if err := os.WriteFile(filepath.Join(tmpDir, fullCacheMarkerFile), nil, 0o640); err != nil {
+			return nil, fmt.Errorf("write %s: %w", fullCacheMarkerFile, err)
+		}
+	}
+
 	finalDir := filepath.Join(p.CacheDir, hexDigest)
-	if err := os.Rename(tmpDir, finalDir); err != nil {
-		// Another concurrent Fetch may have committed the same immutable digest.
-		if cached, hit, cacheErr := p.GetCached(digest); cacheErr == nil && hit {
+	return p.commitDir(tmpDir, finalDir, digest, hexDigest, manifest, includeMigrations)
+}
+
+func (p *Puller) commitDir(
+	tmpDir string,
+	finalDir string,
+	digest string,
+	hexDigest string,
+	manifest *Manifest,
+	includeMigrations bool,
+) (*CachedArtifact, error) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	artifact := &CachedArtifact{
+		Digest:    digest,
+		Dir:       finalDir,
+		Manifest:  manifest,
+		Summaries: manifest.ToStatusSummaries(),
+	}
+
+	err := os.Rename(tmpDir, finalDir)
+	if err == nil {
+		return artifact, nil
+	}
+
+	if !includeMigrations {
+		// Another concurrent Fetch or FetchAssets may have committed the same
+		// immutable digest. Never overwrite an existing directory for an
+		// assets-only fetch.
+		if cached, hit, cacheErr := p.getCachedUnlocked(digest, false); cacheErr == nil && hit {
+			return cached, nil
+		}
+		// Retry once in case another process was mid-upgrade when we checked.
+		if retryErr := os.Rename(tmpDir, finalDir); retryErr == nil {
+			return artifact, nil
+		}
+		if cached, hit, cacheErr := p.getCachedUnlocked(digest, false); cacheErr == nil && hit {
 			return cached, nil
 		}
 		return nil, fmt.Errorf("commit cached artifact %s: %w", digest, err)
 	}
 
-	return &CachedArtifact{
-		Digest:    digest,
-		Dir:       finalDir,
-		Manifest:  manifest,
-		Summaries: manifest.ToStatusSummaries(),
-	}, nil
+	// Another concurrent full Fetch may already have committed the full artifact.
+	if cached, hit, cacheErr := p.getCachedUnlocked(digest, true); cacheErr == nil && hit {
+		return cached, nil
+	}
+
+	// Safely upgrade an existing assets-only cache directory into a full entry.
+	if err := p.upgradeCacheDir(tmpDir, finalDir, hexDigest); err != nil {
+		if cached, hit, cacheErr := p.getCachedUnlocked(digest, true); cacheErr == nil && hit {
+			return cached, nil
+		}
+		return nil, fmt.Errorf("commit cached artifact %s: %w", digest, err)
+	}
+
+	return artifact, nil
+}
+
+func (p *Puller) upgradeCacheDir(tmpDir, finalDir, hexDigest string) error {
+	backupParent, err := os.MkdirTemp(p.CacheDir, ".backup-"+hexDigest+"-*")
+	if err != nil {
+		return fmt.Errorf("create backup dir in %s: %w", p.CacheDir, err)
+	}
+	defer func() {
+		_ = os.RemoveAll(backupParent)
+	}()
+
+	backupDir := filepath.Join(backupParent, hexDigest)
+	if err := os.Rename(finalDir, backupDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return os.Rename(tmpDir, finalDir)
+		}
+		return fmt.Errorf("move existing cache dir aside: %w", err)
+	}
+
+	if err := os.Rename(tmpDir, finalDir); err != nil {
+		// Restore the previous assets-only cache directory if finalDir is still absent.
+		if _, statErr := os.Stat(finalDir); errors.Is(statErr, os.ErrNotExist) {
+			_ = os.Rename(backupDir, finalDir)
+		}
+		return fmt.Errorf("promote full cache dir: %w", err)
+	}
+
+	return nil
 }
 
 func (p *Puller) pullLayersIntoDir(
@@ -474,9 +575,9 @@ func (p *Puller) pullLayersIntoDir(
 	includeMigrations bool,
 ) error {
 	var (
-		hasUI          bool
-		hasMigrations  bool
-		seenRuntimes   = make(map[string]struct{})
+		hasUI         bool
+		hasMigrations bool
+		seenRuntimes  = make(map[string]struct{})
 	)
 
 	maxLayer := p.maxLayerBytes()
