@@ -117,7 +117,9 @@ func (w appWorkload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 			WithLivenessProbe(probe().WithPeriodSeconds(10).WithFailureThreshold(6))
 	}
 
-	pod := corev1ac.PodSpec().WithContainers(container)
+	pod := corev1ac.PodSpec().
+		WithAutomountServiceAccountToken(false).
+		WithContainers(container)
 	if w.pullSecret != "" {
 		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(w.pullSecret))
 	}

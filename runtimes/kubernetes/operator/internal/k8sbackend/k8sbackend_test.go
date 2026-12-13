@@ -41,10 +41,13 @@ func testRESTMapper() meta.RESTMapper {
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{
 		{Group: "", Version: "v1"},
 		{Group: "apps", Version: "v1"},
+		{Group: "batch", Version: "v1"},
 		{Group: "rbac.authorization.k8s.io", Version: "v1"},
 		{Group: "postgresql.cnpg.io", Version: "v1"},
 		{Group: "example.io", Version: "v1"},
 	})
+	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Pod"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ReplicationController"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Service"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Secret"}, meta.RESTScopeNamespace)
@@ -52,6 +55,10 @@ func testRESTMapper() meta.RESTMapper {
 	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ServiceAccount"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "StatefulSet"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSet"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "DaemonSet"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Group: "batch", Version: "v1", Kind: "Job"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Group: "batch", Version: "v1", Kind: "CronJob"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}, meta.RESTScopeNamespace)
 	mapper.Add(schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}, meta.RESTScopeRoot)
 	mapper.Add(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}, meta.RESTScopeNamespace)
@@ -247,6 +254,266 @@ func TestSecurityGuard(t *testing.T) {
 			}),
 			allowedBuiltInGVKs: []string{"v1/ServiceAccount"},
 			wantErr:            "forbidden",
+		},
+		{
+			name: "rejects automountServiceAccountToken=true",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"automountServiceAccountToken": true},
+					},
+				},
+			}),
+			wantErr: "automountServiceAccountToken=true",
+		},
+		{
+			name: "allows automountServiceAccountToken=false and default serviceAccountName",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "StatefulSet",
+				"metadata":   map[string]any{"name": "valkey"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"automountServiceAccountToken": false,
+							"serviceAccountName":           "default",
+							"containers": []any{map[string]any{
+								"name":  "valkey",
+								"image": "valkey/valkey:8.1-alpine",
+								"ports": []any{map[string]any{"containerPort": int64(6379), "hostPort": int64(0)}},
+								"securityContext": map[string]any{
+									"procMount": "Default",
+									"capabilities": map[string]any{
+										"drop": []any{"ALL"},
+										"add":  []any{"NET_BIND_SERVICE"},
+									},
+								},
+							}},
+						},
+					},
+				},
+			}),
+		},
+		{
+			name: "rejects custom serviceAccountName",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"serviceAccountName": "admin-sa",
+						},
+					},
+				},
+			}),
+			wantErr: "serviceAccountName",
+		},
+		{
+			name: "rejects custom deprecated serviceAccount",
+			obj: makeObj(map[string]any{
+				"apiVersion": "batch/v1",
+				"kind":       "Job",
+				"metadata":   map[string]any{"name": "migrate"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"serviceAccount": "cluster-admin",
+						},
+					},
+				},
+			}),
+			wantErr: "serviceAccount",
+		},
+		{
+			name: "rejects hostPort as int64 on container",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":  "web",
+								"ports": []any{map[string]any{"containerPort": int64(8080), "hostPort": int64(80)}},
+							}},
+						},
+					},
+				},
+			}),
+			wantErr: "hostPort",
+		},
+		{
+			name: "rejects hostPort as float64 on initContainer",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"initContainers": []any{map[string]any{
+								"name":  "init",
+								"ports": []any{map[string]any{"hostPort": float64(443)}},
+							}},
+						},
+					},
+				},
+			}),
+			wantErr: "hostPort",
+		},
+		{
+			name: "rejects hostPort as json.Number",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":  "web",
+								"ports": []any{map[string]any{"hostPort": json.Number("9000")}},
+							}},
+						},
+					},
+				},
+			}),
+			wantErr: "hostPort",
+		},
+		{
+			name: "rejects procMount=Unmasked",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":            "web",
+								"securityContext": map[string]any{"procMount": "Unmasked"},
+							}},
+						},
+					},
+				},
+			}),
+			wantErr: "procMount",
+		},
+		{
+			name: "rejects SYS_ADMIN in capabilities.add",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name": "web",
+								"securityContext": map[string]any{
+									"capabilities": map[string]any{
+										"add": []any{"SYS_ADMIN"},
+									},
+								},
+							}},
+						},
+					},
+				},
+			}),
+			wantErr: "SYS_ADMIN",
+		},
+		{
+			name: "rejects ALL in capabilities.add on CronJob",
+			obj: makeObj(map[string]any{
+				"apiVersion": "batch/v1",
+				"kind":       "CronJob",
+				"metadata":   map[string]any{"name": "nightly"},
+				"spec": map[string]any{
+					"jobTemplate": map[string]any{
+						"spec": map[string]any{
+							"template": map[string]any{
+								"spec": map[string]any{
+									"containers": []any{map[string]any{
+										"name": "job",
+										"securityContext": map[string]any{
+											"capabilities": map[string]any{
+												"add": []any{"ALL"},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				},
+			}),
+			wantErr: "ALL",
+		},
+		{
+			name: "rejects CAP_NET_BIND_SERVICE in capabilities.add",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name": "web",
+								"securityContext": map[string]any{
+									"capabilities": map[string]any{
+										"add": []any{"CAP_NET_BIND_SERVICE"},
+									},
+								},
+							}},
+						},
+					},
+				},
+			}),
+			wantErr: "CAP_NET_BIND_SERVICE",
+		},
+		{
+			name: "enforces PodSpec guard on ReplicaSet and Pod",
+			obj: makeObj(map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "ReplicaSet",
+				"metadata":   map[string]any{"name": "rs"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"serviceAccountName": "privileged-sa",
+						},
+					},
+				},
+			}),
+			allowedBuiltInGVKs: []string{"apps/v1/ReplicaSet"},
+			wantErr:            "serviceAccountName",
+		},
+		{
+			name: "enforces PodSpec guard on bare Pod",
+			obj: makeObj(map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Pod",
+				"metadata":   map[string]any{"name": "bare"},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name": "c",
+						"securityContext": map[string]any{
+							"capabilities": map[string]any{
+								"add": []any{"NET_ADMIN"},
+							},
+						},
+					}},
+				},
+			}),
+			allowedBuiltInGVKs: []string{"v1/Pod"},
+			wantErr:            "NET_ADMIN",
 		},
 	}
 
@@ -799,4 +1066,214 @@ func TestReconcileCoreResourceCNPG(t *testing.T) {
 			t.Fatal("injected ConfigMap should not have been created")
 		}
 	})
+}
+
+func TestPrepareObjectForApplyDisablesAutomountServiceAccountToken(t *testing.T) {
+	t.Parallel()
+
+	scheme := testScheme(t)
+	inst := &v1alpha1.Instance{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app",
+			Namespace: "demo-prod",
+			UID:       types.UID("inst-uid-automount"),
+		},
+	}
+	labels := map[string]string{"app.kubernetes.io/managed-by": "moonrake"}
+
+	cases := []struct {
+		name      string
+		obj       map[string]any
+		fieldPath []string
+	}{
+		{
+			name: "Pod",
+			obj: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Pod",
+				"metadata":   map[string]any{"name": "app"},
+				"spec":       map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+			},
+			fieldPath: []string{"spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "Deployment",
+			obj: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "template", "spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "StatefulSet",
+			obj: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "StatefulSet",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "template", "spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "ReplicaSet",
+			obj: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "ReplicaSet",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "template", "spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "ReplicationController",
+			obj: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ReplicationController",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "template", "spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "DaemonSet",
+			obj: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "DaemonSet",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "template", "spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "Job",
+			obj: map[string]any{
+				"apiVersion": "batch/v1",
+				"kind":       "Job",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "template", "spec", "automountServiceAccountToken"},
+		},
+		{
+			name: "CronJob",
+			obj: map[string]any{
+				"apiVersion": "batch/v1",
+				"kind":       "CronJob",
+				"metadata":   map[string]any{"name": "app"},
+				"spec": map[string]any{
+					"jobTemplate": map[string]any{
+						"spec": map[string]any{
+							"template": map[string]any{
+								"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "nginx"}}},
+							},
+						},
+					},
+				},
+			},
+			fieldPath: []string{"spec", "jobTemplate", "spec", "template", "spec", "automountServiceAccountToken"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &unstructured.Unstructured{Object: tc.obj}
+			if err := prepareObjectForApply(u, inst, scheme, labels); err != nil {
+				t.Fatalf("prepareObjectForApply(%s): %v", tc.name, err)
+			}
+			val, found, err := unstructured.NestedBool(u.Object, tc.fieldPath...)
+			if err != nil {
+				t.Fatalf("NestedBool(%v): %v", tc.fieldPath, err)
+			}
+			if !found || val {
+				t.Fatalf("%s automountServiceAccountToken = (%v, found=%v), want (false, found=true)", tc.name, val, found)
+			}
+		})
+	}
+}
+
+func TestReconcileInjectsAutomountServiceAccountTokenFalse(t *testing.T) {
+	t.Parallel()
+
+	scheme := testScheme(t)
+	mapper := testRESTMapper()
+	inst := &v1alpha1.Instance{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "web",
+			Namespace: "demo-prod",
+			UID:       types.UID("inst-uid-web"),
+		},
+		Spec: v1alpha1.InstanceSpec{Component: "web"},
+	}
+	comp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "demo"},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst).Build()
+
+	_, err := Reconcile(context.Background(), ReconcileArgs{
+		Client:      c,
+		APIReader:   c,
+		Scheme:      scheme,
+		RESTMapper:  mapper,
+		Instance:    inst,
+		Component:   comp,
+		Environment: "prod",
+		Project:     "demo",
+		Plugin:      "demo",
+		InlineName:  "web-deploy",
+		InlineYAML: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27
+`,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var deploy appsv1.Deployment
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "web"}, &deploy); err != nil {
+		t.Fatalf("get Deployment: %v", err)
+	}
+	if deploy.Spec.Template.Spec.AutomountServiceAccountToken == nil || *deploy.Spec.Template.Spec.AutomountServiceAccountToken {
+		t.Fatalf("Deployment AutomountServiceAccountToken = %v, want false", deploy.Spec.Template.Spec.AutomountServiceAccountToken)
+	}
 }

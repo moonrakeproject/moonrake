@@ -25,7 +25,7 @@ export const meilisearch = defineComponent({
       settings: meilisearchHelmSettings,
       values: {
         fullnameOverride: "{{ .instance }}",
-        serviceAccount: { create: false },
+        serviceAccount: { create: false, name: "default" },
         image: {
           tag: "v{{ .settings.version }}",
         },

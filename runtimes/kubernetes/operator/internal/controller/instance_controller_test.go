@@ -191,6 +191,9 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		if d.Labels[v1alpha1.LabelProject] != "trk" || d.Labels[v1alpha1.LabelEnvironment] != "staging" {
 			t.Errorf("deployment labels = %v", d.Labels)
 		}
+		if ptr.Deref(d.Spec.Template.Spec.AutomountServiceAccountToken, true) {
+			t.Errorf("deployment automountServiceAccountToken = %v, want false", d.Spec.Template.Spec.AutomountServiceAccountToken)
+		}
 	})
 
 	t.Run("internal service and outputs", func(t *testing.T) {

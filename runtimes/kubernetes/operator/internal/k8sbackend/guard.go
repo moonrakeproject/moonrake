@@ -1,6 +1,7 @@
 package k8sbackend
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -181,7 +182,7 @@ func extractPodSpec(obj *unstructured.Unstructured) (map[string]any, bool) {
 	case "Pod":
 		spec, ok, _ := unstructured.NestedMap(obj.Object, "spec")
 		return spec, ok
-	case "Deployment", "StatefulSet", "DaemonSet", "Job":
+	case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "DaemonSet", "Job":
 		spec, ok, _ := unstructured.NestedMap(obj.Object, "spec", "template", "spec")
 		return spec, ok
 	case "CronJob":
@@ -200,6 +201,17 @@ func validatePodSpec(kind, name string, podSpec map[string]any) error {
 	}
 	if v, ok := podSpec["automountServiceAccountToken"].(bool); ok && v {
 		return fmt.Errorf("%s %q sets forbidden automountServiceAccountToken=true", kind, name)
+	}
+	for _, saField := range []string{"serviceAccountName", "serviceAccount"} {
+		if raw, exists := podSpec[saField]; exists && raw != nil {
+			sa, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("%s %q sets invalid pod field %s", kind, name, saField)
+			}
+			if trimmed := strings.TrimSpace(sa); trimmed != "" && sa != "default" {
+				return fmt.Errorf("%s %q sets forbidden pod field %s=%q", kind, name, saField, sa)
+			}
+		}
 	}
 	if vols, ok := podSpec["volumes"].([]any); ok {
 		for _, raw := range vols {
@@ -222,14 +234,105 @@ func validatePodSpec(kind, name string, podSpec map[string]any) error {
 			if !ok {
 				continue
 			}
-			sc, ok := cm["securityContext"].(map[string]any)
-			if !ok {
-				continue
-			}
-			if priv, ok := sc["privileged"].(bool); ok && priv {
-				return fmt.Errorf("%s %q sets forbidden privileged=true on container %v", kind, name, cm["name"])
+			if err := validateContainerSpec(kind, name, cm); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func validateContainerSpec(kind, name string, cm map[string]any) error {
+	containerName := cm["name"]
+	if rawPorts, exists := cm["ports"]; exists && rawPorts != nil {
+		ports, ok := rawPorts.([]any)
+		if !ok {
+			return fmt.Errorf("%s %q sets invalid ports on container %v", kind, name, containerName)
+		}
+		for _, rawPort := range ports {
+			pm, ok := rawPort.(map[string]any)
+			if !ok {
+				continue
+			}
+			if hp, exists := pm["hostPort"]; exists && hasForbiddenHostPort(hp) {
+				return fmt.Errorf("%s %q sets forbidden hostPort=%v on container %v", kind, name, hp, containerName)
+			}
+		}
+	}
+
+	rawSC, exists := cm["securityContext"]
+	if !exists || rawSC == nil {
+		return nil
+	}
+	sc, ok := rawSC.(map[string]any)
+	if !ok {
+		return fmt.Errorf("%s %q sets invalid securityContext on container %v", kind, name, containerName)
+	}
+	if priv, ok := sc["privileged"].(bool); ok && priv {
+		return fmt.Errorf("%s %q sets forbidden privileged=true on container %v", kind, name, containerName)
+	}
+	if rawProcMount, exists := sc["procMount"]; exists && rawProcMount != nil {
+		pm, ok := rawProcMount.(string)
+		if !ok {
+			return fmt.Errorf("%s %q sets invalid procMount on container %v", kind, name, containerName)
+		}
+		if trimmed := strings.TrimSpace(pm); trimmed != "" && pm != "Default" {
+			return fmt.Errorf("%s %q sets forbidden procMount=%q on container %v", kind, name, pm, containerName)
+		}
+	}
+	if rawCaps, exists := sc["capabilities"]; exists && rawCaps != nil {
+		caps, ok := rawCaps.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s %q sets invalid capabilities on container %v", kind, name, containerName)
+		}
+		if rawAdd, exists := caps["add"]; exists && rawAdd != nil {
+			addList, ok := rawAdd.([]any)
+			if !ok {
+				return fmt.Errorf("%s %q sets invalid capabilities.add on container %v", kind, name, containerName)
+			}
+			for _, rawCap := range addList {
+				capStr, ok := rawCap.(string)
+				if !ok {
+					return fmt.Errorf("%s %q sets invalid capability in capabilities.add on container %v", kind, name, containerName)
+				}
+				if strings.ToUpper(strings.TrimSpace(capStr)) != "NET_BIND_SERVICE" {
+					return fmt.Errorf("%s %q sets forbidden capability %q in capabilities.add on container %v", kind, name, capStr, containerName)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func hasForbiddenHostPort(v any) bool {
+	switch n := v.(type) {
+	case nil:
+		return false
+	case int:
+		return n != 0
+	case int32:
+		return n != 0
+	case int64:
+		return n != 0
+	case uint:
+		return n != 0
+	case uint32:
+		return n != 0
+	case uint64:
+		return n != 0
+	case float32:
+		return n != 0
+	case float64:
+		return n != 0
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i != 0
+		}
+		if f, err := n.Float64(); err == nil {
+			return f != 0
+		}
+		return true
+	default:
+		return true
+	}
 }
