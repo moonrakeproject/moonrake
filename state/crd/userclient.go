@@ -262,13 +262,15 @@ func (f *ClientFactory) ForContext(ctx context.Context) (*UserClient, error) {
 // ForIdentity returns cached or newly constructed Kubernetes clients for id.
 // In impersonation mode it impersonates id with the backend ServiceAccount; in
 // tokenForwarding mode it forwards the OIDC ID token from ctx and rejects
-// non-OIDC sessions with ErrTokenForwardingRequiresSSO.
+// non-OIDC sessions with ErrTokenForwardingRequiresSSO. Unrecognized auth modes
+// fail closed with an error.
 func (f *ClientFactory) ForIdentity(ctx context.Context, id spec.Identity) (*UserClient, error) {
 	mode, err := f.currentAuthMode(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read kube auth mode: %w", err)
 	}
-	if mode == AuthModeTokenForwarding {
+	switch mode {
+	case AuthModeTokenForwarding:
 		if id.Method != "oidc" {
 			return nil, ErrTokenForwardingRequiresSSO
 		}
@@ -277,6 +279,10 @@ func (f *ClientFactory) ForIdentity(ctx context.Context, id spec.Identity) (*Use
 			return nil, ErrTokenForwardingRequiresSSO
 		}
 		return f.ForBearerToken(rawToken)
+	case AuthModeImpersonation:
+		// proceed with ServiceAccount impersonation below
+	default:
+		return nil, fmt.Errorf("crd: unsupported kube auth mode %q", mode)
 	}
 
 	if err := ValidateIdentity(id); err != nil {

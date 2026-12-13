@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DefinedPanel } from "@moonrake/plugin";
 import type { ComponentType } from "react";
-import type { Component, Plugin } from "../src/lib/api/types.ts";
+import type { Component, EnvVar, Plugin } from "../src/lib/api/types.ts";
 import { pluginPanels } from "../src/lib/plugins/panels.ts";
 import { preferences, type StorageLike } from "../src/lib/preferences-store.ts";
 
@@ -700,4 +700,284 @@ test("resolveDrawerPluginPanels keeps degraded and disabled plugin panels reacha
     fallbackResolved.visibleComponentPanels[0]?.panel.title,
     "Plugin disabled",
   );
+});
+
+test("resolvePluginAssetUrl builds encoded URLs for valid paths and rejects traversal segments", () => {
+  const plugin = makePlugin();
+
+  // Valid simple, nested, leading-slash, dot-in-filename, and special-char paths
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "entry.js"),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/entry.js",
+  );
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "assets/chunks/panel.v1.js"),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/assets/chunks/panel.v1.js",
+  );
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "///assets//entry.js"),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/assets/entry.js",
+  );
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "  assets/my panel.js  "),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/assets/my%20panel.js",
+  );
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "assets/a..b.js"),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/assets/a..b.js",
+  );
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "assets/.hidden.js"),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/assets/.hidden.js",
+  );
+  // Encoded query/fragment/percent characters cannot inject URL syntax or dot segments
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(plugin, "assets/%2e%2e/a?b#c.js"),
+    "/api/plugins/postgres/sha256:abcdef1234567890/ui/assets/%252e%252e/a%3Fb%23c.js",
+  );
+
+  // Dev tunnel plugin uses "dev" digest segment
+  const devPlugin = makePlugin({
+    name: "dev-pg",
+    dev: true,
+    status: {
+      phase: "Ready",
+      resolvedDigest: "dev",
+      uiEntry: "entry.js",
+    },
+  });
+  assert.equal(
+    pluginPanels.resolvePluginAssetUrl(devPlugin, "chunks/panel.js"),
+    "/api/plugins/dev-pg/dev/ui/chunks/panel.js",
+  );
+
+  // Empty, whitespace, slash-only, dot, parent, backslash, and NUL paths are rejected
+  const invalidPaths = [
+    "",
+    "   ",
+    "/",
+    "///",
+    ".",
+    "..",
+    "./entry.js",
+    "../entry.js",
+    "/../entry.js",
+    "/./entry.js",
+    "assets/./entry.js",
+    "assets/../entry.js",
+    "assets/..",
+    "assets/.",
+    "../../api/admin",
+    "..\\entry.js",
+    "assets\\entry.js",
+    "assets/..\\secret.js",
+    "\\entry.js",
+    "entry.js\0.png",
+  ];
+  for (const invalidPath of invalidPaths) {
+    assert.equal(
+      pluginPanels.resolvePluginAssetUrl(plugin, invalidPath),
+      null,
+      `expected ${JSON.stringify(invalidPath)} to be rejected`,
+    );
+  }
+
+  // Unsafe plugin names and digest segments are also rejected
+  for (const badName of ["", "   ", ".", "..", "a/b", "a\\b", "pg\0x"]) {
+    assert.equal(
+      pluginPanels.resolvePluginAssetUrl(
+        makePlugin({ name: badName }),
+        "entry.js",
+      ),
+      null,
+      `expected plugin name ${JSON.stringify(badName)} to be rejected`,
+    );
+  }
+
+  for (const badDigest of [
+    "",
+    "   ",
+    ".",
+    "..",
+    "sha256:abc/../def",
+    "sha256:abc\\def",
+    "sha256:abc\0def",
+  ]) {
+    assert.equal(
+      pluginPanels.resolvePluginAssetUrl(
+        makePlugin({
+          status: {
+            phase: "Ready",
+            resolvedDigest: badDigest,
+            uiEntry: "entry.js",
+          },
+        }),
+        "entry.js",
+      ),
+      null,
+      `expected digest ${JSON.stringify(badDigest)} to be rejected`,
+    );
+  }
+});
+
+test("loadPluginEntry skips dynamic import when uiEntry contains traversal segments", async () => {
+  let importCalled = false;
+  let beforeImportCalled = false;
+
+  const maliciousPlugin = makePlugin({
+    status: {
+      phase: "Ready",
+      resolvedDigest: "sha256:abcdef1234567890",
+      uiEntry: "../../../../api/session",
+    },
+  });
+
+  assert.equal(pluginPanels.resolvePluginEntryUrl(maliciousPlugin), null);
+  assert.equal(pluginPanels.getPluginEntryCacheKey(maliciousPlugin), null);
+
+  const panels = await pluginPanels.loadPluginEntry({
+    plugin: maliciousPlugin,
+    cache: new Map(),
+    resolvedCache: new Map(),
+    beforeImport: () => {
+      beforeImportCalled = true;
+    },
+    importer: async () => {
+      importCalled = true;
+      return { default: [] };
+    },
+  });
+
+  assert.deepEqual(panels, []);
+  assert.equal(beforeImportCalled, false);
+  assert.equal(importCalled, false);
+});
+
+test("resolveComponentVariables layers scopes in precedence order and supports empty string overrides", () => {
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "APP_NAME", value: "demo" },
+      { name: "LOG_LEVEL", value: "info" },
+      { name: "FEATURE_FLAG", value: "enabled" },
+      { name: "", value: "ignored" },
+    ],
+    envVariables: [
+      { name: "LOG_LEVEL", value: "warn" },
+      { name: "ENV_ONLY", value: "prod" },
+    ],
+    componentEnv: [
+      { name: "LOG_LEVEL", value: "debug" },
+      { name: "FEATURE_FLAG", value: "" },
+      { name: "COMP_ONLY", value: "api" },
+    ],
+    instanceEnv: [
+      { name: "LOG_LEVEL", value: "error" },
+      { name: "INST_ONLY", value: "blue" },
+    ],
+  });
+
+  assert.deepEqual(vars, {
+    APP_NAME: "demo",
+    LOG_LEVEL: "error",
+    FEATURE_FLAG: "",
+    ENV_ONLY: "prod",
+    COMP_ONLY: "api",
+    INST_ONLY: "blue",
+  });
+  assert.equal(Object.hasOwn(vars, ""), false);
+});
+
+test("resolveComponentVariables removes shadowed plain values when overridden by valueFrom", () => {
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "API_KEY", value: "dev-plain-key" },
+      { name: "DB_HOST", value: "localhost" },
+      { name: "KEEP_ME", value: "still-here" },
+    ],
+    envVariables: [{ name: "TOKEN", value: "env-plain-token" }],
+    componentEnv: [
+      {
+        name: "API_KEY",
+        valueFrom: { secretRef: { name: "app-secrets", key: "api-key" } },
+      },
+      {
+        name: "DB_HOST",
+        valueFrom: { componentRef: { name: "postgres", output: "host" } },
+      },
+      {
+        name: "UNSET_REF",
+        valueFrom: { secretRef: { name: "other", key: "k" } },
+      },
+    ],
+    instanceEnv: [
+      {
+        name: "TOKEN",
+        valueFrom: { secretRef: { name: "prod-secrets", key: "token" } },
+      },
+    ],
+  });
+
+  assert.deepEqual(vars, {
+    KEEP_ME: "still-here",
+  });
+  assert.equal(Object.hasOwn(vars, "API_KEY"), false);
+  assert.equal(Object.hasOwn(vars, "DB_HOST"), false);
+  assert.equal(Object.hasOwn(vars, "TOKEN"), false);
+  assert.equal(Object.hasOwn(vars, "UNSET_REF"), false);
+});
+
+test("resolveComponentVariables restores plain value when a higher scope overrides valueFrom", () => {
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "API_KEY", value: "project-default" },
+      { name: "DB_URL", value: "postgres://project" },
+    ],
+    componentEnv: [
+      {
+        name: "API_KEY",
+        valueFrom: { secretRef: { name: "comp-secret", key: "api-key" } },
+      },
+      {
+        name: "DB_URL",
+        valueFrom: { componentRef: { name: "db", output: "internalUrl" } },
+      },
+      {
+        name: "OPTIONAL_FLAG",
+        valueFrom: { secretRef: { name: "comp-secret", key: "flag" } },
+      },
+    ],
+    instanceEnv: [
+      { name: "API_KEY", value: "instance-plain-override" },
+      { name: "OPTIONAL_FLAG", value: "" },
+    ],
+  });
+
+  assert.deepEqual(vars, {
+    API_KEY: "instance-plain-override",
+    OPTIONAL_FLAG: "",
+  });
+  assert.equal(Object.hasOwn(vars, "DB_URL"), false);
+});
+
+test("resolveComponentVariables prefers valueFrom deletion even if value is also present", () => {
+  const malformedEmpty: EnvVar = {
+    name: "SECRET_WITH_EMPTY_VALUE",
+    value: "",
+    valueFrom: { secretRef: { name: "sec", key: "k" } },
+  };
+  const malformedNonEmpty: EnvVar = {
+    name: "REF_WITH_STALE_VALUE",
+    value: "stale",
+    valueFrom: { componentRef: { name: "db", output: "host" } },
+  };
+
+  const vars = pluginPanels.resolveComponentVariables({
+    projectVariables: [
+      { name: "SECRET_WITH_EMPTY_VALUE", value: "plain-1" },
+      { name: "REF_WITH_STALE_VALUE", value: "plain-2" },
+    ],
+    instanceEnv: [malformedEmpty, malformedNonEmpty],
+  });
+
+  assert.deepEqual(vars, {});
 });

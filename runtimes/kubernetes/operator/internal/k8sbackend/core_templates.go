@@ -4,7 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
 	"strconv"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	coreworkload "github.com/moonrakeproject/moonrake/packages/core/workload"
@@ -86,31 +91,112 @@ func ReconcileCoreResource(ctx context.Context, args ReconcileCoreResourceArgs) 
 	}
 }
 
-const cnpgClusterTemplate = `apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: {{ .instance }}
-spec:
-  instances: 1
-  imageName: ghcr.io/cloudnative-pg/postgresql:{{ .resource.version }}
-  bootstrap:
-    initdb:
-      database: {{ .resource.database }}
-      owner: {{ .resource.username }}
-  postgresql:
-    parameters:
-      max_connections: "{{ .resource.maxConnections }}"
-      shared_buffers: "{{ .resource.sharedBuffers }}"
-  storage:
-    size: {{ .resource.storageSize }}
-  resources:
-    requests:
-      cpu: {{ .resource.cpu }}
-      memory: {{ .resource.memory }}
-    limits:
-      cpu: {{ .resource.cpu }}
-      memory: {{ .resource.memory }}
-`
+var (
+	// validImageTagPart matches valid OCI image tag values (no newlines, colons,
+	// whitespace, or registry/digest escapes).
+	validImageTagPart = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	// validPGIdent matches safe PostgreSQL database and role identifiers.
+	validPGIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,62}$`)
+	// validPGMemory matches valid PostgreSQL memory parameter values (e.g. 256MB, 1GB, 128kB, 16384).
+	validPGMemory = regexp.MustCompile(`^(?i:[1-9][0-9]{0,9}(?:[kmgt]?b)?)$`)
+)
+
+// renderCNPGClusterJSON validates database inputs and serializes a CloudNativePG
+// Cluster manifest as JSON (which is valid YAML and immune to YAML injection).
+func renderCNPGClusterJSON(instanceName string, db *coreworkload.RenderedDatabase) (string, error) {
+	if strings.TrimSpace(instanceName) == "" {
+		return "", fmt.Errorf("instance name is required")
+	}
+	if db == nil {
+		return "", fmt.Errorf("database configuration is required")
+	}
+	if !validImageTagPart.MatchString(db.Version) {
+		return "", fmt.Errorf("invalid postgres version %q", db.Version)
+	}
+	if !validPGIdent.MatchString(db.Database) {
+		return "", fmt.Errorf("invalid postgres database name %q", db.Database)
+	}
+	if !validPGIdent.MatchString(db.Username) {
+		return "", fmt.Errorf("invalid postgres username %q", db.Username)
+	}
+	if db.MaxConnections < 0 {
+		return "", fmt.Errorf("invalid postgres maxConnections %d", db.MaxConnections)
+	}
+	if db.SharedBuffers != "" && !validPGMemory.MatchString(db.SharedBuffers) {
+		return "", fmt.Errorf("invalid postgres sharedBuffers %q", db.SharedBuffers)
+	}
+
+	storageQty, err := resource.ParseQuantity(db.StorageSize)
+	if err != nil {
+		return "", fmt.Errorf("invalid storageSize %q: %w", db.StorageSize, err)
+	}
+	if storageQty.Sign() <= 0 {
+		return "", fmt.Errorf("invalid storageSize %q: must be positive", db.StorageSize)
+	}
+
+	resources := map[string]any{}
+	for _, q := range []struct {
+		name string
+		val  string
+	}{
+		{name: "cpu", val: db.CPU},
+		{name: "memory", val: db.Memory},
+	} {
+		if q.val == "" {
+			continue
+		}
+		parsed, parseErr := resource.ParseQuantity(q.val)
+		if parseErr != nil {
+			return "", fmt.Errorf("invalid %s %q: %w", q.name, q.val, parseErr)
+		}
+		if parsed.Sign() <= 0 {
+			return "", fmt.Errorf("invalid %s %q: must be positive", q.name, q.val)
+		}
+		resources[q.name] = q.val
+	}
+
+	params := map[string]any{
+		"max_connections": strconv.Itoa(int(db.MaxConnections)),
+	}
+	if db.SharedBuffers != "" {
+		params["shared_buffers"] = db.SharedBuffers
+	}
+
+	spec := map[string]any{
+		"instances": 1,
+		"imageName": "ghcr.io/cloudnative-pg/postgresql:" + db.Version,
+		"bootstrap": map[string]any{
+			"initdb": map[string]any{
+				"database": db.Database,
+				"owner":    db.Username,
+			},
+		},
+		"postgresql": map[string]any{
+			"parameters": params,
+		},
+		"storage": map[string]any{
+			"size": db.StorageSize,
+		},
+	}
+	if len(resources) > 0 {
+		spec["resources"] = map[string]any{
+			"requests": resources,
+			"limits":   maps.Clone(resources),
+		}
+	}
+
+	cluster := map[string]any{
+		"apiVersion": "postgresql.cnpg.io/v1",
+		"kind":       "Cluster",
+		"metadata":   map[string]any{"name": instanceName},
+		"spec":       spec,
+	}
+	raw, err := json.Marshal(cluster)
+	if err != nil {
+		return "", fmt.Errorf("marshal CNPG Cluster: %w", err)
+	}
+	return string(raw), nil
+}
 
 func reconcileDatabaseResource(
 	ctx context.Context,
@@ -121,6 +207,10 @@ func reconcileDatabaseResource(
 	serviceHost := fmt.Sprintf("%s.%s.svc", args.Instance.Name, args.Instance.Namespace)
 
 	if provider == "cnpg" {
+		clusterJSON, err := renderCNPGClusterJSON(args.Instance.Name, db)
+		if err != nil {
+			return nil, fmt.Errorf("render CNPG cluster: %w", err)
+		}
 		cnpgHost := fmt.Sprintf("%s-rw.%s.svc", args.Instance.Name, args.Instance.Namespace)
 		// Extract password & url from CNPG's <instance>-app Secret, then render
 		// canonical outputs so plugin actions and downstream ${{ db.DATABASE_URL }}
@@ -143,24 +233,13 @@ func reconcileDatabaseResource(
 		}
 		applierArgs := args.ReconcileArgs
 		applierArgs.InlineName = "core-database-cnpg"
-		applierArgs.InlineYAML = cnpgClusterTemplate
-		applierArgs.AllowBuiltIn = true
+		applierArgs.InlineYAML = clusterJSON
+		applierArgs.AllowedBuiltInGVKs = []string{"postgresql.cnpg.io/v1/Cluster"}
 		applierArgs.Config = &Config{
 			Type: TypeManifests,
 			PodSelector: map[string]string{
 				"cnpg.io/cluster": "{{ .instance }}",
 			},
-		}
-		applierArgs.ResourceData = map[string]any{
-			"engine":         db.Engine,
-			"version":        db.Version,
-			"database":       db.Database,
-			"username":       db.Username,
-			"storageSize":    db.StorageSize,
-			"cpu":            db.CPU,
-			"memory":         db.Memory,
-			"maxConnections": db.MaxConnections,
-			"sharedBuffers":  db.SharedBuffers,
 		}
 		applierArgs.Outputs = extractOutputs
 
@@ -328,8 +407,6 @@ func reconcileObjectStorageResource(
 		Image: fmt.Sprintf("chrislusf/seaweedfs:%s", obj.Version),
 		Ports: []oci.WorkloadPort{
 			{Name: "s3", Port: oci.StringOrInt(portStr)},
-			{Name: "master", Port: "9333"},
-			{Name: "filer", Port: "8888"},
 		},
 		Secrets: map[string]oci.WorkloadSecretSpec{
 			"accessKeyId":     {Generate: oci.SecretGenerateAlphanumeric, Length: 20},
@@ -391,12 +468,6 @@ func reconcileWorkloadBackedCoreResource(
 	wSpec oci.WorkloadSpec,
 	buildFacts func(secrets map[string]string, routeURL string) (map[string]string, map[string]bool),
 ) (*ReconcileResult, error) {
-	labels := workload.Labels(args.Project, args.Environment, args.Component.Name, args.Instance.Name, args.Plugin)
-	secretsMap, err := reconcileSecrets(ctx, args.ReconcileArgs, labels, wSpec.Secrets)
-	if err != nil {
-		return nil, err
-	}
-
 	wRes, err := workload.Reconcile(ctx, workload.ReconcileArgs{
 		Client:      args.Client,
 		APIReader:   args.APIReader,
@@ -417,14 +488,14 @@ func reconcileWorkloadBackedCoreResource(
 	}
 
 	serviceHost := fmt.Sprintf("%s.%s.svc", args.Instance.Name, args.Instance.Namespace)
-	facts, sensitiveKeys := buildFacts(secretsMap, wRes.URL)
+	facts, sensitiveKeys := buildFacts(wRes.Secrets, wRes.URL)
 	baseData := baseTemplateData(args, serviceHost)
 	baseData["route"] = map[string]any{"url": wRes.URL}
 
 	coreOuts, err := coreworkload.RenderOutputsWithFacts(coreworkload.RenderOutputsWithFactsArgs{
 		Declared:              args.Outputs,
 		BaseData:              baseData,
-		Secrets:               secretsMap,
+		Secrets:               wRes.Secrets,
 		ResourceFacts:         facts,
 		SensitiveResourceKeys: sensitiveKeys,
 	})

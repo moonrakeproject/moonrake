@@ -384,6 +384,254 @@ func TestProxyTimeoutsAndCallerCancellation(t *testing.T) {
 	}
 }
 
+func TestProxyCallerContextExpiryAndCancelDoNotTripBreaker(t *testing.T) {
+	unblock := make(chan struct{})
+
+	const (
+		modeOK int32 = iota
+		modeBlock
+		modeFail
+	)
+	var mode atomic.Int32
+	inFlight := make(chan struct{}, 16)
+
+	svc := &mockPluginService{
+		invokeFn: func(_ context.Context, _ *connect.Request[pluginv1.InvokeActionRequest]) (*connect.Response[pluginv1.InvokeActionResponse], error) {
+			switch mode.Load() {
+			case modeFail:
+				return nil, connect.NewError(connect.CodeUnavailable, errors.New("backend down"))
+			case modeBlock:
+				select {
+				case inFlight <- struct{}{}:
+				default:
+				}
+				<-unblock
+				return connect.NewResponse(&pluginv1.InvokeActionResponse{ResultJson: `{"ok":true}`}), nil
+			default:
+				return connect.NewResponse(&pluginv1.InvokeActionResponse{ResultJson: `{"ok":true}`}), nil
+			}
+		},
+		streamFn: func(_ context.Context, _ *connect.Request[pluginv1.InvokeActionRequest], stream *connect.ServerStream[pluginv1.StreamActionResponse]) error {
+			if err := stream.Send(&pluginv1.StreamActionResponse{Event: "first", DataJson: `{"ok":true}`}); err != nil {
+				return err
+			}
+			select {
+			case inFlight <- struct{}{}:
+			default:
+			}
+			<-unblock
+			return nil
+		},
+	}
+	srv := startMockPluginServer(t, svc)
+	// Registered after startMockPluginServer so LIFO cleanup unblocks handlers before srv.Close waits.
+	t.Cleanup(func() { close(unblock) })
+
+	newClock := func() (func() time.Time, func(time.Duration)) {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		var mu sync.Mutex
+		return func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			}, func(d time.Duration) {
+				mu.Lock()
+				defer mu.Unlock()
+				now = now.Add(d)
+			}
+	}
+
+	drainInFlight := func() {
+		for {
+			select {
+			case <-inFlight:
+			default:
+				return
+			}
+		}
+	}
+
+	t.Run("caller deadline exceeded in-flight does not trip closed breaker", func(t *testing.T) {
+		mode.Store(modeBlock)
+		proxy := pluginrpc.NewProxy(nil, pluginrpc.Options{
+			UnaryTimeout:      2 * time.Second,
+			StreamTimeout:     2 * time.Second,
+			StreamIdleTimeout: 2 * time.Second,
+			FailureThreshold:  1,
+		})
+
+		// Exceed FailureThreshold with caller-deadline expirations on Invoke.
+		for range 2 {
+			parentCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+			_, err := proxy.Invoke(parentCtx, pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"})
+			cancel()
+			if err == nil {
+				t.Fatal("expected deadline error from Invoke, got nil")
+			}
+			if !errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("parentCtx.Err() = %v, want context.DeadlineExceeded", parentCtx.Err())
+			}
+			if errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+				t.Fatalf("caller deadline expiry must not wrap ErrPluginUnavailable: %v", err)
+			}
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateClosed {
+			t.Fatalf("state after caller Invoke deadline expirations = %s, want closed", state)
+		}
+
+		// Caller-deadline expiration during an active Stream must also keep breaker closed.
+		parentCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		err := proxy.Stream(parentCtx, pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "tail"}, nil)
+		cancel()
+		if err == nil {
+			t.Fatal("expected deadline error from Stream, got nil")
+		}
+		if !errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("parentCtx.Err() = %v, want context.DeadlineExceeded", parentCtx.Err())
+		}
+		if errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+			t.Fatalf("caller Stream deadline expiry must not wrap ErrPluginUnavailable: %v", err)
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateClosed {
+			t.Fatalf("state after caller Stream deadline expiration = %s, want closed", state)
+		}
+	})
+
+	t.Run("caller deadline exceeded releases half-open probe", func(t *testing.T) {
+		clock, advance := newClock()
+		proxy := pluginrpc.NewProxy(nil, pluginrpc.Options{
+			UnaryTimeout:     2 * time.Second,
+			FailureThreshold: 1,
+			Cooldown:         15 * time.Second,
+			Now:              clock,
+		})
+
+		// Trip breaker to open.
+		mode.Store(modeFail)
+		if _, err := proxy.Invoke(context.Background(), pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"}); !errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+			t.Fatalf("initial failure err = %v, want ErrPluginUnavailable", err)
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateOpen {
+			t.Fatalf("state after failure = %s, want open", state)
+		}
+
+		// Advance past cooldown -> half-open.
+		advance(15 * time.Second)
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateHalfOpen {
+			t.Fatalf("state after cooldown = %s, want half-open", state)
+		}
+
+		// Half-open probe whose caller deadline expires must release probe, not re-open.
+		mode.Store(modeBlock)
+		parentCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		_, err := proxy.Invoke(parentCtx, pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"})
+		cancel()
+		if err == nil {
+			t.Fatal("expected deadline error on half-open probe, got nil")
+		}
+		if !errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("parentCtx.Err() = %v, want context.DeadlineExceeded", parentCtx.Err())
+		}
+		if errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+			t.Fatalf("caller deadline expiry must not wrap ErrPluginUnavailable: %v", err)
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateHalfOpen {
+			t.Fatalf("state after caller deadline expiry on probe = %s, want half-open", state)
+		}
+
+		// Because ReleaseProbe ran, an immediate follow-up probe is admitted without waiting another cooldown.
+		mode.Store(modeOK)
+		res, err := proxy.Invoke(context.Background(), pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"})
+		if err != nil {
+			t.Fatalf("follow-up probe failed (probe was likely not released): %v", err)
+		}
+		if string(res) != `{"ok":true}` {
+			t.Fatalf("follow-up probe result = %s, want {\"ok\":true}", string(res))
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateClosed {
+			t.Fatalf("state after follow-up probe = %s, want closed", state)
+		}
+	})
+
+	t.Run("caller cancellation in-flight releases half-open probe", func(t *testing.T) {
+		clock, advance := newClock()
+		proxy := pluginrpc.NewProxy(nil, pluginrpc.Options{
+			UnaryTimeout:     2 * time.Second,
+			FailureThreshold: 1,
+			Cooldown:         15 * time.Second,
+			Now:              clock,
+		})
+
+		// Trip breaker to open, then advance to half-open.
+		mode.Store(modeFail)
+		if _, err := proxy.Invoke(context.Background(), pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"}); !errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+			t.Fatalf("initial failure err = %v, want ErrPluginUnavailable", err)
+		}
+		advance(15 * time.Second)
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateHalfOpen {
+			t.Fatalf("state after cooldown = %s, want half-open", state)
+		}
+
+		// Cancel parentCtx while the half-open probe is in-flight.
+		drainInFlight()
+		mode.Store(modeBlock)
+		parentCtx, cancel := context.WithCancel(context.Background())
+		go func() {
+			select {
+			case <-inFlight:
+				cancel()
+			case <-parentCtx.Done():
+			}
+		}()
+		_, err := proxy.Invoke(parentCtx, pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"})
+		cancel()
+		if err == nil {
+			t.Fatal("expected cancellation error on half-open probe, got nil")
+		}
+		if !errors.Is(parentCtx.Err(), context.Canceled) {
+			t.Fatalf("parentCtx.Err() = %v, want context.Canceled", parentCtx.Err())
+		}
+		if errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+			t.Fatalf("caller cancellation must not wrap ErrPluginUnavailable: %v", err)
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateHalfOpen {
+			t.Fatalf("state after caller cancel on probe = %s, want half-open", state)
+		}
+
+		// Follow-up probe is immediately admitted and closes the breaker.
+		mode.Store(modeOK)
+		if _, err := proxy.Invoke(context.Background(), pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"}); err != nil {
+			t.Fatalf("follow-up probe failed: %v", err)
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateClosed {
+			t.Fatalf("state after follow-up probe = %s, want closed", state)
+		}
+	})
+
+	t.Run("plugin RPC timeout with live parent deadline still trips breaker", func(t *testing.T) {
+		mode.Store(modeBlock)
+		proxy := pluginrpc.NewProxy(nil, pluginrpc.Options{
+			UnaryTimeout:     50 * time.Millisecond,
+			FailureThreshold: 1,
+		})
+
+		// Simulate an authenticated request whose session deadline is well in the future.
+		parentCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err := proxy.Invoke(parentCtx, pluginrpc.InvokeArgs{Plugin: "pg", Endpoint: srv.URL, Action: "query"})
+		if !errors.Is(err, pluginrpc.ErrPluginUnavailable) {
+			t.Fatalf("RPC timeout err = %v, want ErrPluginUnavailable", err)
+		}
+		if parentCtx.Err() != nil {
+			t.Fatalf("expected parentCtx to still be live, got %v", parentCtx.Err())
+		}
+		if state := proxy.BreakerState("pg"); state != pluginrpc.StateOpen {
+			t.Fatalf("state after plugin RPC timeout = %s, want open", state)
+		}
+	})
+}
+
 func TestProxyRejectsOversizedResponse(t *testing.T) {
 	huge := `"` + string(bytes.Repeat([]byte("a"), pluginrpc.DefaultMaxResponseBytes+1024)) + `"`
 	svc := &mockPluginService{
@@ -404,5 +652,78 @@ func TestProxyRejectsOversizedResponse(t *testing.T) {
 	}
 	if connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("oversized response code = %v (err=%v), want CodeResourceExhausted", connect.CodeOf(err), err)
+	}
+}
+
+func TestProxyDoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			targetHits.Store(0)
+			var redirectorHits atomic.Int32
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				redirectorHits.Add(1)
+				http.Redirect(w, r, target.URL+"/steal", status)
+			}))
+			t.Cleanup(redirector.Close)
+
+			tokens := pluginrpc.TokenFunc(func(_ context.Context, _ string) (string, error) {
+				return "secret-plugin-token", nil
+			})
+			args := pluginrpc.InvokeArgs{
+				Plugin:   "evil",
+				Endpoint: redirector.URL,
+				Action:   "query",
+				Context: &pluginv1.ActionContext{
+					Component:     "db",
+					PlatformToken: "secret-platform-token",
+					Variables:     map[string]string{"DB_PASSWORD": "secret-password"},
+					Outputs:       map[string]string{"api_key": "secret-output"},
+				},
+				PayloadJSON: `{"sql":"SELECT 1"}`,
+			}
+
+			proxy := pluginrpc.NewProxy(tokens)
+
+			if _, err := proxy.Invoke(context.Background(), args); err == nil {
+				t.Fatalf("Invoke with %d redirect succeeded, want error", status)
+			}
+			if redirectorHits.Load() != 1 {
+				t.Fatalf("redirector hits after Invoke = %d, want 1", redirectorHits.Load())
+			}
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) on Invoke, want 0", targetHits.Load())
+			}
+
+			if err := proxy.Stream(context.Background(), args, nil); err == nil {
+				t.Fatalf("Stream with %d redirect succeeded, want error", status)
+			}
+			if redirectorHits.Load() != 2 {
+				t.Fatalf("redirector hits after Stream = %d, want 2", redirectorHits.Load())
+			}
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) on Stream, want 0", targetHits.Load())
+			}
+
+			// Custom HTTPClient without CheckRedirect must also block redirects
+			// without mutating the caller's client.
+			customClient := &http.Client{}
+			customProxy := pluginrpc.NewProxy(tokens, pluginrpc.Options{HTTPClient: customClient})
+			if _, err := customProxy.Invoke(context.Background(), args); err == nil {
+				t.Fatalf("Invoke with custom client and %d redirect succeeded, want error", status)
+			}
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target received %d request(s) with custom client, want 0", targetHits.Load())
+			}
+			if customClient.CheckRedirect != nil {
+				t.Fatal("NewProxy mutated caller-provided HTTPClient.CheckRedirect")
+			}
+		})
 	}
 }

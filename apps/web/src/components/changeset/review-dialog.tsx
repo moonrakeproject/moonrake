@@ -5,10 +5,12 @@ import {
   DialogClose,
   DialogTitle,
   EmptyState,
+  ScrollArea,
   Skeleton,
   Spinner,
 } from "@moonrake/ui";
 import {
+  ArrowLeft,
   ArrowRight,
   CaretDown,
   CaretRight,
@@ -19,7 +21,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChangesetReviewBannerSlot } from "@/extensions";
 import * as api from "@/lib/api";
@@ -34,17 +36,6 @@ export interface ChangesetReviewDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
-
-type ReviewVariant = "minimal-list" | "flat-feed" | "quiet-split";
-
-const REVIEW_VARIANTS: readonly {
-  readonly id: ReviewVariant;
-  readonly label: string;
-}[] = [
-  { id: "minimal-list", label: "A. Minimal List" },
-  { id: "flat-feed", label: "B. Flat Feed" },
-  { id: "quiet-split", label: "C. Quiet Split" },
-];
 
 const KIND_ORDER: readonly api.StagedChangeKind[] = [
   "component",
@@ -75,10 +66,12 @@ const OP_GLYPH_CLASSES: Record<api.StagedChangeOp, string> = {
 };
 
 const OP_WORDS: Record<api.StagedChangeOp, string> = {
-  create: "Added",
+  create: "Created",
   update: "Updated",
   delete: "Deleted",
 };
+
+const INITIAL_ROWS_PER_ITEM = 8;
 
 interface DisplayReviewItem extends ReviewItem {
   readonly displayName?: string;
@@ -131,6 +124,9 @@ function buildSampleReviewItems(env: string): DisplayReviewItem[] {
           field: "backupBucket",
           after: "s3://moonrake-prod-backups/eu-central-1/primary-postgres",
         },
+        { field: "backupSchedule", after: "0 2 * * *" },
+        { field: "retentionDays", after: "30" },
+        { field: "tlsMode", after: "require" },
       ],
     },
     {
@@ -303,44 +299,89 @@ function buildSampleReviewItems(env: string): DisplayReviewItem[] {
   }));
 }
 
-// ─── Calm Diff Table ────────────────────────────────────────────────
+// ─── Tri-state Checkbox Helper ──────────────────────────────────────
 
-interface DiffListArgs {
+interface TriStateCheckboxArgs {
+  checked: boolean;
+  indeterminate?: boolean;
+  onChange: () => void;
+  ariaLabel: string;
+}
+
+function TriStateCheckbox({
+  checked,
+  indeterminate = false,
+  onChange,
+  ariaLabel,
+}: TriStateCheckboxArgs) {
+  const ref = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate]);
+
+  return (
+    <Checkbox
+      ref={ref}
+      checked={checked}
+      onChange={onChange}
+      aria-label={ariaLabel}
+    />
+  );
+}
+
+// ─── Connected Diff Rows ────────────────────────────────────────────
+
+interface DiffRowsTableArgs {
   rows: readonly DiffRow[];
   itemKey: string;
   operation: api.StagedChangeOp;
+  expanded: boolean;
+  onExpandRows: () => void;
 }
 
-function DiffList({ rows, itemKey, operation }: DiffListArgs) {
+function DiffRowsTable({
+  rows,
+  itemKey,
+  operation,
+  expanded,
+  onExpandRows,
+}: DiffRowsTableArgs) {
   if (rows.length === 0) {
     if (operation === "delete") {
       return (
-        <p className="py-2 text-xs text-muted-foreground">
+        <div className="px-4 py-2.5 text-xs text-muted-foreground">
           Will be permanently removed on deploy.
-        </p>
+        </div>
       );
     }
     return null;
   }
 
+  const showAll = expanded || rows.length <= INITIAL_ROWS_PER_ITEM;
+  const visibleRows = showAll ? rows : rows.slice(0, INITIAL_ROWS_PER_ITEM);
+  const hiddenCount = rows.length - visibleRows.length;
+
   return (
-    <div className="divide-y divide-border/45 text-[12px]">
-      {rows.map((row) => {
+    <div className="divide-y divide-border/45">
+      {visibleRows.map((row) => {
         const kind = changesetReview.classifyDiffRow(row);
         const inline = changesetReview.isInlineScalarDiff(row);
 
         return (
           <div
             key={`${itemKey}-${row.field}`}
-            className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[minmax(120px,180px)_minmax(0,1fr)] sm:gap-4"
+            className="grid grid-cols-1 sm:grid-cols-[minmax(130px,196px)_minmax(0,1fr)]"
           >
-            <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+            <div className="flex items-center px-4 py-2 font-mono text-[11.5px] text-muted-foreground break-all sm:border-r sm:border-border/45">
               {row.field}
-            </span>
+            </div>
 
             <div className="min-w-0 font-mono text-[11.5px] leading-relaxed">
               {row.masked ? (
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                <div className="flex items-center gap-1.5 px-3.5 py-2 text-muted-foreground">
                   <LockSimple className="size-3 shrink-0" weight="regular" />
                   <span className="tracking-widest">••••••••</span>
                   <span className="font-sans text-[11px] text-muted-foreground/75">
@@ -350,9 +391,9 @@ function DiffList({ rows, itemKey, operation }: DiffListArgs) {
                         ? "removed"
                         : "rotated"}
                   </span>
-                </span>
+                </div>
               ) : inline ? (
-                <span className="inline-flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2">
                   <span className="text-muted-foreground break-all">
                     {row.before}
                   </span>
@@ -362,34 +403,46 @@ function DiffList({ rows, itemKey, operation }: DiffListArgs) {
                     aria-hidden="true"
                   />
                   <span className="text-foreground break-all">{row.after}</span>
-                </span>
+                </div>
               ) : kind === "added" ? (
-                <span className="flex items-start gap-1.5 text-foreground">
-                  <span className="shrink-0 text-severity-success-text select-none">
+                <div className="flex items-start gap-2 bg-severity-success/[0.06] px-3.5 py-2 text-foreground">
+                  <span
+                    className="w-3 shrink-0 select-none text-severity-success-text"
+                    aria-hidden="true"
+                  >
                     +
                   </span>
                   <span className="min-w-0 break-all">{row.after}</span>
-                </span>
+                </div>
               ) : kind === "removed" ? (
-                <span className="flex items-start gap-1.5 text-muted-foreground">
-                  <span className="shrink-0 text-severity-critical-text select-none">
+                <div className="flex items-start gap-2 bg-severity-critical/[0.06] px-3.5 py-2 text-muted-foreground">
+                  <span
+                    className="w-3 shrink-0 select-none text-severity-critical-text"
+                    aria-hidden="true"
+                  >
                     −
                   </span>
                   <span className="min-w-0 break-all">{row.before}</span>
-                </span>
+                </div>
               ) : (
-                <div className="space-y-0.5">
+                <div className="divide-y divide-border/30">
                   {row.before !== undefined && (
-                    <div className="flex items-start gap-1.5 text-muted-foreground">
-                      <span className="shrink-0 text-severity-critical-text select-none">
+                    <div className="flex items-start gap-2 bg-severity-critical/[0.06] px-3.5 py-1.5 text-muted-foreground">
+                      <span
+                        className="w-3 shrink-0 select-none text-severity-critical-text"
+                        aria-hidden="true"
+                      >
                         −
                       </span>
                       <span className="min-w-0 break-all">{row.before}</span>
                     </div>
                   )}
                   {row.after !== undefined && (
-                    <div className="flex items-start gap-1.5 text-foreground">
-                      <span className="shrink-0 text-severity-success-text select-none">
+                    <div className="flex items-start gap-2 bg-severity-success/[0.07] px-3.5 py-1.5 text-foreground">
+                      <span
+                        className="w-3 shrink-0 select-none text-severity-success-text"
+                        aria-hidden="true"
+                      >
                         +
                       </span>
                       <span className="min-w-0 break-all">{row.after}</span>
@@ -401,70 +454,192 @@ function DiffList({ rows, itemKey, operation }: DiffListArgs) {
           </div>
         );
       })}
+
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={onExpandRows}
+          className="flex w-full cursor-pointer items-center justify-center bg-surface/40 px-4 py-2 text-xs text-muted-foreground transition-colors hover:bg-surface/80 hover:text-foreground"
+        >
+          Show {hiddenCount} more {hiddenCount === 1 ? "field" : "fields"}
+        </button>
+      )}
     </div>
   );
 }
 
-// ─── Variant Switcher Strip (temporary) ─────────────────────────────
+// ─── GitHub-style Connected Resource Diff Block ─────────────────────
 
-interface VariantSwitcherBarArgs {
-  variant: ReviewVariant;
-  onChange: (next: ReviewVariant) => void;
-  useSampleData: boolean;
-  onToggleSampleData: () => void;
+interface ResourceDiffBlockArgs {
+  item: DisplayReviewItem;
+  collapsed: boolean;
+  rowsExpanded: boolean;
+  excluded: boolean;
+  isPulsing: boolean;
+  isFocused: boolean;
+  dependencyWarning?: string;
+  canWrite: boolean;
+  busy: boolean;
+  isDiscarding: boolean;
+  onToggleCollapse: () => void;
+  onExpandRows: () => void;
+  onFocus?: () => void;
+  onDiscard: () => void;
+  registerRef?: (el: HTMLElement | null) => void;
 }
 
-function VariantSwitcherBar({
-  variant,
-  onChange,
-  useSampleData,
-  onToggleSampleData,
-}: VariantSwitcherBarArgs) {
+function ResourceDiffBlock({
+  item,
+  collapsed,
+  rowsExpanded,
+  excluded,
+  isPulsing,
+  isFocused,
+  dependencyWarning,
+  canWrite,
+  busy,
+  isDiscarding,
+  onToggleCollapse,
+  onExpandRows,
+  onFocus,
+  onDiscard,
+  registerRef,
+}: ResourceDiffBlockArgs) {
+  const { change, rows } = item;
+  const hasBody = rows.length > 0 || change.operation === "delete";
+  const showSlug = hasDistinctDisplayName(item);
+
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/70 px-5 py-1.5">
-      <button
-        type="button"
-        onClick={onToggleSampleData}
+    <article
+      ref={registerRef}
+      data-testid="changeset-item"
+      data-kind={change.kind}
+      data-name={change.name}
+      data-operation={change.operation}
+      className={cn(
+        "group/block scroll-mt-4 rounded-lg border bg-card transition-all",
+        isPulsing
+          ? "border-foreground/35 ring-2 ring-foreground/10"
+          : "border-border",
+        excluded && "opacity-45",
+      )}
+    >
+      {/* Sticky file-like header */}
+      <div
         className={cn(
-          "cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
-          useSampleData
-            ? "border-severity-info/40 bg-severity-info/12 text-severity-info-text"
-            : "border-border bg-background/60 text-muted-foreground hover:text-foreground",
+          "sticky top-0 z-10 flex items-center justify-between gap-2 rounded-t-lg bg-surface/90 px-3.5 py-2 backdrop-blur-sm",
+          !collapsed && hasBody
+            ? "border-b border-border/75"
+            : "rounded-b-lg",
         )}
       >
-        {useSampleData ? "Mock 12" : "Live"}
-      </button>
-      <div className="inline-flex items-center gap-0.5 rounded-md border border-border bg-background/60 p-0.5">
-        {REVIEW_VARIANTS.map((opt) => (
-          <button
-            key={opt.id}
-            type="button"
-            onClick={() => onChange(opt.id)}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {hasBody && !isFocused && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "Expand diff" : "Collapse diff"}
+              className="cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              {collapsed ? (
+                <CaretRight className="size-3.5" weight="regular" />
+              ) : (
+                <CaretDown className="size-3.5" weight="regular" />
+              )}
+            </button>
+          )}
+          <span
             className={cn(
-              "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-              variant === opt.id
-                ? "bg-popover text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/70"
-                : "text-muted-foreground hover:text-foreground",
+              "w-3 shrink-0 font-mono text-xs font-semibold",
+              OP_GLYPH_CLASSES[change.operation],
             )}
+            aria-hidden="true"
           >
-            {opt.label}
-          </button>
-        ))}
+            {OP_GLYPHS[change.operation]}
+          </span>
+          {onFocus && !isFocused ? (
+            <button
+              type="button"
+              onClick={onFocus}
+              className="truncate text-left text-[13px] font-medium text-foreground transition-colors hover:underline"
+            >
+              {item.displayName ?? change.name}
+            </button>
+          ) : (
+            <span className="truncate text-[13px] font-medium text-foreground">
+              {item.displayName ?? change.name}
+            </span>
+          )}
+          {showSlug && (
+            <span className="hidden truncate font-mono text-[11px] text-muted-foreground sm:inline">
+              {change.name}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-[11px] text-muted-foreground/80">
+            {excluded ? "Excluded" : OP_WORDS[change.operation]}
+          </span>
+          {canWrite && (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={`Discard ${change.kind} ${change.name}`}
+              isDisabled={busy || isDiscarding}
+              onPress={onDiscard}
+              data-testid="changeset-discard-item"
+              className={cn(
+                "text-muted-foreground/70 hover:text-destructive",
+                !isFocused &&
+                  "opacity-0 transition-opacity group-hover/block:opacity-100 focus-visible:opacity-100",
+              )}
+            >
+              {isDiscarding ? (
+                <Spinner className="size-3" />
+              ) : (
+                <Trash className="size-3.5" weight="regular" />
+              )}
+            </Button>
+          )}
+        </div>
       </div>
-    </div>
+
+      {dependencyWarning && (
+        <div className="flex items-center gap-1.5 border-b border-severity-warning/25 bg-severity-warning/10 px-4 py-1.5 text-xs text-severity-warning-text">
+          <Warning className="size-3.5 shrink-0" weight="regular" />
+          <span>{dependencyWarning}</span>
+        </div>
+      )}
+
+      {(!collapsed || isFocused) && hasBody && (
+        <div className="overflow-hidden rounded-b-lg">
+          <DiffRowsTable
+            rows={rows}
+            itemKey={item.key}
+            operation={change.operation}
+            expanded={rowsExpanded || isFocused}
+            onExpandRows={onExpandRows}
+          />
+        </div>
+      )}
+    </article>
   );
 }
+
+// ─── Loading State ──────────────────────────────────────────────────
 
 function ReviewLoadingState() {
   return (
     <div className="space-y-3 p-5">
       {[0, 1, 2].map((idx) => (
-        <div key={idx} className="flex items-center justify-between py-2">
-          <div className="flex items-center gap-2.5">
-            <Skeleton className="size-4 rounded" />
-            <Skeleton className="h-4 w-36 rounded" />
+        <div key={idx} className="rounded-lg border border-border p-3.5">
+          <div className="flex items-center justify-between">
+            <Skeleton className="h-4 w-40 rounded" />
+            <Skeleton className="h-3.5 w-16 rounded" />
           </div>
-          <Skeleton className="h-3.5 w-16 rounded" />
         </div>
       ))}
     </div>
@@ -508,27 +683,49 @@ export function ChangesetReviewDialog({
   const discardAll = useMutation(api.changesets.discardAll);
   const deployChangeset = useMutation(api.changesets.deploy);
 
-  const [variant, setVariant] = useState<ReviewVariant>("minimal-list");
+  // Temporary mock toggle so the user can test with 12 diverse changes.
   const [useSampleData, setUseSampleData] = useState(true);
   const [sampleItems, setSampleItems] = useState<DisplayReviewItem[]>(() =>
     buildSampleReviewItems(env),
   );
-  const [discardingKey, setDiscardingKey] = useState<string | null>(null);
-  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
-  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(
+
+  // Focused filter (optional drill-in when clicking a resource/group title).
+  const [focusedGroupKind, setFocusedGroupKind] =
+    useState<api.StagedChangeKind | null>(null);
+  const [focusedItemKey, setFocusedItemKey] = useState<string | null>(null);
+
+  // Connected tree + scroll state
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [pulsingKey, setPulsingKey] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Set<api.StagedChangeKind>
+  >(() => new Set());
+  const [collapsedCards, setCollapsedCards] = useState<Set<string>>(
     () => new Set(),
   );
-  const [initializedExpansion, setInitializedExpansion] = useState(false);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [expandedRowKeys, setExpandedRowKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [excludedKeys, setExcludedKeys] = useState<Set<string>>(
     () => new Set(),
   );
+  const [discardingKey, setDiscardingKey] = useState<string | null>(null);
+  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
 
+  const streamRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const groupRefs = useRef<Map<api.StagedChangeKind, HTMLElement>>(new Map());
+
+  // Reset transient state when the dialog closes/reopens.
   useEffect(() => {
     if (!open) {
-      setExpandedKeys(new Set());
-      setInitializedExpansion(false);
-      setSelectedKey(null);
+      setFocusedGroupKind(null);
+      setFocusedItemKey(null);
+      setActiveKey(null);
+      setPulsingKey(null);
+      setCollapsedGroups(new Set());
+      setCollapsedCards(new Set());
+      setExpandedRowKeys(new Set());
       setExcludedKeys(new Set());
       setConfirmDiscardAll(false);
     } else {
@@ -541,6 +738,12 @@ export function ChangesetReviewDialog({
     const timer = window.setTimeout(() => setConfirmDiscardAll(false), 5000);
     return () => window.clearTimeout(timer);
   }, [confirmDiscardAll]);
+
+  useEffect(() => {
+    if (!pulsingKey) return;
+    const timer = window.setTimeout(() => setPulsingKey(null), 1100);
+    return () => window.clearTimeout(timer);
+  }, [pulsingKey]);
 
   const changes = useMemo(
     () => changesetQuery.data?.changes ?? [],
@@ -634,14 +837,6 @@ export function ChangesetReviewDialog({
   const allItems = useSampleData ? sampleItems : liveItems;
   const count = allItems.length;
 
-  useEffect(() => {
-    if (!open || count === 0 || initializedExpansion) return;
-    setInitializedExpansion(true);
-    if (count <= 2) {
-      setExpandedKeys(new Set(allItems.map((i) => i.key)));
-    }
-  }, [open, count, initializedExpansion, allItems]);
-
   const grouped = useMemo(() => {
     const groups: { kind: api.StagedChangeKind; items: DisplayReviewItem[] }[] =
       [];
@@ -652,17 +847,45 @@ export function ChangesetReviewDialog({
     return groups;
   }, [allItems]);
 
-  const activeItemKey = useMemo(() => {
-    if (selectedKey && allItems.some((item) => item.key === selectedKey)) {
-      return selectedKey;
-    }
-    return allItems[0]?.key ?? null;
-  }, [selectedKey, allItems]);
-
-  const activeItem = useMemo(
-    () => allItems.find((item) => item.key === activeItemKey),
-    [allItems, activeItemKey],
+  // Keep drill-in focus valid if an item/group disappears.
+  const validFocusedItem = useMemo(
+    () =>
+      focusedItemKey
+        ? allItems.find((i) => i.key === focusedItemKey)
+        : undefined,
+    [allItems, focusedItemKey],
   );
+  const validFocusedGroup = useMemo(
+    () =>
+      !validFocusedItem && focusedGroupKind
+        ? grouped.find((g) => g.kind === focusedGroupKind)
+        : undefined,
+    [grouped, focusedGroupKind, validFocusedItem],
+  );
+
+  // Scroll-sync left tree active item with right ScrollArea.
+  useEffect(() => {
+    if (!open || validFocusedItem || count <= 1) return;
+    const root = streamRef.current;
+    if (!root) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        const topKey = visible[0]?.target.getAttribute("data-review-key");
+        if (topKey) setActiveKey(topKey);
+      },
+      { root, rootMargin: "0px 0px -65% 0px", threshold: 0.05 },
+    );
+
+    for (const [key, el] of cardRefs.current) {
+      el.setAttribute("data-review-key", key);
+      observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [open, count, validFocusedItem]);
 
   // Selective deploy state
   const canSelect = canWrite && count > 1;
@@ -674,6 +897,7 @@ export function ChangesetReviewDialog({
     [allItems, canSelect, excludedKeys],
   );
   const includedCount = includedItems.length;
+  const heldBackCount = count - includedCount;
   const isPartialSelection = canSelect && includedCount < count;
 
   const excludedNewComponents = useMemo(() => {
@@ -736,6 +960,18 @@ export function ChangesetReviewDialog({
     });
   };
 
+  const toggleGroupInclude = (items: readonly DisplayReviewItem[]) => {
+    const allIncluded = items.every((item) => !excludedKeys.has(item.key));
+    setExcludedKeys((prev) => {
+      const next = new Set(prev);
+      for (const item of items) {
+        if (allIncluded) next.add(item.key);
+        else next.delete(item.key);
+      }
+      return next;
+    });
+  };
+
   const toggleAllInclude = () => {
     if (includedCount === count) {
       setExcludedKeys(new Set(allItems.map((i) => i.key)));
@@ -744,12 +980,63 @@ export function ChangesetReviewDialog({
     }
   };
 
-  const toggleExpanded = (key: string) => {
-    setExpandedKeys((prev) => {
+  const toggleGroupFolder = (kind: api.StagedChangeKind) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(kind)) next.delete(kind);
+      else next.add(kind);
+      return next;
+    });
+  };
+
+  const toggleCardCollapse = (key: string) => {
+    setCollapsedCards((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
+    });
+  };
+
+  const expandItemRows = (key: string) => {
+    setExpandedRowKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const jumpToGroup = (kind: api.StagedChangeKind) => {
+    setFocusedItemKey(null);
+    setFocusedGroupKind(null);
+    setCollapsedGroups((prev) => {
+      if (!prev.has(kind)) return prev;
+      const next = new Set(prev);
+      next.delete(kind);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const el = groupRefs.current.get(kind);
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const jumpToItem = (item: DisplayReviewItem) => {
+    setFocusedItemKey(null);
+    if (focusedGroupKind && focusedGroupKind !== item.change.kind) {
+      setFocusedGroupKind(null);
+    }
+    setActiveKey(item.key);
+    setPulsingKey(item.key);
+    setCollapsedCards((prev) => {
+      if (!prev.has(item.key)) return prev;
+      const next = new Set(prev);
+      next.delete(item.key);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const el = cardRefs.current.get(item.key);
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   };
 
@@ -784,7 +1071,6 @@ export function ChangesetReviewDialog({
     if (useSampleData) {
       setSampleItems([]);
       setConfirmDiscardAll(false);
-      toast.info("Cleared mock changes (reopen to reset)");
       return;
     }
     try {
@@ -846,7 +1132,9 @@ export function ChangesetReviewDialog({
 
   const busy = discardAll.isPending || deployChangeset.isPending;
   const deployCount = canSelect ? includedCount : count;
-  const isSplit = variant === "quiet-split" && count > 1;
+  const showTree = count > 1;
+  const visibleGroups = validFocusedGroup ? [validFocusedGroup] : grouped;
+  const highlightedKey = validFocusedItem?.key ?? activeKey ?? allItems[0]?.key;
 
   return (
     <Dialog
@@ -854,434 +1142,354 @@ export function ChangesetReviewDialog({
       onOpenChange={onOpenChange}
       showCloseButton={false}
       className={cn(
-        "gap-0 overflow-hidden p-0 transition-[max-width] duration-200",
+        "gap-0 overflow-hidden p-0",
         count === 0
           ? "sm:max-w-md"
-          : isSplit
-            ? "sm:max-w-4xl"
-            : variant === "minimal-list"
-              ? "sm:max-w-xl"
-              : "sm:max-w-2xl",
+          : showTree
+            ? "sm:max-w-5xl"
+            : "sm:max-w-2xl",
       )}
     >
       <div
         data-testid="changeset-review-dialog"
         className={cn(
           "flex min-h-0 flex-col",
-          isSplit ? "h-[min(80vh,660px)]" : "max-h-[min(82vh,700px)]",
+          showTree ? "h-[min(84vh,720px)]" : "max-h-[min(82vh,680px)]",
         )}
       >
-        <VariantSwitcherBar
-          variant={variant}
-          onChange={setVariant}
-          useSampleData={useSampleData}
-          onToggleSampleData={() => {
-            setUseSampleData((prev) => !prev);
-            setExcludedKeys(new Set());
-            setInitializedExpansion(false);
-          }}
-        />
-
         {/* Minimal Header */}
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             <DialogTitle className="pr-0">Review changes</DialogTitle>
             <span className="font-mono text-xs text-muted-foreground">
               {env}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                setUseSampleData((prev) => !prev);
+                setExcludedKeys(new Set());
+                setFocusedGroupKind(null);
+                setFocusedItemKey(null);
+                if (!useSampleData) {
+                  setSampleItems(buildSampleReviewItems(env));
+                }
+              }}
+              className={cn(
+                "cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
+                useSampleData
+                  ? "border-severity-info/40 bg-severity-info/12 text-severity-info-text"
+                  : "border-border text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {useSampleData ? "Mock 12" : "Live"}
+            </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {canSelect && (
-              <button
-                type="button"
-                onClick={toggleAllInclude}
-                className="cursor-pointer text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {includedCount === count ? "Unselect all" : "Select all"}
-              </button>
-            )}
-            <DialogClose
-              variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-4" weight="regular" />
-              <span className="sr-only">Close</span>
-            </DialogClose>
-          </div>
+          <DialogClose
+            variant="ghost"
+            size="icon-xs"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <X className="size-4" weight="regular" />
+            <span className="sr-only">Close</span>
+          </DialogClose>
         </header>
 
         {/* Body */}
         {isInitialLoading ? (
           <ReviewLoadingState />
         ) : count === 0 ? (
-          <div className="p-6">
+          <div className="p-6 text-center">
             <EmptyState
               compact
               title="No staged changes"
               description="Everything in this environment is up to date."
             />
-          </div>
-        ) : variant === "minimal-list" ? (
-          /* ── A. Minimal List ── */
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-            <div className="space-y-5">
-              {grouped.map((group) => (
-                <section key={group.kind} className="space-y-1.5">
-                  <h3 className="text-[11px] font-medium text-muted-foreground">
-                    {KIND_LABELS[group.kind]}
-                  </h3>
-
-                  <div className="divide-y divide-border/60 rounded-lg border border-border bg-card/50">
-                    {group.items.map((item) => {
-                      const included = !excludedKeys.has(item.key);
-                      const isExpanded = expandedKeys.has(item.key);
-                      const hasDetails =
-                        item.rows.length > 0 ||
-                        item.change.operation === "delete";
-                      const depWarn = dependencyWarningFor(item);
-                      const isDiscarding = discardingKey === item.key;
-
-                      return (
-                        <div
-                          key={item.key}
-                          data-testid="changeset-item"
-                          data-kind={item.change.kind}
-                          data-name={item.change.name}
-                          data-operation={item.change.operation}
-                          className={cn(
-                            "group/row transition-opacity",
-                            canSelect && !included && "opacity-45",
-                          )}
-                        >
-                          <div className="flex items-center gap-2.5 px-3 py-2">
-                            {canSelect && (
-                              <Checkbox
-                                checked={included}
-                                onChange={() => toggleItemInclude(item.key)}
-                                aria-label={`Include ${item.change.kind} ${item.change.name} in deploy`}
-                              />
-                            )}
-
-                            <button
-                              type="button"
-                              disabled={!hasDetails}
-                              onClick={() => toggleExpanded(item.key)}
-                              aria-expanded={hasDetails ? isExpanded : undefined}
-                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-default"
-                            >
-                              <span
-                                className={cn(
-                                  "w-3 shrink-0 font-mono text-xs font-semibold",
-                                  OP_GLYPH_CLASSES[item.change.operation],
-                                )}
-                                aria-hidden="true"
-                              >
-                                {OP_GLYPHS[item.change.operation]}
-                              </span>
-                              <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
-                                {item.displayName ?? item.change.name}
-                              </span>
-                              <span className="shrink-0 text-[11.5px] text-muted-foreground/80">
-                                {item.change.operation === "delete" &&
-                                item.rows.length === 0
-                                  ? "Remove"
-                                  : item.rows.length > 0
-                                    ? `${item.rows.length} ${item.rows.length === 1 ? "field" : "fields"}`
-                                    : null}
-                              </span>
-                              {hasDetails && (
-                                <span className="text-muted-foreground/60">
-                                  {isExpanded ? (
-                                    <CaretDown
-                                      className="size-3.5"
-                                      weight="regular"
-                                    />
-                                  ) : (
-                                    <CaretRight
-                                      className="size-3.5"
-                                      weight="regular"
-                                    />
-                                  )}
-                                </span>
-                              )}
-                            </button>
-
-                            {canWrite && (
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={`Discard ${item.change.kind} ${item.change.name}`}
-                                isDisabled={busy || isDiscarding}
-                                onPress={() =>
-                                  void handleDiscardItem(item.change)
-                                }
-                                data-testid="changeset-discard-item"
-                                className="text-muted-foreground/60 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-destructive"
-                              >
-                                {isDiscarding ? (
-                                  <Spinner className="size-3" />
-                                ) : (
-                                  <Trash className="size-3.5" weight="regular" />
-                                )}
-                              </Button>
-                            )}
-                          </div>
-
-                          {depWarn && (
-                            <div className="flex items-center gap-1.5 px-3 pb-2 text-[11.5px] text-severity-warning-text">
-                              <Warning
-                                className="size-3.5 shrink-0"
-                                weight="regular"
-                              />
-                              <span>{depWarn}</span>
-                            </div>
-                          )}
-
-                          {isExpanded && hasDetails && (
-                            <div className="border-t border-border/50 bg-surface/40 px-4 py-2">
-                              <DiffList
-                                rows={item.rows}
-                                itemKey={item.key}
-                                operation={item.change.operation}
-                              />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              ))}
-            </div>
-          </div>
-        ) : variant === "flat-feed" ? (
-          /* ── B. Flat Feed ── */
-          <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto px-5">
-            {allItems.map((item) => {
-              const included = !excludedKeys.has(item.key);
-              const depWarn = dependencyWarningFor(item);
-              const isDiscarding = discardingKey === item.key;
-
-              return (
-                <article
-                  key={item.key}
-                  data-testid="changeset-item"
-                  data-kind={item.change.kind}
-                  data-name={item.change.name}
-                  data-operation={item.change.operation}
-                  className={cn(
-                    "group/row py-4 transition-opacity",
-                    canSelect && !included && "opacity-45",
-                  )}
-                >
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      {canSelect && (
-                        <Checkbox
-                          checked={included}
-                          onChange={() => toggleItemInclude(item.key)}
-                          aria-label={`Include ${item.change.kind} ${item.change.name} in deploy`}
-                        />
-                      )}
-                      <span
-                        className={cn(
-                          "w-3 shrink-0 font-mono text-xs font-semibold",
-                          OP_GLYPH_CLASSES[item.change.operation],
-                        )}
-                        aria-hidden="true"
-                      >
-                        {OP_GLYPHS[item.change.operation]}
-                      </span>
-                      <span className="truncate text-[13px] font-medium text-foreground">
-                        {item.displayName ?? item.change.name}
-                      </span>
-                      {hasDistinctDisplayName(item) && (
-                        <span className="hidden truncate font-mono text-[11px] text-muted-foreground sm:inline">
-                          {item.change.name}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="text-[11px] text-muted-foreground/75">
-                        {OP_WORDS[item.change.operation]}
-                      </span>
-                      {canWrite && (
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={`Discard ${item.change.kind} ${item.change.name}`}
-                          isDisabled={busy || isDiscarding}
-                          onPress={() => void handleDiscardItem(item.change)}
-                          data-testid="changeset-discard-item"
-                          className="text-muted-foreground/60 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-destructive"
-                        >
-                          {isDiscarding ? (
-                            <Spinner className="size-3" />
-                          ) : (
-                            <Trash className="size-3.5" weight="regular" />
-                          )}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  {depWarn && (
-                    <div className="mb-2 flex items-center gap-1.5 pl-6 text-[11.5px] text-severity-warning-text">
-                      <Warning className="size-3.5 shrink-0" weight="regular" />
-                      <span>{depWarn}</span>
-                    </div>
-                  )}
-
-                  <div className={cn(canSelect ? "pl-6" : "pl-5")}>
-                    <DiffList
-                      rows={item.rows}
-                      itemKey={item.key}
-                      operation={item.change.operation}
-                    />
-                  </div>
-                </article>
-              );
-            })}
+            {useSampleData && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="mt-3"
+                onPress={() => setSampleItems(buildSampleReviewItems(env))}
+              >
+                Reset 12 mock changes
+              </Button>
+            )}
           </div>
         ) : (
-          /* ── C. Quiet Split ── */
-          <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[232px_minmax(0,1fr)]">
-            <aside
-              aria-label="Staged changes"
-              className="flex min-h-0 flex-col overflow-y-auto border-b border-border bg-surface/30 p-3 md:border-r md:border-b-0"
-            >
-              <div className="space-y-4">
-                {grouped.map((group) => (
-                  <div key={group.kind} className="space-y-0.5">
-                    <p className="px-2 pb-1 text-[11px] font-medium text-muted-foreground/80">
-                      {KIND_LABELS[group.kind]}
-                    </p>
-                    {group.items.map((item) => {
-                      const active = activeItemKey === item.key;
-                      const included = !excludedKeys.has(item.key);
-                      return (
-                        <div
-                          key={item.key}
-                          className={cn(
-                            "flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors",
-                            active
-                              ? "bg-card text-foreground ring-1 ring-border/70"
-                              : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                            canSelect && !included && "opacity-45",
-                          )}
-                        >
-                          {canSelect && (
-                            <Checkbox
-                              checked={included}
-                              onChange={() => toggleItemInclude(item.key)}
-                              aria-label={`Include ${item.change.kind} ${item.change.name} in deploy`}
-                            />
-                          )}
+          <div
+            className={cn(
+              "grid min-h-0 flex-1",
+              showTree
+                ? "grid-cols-1 md:grid-cols-[248px_minmax(0,1fr)]"
+                : "grid-cols-1",
+            )}
+          >
+            {/* Left Connected Tree Panel */}
+            {showTree && (
+              <ScrollArea
+                aria-label="Changed resources tree"
+                className="hidden min-h-0 border-r border-border bg-surface/30 p-3 md:block"
+              >
+                {/* Root all-changes header */}
+                <div className="mb-2.5 flex items-center justify-between gap-2 px-1.5 py-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {canSelect && (
+                      <TriStateCheckbox
+                        checked={includedCount === count}
+                        indeterminate={
+                          includedCount > 0 && includedCount < count
+                        }
+                        onChange={toggleAllInclude}
+                        ariaLabel="Include all staged changes"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusedItemKey(null);
+                        setFocusedGroupKind(null);
+                        streamRef.current?.scrollTo({
+                          top: 0,
+                          behavior: "smooth",
+                        });
+                      }}
+                      className="cursor-pointer text-xs font-medium text-foreground transition-colors hover:text-foreground/80"
+                    >
+                      All changes
+                    </button>
+                  </div>
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {isPartialSelection ? `${includedCount}/${count}` : count}
+                  </span>
+                </div>
+
+                {/* Collapsible grouped tree */}
+                <div className="space-y-1.5">
+                  {grouped.map((group) => {
+                    const isFolderCollapsed = collapsedGroups.has(group.kind);
+                    const groupIncludedCount = group.items.filter(
+                      (i) => !excludedKeys.has(i.key),
+                    ).length;
+                    const groupAllIncluded =
+                      groupIncludedCount === group.items.length;
+                    const groupIndeterminate =
+                      groupIncludedCount > 0 &&
+                      groupIncludedCount < group.items.length;
+
+                    return (
+                      <div key={group.kind}>
+                        <div className="flex items-center gap-1 rounded-md px-1 py-1 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground">
                           <button
                             type="button"
-                            onClick={() => setSelectedKey(item.key)}
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                            onClick={() => toggleGroupFolder(group.kind)}
+                            aria-expanded={!isFolderCollapsed}
+                            aria-label={
+                              isFolderCollapsed
+                                ? `Expand ${KIND_LABELS[group.kind]}`
+                                : `Collapse ${KIND_LABELS[group.kind]}`
+                            }
+                            className="cursor-pointer rounded p-0.5 text-muted-foreground/75 hover:text-foreground"
                           >
-                            <span
-                              className={cn(
-                                "w-3 shrink-0 font-mono text-xs font-semibold",
-                                OP_GLYPH_CLASSES[item.change.operation],
-                              )}
-                              aria-hidden="true"
-                            >
-                              {OP_GLYPHS[item.change.operation]}
+                            {isFolderCollapsed ? (
+                              <CaretRight className="size-3" weight="regular" />
+                            ) : (
+                              <CaretDown className="size-3" weight="regular" />
+                            )}
+                          </button>
+
+                          {canSelect && (
+                            <TriStateCheckbox
+                              checked={groupAllIncluded}
+                              indeterminate={groupIndeterminate}
+                              onChange={() => toggleGroupInclude(group.items)}
+                              ariaLabel={`Include all ${KIND_LABELS[group.kind]}`}
+                            />
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => jumpToGroup(group.kind)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 pl-0.5 text-left text-xs font-medium"
+                          >
+                            <span className="truncate">
+                              {KIND_LABELS[group.kind]}
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                              {item.displayName ?? item.change.name}
+                            <span className="font-mono text-[10.5px] opacity-70 tabular-nums">
+                              {group.items.length}
                             </span>
                           </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </aside>
 
-            <div className="min-h-0 overflow-y-auto p-5">
-              {activeItem && (
-                <article
-                  data-testid="changeset-item"
-                  data-kind={activeItem.change.kind}
-                  data-name={activeItem.change.name}
-                  data-operation={activeItem.change.operation}
-                  className={cn(
-                    "space-y-4 transition-opacity",
-                    canSelect &&
-                      excludedKeys.has(activeItem.key) &&
-                      "opacity-50",
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={cn(
-                            "font-mono text-xs font-semibold",
-                            OP_GLYPH_CLASSES[activeItem.change.operation],
-                          )}
-                        >
-                          {OP_WORDS[activeItem.change.operation]}
-                        </span>
-                        <h3 className="truncate text-sm font-medium text-foreground">
-                          {activeItem.displayName ?? activeItem.change.name}
-                        </h3>
-                      </div>
-                      {hasDistinctDisplayName(activeItem) && (
-                        <p className="font-mono text-[11.5px] text-muted-foreground">
-                          {activeItem.change.name}
-                        </p>
-                      )}
-                    </div>
-
-                    {canWrite && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        aria-label={`Discard ${activeItem.change.kind} ${activeItem.change.name}`}
-                        isDisabled={busy || discardingKey === activeItem.key}
-                        onPress={() =>
-                          void handleDiscardItem(activeItem.change)
-                        }
-                        data-testid="changeset-discard-item"
-                        className="shrink-0 text-muted-foreground hover:text-destructive"
-                      >
-                        {discardingKey === activeItem.key ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <Trash className="size-3.5" weight="regular" />
+                        {!isFolderCollapsed && (
+                          <div className="mt-0.5 ml-[11px] space-y-0.5 border-l border-border/65 pl-2.5">
+                            {group.items.map((item) => {
+                              const isActive = highlightedKey === item.key;
+                              const included = !excludedKeys.has(item.key);
+                              return (
+                                <div
+                                  key={item.key}
+                                  className={cn(
+                                    "relative flex items-center gap-2 rounded-md px-2 py-1 transition-colors",
+                                    isActive
+                                      ? "bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-border/75"
+                                      : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                                    canSelect && !included && "opacity-45",
+                                  )}
+                                >
+                                  {canSelect && (
+                                    <Checkbox
+                                      checked={included}
+                                      onChange={() =>
+                                        toggleItemInclude(item.key)
+                                      }
+                                      aria-label={`Include ${item.change.kind} ${item.change.name} in deploy`}
+                                    />
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => jumpToItem(item)}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                                  >
+                                    <span
+                                      className={cn(
+                                        "w-2.5 shrink-0 font-mono text-xs font-semibold",
+                                        OP_GLYPH_CLASSES[item.change.operation],
+                                      )}
+                                      aria-hidden="true"
+                                    >
+                                      {OP_GLYPHS[item.change.operation]}
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate text-xs">
+                                      {item.displayName ?? item.change.name}
+                                    </span>
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
-                        Discard
-                      </Button>
-                    )}
-                  </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </ScrollArea>
+            )}
 
-                  {dependencyWarningFor(activeItem) && (
-                    <div className="flex items-center gap-1.5 text-xs text-severity-warning-text">
-                      <Warning className="size-3.5 shrink-0" weight="regular" />
-                      <span>{dependencyWarningFor(activeItem)}</span>
+            {/* Right Connected Diff Stream */}
+            <ScrollArea ref={streamRef} className="min-h-0 px-5 py-4">
+              {validFocusedItem ? (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => setFocusedItemKey(null)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <ArrowLeft className="size-3" weight="regular" />
+                    Back to all changes
+                  </button>
+
+                  <ResourceDiffBlock
+                    item={validFocusedItem}
+                    collapsed={false}
+                    rowsExpanded={true}
+                    excluded={canSelect && excludedKeys.has(validFocusedItem.key)}
+                    isPulsing={false}
+                    isFocused={true}
+                    dependencyWarning={dependencyWarningFor(validFocusedItem)}
+                    canWrite={canWrite}
+                    busy={busy}
+                    isDiscarding={discardingKey === validFocusedItem.key}
+                    onToggleCollapse={() => {}}
+                    onExpandRows={() => expandItemRows(validFocusedItem.key)}
+                    onDiscard={() =>
+                      void handleDiscardItem(validFocusedItem.change)
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {validFocusedGroup && (
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => setFocusedGroupKind(null)}
+                        className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <ArrowLeft className="size-3" weight="regular" />
+                        Back to all changes
+                      </button>
                     </div>
                   )}
 
-                  <DiffList
-                    rows={activeItem.rows}
-                    itemKey={activeItem.key}
-                    operation={activeItem.change.operation}
-                  />
-                </article>
+                  {visibleGroups.map((group) => (
+                    <section
+                      key={group.kind}
+                      ref={(el) => {
+                        if (el) groupRefs.current.set(group.kind, el);
+                        else groupRefs.current.delete(group.kind);
+                      }}
+                      className="scroll-mt-4 space-y-2.5"
+                    >
+                      {grouped.length > 1 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFocusedGroupKind((prev) =>
+                                prev === group.kind ? null : group.kind,
+                              )
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            <span>{KIND_LABELS[group.kind]}</span>
+                            <span className="font-mono text-[11px] opacity-70 tabular-nums">
+                              {group.items.length}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="space-y-3">
+                        {group.items.map((item) => (
+                          <ResourceDiffBlock
+                            key={item.key}
+                            item={item}
+                            collapsed={collapsedCards.has(item.key)}
+                            rowsExpanded={expandedRowKeys.has(item.key)}
+                            excluded={canSelect && excludedKeys.has(item.key)}
+                            isPulsing={pulsingKey === item.key}
+                            isFocused={false}
+                            dependencyWarning={dependencyWarningFor(item)}
+                            canWrite={canWrite}
+                            busy={busy}
+                            isDiscarding={discardingKey === item.key}
+                            onToggleCollapse={() =>
+                              toggleCardCollapse(item.key)
+                            }
+                            onExpandRows={() => expandItemRows(item.key)}
+                            onFocus={
+                              showTree
+                                ? () => setFocusedItemKey(item.key)
+                                : undefined
+                            }
+                            onDiscard={() =>
+                              void handleDiscardItem(item.change)
+                            }
+                            registerRef={(el) => {
+                              if (el) cardRefs.current.set(item.key, el);
+                              else cardRefs.current.delete(item.key);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
               )}
-            </div>
+            </ScrollArea>
           </div>
         )}
 
@@ -1332,7 +1540,12 @@ export function ChangesetReviewDialog({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-3">
+                {isPartialSelection && heldBackCount > 0 && (
+                  <span className="text-xs text-muted-foreground">
+                    {heldBackCount} remain staged
+                  </span>
+                )}
                 <Button
                   type="button"
                   size="sm"

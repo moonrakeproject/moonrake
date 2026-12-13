@@ -24,27 +24,15 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - events
-  - pods/log
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - ""
-  resources:
   - pods
   verbs:
-  - delete
   - get
   - list
   - watch
 - apiGroups:
   - apps
   resources:
-  - daemonsets
   - deployments
-  - replicasets
   - statefulsets
   verbs:
   - create

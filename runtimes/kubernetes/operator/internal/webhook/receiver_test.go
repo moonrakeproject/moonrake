@@ -1,6 +1,7 @@
 package webhook_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,8 +12,10 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
@@ -135,6 +138,40 @@ func TestReceiverOnlyDeploysVerifiedProject(t *testing.T) {
 	}
 	if got := annotation(t, c, "acme-staging/api"); got != "" {
 		t.Errorf("acme instance with the same name was deployed: %q", got)
+	}
+}
+
+type errOnKeyReader struct {
+	client.Reader
+	failKey client.ObjectKey
+	err     error
+}
+
+func (e errOnKeyReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == e.failKey {
+		return e.err
+	}
+	return e.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestReceiverIsolatesForbiddenKubeSecret(t *testing.T) {
+	c := fixtures(t)
+	r := &webhook.Receiver{
+		Client: c,
+		APIReader: errOnKeyReader{
+			Reader:  c,
+			failKey: client.ObjectKey{Namespace: "acme", Name: "github-webhook"},
+			err:     apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "github-webhook", nil),
+		},
+		Recorder: events.NewFakeRecorder(10),
+	}
+
+	w := deliver(r, "registry_package", "delivery-shop", published, shopSecret)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "requested 1") {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if got := annotation(t, c, "shop-staging/api"); got != "delivery-shop" {
+		t.Errorf("shop instance annotation = %q", got)
 	}
 }
 

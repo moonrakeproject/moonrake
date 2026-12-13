@@ -9,6 +9,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +31,10 @@ import (
 
 // retryAfter is how long to wait before retrying a registry or pull secret
 // problem the operator cannot watch for.
-const retryAfter = 30 * time.Second
+const (
+	retryAfter           = 30 * time.Second
+	resolveDigestTimeout = 30 * time.Second
+)
 
 // DigestResolver resolves image:tag to a digest.
 type DigestResolver interface {
@@ -58,6 +62,7 @@ type InstanceReconciler struct {
 // +kubebuilder:rbac:groups=moonrake.io,resources=instances/finalizers,verbs=update
 // +kubebuilder:rbac:groups=moonrake.io,resources=plugins,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs;cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services;configmaps;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
@@ -126,6 +131,11 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if pullSecret == nil {
+		if err := r.deleteOwnedPullSecret(ctx, inst); err != nil {
+			return ctrl.Result{}, fmt.Errorf("delete pull secret: %w", err)
+		}
+	}
 	if reason != "" {
 		st.source(false, reason, message)
 		st.wait(reason, "waiting for a usable pull secret")
@@ -171,7 +181,7 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 		return ctrl.Result{}, err
 	}
 	if pullSecret != nil {
-		w.pullSecret = inst.Name + "-pull"
+		w.pullSecret = pullSecretName(inst.Name)
 		copied := corev1ac.Secret(w.pullSecret, inst.Namespace).
 			WithLabels(w.labels()).
 			WithOwnerReferences(w.owner()).
@@ -301,6 +311,24 @@ func allowsProject(s *corev1.Secret, project string) bool {
 	return false
 }
 
+func pullSecretName(instance string) string {
+	return instance + "-pull"
+}
+
+// deleteOwnedPullSecret removes the instance's copied pull Secret if it exists
+// and is controlled by inst.
+func (r *InstanceReconciler) deleteOwnedPullSecret(ctx context.Context, inst *v1alpha1.Instance) error {
+	var sec corev1.Secret
+	key := client.ObjectKey{Namespace: inst.Namespace, Name: pullSecretName(inst.Name)}
+	if err := r.Get(ctx, key, &sec); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(&sec, inst) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, &sec))
+}
+
 // resolve sets st.Digest and st.Image. Pinned instances use their digest.
 // Tracking instances resolve their tag when the image or tag changed, the
 // instance changed, a webhook asked for it, or the last attempt failed.
@@ -329,7 +357,9 @@ func (r *InstanceReconciler) resolve(ctx context.Context, inst *v1alpha1.Instanc
 		return
 	}
 
-	digest, err := r.Resolver.Digest(ctx, image, tag, pullSecret)
+	resolveCtx, cancelResolve := context.WithTimeout(ctx, resolveDigestTimeout)
+	defer cancelResolve()
+	digest, err := r.Resolver.Digest(resolveCtx, image, tag, pullSecret)
 	if err != nil {
 		st.source(false, v1alpha1.ReasonResolveFailed, err.Error())
 		return
@@ -414,97 +444,26 @@ func (r *InstanceReconciler) matchingSharedStores(ctx context.Context, projectNa
 
 // containerEnv resolves the merged env and binds scoped secrets via SecretsBinder.
 // waiting is set when a componentRef, ${{ <component>.<OUTPUT> }}, or secretRef
-// cannot be resolved yet.
+// cannot be resolved yet. Sensitive outputs are emitted as secretKeyRef pointing
+// at <targetComponent>-outputs (or secretKeyRef-backed helper vars referenced via
+// $(VAR) for composite values) so secret values are never inlined in Pod specs.
 func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.Instance, comp *v1alpha1.Component, project, envName string) (
 	vars []*corev1ac.EnvVarApplyConfiguration, att secrets.PodAttachment, waitReason string, waiting string, err error,
 ) {
-	merged := mergeEnv(comp.Spec.Env, inst.Spec.Env)
-	target := instanceSecretTarget(inst, project, envName)
-	sharedStores, err := r.matchingSharedStores(ctx, project, envName)
-	if err != nil {
-		return nil, secrets.PodAttachment{}, "", "", err
+	resolved, att, waitReason, waiting, err := r.resolvedWorkloadEnv(ctx, inst, comp, project, envName)
+	if err != nil || waiting != "" {
+		return nil, secrets.PodAttachment{}, waitReason, waiting, err
 	}
-	bindings, err := secrets.ResolveBindings(ctx, r.Client, target, merged, sharedStores...)
-	if err != nil {
-		if reason := secretErrorReason(err); reason != "" {
-			return nil, secrets.PodAttachment{}, reason, err.Error(), nil
-		}
-		return nil, secrets.PodAttachment{}, "", "", err
-	}
-	att, err = r.secretsBinder().Bind(ctx, secrets.DefaultStoreConfig(), target, bindings)
-	if err != nil {
-		return nil, secrets.PodAttachment{}, "", "", err
-	}
-	secretEnvByName := make(map[string]*corev1ac.EnvVarApplyConfiguration, len(att.Env))
-	for _, ev := range att.Env {
-		if ev.Name != nil {
-			secretEnvByName[*ev.Name] = ev
-		}
-	}
-	emitted := make(map[string]struct{}, len(merged))
-
-	for _, v := range merged {
+	vars = make([]*corev1ac.EnvVarApplyConfiguration, 0, len(resolved))
+	for _, v := range resolved {
 		ev := corev1ac.EnvVar().WithName(v.Name)
-		switch {
-		case v.Value != nil:
-			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
-				out, err := r.lookupComponentOutput(ctx, inst.Namespace, m[1], m[2])
-				if err != nil {
-					return nil, secrets.PodAttachment{}, "", "", err
-				}
-				if !out.found {
-					return nil, secrets.PodAttachment{}, "", fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
-				}
-				if out.sensitive {
-					ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
-						corev1ac.SecretKeySelector().WithName(out.secretName).WithKey(out.secretKey)))
-				} else {
-					ev.WithValue(out.value)
-				}
-			} else {
-				resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
-				if err != nil {
-					return nil, secrets.PodAttachment{}, "", "", err
-				}
-				if waitMsg != "" {
-					return nil, secrets.PodAttachment{}, "", fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
-				}
-				ev.WithValue(resolved)
-			}
-		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
-			if bound, ok := secretEnvByName[v.Name]; ok {
-				ev = bound
-			} else {
-				continue
-			}
-		case v.ValueFrom != nil && v.ValueFrom.ComponentRef != nil:
-			ref := v.ValueFrom.ComponentRef
-			out, err := r.lookupComponentOutput(ctx, inst.Namespace, ref.Name, string(ref.Output))
-			if err != nil {
-				return nil, secrets.PodAttachment{}, "", "", err
-			}
-			if !out.found {
-				return nil, secrets.PodAttachment{}, "", fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
-			}
-			if out.sensitive {
-				ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
-					corev1ac.SecretKeySelector().WithName(out.secretName).WithKey(out.secretKey)))
-			} else {
-				ev.WithValue(out.value)
-			}
-		default:
-			continue
-		}
-		vars = append(vars, ev)
-		emitted[v.Name] = struct{}{}
-	}
-	// Append auto-injected Instance-scoped secret bindings that were not explicitly declared.
-	for _, ev := range att.Env {
-		if ev.Name == nil {
-			continue
-		}
-		if _, already := emitted[*ev.Name]; already {
-			continue
+		if v.ValueFrom != nil && v.ValueFrom.SecretKeyRef != nil {
+			ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
+				corev1ac.SecretKeySelector().
+					WithName(v.ValueFrom.SecretKeyRef.Name).
+					WithKey(v.ValueFrom.SecretKeyRef.Key)))
+		} else {
+			ev.WithValue(v.Value)
 		}
 		vars = append(vars, ev)
 	}
@@ -562,7 +521,7 @@ func (r *InstanceReconciler) route(ctx context.Context, w *appWorkload) (reason,
 	}
 	gatewayFound := err == nil
 	if gatewayFound {
-		w.scheme = schemeFor(&gw, r.Gateway.Listener, inst.Spec.Domains[0])
+		w.scheme = workload.SchemeFor(&gw, r.Gateway.Listener, inst.Spec.Domains[0])
 	}
 	if err := r.apply(ctx, w.httpRoute(r.Gateway)); err != nil {
 		return "", "", fmt.Errorf("apply httproute: %w", err)
@@ -575,7 +534,11 @@ func (r *InstanceReconciler) route(ctx context.Context, w *appWorkload) (reason,
 	if err := r.Get(ctx, client.ObjectKeyFromObject(inst), &route); client.IgnoreNotFound(err) != nil {
 		return "", "", err
 	}
-	if msg := routeRejection(&route, r.Gateway); msg != "" {
+	if msg := workload.RouteRejection(&route, workload.GatewayConfig{
+		Namespace: r.Gateway.Namespace,
+		Name:      r.Gateway.Name,
+		Listener:  r.Gateway.Listener,
+	}); msg != "" {
 		return v1alpha1.ReasonRouteNotAccepted, fmt.Sprintf("gateway %s rejected the route: %s", r.Gateway, msg), nil
 	}
 	return "", "", nil
@@ -605,6 +568,8 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Instance{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
+		Owns(&batchv1.Job{}).
+		Owns(&batchv1.CronJob{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ConfigMap{}).

@@ -173,7 +173,8 @@ type fakeState struct {
 	failDelete map[string]error
 	outputsErr error
 
-	onCreateComponent func(comp spec.Component)
+	onCreateComponent       func(comp spec.Component)
+	onBeforeChangesetUpsert func(cs spec.Changeset)
 
 	lastUpdatedPlugin map[string]spec.Plugin
 	instWatchers      map[string][]chan driver.WatchEvent[spec.Instance]
@@ -980,8 +981,12 @@ func (c *fakeChangesetStore) Upsert(
 ) (spec.Changeset, error) {
 	ek := envKey(cs.Project, cs.Environment)
 	c.s.mu.Lock()
+	cb := c.s.onBeforeChangesetUpsert
 	_, existed := c.s.changesets[ek]
 	c.s.mu.Unlock()
+	if cb != nil {
+		cb(cs)
+	}
 
 	op := "create"
 	if existed {

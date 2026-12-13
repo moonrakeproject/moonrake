@@ -291,6 +291,22 @@ function getComponentStagedOp({
   return undefined;
 }
 
+export interface ResolveSecretStageOpArgs {
+  name: string;
+  liveSecretNames: ReadonlySet<string>;
+  changes: readonly StagedChange[];
+}
+
+function resolveSecretStageOp({
+  name,
+  liveSecretNames,
+  changes,
+}: ResolveSecretStageOpArgs): StagedChangeOp {
+  if (liveSecretNames.has(name)) return "update";
+  const existing = findChange({ changes, kind: "secret", name });
+  return existing?.operation === "create" ? "update" : "create";
+}
+
 // ─── Effective resource preview merging ─────────────────────────────
 
 export interface SynthesizeStagedComponentArgs {
@@ -1093,8 +1109,50 @@ function buildDiffRows({
     }
   }
 
+  const clearResources = readBoolean(patch, "clearResources");
+  const resources = readResources(patch, "resources");
+  if (clearResources) {
+    if (
+      liveInstance?.spec.resources?.cpu ||
+      liveInstance?.spec.resources?.memory
+    ) {
+      rows.push({
+        field: "resources",
+        before: [
+          liveInstance.spec.resources?.cpu &&
+            `cpu ${liveInstance.spec.resources.cpu}`,
+          liveInstance.spec.resources?.memory &&
+            `mem ${liveInstance.spec.resources.memory}`,
+        ]
+          .filter(Boolean)
+          .join(", "),
+        after: "(inherit)",
+      });
+    }
+  } else if (resources) {
+    if (resources.cpu !== liveInstance?.spec.resources?.cpu) {
+      rows.push({
+        field: "resources.cpu",
+        before: liveInstance?.spec.resources?.cpu ?? "(inherit)",
+        after: resources.cpu ?? "(inherit)",
+      });
+    }
+    if (resources.memory !== liveInstance?.spec.resources?.memory) {
+      rows.push({
+        field: "resources.memory",
+        before: liveInstance?.spec.resources?.memory ?? "(inherit)",
+        after: resources.memory ?? "(inherit)",
+      });
+    }
+  }
+
+  const clearSettings = readBoolean(patch, "clearSettings");
   const settings = readRecord(patch, "settings");
-  if (settings) {
+  if (clearSettings) {
+    if (liveInstance?.spec.settings) {
+      rows.push(...diffSettings(liveInstance.spec.settings, {}));
+    }
+  } else if (settings) {
     rows.push(...diffSettings(liveInstance?.spec.settings, settings));
   }
 
@@ -1123,6 +1181,7 @@ export const changesetUtils = {
   indexChanges,
   findChange,
   getComponentStagedOp,
+  resolveSecretStageOp,
   synthesizeStagedComponent,
   applyComponentPatch,
   mergeComponents,

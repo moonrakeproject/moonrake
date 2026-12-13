@@ -267,6 +267,75 @@ function MonoChip({ tone = "default", className, ...props }: MonoChipProps) {
   );
 }
 
+export interface ClipboardWriter {
+  writeText?: (value: string) => Promise<void>;
+}
+
+export interface CreateCopyControllerArgs {
+  onCopiedChange: (copied: boolean) => void;
+  resetDelayMs?: number;
+  getClipboard?: () => ClipboardWriter | undefined;
+}
+
+export interface CopyController {
+  copy(value: string): void;
+  dispose(): void;
+}
+
+const COPY_RESET_DELAY_MS = 1400;
+
+function defaultGetClipboard(): ClipboardWriter | undefined {
+  if (typeof navigator === "undefined") return undefined;
+  return navigator.clipboard;
+}
+
+function createController({
+  onCopiedChange,
+  resetDelayMs = COPY_RESET_DELAY_MS,
+  getClipboard = defaultGetClipboard,
+}: CreateCopyControllerArgs): CopyController {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  return {
+    copy(value: string) {
+      if (disposed) return;
+      const clipboard = getClipboard();
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        return;
+      }
+      try {
+        void Promise.resolve(clipboard.writeText(value))
+          .then(() => {
+            if (disposed) return;
+            onCopiedChange(true);
+            clearTimer();
+            timer = setTimeout(() => {
+              timer = null;
+              if (!disposed) onCopiedChange(false);
+            }, resetDelayMs);
+          })
+          .catch(() => {});
+      } catch {
+        // Ignore synchronous clipboard errors
+      }
+    },
+    dispose() {
+      disposed = true;
+      clearTimer();
+    },
+  };
+}
+
+const copyButton = { createController };
+
 export interface CopyButtonProps {
   value: string;
   label?: string;
@@ -289,12 +358,21 @@ function CopyButton({
   "data-testid": testId,
 }: CopyButtonProps) {
   const [copied, setCopied] = React.useState(false);
+  const controllerRef = React.useRef<CopyController | null>(null);
+
+  React.useEffect(() => {
+    const controller = copyButton.createController({
+      onCopiedChange: setCopied,
+    });
+    controllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      controllerRef.current = null;
+    };
+  }, []);
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    });
+    controllerRef.current?.copy(value);
   };
 
   const resolvedSize = size ?? (label ? "xs" : "icon-xs");
@@ -323,4 +401,12 @@ function CopyButton({
   );
 }
 
-export { Checkbox, CopyButton, MonoChip, SegmentedControl, Select, Switch };
+export {
+  Checkbox,
+  CopyButton,
+  copyButton,
+  MonoChip,
+  SegmentedControl,
+  Select,
+  Switch,
+};

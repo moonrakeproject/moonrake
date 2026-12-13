@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -62,6 +63,12 @@ const (
 	uiBackendPort                    int32 = 8080
 	pluginBackendComponentLabelValue       = "plugin-backend"
 	namespaceMetadataLabel                 = "kubernetes.io/metadata.name"
+
+	// pluginInspectTimeout bounds remote OCI manifest inspection calls so an
+	// unresponsive registry cannot stall the reconcile worker indefinitely.
+	pluginInspectTimeout = 30 * time.Second
+	// pluginFetchTimeout bounds remote OCI artifact download calls.
+	pluginFetchTimeout = 2 * time.Minute
 )
 
 // PluginPuller resolves, inspects, and caches Moonrake OCI 1.1 plugin artifacts.
@@ -149,9 +156,8 @@ type PluginReconciler struct {
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps;services;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
-// +kubebuilder:rbac:groups="",resources=pods/log;events,verbs=get;list;watch
-// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;daemonsets;replicasets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs;cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
@@ -228,7 +234,9 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 	}
 
 	// 3. Inspect OCI artifact manifest and verify API version compatibility.
-	inspect, err := r.Puller.Inspect(ctx, plugin.Spec.Ref, pullSecretBytes)
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, pluginInspectTimeout)
+	defer cancelInspect()
+	inspect, err := r.Puller.Inspect(inspectCtx, plugin.Spec.Ref, pullSecretBytes)
 	if err != nil {
 		switch {
 		case errors.Is(err, oci.ErrIncompatibleAPI):
@@ -325,7 +333,9 @@ func (r *PluginReconciler) reconcile(ctx context.Context, plugin *v1alpha1.Plugi
 		fail(v1alpha1.PluginPhaseFailed, v1alpha1.ReasonInvalidRef, err.Error())
 		return ctrl.Result{}, nil
 	}
-	artifact, err := r.Puller.Fetch(ctx, fetchRef, pullSecretBytes)
+	fetchCtx, cancelFetch := context.WithTimeout(ctx, pluginFetchTimeout)
+	defer cancelFetch()
+	artifact, err := r.Puller.Fetch(fetchCtx, fetchRef, pullSecretBytes)
 	if err != nil {
 		phase := v1alpha1.PluginPhaseFailed
 		if status.ResolvedDigest != "" {
@@ -656,15 +666,22 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			},
 		},
 	}
-	if plugin.Spec.Scope.Type == v1alpha1.PluginScopeProjects && len(plugin.Spec.Scope.Projects) > 0 {
-		projects := slices.Clone(plugin.Spec.Scope.Projects)
-		slices.Sort(projects)
-		envNamespaceSelector.MatchExpressions = append(envNamespaceSelector.MatchExpressions,
-			metav1.LabelSelectorRequirement{
-				Key:      v1alpha1.LabelProject,
-				Operator: metav1.LabelSelectorOpIn,
-				Values:   projects,
-			})
+	allowEnvEgress := false
+	switch plugin.Spec.Scope.Type {
+	case "", v1alpha1.PluginScopeCluster:
+		allowEnvEgress = true
+	case v1alpha1.PluginScopeProjects:
+		if len(plugin.Spec.Scope.Projects) > 0 {
+			allowEnvEgress = true
+			projects := slices.Clone(plugin.Spec.Scope.Projects)
+			slices.Sort(projects)
+			envNamespaceSelector.MatchExpressions = append(envNamespaceSelector.MatchExpressions,
+				metav1.LabelSelectorRequirement{
+					Key:      v1alpha1.LabelProject,
+					Operator: metav1.LabelSelectorOpIn,
+					Values:   projects,
+				})
+		}
 	}
 
 	egress := []networkingv1.NetworkPolicyEgressRule{
@@ -685,12 +702,14 @@ func (r *PluginReconciler) reconcileNetworkPolicy(ctx context.Context, plugin *v
 			},
 		})
 	}
-	// In-scope Moonrake environment namespaces (database/broker traffic).
-	egress = append(egress, networkingv1.NetworkPolicyEgressRule{
-		To: []networkingv1.NetworkPolicyPeer{
-			{NamespaceSelector: envNamespaceSelector},
-		},
-	})
+	if allowEnvEgress {
+		// In-scope Moonrake environment namespaces (database/broker traffic).
+		egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+			To: []networkingv1.NetworkPolicyPeer{
+				{NamespaceSelector: envNamespaceSelector},
+			},
+		})
+	}
 
 	want := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{

@@ -122,7 +122,9 @@ func (w appWorkload) deployment() *appsv1ac.DeploymentApplyConfiguration {
 			WithLivenessProbe(probe().WithPeriodSeconds(10).WithFailureThreshold(6))
 	}
 
-	pod := corev1ac.PodSpec().WithContainers(container)
+	pod := corev1ac.PodSpec().
+		WithAutomountServiceAccountToken(false).
+		WithContainers(container)
 	if len(w.secretAttachment.InitContainers) > 0 {
 		pod.WithInitContainers(w.secretAttachment.InitContainers...)
 	}

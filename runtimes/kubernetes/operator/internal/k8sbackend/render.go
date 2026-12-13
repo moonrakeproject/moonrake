@@ -55,17 +55,15 @@ func RenderManifestFiles(
 	return objects, nil
 }
 
-// RenderInlineManifests renders inline Go-templated YAML documents (used by
-// Moonrake's built-in core-resource Kubernetes templates).
-func RenderInlineManifests(name, rawYAML string, data map[string]any) ([]*unstructured.Unstructured, error) {
-	rendered, err := renderYAMLTemplate(name, rawYAML, data)
-	if err != nil {
-		return nil, err
-	}
-	if len(rendered) > MaxRenderedBytes {
+// DecodeInlineManifests decodes pre-rendered inline YAML or JSON documents
+// (used by Moonrake's built-in core-resource Kubernetes providers) without
+// executing Go templates.
+func DecodeInlineManifests(name, raw string) ([]*unstructured.Unstructured, error) {
+	rawBytes := []byte(raw)
+	if len(rawBytes) > MaxRenderedBytes {
 		return nil, fmt.Errorf("rendered manifests exceed limit of %d bytes", MaxRenderedBytes)
 	}
-	objs, err := decodeYAMLDocuments(name, rendered)
+	objs, err := decodeYAMLDocuments(name, rawBytes)
 	if err != nil {
 		return nil, err
 	}

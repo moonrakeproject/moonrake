@@ -812,8 +812,8 @@ func uniqueDataKey(mountPath string, index int, used map[string]bool) string {
 		sanitized = fmt.Sprintf("file-%d", index)
 	}
 	key := sanitized
-	if used[key] {
-		key = fmt.Sprintf("%d-%s", index, sanitized)
+	for suffix := index; used[key]; suffix++ {
+		key = fmt.Sprintf("%d-%s", suffix, sanitized)
 	}
 	used[key] = true
 	return key

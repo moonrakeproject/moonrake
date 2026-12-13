@@ -167,6 +167,18 @@ func TestCrossOriginProtectionBypassedOnlyForNonCookieBearer(t *testing.T) {
 	}
 }
 
+func TestOversizedJSONRequestRejectedWith413(t *testing.T) {
+	h := testServer(t)
+	oversized := `{"username":"admin","password":"` + strings.Repeat("a", 1<<20) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/auth/login", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body.String(), http.StatusRequestEntityTooLarge)
+	}
+}
+
 func TestConfigRejectsUnsafeSetups(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"nobody can log in":     {"AUTH_ADMIN_ENABLED": "false"},

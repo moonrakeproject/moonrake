@@ -17,6 +17,7 @@ const (
 	CodeNotFound           ErrorCode = "NOT_FOUND"
 	CodeConflict           ErrorCode = "CONFLICT"
 	CodePreconditionFailed ErrorCode = "PRECONDITION_FAILED"
+	CodeTooManyRequests    ErrorCode = "TOO_MANY_REQUESTS"
 	CodeInternal           ErrorCode = "INTERNAL"
 )
 
@@ -63,6 +64,10 @@ func Conflict(msg string) *APIError {
 
 func PreconditionFailed(msg string, details any) *APIError {
 	return &APIError{Status: http.StatusPreconditionFailed, Code: CodePreconditionFailed, Message: msg, Details: details}
+}
+
+func TooManyRequests(msg string) *APIError {
+	return &APIError{Status: http.StatusTooManyRequests, Code: CodeTooManyRequests, Message: msg}
 }
 
 func ServiceUnavailable(msg string) *APIError {

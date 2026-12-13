@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -14,6 +15,8 @@ import (
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
+
+const changesetRollbackTimeout = 5 * time.Second
 
 type changesetStore struct {
 	store *Store
@@ -57,6 +60,8 @@ func (c *changesetStore) Upsert(
 	desired.Namespace = ns
 
 	var obj *v1alpha1.Changeset
+	var prevBase *v1alpha1.Changeset
+	var created bool
 	var existing v1alpha1.Changeset
 	err = cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: v1alpha1.ChangesetPendingName}, &existing)
 	switch {
@@ -67,14 +72,14 @@ func (c *changesetStore) Upsert(
 				driver.ErrConflict, cs.ResourceVersion, existing.ResourceVersion,
 			)
 		}
-		base := existing.DeepCopy()
+		prevBase = existing.DeepCopy()
 		existing.Spec.Changes = desired.Spec.Changes
 		if existing.Labels == nil {
 			existing.Labels = map[string]string{}
 		}
 		existing.Labels[v1alpha1.LabelProject] = cs.Project
 		existing.Labels[v1alpha1.LabelEnvironment] = cs.Environment
-		if err := cl.Patch(ctx, &existing, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		if err := cl.Patch(ctx, &existing, client.MergeFromWithOptions(prevBase, client.MergeFromWithOptimisticLock{})); err != nil {
 			return spec.Changeset{}, MapError(err)
 		}
 		obj = &existing
@@ -91,6 +96,7 @@ func (c *changesetStore) Upsert(
 			return spec.Changeset{}, MapError(err)
 		}
 		obj = desired
+		created = true
 
 	default:
 		return spec.Changeset{}, MapError(err)
@@ -98,11 +104,53 @@ func (c *changesetStore) Upsert(
 
 	if stagedSecrets != nil {
 		if err := syncChangesetSealedSecrets(ctx, cl, ns, obj, stagedSecrets); err != nil {
+			if rbErr := rollbackChangesetUpsert(ctx, cl, obj, prevBase, created); rbErr != nil {
+				return spec.Changeset{}, fmt.Errorf("%w (rollback failed: %v)", err, rbErr)
+			}
 			return spec.Changeset{}, err
 		}
 	}
 
 	return ChangesetFromCRD(obj, cs.Project, cs.Environment), nil
+}
+
+func rollbackChangesetUpsert(
+	ctx context.Context,
+	cl client.Client,
+	obj *v1alpha1.Changeset,
+	prevBase *v1alpha1.Changeset,
+	created bool,
+) error {
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changesetRollbackTimeout)
+	defer cancel()
+
+	if created {
+		var opts []client.DeleteOption
+		if obj.UID != "" || obj.ResourceVersion != "" {
+			pre := client.Preconditions{}
+			if obj.UID != "" {
+				uid := obj.UID
+				pre.UID = &uid
+			}
+			if obj.ResourceVersion != "" {
+				rv := obj.ResourceVersion
+				pre.ResourceVersion = &rv
+			}
+			opts = append(opts, pre)
+		}
+		if err := cl.Delete(rollbackCtx, obj, opts...); err != nil && !k8serrors.IsNotFound(err) {
+			return err
+		}
+		return nil
+	}
+
+	if prevBase == nil {
+		return nil
+	}
+	rollbackObj := obj.DeepCopy()
+	rollbackObj.Spec.Changes = prevBase.Spec.Changes
+	rollbackObj.Labels = prevBase.Labels
+	return cl.Patch(rollbackCtx, rollbackObj, client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{}))
 }
 
 // syncChangesetSealedSecrets stores sealed ciphertexts in a companion ConfigMap
@@ -210,6 +258,20 @@ func (c *changesetStore) Delete(ctx context.Context, project, env string) error 
 	}
 	ns := v1alpha1.EnvironmentNamespace(project, env)
 
+	// Delete Changeset/pending first so a failure here cannot destroy staged
+	// secrets for an active changeset. Best-effort direct cleanup of the
+	// companion sealed ConfigMap follows; Kubernetes GC via OwnerReference also
+	// guarantees deletion once Changeset/pending is removed.
+	obj := &v1alpha1.Changeset{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      v1alpha1.ChangesetPendingName,
+		},
+	}
+	if err := cl.Delete(ctx, obj); err != nil {
+		return MapError(err)
+	}
+
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: ns,
@@ -219,14 +281,7 @@ func (c *changesetStore) Delete(ctx context.Context, project, env string) error 
 	if err := cl.Delete(ctx, cm); err != nil && !k8serrors.IsNotFound(err) && !k8serrors.IsForbidden(err) {
 		return MapError(err)
 	}
-
-	obj := &v1alpha1.Changeset{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns,
-			Name:      v1alpha1.ChangesetPendingName,
-		},
-	}
-	return MapError(cl.Delete(ctx, obj))
+	return nil
 }
 
 func (c *changesetStore) Watch(ctx context.Context, project, env string) (<-chan driver.WatchEvent[spec.Changeset], error) {

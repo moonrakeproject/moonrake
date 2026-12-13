@@ -22,7 +22,8 @@ step "Cluster $CLUSTER and Moonrake"
 bash ../../hack/cluster.sh deploy -- \
 	--set gateway.ref=gateway-system/public \
 	--set webhook.route.enabled=true \
-	--set webhook.route.hostnames='{hooks.moonrake.test}'
+	--set webhook.route.hostnames='{hooks.moonrake.test}' \
+	--set plugins.builtin.enabled=false
 
 step "Gateway"
 kubectl create namespace gateway-system --dry-run=client -o yaml | kubectl apply -f - >/dev/null

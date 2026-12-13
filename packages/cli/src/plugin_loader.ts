@@ -1257,6 +1257,13 @@ export function buildPluginManifest(
       }
       outputNames.add(out.name);
     }
+    if (hasProvisions) {
+      for (const prov of ct.provisions ?? []) {
+        if (prov.runtime !== undefined) {
+          assertDns1035Label(prov.runtime, "provision runtime");
+        }
+      }
+    }
     const serializedProvisions = hasProvisions
       ? ct.provisions?.map(
           ({ assets: _assets, rawSettings: _rawSettings, ...rest }) => ({

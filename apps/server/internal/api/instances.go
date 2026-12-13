@@ -143,20 +143,35 @@ type patchInstanceRequest struct {
 	Domains        *[]string        `json:"domains,omitempty"`
 }
 
+// permissionsFor returns what the patch needs for a target instance: deploy for
+// the release, scale for replicas, and write for everything else.
+func (req patchInstanceRequest) permissionsFor(project, env, instance string) []driver.Permission {
+	envScope := driver.Scope{Level: driver.ScopeEnvironment, Project: project, Environment: env}
+	var perms []driver.Permission
+	if req.Release != nil {
+		perms = append(perms, driver.Permission{Action: rbac.ActionInstancesDeploy, Scope: envScope, Resource: instance})
+	}
+	if req.Replicas != nil || req.ClearReplicas {
+		perms = append(perms, driver.Permission{Action: rbac.ActionInstancesScale, Scope: envScope, Resource: instance})
+	}
+	if req.Provider != nil || req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
+		perms = append(perms, driver.Permission{Action: rbac.ActionInstancesWrite, Scope: envScope, Resource: instance})
+	}
+	return perms
+}
+
 // permissions returns what the patch needs: deploy for the release, scale for
 // replicas, and write for everything else.
 func (req patchInstanceRequest) permissions(r *http.Request) []driver.Permission {
-	var perms []driver.Permission
-	if req.Release != nil {
-		perms = append(perms, deployInstances.permission(r))
-	}
-	if req.Replicas != nil || req.ClearReplicas {
-		perms = append(perms, scaleInstances.permission(r))
-	}
-	if req.Provider != nil || req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil || req.Settings != nil || req.ClearSettings {
-		perms = append(perms, patchInstances.permission(r))
-	}
-	return perms
+	return req.permissionsFor(r.PathValue("project"), r.PathValue("env"), r.PathValue("instance"))
+}
+
+func effectiveInstanceProvider(inst spec.Instance, comp spec.Component) string {
+	return firstNonEmpty(
+		strings.TrimSpace(inst.Status.Provider),
+		strings.TrimSpace(inst.Spec.Provider),
+		strings.TrimSpace(comp.Spec.Provider),
+	)
 }
 
 func (h *Handler) applyInstancePatch(
@@ -166,6 +181,23 @@ func (h *Handler) applyInstancePatch(
 	req patchInstanceRequest,
 	id spec.Identity,
 ) (spec.Instance, error) {
+	var (
+		comp       spec.Component
+		compLoaded bool
+	)
+	loadComponent := func() (spec.Component, error) {
+		if compLoaded {
+			return comp, nil
+		}
+		c, err := h.requireComponent(ctx, project, si.Name)
+		if err != nil {
+			return spec.Component{}, err
+		}
+		comp = c
+		compLoaded = true
+		return comp, nil
+	}
+
 	if req.Release != nil {
 		rel := *req.Release
 		si.Spec.Release = &rel
@@ -175,27 +207,40 @@ func (h *Handler) applyInstancePatch(
 		if si.Status.Provider != "" && want != si.Status.Provider {
 			return spec.Instance{}, apierr.BadRequest(fmt.Sprintf("provider is locked to %q after provisioning and cannot be changed to %q", si.Status.Provider, want))
 		}
+		if want != "" {
+			c, err := loadComponent()
+			if err != nil {
+				return spec.Instance{}, err
+			}
+			if c.Spec.Plugin == "" || c.Spec.ComponentType == "" {
+				return spec.Instance{}, apierr.BadRequest("provider can only be set on plugin-backed components")
+			}
+			if err := h.validatePluginComponentProvider(ctx, c.Spec.Plugin, c.Spec.ComponentType, want); err != nil {
+				return spec.Instance{}, err
+			}
+		}
 		si.Spec.Provider = want
 	}
 	if req.ClearSettings {
 		si.Spec.Settings = nil
 	} else if req.Settings != nil {
-		comp, err := h.requireComponent(ctx, project, si.Name)
+		c, err := loadComponent()
 		if err != nil {
 			return spec.Instance{}, err
 		}
-		if comp.Spec.Plugin == "" || comp.Spec.ComponentType == "" {
+		if c.Spec.Plugin == "" || c.Spec.ComponentType == "" {
 			return spec.Instance{}, apierr.BadRequest("settings can only be updated on plugin-backed components")
 		}
 		normalizedOverride, err := schema.NormalizeObject(*req.Settings)
 		if err != nil {
 			return spec.Instance{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		mergedSettings, err := schema.DeepMergeObjects(comp.Spec.Settings, normalizedOverride)
+		mergedSettings, err := schema.DeepMergeObjects(c.Spec.Settings, normalizedOverride)
 		if err != nil {
 			return spec.Instance{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, comp.Spec.Plugin, comp.Spec.ComponentType, mergedSettings)
+		provider := effectiveInstanceProvider(si, c)
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, c.Spec.Plugin, c.Spec.ComponentType, provider, mergedSettings)
 		if err != nil {
 			return spec.Instance{}, err
 		}

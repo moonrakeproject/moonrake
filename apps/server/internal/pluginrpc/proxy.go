@@ -108,6 +108,8 @@ type ActionProxy interface {
 // Options configures a Proxy constructed with NewProxy.
 type Options struct {
 	// HTTPClient overrides the default HTTP client built with ConnectTimeout.
+	// If its CheckRedirect is nil, redirects are disabled via
+	// http.ErrUseLastResponse without mutating the provided client.
 	HTTPClient        *http.Client
 	ConnectTimeout    time.Duration
 	UnaryTimeout      time.Duration
@@ -151,8 +153,14 @@ func NewProxy(tokens TokenProvider, opts ...Options) *Proxy {
 	if streamIdleTimeout <= 0 {
 		streamIdleTimeout = DefaultStreamIdleTimeout
 	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
+	var httpClient *http.Client
+	if cfg.HTTPClient != nil {
+		copied := *cfg.HTTPClient
+		if copied.CheckRedirect == nil {
+			copied.CheckRedirect = disableRedirects
+		}
+		httpClient = &copied
+	} else {
 		var transport *http.Transport
 		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 			transport = dt.Clone()
@@ -165,7 +173,10 @@ func NewProxy(tokens TokenProvider, opts ...Options) *Proxy {
 		}
 		transport.DialContext = dialer.DialContext
 		transport.TLSHandshakeTimeout = connectTimeout
-		httpClient = &http.Client{Transport: transport}
+		httpClient = &http.Client{
+			Transport:     transport,
+			CheckRedirect: disableRedirects,
+		}
 	}
 	return &Proxy{
 		httpClient:        httpClient,
@@ -286,6 +297,10 @@ func (p *Proxy) Stream(ctx context.Context, args InvokeArgs, onEvent func(*plugi
 	return nil
 }
 
+func disableRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func (p *Proxy) resolveToken(ctx context.Context, plugin string) (string, error) {
 	if p.tokens == nil {
 		return "", nil
@@ -297,8 +312,8 @@ func (p *Proxy) resolveToken(ctx context.Context, plugin string) (string, error)
 // backend availability/5xx fault or an application-level 4xx response, and
 // wraps transport/availability failures with ErrPluginUnavailable.
 func (p *Proxy) handleRPCError(parentCtx context.Context, plugin string, err error, idleTimedOut bool) error {
-	// Client-initiated cancellation is not a plugin backend failure.
-	if errors.Is(parentCtx.Err(), context.Canceled) {
+	// Caller cancellation or caller deadline expiry (e.g. session expiry) is not a plugin backend failure.
+	if parentCtx.Err() != nil {
 		p.breaker.ReleaseProbe(plugin)
 		return err
 	}

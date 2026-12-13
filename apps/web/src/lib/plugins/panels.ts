@@ -162,25 +162,40 @@ function isDevTunnelPlugin(plugin: Plugin): boolean {
   );
 }
 
+function isSafePathSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
+    !segment.includes("/") &&
+    !segment.includes("\\") &&
+    !segment.includes("\0")
+  );
+}
+
 function resolvePluginAssetUrl(
   plugin: Plugin,
   assetPath: string,
 ): string | null {
+  const pluginName = plugin.name.trim();
+  if (!isSafePathSegment(pluginName)) return null;
+
   const cleanEntry = assetPath.trim().replace(/^\/+/, "");
   if (!cleanEntry) return null;
+
   const isDev = isDevTunnelPlugin(plugin);
-  const segment = isDev ? "dev" : plugin.status.resolvedDigest;
-  if (!segment) return null;
+  const segment = isDev ? "dev" : plugin.status.resolvedDigest?.trim();
+  if (!segment || !isSafePathSegment(segment)) return null;
+
+  const parts = cleanEntry.split("/").filter(Boolean);
+  if (parts.length === 0 || parts.some((part) => !isSafePathSegment(part))) {
+    return null;
+  }
 
   const encodedDigest = encodeURIComponent(segment).replace(/%3A/gi, ":");
-  const encodedEntry = cleanEntry
-    .split("/")
-    .filter(Boolean)
-    .map((part) => encodeURIComponent(part))
-    .join("/");
-  if (!encodedEntry) return null;
+  const encodedEntry = parts.map((part) => encodeURIComponent(part)).join("/");
 
-  return `/api/plugins/${encodeURIComponent(plugin.name)}/${encodedDigest}/ui/${encodedEntry}`;
+  return `/api/plugins/${encodeURIComponent(pluginName)}/${encodedDigest}/ui/${encodedEntry}`;
 }
 
 function resolvePluginEntryUrl(plugin: Plugin): string | null {
@@ -429,7 +444,10 @@ function resolveComponentVariables({
   const apply = (list?: readonly EnvVar[]) => {
     if (!list) return;
     for (const item of list) {
-      if (item.name && typeof item.value === "string") {
+      if (!item.name) continue;
+      if (item.valueFrom) {
+        delete vars[item.name];
+      } else if (typeof item.value === "string") {
         vars[item.name] = item.value;
       }
     }

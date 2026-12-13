@@ -4,6 +4,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { CliError } from "./types.ts";
 
 const TAR_BLOCK_SIZE = 512;
+export const MAX_GUNZIP_BYTES = 128 * 1024 * 1024;
 
 export interface TarEntryInput {
   path: string;
@@ -22,6 +23,7 @@ export interface PackDirectoryArgs {
 
 export interface ReadTarGzArgs {
   data: Buffer;
+  maxOutputLength?: number;
 }
 
 function normalizeArchivePath(rawPath: string): string {
@@ -207,8 +209,36 @@ function readNullTerminatedAscii(
   return buf.subarray(offset, end).toString("utf8");
 }
 
+function hasErrorCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    err.code === code
+  );
+}
+
 export function readTarGzEntries(args: ReadTarGzArgs): Map<string, Buffer> {
-  const tarBuf = gunzipSync(args.data);
+  const maxOutputLength = args.maxOutputLength ?? MAX_GUNZIP_BYTES;
+  if (!Number.isSafeInteger(maxOutputLength) || maxOutputLength <= 0) {
+    throw new CliError(`Invalid maxOutputLength "${String(maxOutputLength)}".`);
+  }
+
+  let tarBuf: Buffer;
+  try {
+    tarBuf = gunzipSync(args.data, { maxOutputLength });
+  } catch (err: unknown) {
+    if (
+      hasErrorCode(err, "ERR_BUFFER_TOO_LARGE") ||
+      err instanceof RangeError
+    ) {
+      throw new CliError(
+        `Decompressed tar archive exceeds maximum allowed size (${maxOutputLength} bytes).`,
+      );
+    }
+    throw err;
+  }
+
   const files = new Map<string, Buffer>();
   let offset = 0;
 
@@ -229,16 +259,30 @@ export function readTarGzEntries(args: ReadTarGzArgs): Map<string, Buffer> {
     const prefix = readNullTerminatedAscii(header, 345, 155);
     const fullName = prefix.length > 0 ? `${prefix}/${name}` : name;
     const sizeText = readNullTerminatedAscii(header, 124, 12).trim();
+    if (!/^[0-7]*$/.test(sizeText)) {
+      throw new CliError(`Invalid octal size "${sizeText}" in tar header.`);
+    }
     const size = sizeText.length > 0 ? Number.parseInt(sizeText, 8) : 0;
     const typeFlag = header[156] ?? 0;
 
     offset += TAR_BLOCK_SIZE;
+    if (
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      size > tarBuf.length - offset
+    ) {
+      throw new CliError(`Truncated or invalid tar entry "${fullName}".`);
+    }
+
     if (typeFlag === 0x30 || typeFlag === 0) {
       const content = Buffer.from(tarBuf.subarray(offset, offset + size));
       files.set(fullName, content);
     }
 
     const paddedSize = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
+    if (!Number.isSafeInteger(paddedSize) || paddedSize < 0) {
+      throw new CliError(`Truncated or invalid tar entry "${fullName}".`);
+    }
     offset += paddedSize;
   }
 

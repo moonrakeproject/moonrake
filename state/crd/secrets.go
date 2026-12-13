@@ -401,8 +401,8 @@ func (s *systemSecretStore) GetComponentOutputs(ctx context.Context, project, en
 	return cloneSecretData(sec.Data), nil
 }
 
-// GetPluginToken reads the shared X-Moonrake-Plugin-Token from
-// moonrake-plugin-<plugin>/moonrake-plugin-token.
+// GetPluginToken reads the shared X-Moonrake-Plugin-Token from the
+// operator-managed moonrake-plugin-<plugin>/moonrake-plugin-token Secret.
 func (s *systemSecretStore) GetPluginToken(ctx context.Context, plugin string) (string, error) {
 	if plugin == "" {
 		return "", fmt.Errorf("%w: plugin name is required", driver.ErrInvalid)
@@ -414,6 +414,9 @@ func (s *systemSecretStore) GetPluginToken(ctx context.Context, plugin string) (
 	}
 	if err := s.store.discovery.Get(ctx, key, &sec); err != nil {
 		return "", MapError(err)
+	}
+	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue || sec.Labels[v1alpha1.LabelPlugin] != plugin {
+		return "", fmt.Errorf("%w: plugin token secret %s/%s is not operator-managed", driver.ErrNotFound, key.Namespace, key.Name)
 	}
 	token := strings.TrimSpace(string(sec.Data[PluginTokenSecretKey]))
 	if token == "" {

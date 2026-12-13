@@ -124,6 +124,71 @@ function resolveLanguageExtension(language: CodeEditorLanguage): Extension {
   }
 }
 
+export interface CodeEditorDocView {
+  state: {
+    doc: {
+      toString(): string;
+    };
+  };
+  dispatch(spec: {
+    changes: { from: number; to: number; insert: string };
+  }): void;
+}
+
+export interface CodeEditorDocUpdate {
+  docChanged: boolean;
+  state: {
+    doc: {
+      toString(): string;
+    };
+  };
+}
+
+export interface SyncControlledValueArgs {
+  view: CodeEditorDocView;
+  value: string;
+  syncingRef: { current: boolean };
+}
+
+export interface HandleDocUpdateArgs {
+  update: CodeEditorDocUpdate;
+  syncingRef: { current: boolean };
+  onChange?: (value: string) => void;
+}
+
+function syncControlledValue({
+  view,
+  value,
+  syncingRef,
+}: SyncControlledValueArgs): boolean {
+  const currentDoc = view.state.doc.toString();
+  if (value === currentDoc) return false;
+  syncingRef.current = true;
+  try {
+    view.dispatch({
+      changes: { from: 0, to: currentDoc.length, insert: value },
+    });
+  } finally {
+    syncingRef.current = false;
+  }
+  return true;
+}
+
+function handleDocUpdate({
+  update,
+  syncingRef,
+  onChange,
+}: HandleDocUpdateArgs): void {
+  if (update.docChanged && !syncingRef.current) {
+    onChange?.(update.state.doc.toString());
+  }
+}
+
+const codeEditor = {
+  syncControlledValue,
+  handleDocUpdate,
+};
+
 function CodeEditor({
   value,
   onChange,
@@ -140,6 +205,7 @@ function CodeEditor({
 }: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const syncingRef = useRef(false);
   const onChangeRef = useRef(onChange);
   const onSubmitRef = useRef(onSubmit);
   const languageCompartmentRef = useRef(new Compartment());
@@ -202,9 +268,11 @@ function CodeEditor({
           placeholder ? placeholderExt(placeholder) : [],
         ),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            onChangeRef.current?.(update.state.doc.toString());
-          }
+          codeEditor.handleDocUpdate({
+            update,
+            syncingRef,
+            onChange: onChangeRef.current,
+          });
         }),
       ],
     });
@@ -223,12 +291,11 @@ function CodeEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const currentDoc = view.state.doc.toString();
-    if (value !== currentDoc) {
-      view.dispatch({
-        changes: { from: 0, to: currentDoc.length, insert: value },
-      });
-    }
+    codeEditor.syncControlledValue({
+      view,
+      value,
+      syncingRef,
+    });
   }, [value]);
 
   useEffect(() => {
@@ -295,4 +362,4 @@ function CodeEditor({
   );
 }
 
-export { CodeEditor };
+export { CodeEditor, codeEditor };

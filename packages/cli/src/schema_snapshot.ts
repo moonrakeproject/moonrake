@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import {
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import {
   CliError,
   isRecord,
@@ -183,6 +192,109 @@ export function assertSafeRelativeMigrationPath(
   return cleaned;
 }
 
+export interface MigrationPathOperations {
+  isAbsolute: (path: string) => boolean;
+  relative: (from: string, to: string) => string;
+  resolve: (...paths: string[]) => string;
+  sep: string;
+}
+
+export interface IsInsideMigrationsDirArgs {
+  rootDir: string;
+  targetPath: string;
+  pathOps?: MigrationPathOperations;
+}
+
+export interface AssertRealPathInsideMigrationsDirArgs {
+  migrationsDir: string;
+  targetPath: string;
+  relPath: string;
+  label: string;
+  realRootDir?: string;
+}
+
+const defaultPathOps: MigrationPathOperations = {
+  isAbsolute,
+  relative,
+  resolve,
+  sep,
+};
+
+export function isInsideMigrationsDir(
+  args: IsInsideMigrationsDirArgs,
+): boolean {
+  const pathOps = args.pathOps ?? defaultPathOps;
+  const rel = pathOps.relative(args.rootDir, args.targetPath);
+  return !(
+    rel === ".." ||
+    rel.startsWith(`..${pathOps.sep}`) ||
+    rel.startsWith("../") ||
+    rel.startsWith("..\\") ||
+    pathOps.isAbsolute(rel) ||
+    pathOps.resolve(args.rootDir, rel) !== args.targetPath
+  );
+}
+
+function assertRealPathInsideMigrationsDir(
+  args: AssertRealPathInsideMigrationsDirArgs,
+): string {
+  const realRoot = args.realRootDir ?? realpathSync(args.migrationsDir);
+  const realTarget = realpathSync(args.targetPath);
+  if (!isInsideMigrationsDir({ rootDir: realRoot, targetPath: realTarget })) {
+    throw new CliError(
+      `Invalid ${args.label} "${args.relPath}": resolves outside migrations directory.`,
+    );
+  }
+  return realTarget;
+}
+
+function assertWritableTargetInsideMigrationsDir(args: {
+  migrationsDir: string;
+  targetPath: string;
+  relPath: string;
+  label: string;
+}): void {
+  const parentDir = dirname(args.targetPath);
+  if (existsSync(args.migrationsDir) && existsSync(parentDir)) {
+    assertRealPathInsideMigrationsDir({
+      migrationsDir: args.migrationsDir,
+      targetPath: parentDir,
+      relPath: args.relPath,
+      label: args.label,
+    });
+  }
+  mkdirSync(parentDir, { recursive: true });
+  const realRoot = realpathSync(args.migrationsDir);
+  assertRealPathInsideMigrationsDir({
+    migrationsDir: args.migrationsDir,
+    targetPath: parentDir,
+    relPath: args.relPath,
+    label: args.label,
+    realRootDir: realRoot,
+  });
+  if (existsSync(args.targetPath)) {
+    assertRealPathInsideMigrationsDir({
+      migrationsDir: args.migrationsDir,
+      targetPath: args.targetPath,
+      relPath: args.relPath,
+      label: args.label,
+      realRootDir: realRoot,
+    });
+    return;
+  }
+  try {
+    if (lstatSync(args.targetPath).isSymbolicLink()) {
+      throw new CliError(
+        `Invalid ${args.label} "${args.relPath}": dangling symlink is not allowed.`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof CliError) {
+      throw err;
+    }
+  }
+}
+
 function resolveInsideMigrationsDir(
   migrationsDir: string,
   relPath: string,
@@ -191,14 +303,7 @@ function resolveInsideMigrationsDir(
   const cleaned = assertSafeRelativeMigrationPath(relPath, label);
   const absRoot = resolve(migrationsDir);
   const absTarget = resolve(absRoot, ...cleaned.split("/"));
-  const rel = relative(absRoot, absTarget);
-  if (
-    rel === ".." ||
-    rel.startsWith(`..${join("a", "b").slice(1, 2)}`) ||
-    rel.startsWith("../") ||
-    rel.startsWith("..\\") ||
-    isAbsolute(rel)
-  ) {
+  if (!isInsideMigrationsDir({ rootDir: absRoot, targetPath: absTarget })) {
     throw new CliError(
       `Invalid ${label} "${relPath}": path resolves outside migrations directory.`,
     );
@@ -252,14 +357,22 @@ function parseJournalEntry(raw: unknown, index: number): MigrationJournalEntry {
 export function readJournal(
   args: ReadJournalArgs,
 ): MigrationJournal | undefined {
+  const migrationsDir = resolveMigrationsDir(args.pluginDir);
   const journalPath = resolveJournalPath(args.pluginDir);
   if (!existsSync(journalPath)) {
     return undefined;
   }
 
+  const realJournalPath = assertRealPathInsideMigrationsDir({
+    migrationsDir,
+    targetPath: journalPath,
+    relPath: MIGRATIONS_JOURNAL_REL_PATH,
+    label: "migration journal",
+  });
+
   let rawText: string;
   try {
-    rawText = readFileSync(journalPath, "utf8");
+    rawText = readFileSync(realJournalPath, "utf8");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new CliError(
@@ -300,8 +413,14 @@ export function readJournal(
 }
 
 export function writeJournal(args: WriteJournalArgs): string {
+  const migrationsDir = resolveMigrationsDir(args.pluginDir);
   const journalPath = resolveJournalPath(args.pluginDir);
-  mkdirSync(dirname(journalPath), { recursive: true });
+  assertWritableTargetInsideMigrationsDir({
+    migrationsDir,
+    targetPath: journalPath,
+    relPath: MIGRATIONS_JOURNAL_REL_PATH,
+    label: "migration journal",
+  });
   writeFileSync(
     journalPath,
     `${JSON.stringify(args.journal, null, 2)}\n`,
@@ -415,8 +534,14 @@ export function readSnapshot(
     if (!existsSync(filePath)) {
       return undefined;
     }
+    const realPath = assertRealPathInsideMigrationsDir({
+      migrationsDir,
+      targetPath: filePath,
+      relPath: args.snapshotRelPath,
+      label: "migration snapshot",
+    });
     return parseSnapshotFile(
-      filePath,
+      realPath,
       args.snapshotRelPath,
       args.componentType,
       1,
@@ -443,9 +568,15 @@ export function readSnapshot(
   if (!existsSync(filePath)) {
     return undefined;
   }
+  const realPath = assertRealPathInsideMigrationsDir({
+    migrationsDir,
+    targetPath: filePath,
+    relPath,
+    label: "migration snapshot",
+  });
 
   return parseSnapshotFile(
-    filePath,
+    realPath,
     relPath,
     args.componentType,
     latest.schemaVersion,
@@ -463,7 +594,12 @@ export function writeVersionSnapshot(args: WriteVersionSnapshotArgs): {
     relPath,
     "migration snapshot",
   );
-  mkdirSync(dirname(filePath), { recursive: true });
+  assertWritableTargetInsideMigrationsDir({
+    migrationsDir,
+    targetPath: filePath,
+    relPath,
+    label: "migration snapshot",
+  });
   writeFileSync(filePath, formatCanonicalJson(args.schema), "utf8");
   return { filePath, relPath };
 }
@@ -497,36 +633,50 @@ export function validateMigrationJournal(
     list.push(entry);
     byType.set(entry.componentType, list);
 
-    if (entry.snapshot !== undefined) {
-      assertSafeRelativeMigrationPath(
-        entry.snapshot,
-        `snapshot path for "${entry.componentType}" v${entry.schemaVersion}`,
-      );
+    const snapshotRel =
+      entry.snapshot ??
+      formatSnapshotRelPath(entry.componentType, entry.schemaVersion);
+    const snapshotLabel = `migration snapshot for "${entry.componentType}" v${entry.schemaVersion}`;
+    const snapshotPath = resolveInsideMigrationsDir(
+      migrationsDir,
+      snapshotRel,
+      snapshotLabel,
+    );
+    if (existsSync(snapshotPath)) {
+      const realSnapshotPath = assertRealPathInsideMigrationsDir({
+        migrationsDir,
+        targetPath: snapshotPath,
+        relPath: snapshotRel,
+        label: snapshotLabel,
+        realRootDir: realRoot,
+      });
+      const snapshotStats = statSync(realSnapshotPath);
+      if (!snapshotStats.isFile()) {
+        throw new CliError(
+          `Migration snapshot "${snapshotRel}" is not a regular file.`,
+        );
+      }
     }
 
     if (entry.script !== undefined) {
+      const scriptLabel = `migration script for "${entry.componentType}" v${entry.schemaVersion}`;
       const targetPath = resolveInsideMigrationsDir(
         migrationsDir,
         entry.script,
-        `migration script for "${entry.componentType}" v${entry.schemaVersion}`,
+        scriptLabel,
       );
       if (!existsSync(targetPath)) {
         throw new CliError(
           `Migration script "${entry.script}" referenced by journal entry "${entry.tag}" (v${entry.schemaVersion}) for "${entry.componentType}" does not exist.`,
         );
       }
-      const realTarget = realpathSync(targetPath);
-      const realRel = relative(realRoot, realTarget);
-      if (
-        realRel === ".." ||
-        realRel.startsWith("../") ||
-        realRel.startsWith("..\\") ||
-        isAbsolute(realRel)
-      ) {
-        throw new CliError(
-          `Migration script "${entry.script}" resolves outside migrations directory.`,
-        );
-      }
+      const realTarget = assertRealPathInsideMigrationsDir({
+        migrationsDir,
+        targetPath,
+        relPath: entry.script,
+        label: scriptLabel,
+        realRootDir: realRoot,
+      });
       const stats = statSync(realTarget);
       if (!stats.isFile()) {
         throw new CliError(
@@ -620,6 +770,7 @@ export const schemaSnapshot = {
   formatMigrationTag,
   formatScriptRelPath,
   assertSafeRelativeMigrationPath,
+  isInsideMigrationsDir,
   readJournal,
   writeJournal,
   getLatestJournalEntry,

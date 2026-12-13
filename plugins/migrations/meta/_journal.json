@@ -56,6 +56,70 @@
       "tag": "0001_initial",
       "snapshot": "meta/keycloak_v1.snapshot.json",
       "when": 1797042607600
+    },
+    {
+      "componentType": "app",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "app/0002_update_schema.jq",
+      "snapshot": "meta/app_v2.snapshot.json",
+      "when": 1797156924775
+    },
+    {
+      "componentType": "database",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "database/0002_update_schema.jq",
+      "snapshot": "meta/database_v2.snapshot.json",
+      "when": 1797156924777
+    },
+    {
+      "componentType": "kv",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "kv/0002_update_schema.jq",
+      "snapshot": "meta/kv_v2.snapshot.json",
+      "when": 1797156924779
+    },
+    {
+      "componentType": "nats",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "nats/0002_update_schema.jq",
+      "snapshot": "meta/nats_v2.snapshot.json",
+      "when": 1797156924780
+    },
+    {
+      "componentType": "clickhouse",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "clickhouse/0002_update_schema.jq",
+      "snapshot": "meta/clickhouse_v2.snapshot.json",
+      "when": 1797156924782
+    },
+    {
+      "componentType": "meilisearch",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "meilisearch/0002_update_schema.jq",
+      "snapshot": "meta/meilisearch_v2.snapshot.json",
+      "when": 1797156924784
+    },
+    {
+      "componentType": "object-storage",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "object-storage/0002_update_schema.jq",
+      "snapshot": "meta/object-storage_v2.snapshot.json",
+      "when": 1797156924785
+    },
+    {
+      "componentType": "keycloak",
+      "schemaVersion": 2,
+      "tag": "0002_update_schema",
+      "script": "keycloak/0002_update_schema.jq",
+      "snapshot": "meta/keycloak_v2.snapshot.json",
+      "when": 1797156924786
     }
   ]
 }

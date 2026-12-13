@@ -189,6 +189,32 @@ describe("init command", () => {
       assert.ok(snapshot.properties.image);
       assert.ok(snapshot.properties.port);
       assert.ok(snapshot.properties.replicas);
+
+      // Verify scaffolded release workflow pins GitHub Actions to commit SHAs and disables credential persistence.
+      const releaseWorkflow = readFileSync(
+        join(targetDir, ".github/workflows/release.yml"),
+        "utf8",
+      );
+      const usesLines = releaseWorkflow
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("uses:"));
+      assert.equal(usesLines.length, 2);
+      for (const usesLine of usesLines) {
+        assert.match(
+          usesLine,
+          /^uses:\s+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}(?:\s+#.*)?$/,
+          `expected SHA-pinned action in "${usesLine}"`,
+        );
+      }
+      assert.match(
+        releaseWorkflow,
+        /- name: Checkout\r?\n\s+uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\r?\n\s+with:\r?\n\s+persist-credentials: false/,
+      );
+      assert.match(
+        releaseWorkflow,
+        /- name: Setup Node\.js\r?\n\s+uses: actions\/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7\.2\.0/,
+      );
     } finally {
       temp.cleanup();
     }

@@ -20,6 +20,7 @@ export {
   type MergeInstancesArgs,
   type MergeInstanceSecretsArgs,
   type MergeSecretsArgs,
+  type ResolveSecretStageOpArgs,
   type StagedVarState,
   type SynthesizeStagedComponentArgs,
 } from "./utils";

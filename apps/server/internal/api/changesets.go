@@ -341,7 +341,7 @@ func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
 		}
 
 	case spec.StagedKindInstance:
-		if err := h.stageInstanceChange(ctx, project, name, op, req, &cs, id.User, now); err != nil {
+		if err := h.stageInstanceChange(ctx, st, project, env, name, op, req, &cs, id.User, now); err != nil {
 			return err
 		}
 
@@ -755,7 +755,8 @@ func (h *Handler) stageComponentChange(
 
 func (h *Handler) stageInstanceChange(
 	ctx context.Context,
-	project, name string,
+	st driver.State,
+	project, env, name string,
 	op spec.StagedChangeOp,
 	req stageChangeRequest,
 	cs *spec.Changeset,
@@ -782,10 +783,13 @@ func (h *Handler) stageInstanceChange(
 		if err != nil {
 			return err
 		}
+	} else if mergedPatch.Provider != nil {
+		p := strings.TrimSpace(*mergedPatch.Provider)
+		mergedPatch.Provider = &p
 	}
 
 	if mergedPatch.Settings != nil && !mergedPatch.ClearSettings {
-		pluginName, componentType, baseSettings, err := h.resolveEffectiveComponentForInstance(ctx, project, name, cs.Changes)
+		pluginName, componentType, compProvider, baseSettings, err := h.resolveEffectiveComponentForInstance(ctx, project, name, cs.Changes)
 		if err != nil {
 			return err
 		}
@@ -800,7 +804,18 @@ func (h *Handler) stageInstanceChange(
 		if err != nil {
 			return apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		if _, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, mergedSettings); err != nil {
+		var instStatusProvider, instSpecProvider string
+		if inst, err := st.Instances().Get(ctx, project, env, name); err == nil {
+			instStatusProvider = strings.TrimSpace(inst.Status.Provider)
+			instSpecProvider = strings.TrimSpace(inst.Spec.Provider)
+		} else if !errors.Is(err, driver.ErrNotFound) && !errors.Is(err, driver.ErrForbidden) {
+			return apierr.FromDriver(err)
+		}
+		if mergedPatch.Provider != nil {
+			instSpecProvider = strings.TrimSpace(*mergedPatch.Provider)
+		}
+		effectiveProvider := firstNonEmpty(instStatusProvider, instSpecProvider, compProvider)
+		if _, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, effectiveProvider, mergedSettings); err != nil {
 			return err
 		}
 		normRaw := json.RawMessage(normalizedOverride)
@@ -831,21 +846,21 @@ func (h *Handler) resolveEffectiveComponentForInstance(
 	ctx context.Context,
 	project, name string,
 	changes []spec.StagedChange,
-) (pluginName, componentType string, baseSettings json.RawMessage, err error) {
+) (pluginName, componentType, provider string, baseSettings json.RawMessage, err error) {
 	if compIdx := findStagedChange(changes, spec.StagedKindComponent, name); compIdx >= 0 {
 		stagedComp := changes[compIdx]
 		if stagedComp.Operation == spec.StagedChangeCreate {
 			var createReq createComponentRequest
 			if err := decodeStrictJSON(stagedComp.Patch, &createReq); err != nil {
-				return "", "", nil, err
+				return "", "", "", nil, err
 			}
-			return createReq.Plugin, firstNonEmpty(createReq.ComponentType, createReq.Type), createReq.Settings, nil
+			return createReq.Plugin, firstNonEmpty(createReq.ComponentType, createReq.Type), strings.TrimSpace(createReq.Provider), createReq.Settings, nil
 		}
 	}
 
 	comp, err := h.requireComponent(ctx, project, name)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", "", nil, err
 	}
 	settings := comp.Spec.Settings
 	if compIdx := findStagedChange(changes, spec.StagedKindComponent, name); compIdx >= 0 && changes[compIdx].Operation == spec.StagedChangeUpdate {
@@ -854,7 +869,7 @@ func (h *Handler) resolveEffectiveComponentForInstance(
 			settings = *patchReq.Settings
 		}
 	}
-	return comp.Spec.Plugin, comp.Spec.ComponentType, settings, nil
+	return comp.Spec.Plugin, comp.Spec.ComponentType, strings.TrimSpace(comp.Spec.Provider), settings, nil
 }
 
 func (h *Handler) stageEnvironmentChange(
@@ -1211,6 +1226,25 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 	}
 
 	ordered := sortChangesForDeploy(selected)
+	for _, ch := range ordered {
+		if ch.Kind != spec.StagedKindInstance {
+			continue
+		}
+		var req patchInstanceRequest
+		err := decodeStrictJSON(ch.Patch, &req)
+		if err == nil {
+			err = h.require(ctx, req.permissionsFor(project, env, ch.Name)...)
+		}
+		if err != nil {
+			ae := apierr.FromDriver(err)
+			ae.Details = DeployChangesetFailure{
+				Applied:   toDeployChangeRefs(nil),
+				Failed:    toDeployChangeRef(ch),
+				Remaining: toDeployChangeRefs(ordered),
+			}
+			return ae
+		}
+	}
 	id := identity(ctx)
 	createdComponents := make(map[string]bool)
 	applied := make([]spec.StagedChange, 0, len(ordered))
@@ -1220,27 +1254,9 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		if applyErr != nil {
 			remaining := append(slices.Clone(ordered[i:]), deferred...)
 			if len(applied) > 0 {
-				var secretsToSync map[string]string
-				if stagedSecrets != nil {
-					appliedSecret := false
-					for _, a := range applied {
-						if isSecretStagedKind(a.Kind) && a.Operation != spec.StagedChangeDelete {
-							appliedSecret = true
-							break
-						}
-					}
-					if appliedSecret {
-						secretsToSync = collectRemainingStagedSecrets(remaining, stagedSecrets)
-					}
-				}
-				partial := cs
-				partial.Changes = remaining
-				partial.UpdatedAt = time.Now().UTC()
-				if savedPartial, upsertErr := st.Changesets().Upsert(ctx, partial, secretsToSync); upsertErr != nil {
+				if reconcileErr := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, false); reconcileErr != nil {
 					slog.WarnContext(ctx, "failed to persist remaining changeset after partial deploy failure",
-						"project", project, "environment", env, "error", upsertErr)
-				} else {
-					h.publishChangeset(ctx, toChangesetResponse(savedPartial))
+						"project", project, "environment", env, "error", reconcileErr)
 				}
 			}
 
@@ -1255,28 +1271,123 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		applied = append(applied, ch)
 	}
 
-	if len(deferred) > 0 {
-		remainingCS := cs
-		remainingCS.Changes = slices.Clone(deferred)
-		remainingCS.UpdatedAt = time.Now().UTC()
-		secretsToSync := collectRemainingStagedSecrets(deferred, stagedSecrets)
-		saved, upsertErr := st.Changesets().Upsert(ctx, remainingCS, secretsToSync)
-		if upsertErr != nil {
-			return apierr.FromDriver(upsertErr)
-		}
-		h.publishChangeset(ctx, toChangesetResponse(saved))
-		httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{
-			Applied:   len(applied),
-			Remaining: len(deferred),
-		})
-		return nil
-	}
-
-	if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+	if err := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, len(deferred) == 0); err != nil {
 		return apierr.FromDriver(err)
 	}
-	h.publishChangeset(ctx, emptyChangesetResponse(project, env))
-	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: len(applied)})
+	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{
+		Applied:   len(applied),
+		Remaining: len(deferred),
+	})
+	return nil
+}
+
+const maxChangesetReconcileAttempts = 3
+
+func hasAppliedSecretData(applied []spec.StagedChange) bool {
+	for _, a := range applied {
+		if isSecretStagedKind(a.Kind) && a.Operation != spec.StagedChangeDelete {
+			return true
+		}
+	}
+	return false
+}
+
+func isAppliedChange(
+	applied []spec.StagedChange,
+	ch spec.StagedChange,
+	appliedSecrets map[string]string,
+	latestSecrets map[string]string,
+) bool {
+	idx := findStagedChange(applied, ch.Kind, ch.Name)
+	if idx < 0 {
+		return false
+	}
+	a := applied[idx]
+	if !a.UpdatedAt.Equal(ch.UpdatedAt) ||
+		a.Operation != ch.Operation ||
+		a.Actor != ch.Actor ||
+		!bytes.Equal(a.Patch, ch.Patch) ||
+		a.SecretRef != ch.SecretRef {
+		return false
+	}
+	if isSecretStagedKind(ch.Kind) && ch.Operation != spec.StagedChangeDelete && latestSecrets != nil {
+		if key, err := stagedSecretStorageKey(ch.Kind, ch.Name); err == nil && appliedSecrets[key] != latestSecrets[key] {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) reconcileDeployedChangeset(
+	ctx context.Context,
+	st driver.State,
+	project, env string,
+	snapshot spec.Changeset,
+	applied []spec.StagedChange,
+	appliedSecrets map[string]string,
+	fullDeploy bool,
+) error {
+	appliedSecret := hasAppliedSecretData(applied)
+
+	for attempt := range maxChangesetReconcileAttempts {
+		latest, err := st.Changesets().Get(ctx, project, env)
+		if err != nil {
+			if errors.Is(err, driver.ErrNotFound) {
+				h.publishChangeset(ctx, emptyChangesetResponse(project, env))
+				return nil
+			}
+			return err
+		}
+
+		if fullDeploy && snapshot.ResourceVersion != "" && latest.ResourceVersion == snapshot.ResourceVersion {
+			if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+				return err
+			}
+			h.publishChangeset(ctx, emptyChangesetResponse(project, env))
+			return nil
+		}
+
+		var latestSecrets map[string]string
+		if appliedSecret {
+			latestSecrets, err = st.Changesets().GetStagedSecrets(ctx, project, env)
+			if err != nil {
+				return err
+			}
+		}
+
+		remaining := make([]spec.StagedChange, 0, len(latest.Changes))
+		for _, ch := range latest.Changes {
+			if isAppliedChange(applied, ch, appliedSecrets, latestSecrets) {
+				continue
+			}
+			remaining = append(remaining, ch)
+		}
+
+		if len(remaining) == 0 {
+			if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+				return err
+			}
+			h.publishChangeset(ctx, emptyChangesetResponse(project, env))
+			return nil
+		}
+
+		var secretsToSync map[string]string
+		if appliedSecret {
+			secretsToSync = collectRemainingStagedSecrets(remaining, latestSecrets)
+		}
+
+		latest.Changes = remaining
+		latest.UpdatedAt = time.Now().UTC()
+		saved, err := st.Changesets().Upsert(ctx, latest, secretsToSync)
+		if err != nil {
+			if errors.Is(err, driver.ErrConflict) && attempt < maxChangesetReconcileAttempts-1 {
+				continue
+			}
+			return err
+		}
+		h.publishChangeset(ctx, toChangesetResponse(saved))
+		return nil
+	}
 	return nil
 }
 
@@ -1381,6 +1492,9 @@ func (h *Handler) applyStagedChange(
 	case spec.StagedKindInstance:
 		var req patchInstanceRequest
 		if err := decodeStrictJSON(ch.Patch, &req); err != nil {
+			return err
+		}
+		if err := h.require(ctx, req.permissionsFor(project, env, ch.Name)...); err != nil {
 			return err
 		}
 		var (
@@ -1571,6 +1685,10 @@ func mergeInstancePatches(base, incoming patchInstanceRequest) (patchInstanceReq
 	if incoming.Release != nil {
 		rel := *incoming.Release
 		base.Release = &rel
+	}
+	if incoming.Provider != nil {
+		p := strings.TrimSpace(*incoming.Provider)
+		base.Provider = &p
 	}
 	if incoming.ClearSettings {
 		base.Settings = nil

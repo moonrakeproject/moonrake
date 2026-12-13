@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -568,5 +569,452 @@ func TestTokenRefreshFailureAndExpiryHandling(t *testing.T) {
 	}))
 	if rec.Code != http.StatusOK || rec.Body.String() != "" {
 		t.Fatalf("impersonation mode with expired token = %d %q, want 200 with no bearer token", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCurrentOIDCTokensCoalescesWithEnsureFreshToken(t *testing.T) {
+	idp := newRefreshIDP(t)
+	defer idp.Close()
+	idp.refreshDelay = 50 * time.Millisecond
+
+	s := newService(t)
+	oidcLogin, err := NewOIDC(OIDCConfig{
+		IssuerURL:    idp.URL,
+		ClientID:     "moonrake",
+		ClientSecret: "secret",
+		RedirectURL:  "http://moonrake.test/api/auth/oidc/callback",
+		Claims:       ClaimMapping{UsernameClaim: "email", GroupsClaim: "groups", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:"},
+	}, s.Codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.OIDC = oidcLogin
+	s.TokenForwardingActive = func(context.Context) bool { return true }
+
+	mux := http.NewServeMux()
+	s.Register(mux)
+	mux.Handle("GET /api/projects", s.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := spec.BearerTokenFromContext(r.Context())
+		if !ok || tok == "" {
+			http.Error(w, "missing token", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(tok))
+	})))
+
+	session := s.Codec.NewSession(spec.Identity{
+		User:   "oidc:alice@example.com",
+		Groups: []string{"oidc:admins", spec.GroupAuthenticated},
+		Method: "oidc",
+	}, "")
+
+	seedRec := httptest.NewRecorder()
+	if err := s.Codec.WriteSession(seedRec, session); err != nil {
+		t.Fatal(err)
+	}
+	expiringTS := TokenSet{
+		SID:           session.SID,
+		IDToken:       "eyJ.expiring.token",
+		IDTokenExpiry: time.Now().Add(20 * time.Second),
+		RefreshToken:  "rt-single-use",
+	}
+	if err := s.Codec.WriteTokens(seedRec, nil, expiringTS, session.Expiry); err != nil {
+		t.Fatal(err)
+	}
+	initialCookies := seedRec.Result().Cookies()
+
+	// Start a pending CLI device login to approve concurrently with browser requests.
+	verifier, challenge := makePKCE()
+	startBody, _ := json.Marshal(map[string]string{"challenge": challenge})
+	startReq := httptest.NewRequest(http.MethodPost, "http://moonrake.test/api/auth/cli/start", bytes.NewReader(startBody))
+	startReq.Header.Set("Content-Type", "application/json")
+	startRec := httptest.NewRecorder()
+	mux.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/cli/start = %d %s", startRec.Code, startRec.Body.String())
+	}
+	var started cliStartPostResponse
+	if err := json.NewDecoder(startRec.Body).Decode(&started); err != nil {
+		t.Fatal(err)
+	}
+
+	const browserConcurrency = 6
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+
+	browserStatuses := make([]int, browserConcurrency)
+	browserTokens := make([]string, browserConcurrency)
+	for i := range browserConcurrency {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+			for _, ck := range initialCookies {
+				req.AddCookie(ck)
+			}
+			rec := httptest.NewRecorder()
+			<-start
+			mux.ServeHTTP(rec, req)
+			browserStatuses[idx] = rec.Code
+			browserTokens[idx] = rec.Body.String()
+		}(i)
+	}
+
+	var approveRec *httptest.ResponseRecorder
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		body, _ := json.Marshal(map[string]string{"userCode": started.UserCode})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/approve", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, ck := range initialCookies {
+			req.AddCookie(ck)
+		}
+		rec := httptest.NewRecorder()
+		<-start
+		mux.ServeHTTP(rec, req)
+		approveRec = rec
+	}()
+
+	var directTS TokenSet
+	var directOK bool
+	var directRec *httptest.ResponseRecorder
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/approve", nil)
+		for _, ck := range initialCookies {
+			req.AddCookie(ck)
+		}
+		rec := httptest.NewRecorder()
+		<-start
+		directTS, directOK = s.currentOIDCTokens(context.Background(), rec, req, session)
+		directRec = rec
+	}()
+
+	close(start)
+	wg.Wait()
+
+	if calls := idp.refreshCalls.Load(); calls != 1 {
+		t.Fatalf("OIDC refresh called %d times across concurrent browser + CLI approve requests, want exactly 1", calls)
+	}
+	idp.mu.Lock()
+	wantToken := idp.lastRefreshed
+	idp.mu.Unlock()
+	if wantToken == "" {
+		t.Fatal("expected IDP to issue a refreshed token")
+	}
+
+	for i := range browserConcurrency {
+		if browserStatuses[i] != http.StatusOK {
+			t.Errorf("browser[%d] status = %d, want 200", i, browserStatuses[i])
+		}
+		if browserTokens[i] != wantToken {
+			t.Errorf("browser[%d] token = %q, want %q", i, browserTokens[i], wantToken)
+		}
+	}
+
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/cli/approve = %d %s, want 200", approveRec.Code, approveRec.Body.String())
+	}
+	// Verify approve response wrote rotated cookies.
+	approveVerifyReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+	for _, ck := range approveRec.Result().Cookies() {
+		approveVerifyReq.AddCookie(ck)
+	}
+	if gotTS, err := s.Codec.ReadTokens(approveVerifyReq); err != nil || gotTS.IDToken != wantToken || gotTS.RefreshToken != "rt-rotated" {
+		t.Fatalf("approve rotated cookie = %+v, err=%v, want id=%q rt=rt-rotated", gotTS, err, wantToken)
+	}
+
+	// Verify the CLI token exchanged from the approved device code carries the refreshed tokens.
+	pollBody, _ := json.Marshal(map[string]string{"deviceCode": started.DeviceCode, "verifier": verifier})
+	pollReq := httptest.NewRequest(http.MethodPost, "/api/auth/cli/token", bytes.NewReader(pollBody))
+	pollReq.Header.Set("Content-Type", "application/json")
+	pollRec := httptest.NewRecorder()
+	mux.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/cli/token = %d %s, want 200", pollRec.Code, pollRec.Body.String())
+	}
+	var tokResp cliTokenResponse
+	if err := json.NewDecoder(pollRec.Body).Decode(&tokResp); err != nil {
+		t.Fatal(err)
+	}
+	var cliAccess cliTokenPayload
+	if err := s.Codec.open(cliTokenAAD, tokResp.AccessToken, &cliAccess); err != nil {
+		t.Fatalf("open cli access token: %v", err)
+	}
+	if cliAccess.IDToken != wantToken {
+		t.Fatalf("CLI access token IDToken = %q, want %q", cliAccess.IDToken, wantToken)
+	}
+	var cliRefresh cliRefreshPayload
+	if err := s.Codec.open(cliRefreshAAD, tokResp.RefreshToken, &cliRefresh); err != nil {
+		t.Fatalf("open cli refresh token: %v", err)
+	}
+	if cliRefresh.OIDCRefreshToken != "rt-rotated" {
+		t.Fatalf("CLI refresh token OIDCRefreshToken = %q, want rt-rotated", cliRefresh.OIDCRefreshToken)
+	}
+
+	if !directOK || directTS.IDToken != wantToken || directTS.RefreshToken != "rt-rotated" {
+		t.Fatalf("direct currentOIDCTokens = (%+v, %v), want id=%q rt=rt-rotated ok=true", directTS, directOK, wantToken)
+	}
+	directVerifyReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+	for _, ck := range directRec.Result().Cookies() {
+		directVerifyReq.AddCookie(ck)
+	}
+	if gotTS, err := s.Codec.ReadTokens(directVerifyReq); err != nil || gotTS.IDToken != wantToken || gotTS.RefreshToken != "rt-rotated" {
+		t.Fatalf("direct rotated cookie = %+v, err=%v, want id=%q rt=rt-rotated", gotTS, err, wantToken)
+	}
+}
+
+func TestCurrentOIDCTokensUsesRecentRefreshesGraceCache(t *testing.T) {
+	t.Run("EnsureFreshTokenThenCurrentOIDCTokens", func(t *testing.T) {
+		idp := newRefreshIDP(t)
+		defer idp.Close()
+
+		s := newService(t)
+		oidcLogin, err := NewOIDC(OIDCConfig{
+			IssuerURL:    idp.URL,
+			ClientID:     "moonrake",
+			ClientSecret: "secret",
+			RedirectURL:  "http://moonrake.test/api/auth/oidc/callback",
+			Claims:       ClaimMapping{UsernameClaim: "email", GroupsClaim: "groups", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:"},
+		}, s.Codec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.OIDC = oidcLogin
+
+		session := s.Codec.NewSession(spec.Identity{
+			User:   "oidc:alice@example.com",
+			Groups: []string{spec.GroupAuthenticated},
+			Method: "oidc",
+		}, "")
+		expiringTS := TokenSet{
+			SID:           session.SID,
+			IDToken:       "eyJ.expiring.token",
+			IDTokenExpiry: time.Now().Add(20 * time.Second),
+			RefreshToken:  "rt-single-use",
+		}
+		seedRec := httptest.NewRecorder()
+		if err := s.Codec.WriteTokens(seedRec, nil, expiringTS, session.Expiry); err != nil {
+			t.Fatal(err)
+		}
+		preRotationCookies := seedRec.Result().Cookies()
+
+		// 1. Browser request refreshes the expiring cookie via EnsureFreshToken.
+		req1 := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+		for _, ck := range preRotationCookies {
+			req1.AddCookie(ck)
+		}
+		rec1 := httptest.NewRecorder()
+		tok1, err := s.EnsureFreshToken(context.Background(), rec1, req1, session)
+		if err != nil || tok1 == "" {
+			t.Fatalf("EnsureFreshToken = (%q, %v)", tok1, err)
+		}
+		if calls := idp.refreshCalls.Load(); calls != 1 {
+			t.Fatalf("refresh calls after EnsureFreshToken = %d, want 1", calls)
+		}
+
+		// 2. Subsequent currentOIDCTokens arriving with the pre-rotation cookie within
+		// refreshGraceTTL reuses recentRefreshes without re-spending the refresh token.
+		req2 := httptest.NewRequest(http.MethodPost, "/api/auth/cli/approve", nil)
+		for _, ck := range preRotationCookies {
+			req2.AddCookie(ck)
+		}
+		rec2 := httptest.NewRecorder()
+		ts2, ok := s.currentOIDCTokens(context.Background(), rec2, req2, session)
+		if !ok {
+			t.Fatal("currentOIDCTokens returned ok=false, want true")
+		}
+		if calls := idp.refreshCalls.Load(); calls != 1 {
+			t.Fatalf("refresh calls after grace-cached currentOIDCTokens = %d, want 1", calls)
+		}
+		if ts2.IDToken != tok1 || ts2.RefreshToken != "rt-rotated" {
+			t.Fatalf("grace-cached TokenSet = %+v, want id=%q rt=rt-rotated", ts2, tok1)
+		}
+		verifyReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+		for _, ck := range rec2.Result().Cookies() {
+			verifyReq.AddCookie(ck)
+		}
+		if gotTS, err := s.Codec.ReadTokens(verifyReq); err != nil || gotTS.IDToken != tok1 || gotTS.RefreshToken != "rt-rotated" {
+			t.Fatalf("grace-cached rotated cookie = %+v, err=%v", gotTS, err)
+		}
+	})
+
+	t.Run("CurrentOIDCTokensThenEnsureFreshToken", func(t *testing.T) {
+		idp := newRefreshIDP(t)
+		defer idp.Close()
+
+		s := newService(t)
+		oidcLogin, err := NewOIDC(OIDCConfig{
+			IssuerURL:    idp.URL,
+			ClientID:     "moonrake",
+			ClientSecret: "secret",
+			RedirectURL:  "http://moonrake.test/api/auth/oidc/callback",
+			Claims:       ClaimMapping{UsernameClaim: "email", GroupsClaim: "groups", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:"},
+		}, s.Codec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.OIDC = oidcLogin
+
+		session := s.Codec.NewSession(spec.Identity{
+			User:   "oidc:alice@example.com",
+			Groups: []string{spec.GroupAuthenticated},
+			Method: "oidc",
+		}, "")
+		expiringTS := TokenSet{
+			SID:           session.SID,
+			IDToken:       "eyJ.expiring.token",
+			IDTokenExpiry: time.Now().Add(20 * time.Second),
+			RefreshToken:  "rt-single-use",
+		}
+		seedRec := httptest.NewRecorder()
+		if err := s.Codec.WriteTokens(seedRec, nil, expiringTS, session.Expiry); err != nil {
+			t.Fatal(err)
+		}
+		preRotationCookies := seedRec.Result().Cookies()
+
+		// 1. CLI approve refreshes first via currentOIDCTokens (even with a cancelled caller context,
+		// ensuring context.WithoutCancel detaches the outbound refresh).
+		cancelledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req1 := httptest.NewRequest(http.MethodPost, "/api/auth/cli/approve", nil)
+		for _, ck := range preRotationCookies {
+			req1.AddCookie(ck)
+		}
+		rec1 := httptest.NewRecorder()
+		ts1, ok := s.currentOIDCTokens(cancelledCtx, rec1, req1, session)
+		if !ok || ts1.IDToken == "" || ts1.RefreshToken != "rt-rotated" {
+			t.Fatalf("currentOIDCTokens = (%+v, %v), want refreshed token", ts1, ok)
+		}
+		if calls := idp.refreshCalls.Load(); calls != 1 {
+			t.Fatalf("refresh calls after currentOIDCTokens = %d, want 1", calls)
+		}
+
+		// 2. Subsequent EnsureFreshToken with the pre-rotation cookie hits recentRefreshes.
+		req2 := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+		for _, ck := range preRotationCookies {
+			req2.AddCookie(ck)
+		}
+		rec2 := httptest.NewRecorder()
+		tok2, err := s.EnsureFreshToken(context.Background(), rec2, req2, session)
+		if err != nil || tok2 != ts1.IDToken {
+			t.Fatalf("EnsureFreshToken after currentOIDCTokens = (%q, %v), want %q", tok2, err, ts1.IDToken)
+		}
+		if calls := idp.refreshCalls.Load(); calls != 1 {
+			t.Fatalf("refresh calls after grace-cached EnsureFreshToken = %d, want 1", calls)
+		}
+	})
+}
+
+func TestCurrentOIDCTokensValidationAndErrorHandling(t *testing.T) {
+	idp := newRefreshIDP(t)
+	defer idp.Close()
+	idp.failRefresh = true
+
+	s := newService(t)
+	oidcLogin, err := NewOIDC(OIDCConfig{
+		IssuerURL:    idp.URL,
+		ClientID:     "moonrake",
+		ClientSecret: "secret",
+		RedirectURL:  "http://moonrake.test/api/auth/oidc/callback",
+		Claims:       ClaimMapping{UsernameClaim: "email", GroupsClaim: "groups", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:"},
+	}, s.Codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.OIDC = oidcLogin
+
+	session := s.Codec.NewSession(spec.Identity{
+		User:   "oidc:alice@example.com",
+		Groups: []string{spec.GroupAuthenticated},
+		Method: "oidc",
+	}, "")
+
+	buildReq := func(ts *TokenSet) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/cli/approve", nil)
+		if ts != nil {
+			rec := httptest.NewRecorder()
+			if err := s.Codec.WriteTokens(rec, nil, *ts, session.Expiry); err != nil {
+				t.Fatal(err)
+			}
+			for _, ck := range rec.Result().Cookies() {
+				req.AddCookie(ck)
+			}
+		}
+		return req
+	}
+
+	// 1. Missing token cookie -> false.
+	rec := httptest.NewRecorder()
+	if ts, ok := s.currentOIDCTokens(context.Background(), rec, buildReq(nil), session); ok || ts != (TokenSet{}) {
+		t.Fatalf("missing cookie = (%+v, %v), want (zero, false)", ts, ok)
+	}
+
+	// 2. SID mismatch -> false, never invokes OIDC.Refresh.
+	rec = httptest.NewRecorder()
+	if ts, ok := s.currentOIDCTokens(context.Background(), rec, buildReq(&TokenSet{
+		SID:           "different-session-id",
+		IDToken:       "eyJ.other",
+		IDTokenExpiry: time.Now().Add(10 * time.Second),
+		RefreshToken:  "rt-other",
+	}), session); ok || ts != (TokenSet{}) {
+		t.Fatalf("mismatched SID = (%+v, %v), want (zero, false)", ts, ok)
+	}
+	if calls := idp.refreshCalls.Load(); calls != 0 {
+		t.Fatalf("mismatched SID triggered %d refresh calls, want 0", calls)
+	}
+
+	// 3. Fresh token beyond tokenRefreshWindow -> returns token without refreshing.
+	freshTS := TokenSet{
+		SID:           session.SID,
+		IDToken:       "eyJ.fresh",
+		IDTokenExpiry: time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second),
+		RefreshToken:  "rt-fresh",
+	}
+	rec = httptest.NewRecorder()
+	got, ok := s.currentOIDCTokens(context.Background(), rec, buildReq(&freshTS), session)
+	if !ok || got.IDToken != freshTS.IDToken || got.RefreshToken != freshTS.RefreshToken {
+		t.Fatalf("fresh token = (%+v, %v), want (%+v, true)", got, ok, freshTS)
+	}
+	if calls := idp.refreshCalls.Load(); calls != 0 {
+		t.Fatalf("fresh token triggered %d refresh calls, want 0", calls)
+	}
+
+	// 4. Unexpired token within refresh window with no refresh token -> returns token.
+	shortTS := TokenSet{
+		SID:           session.SID,
+		IDToken:       "eyJ.short",
+		IDTokenExpiry: time.Now().Add(20 * time.Second).UTC().Truncate(time.Second),
+	}
+	rec = httptest.NewRecorder()
+	got, ok = s.currentOIDCTokens(context.Background(), rec, buildReq(&shortTS), session)
+	if !ok || got.IDToken != shortTS.IDToken {
+		t.Fatalf("unexpired token without RT = (%+v, %v), want (%+v, true)", got, ok, shortTS)
+	}
+
+	// 5. Expired token with no refresh token -> false.
+	rec = httptest.NewRecorder()
+	if ts, ok := s.currentOIDCTokens(context.Background(), rec, buildReq(&TokenSet{
+		SID:           session.SID,
+		IDToken:       "eyJ.expired",
+		IDTokenExpiry: time.Now().Add(-time.Minute),
+	}), session); ok || ts != (TokenSet{}) {
+		t.Fatalf("expired token without RT = (%+v, %v), want (zero, false)", ts, ok)
+	}
+
+	// 6. Failed OIDC refresh -> false and no rotated cookies written.
+	rec = httptest.NewRecorder()
+	if ts, ok := s.currentOIDCTokens(context.Background(), rec, buildReq(&TokenSet{
+		SID:           session.SID,
+		IDToken:       "eyJ.expiring",
+		IDTokenExpiry: time.Now().Add(20 * time.Second),
+		RefreshToken:  "rt-revoked",
+	}), session); ok || ts != (TokenSet{}) {
+		t.Fatalf("failed refresh = (%+v, %v), want (zero, false)", ts, ok)
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("failed refresh unexpectedly wrote cookies: %+v", rec.Result().Cookies())
 	}
 }

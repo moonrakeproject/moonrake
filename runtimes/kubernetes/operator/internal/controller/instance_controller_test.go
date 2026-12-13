@@ -191,6 +191,9 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		if d.Labels[v1alpha1.LabelProject] != "trk" || d.Labels[v1alpha1.LabelEnvironment] != "staging" {
 			t.Errorf("deployment labels = %v", d.Labels)
 		}
+		if ptr.Deref(d.Spec.Template.Spec.AutomountServiceAccountToken, true) {
+			t.Errorf("deployment automountServiceAccountToken = %v, want false", d.Spec.Template.Spec.AutomountServiceAccountToken)
+		}
 	})
 
 	t.Run("internal service and outputs", func(t *testing.T) {
@@ -474,6 +477,113 @@ func TestPullSecretScopes(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPullSecretCleanup(t *testing.T) {
+	newProject(t, "regc", "staging")
+	shared := dockerSecret(testOptions.OperatorNamespace, "regc-shared-pull", map[string]string{
+		v1alpha1.AnnotationAllowedProjects: "regc",
+	})
+	create(t, shared)
+	pushImage(t, "regc/api")
+	comp := newComponent(t, "api", "regc", "regc/api", "main", func(c *v1alpha1.Component) {
+		c.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{
+			Name:  shared.Name,
+			Scope: v1alpha1.RegistryCluster,
+		}
+	})
+
+	pullObj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "regc-staging", Name: "api-pull"}}
+	eventually(t, func() error {
+		d, err := deployment("regc-staging", "api")
+		if err != nil {
+			return err
+		}
+		if len(d.Spec.Template.Spec.ImagePullSecrets) != 1 || d.Spec.Template.Spec.ImagePullSecrets[0].Name != "api-pull" {
+			return fmt.Errorf("imagePullSecrets = %v", d.Spec.Template.Spec.ImagePullSecrets)
+		}
+		var copied corev1.Secret
+		return k8s.Get(t.Context(), client.ObjectKeyFromObject(pullObj), &copied)
+	})
+
+	t.Run("revoking project access deletes instance pull secret", func(t *testing.T) {
+		var cur corev1.Secret
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(shared), &cur); err != nil {
+			t.Fatal(err)
+		}
+		patch := client.MergeFrom(cur.DeepCopy())
+		cur.Annotations[v1alpha1.AnnotationAllowedProjects] = "other"
+		if err := k8s.Patch(t.Context(), &cur, patch); err != nil {
+			t.Fatal(err)
+		}
+		touch(t, comp)
+
+		eventually(t, instanceStatus("regc-staging", "api", func(inst *v1alpha1.Instance) error {
+			return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPullSecretNotAllowed)
+		}))
+		eventually(t, gone(pullObj))
+	})
+
+	t.Run("clearing pullSecret deletes instance pull secret and deployment imagePullSecrets", func(t *testing.T) {
+		// Re-grant access so <instance>-pull is recreated first.
+		var cur corev1.Secret
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(shared), &cur); err != nil {
+			t.Fatal(err)
+		}
+		secPatch := client.MergeFrom(cur.DeepCopy())
+		cur.Annotations[v1alpha1.AnnotationAllowedProjects] = "regc"
+		if err := k8s.Patch(t.Context(), &cur, secPatch); err != nil {
+			t.Fatal(err)
+		}
+		touch(t, comp)
+		eventually(t, func() error {
+			var copied corev1.Secret
+			return k8s.Get(t.Context(), client.ObjectKeyFromObject(pullObj), &copied)
+		})
+
+		// Clear pullSecret on the Component.
+		var latestComp v1alpha1.Component
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(comp), &latestComp); err != nil {
+			t.Fatal(err)
+		}
+		compPatch := client.MergeFrom(latestComp.DeepCopy())
+		latestComp.Spec.Source.Config.PullSecret = nil
+		if err := k8s.Patch(t.Context(), &latestComp, compPatch); err != nil {
+			t.Fatal(err)
+		}
+
+		eventually(t, gone(pullObj))
+		eventually(t, func() error {
+			d, err := deployment("regc-staging", "api")
+			if err != nil {
+				return err
+			}
+			if len(d.Spec.Template.Spec.ImagePullSecrets) != 0 {
+				return fmt.Errorf("imagePullSecrets = %v, want empty", d.Spec.Template.Spec.ImagePullSecrets)
+			}
+			return nil
+		})
+	})
+
+	t.Run("unowned secret named <instance>-pull is preserved", func(t *testing.T) {
+		unowned := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "regc-staging", Name: "web-pull"},
+			Type:       corev1.SecretTypeOpaque,
+			Data:       map[string][]byte{"key": []byte("value")},
+		}
+		create(t, unowned)
+		pushImage(t, "regc/web")
+		newComponent(t, "web", "regc", "regc/web", "main")
+
+		eventually(t, func() error {
+			_, err := deployment("regc-staging", "web")
+			return err
+		})
+		var got corev1.Secret
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(unowned), &got); err != nil {
+			t.Fatalf("expected unowned secret web-pull to remain, got err=%v", err)
+		}
+	})
 }
 
 // pushImage pushes a new random image to repo:main and returns its digest.
@@ -1323,4 +1433,179 @@ func TestPluginUpgradeAutomaticSchemaMigration(t *testing.T) {
 		}
 		return readyIs(inst.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPluginNotInScope)
 	}))
+}
+
+func TestCompositeSensitiveEnvUsesSecretKeyRefHelpers(t *testing.T) {
+	ctx := t.Context()
+	newProject(t, "compsec", "staging")
+
+	ref := pushComponentPlugin(t, "plugins/compsec-stack:1.0.0", &oci.Manifest{
+		Name:             "compsec-stack",
+		Version:          "1.0.0",
+		PluginAPIVersion: "1.0",
+		ComponentTypes: []oci.ComponentTypeManifest{
+			{
+				ID:          "db",
+				DisplayName: "DB",
+				Workload: oci.WorkloadSpec{
+					Kind:  oci.WorkloadKindStateless,
+					Image: "postgres:16",
+					Ports: []oci.WorkloadPort{{Name: "pg", Port: "5432"}},
+					Secrets: map[string]oci.WorkloadSecretSpec{
+						"password": {Generate: oci.SecretGenerateAlphanumeric, Length: 24},
+						"token":    {Generate: oci.SecretGenerateAlphanumeric, Length: 20},
+					},
+				},
+				Outputs: []oci.OutputManifest{
+					{Name: "PGHOST", Value: "{{.service.host}}"},
+					{Name: "PGPASSWORD", Sensitive: true, Value: "{{.secrets.password}}"},
+					{Name: "ADMIN_TOKEN", Sensitive: true, Value: "{{.secrets.token}}"},
+				},
+			},
+			{
+				ID:          "worker",
+				DisplayName: "Worker",
+				Workload: oci.WorkloadSpec{
+					Kind:           oci.WorkloadKindStateless,
+					Image:          "ghcr.io/acme/worker:1.0.0",
+					InheritEnvVars: true,
+					Env: map[string]oci.WorkloadEnvValue{
+						// Defined by the plugin and overridden via Component.Spec.Env below
+						// to verify helper vars still precede the overridden var.
+						"DATABASE_URL": {Value: "postgres://default"},
+						"LOG_LEVEL":    {Value: "info"},
+					},
+				},
+			},
+		},
+	}, nil)
+
+	installReadyPlugin(t, "compsec-stack", ref, v1alpha1.PluginScope{Type: v1alpha1.PluginScopeCluster})
+
+	dbComp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "compsec", Name: "db"},
+		Spec: v1alpha1.ComponentSpec{
+			Plugin:        "compsec-stack",
+			ComponentType: "db",
+		},
+	}
+	create(t, dbComp)
+
+	var secretPassword, secretToken string
+	eventually(t, func() error {
+		var sec corev1.Secret
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "compsec-staging", Name: workload.OutputsSecretName("db")}, &sec); err != nil {
+			return err
+		}
+		secretPassword = string(sec.Data["PGPASSWORD"])
+		secretToken = string(sec.Data["ADMIN_TOKEN"])
+		if len(secretPassword) != 24 || len(secretToken) != 20 {
+			return fmt.Errorf("waiting for generated db outputs secret, got lens %d/%d", len(secretPassword), len(secretToken))
+		}
+		return nil
+	})
+
+	// 1. Legacy app consumer with composite multi-secret env var and literal $.
+	pushImage(t, "compsec/api")
+	newComponent(t, "api", "compsec", "compsec/api", "main", func(c *v1alpha1.Component) {
+		c.Spec.Env = []v1alpha1.EnvVar{
+			{
+				Name:  "DATABASE_URL",
+				Value: ptr.To("postgres://app:${{ db.PGPASSWORD }}@${{ db.PGHOST }}:5432/app?token=${{ db.ADMIN_TOKEN }}&cost=$10"),
+			},
+			{
+				Name:  "PLAIN_DOLLAR",
+				Value: ptr.To("price=$5"),
+			},
+		}
+	})
+
+	// 2. Plugin-backed consumer overriding a plugin-defined env var with a composite sensitive value.
+	workerComp := &v1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "compsec", Name: "worker"},
+		Spec: v1alpha1.ComponentSpec{
+			Plugin:        "compsec-stack",
+			ComponentType: "worker",
+			Env: []v1alpha1.EnvVar{
+				{
+					Name:  "DATABASE_URL",
+					Value: ptr.To("postgres://app:${{ db.PGPASSWORD }}@${{ db.PGHOST }}:5432/app"),
+				},
+			},
+		},
+	}
+	create(t, workerComp)
+
+	eventually(t, func() error {
+		d, err := deployment("compsec-staging", "api")
+		if err != nil {
+			return err
+		}
+		rawSpec, err := json.Marshal(d.Spec)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(rawSpec), secretPassword) || strings.Contains(string(rawSpec), secretToken) {
+			return fmt.Errorf("plaintext secret leaked into api Deployment spec: %s", rawSpec)
+		}
+		env := d.Spec.Template.Spec.Containers[0].Env
+		pwIdx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "__MOONRAKE_REF_DATABASE_URL_0" })
+		tokIdx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "__MOONRAKE_REF_DATABASE_URL_2" })
+		dsnIdx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "DATABASE_URL" })
+		plainIdx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "PLAIN_DOLLAR" })
+		if pwIdx < 0 || tokIdx < 0 || dsnIdx < 0 || plainIdx < 0 {
+			return fmt.Errorf("missing expected api env vars: %+v", env)
+		}
+		if pwIdx >= dsnIdx || tokIdx >= dsnIdx {
+			return fmt.Errorf("api helper indices (%d, %d) must precede DATABASE_URL (%d): %+v", pwIdx, tokIdx, dsnIdx, env)
+		}
+		if env[pwIdx].ValueFrom == nil || env[pwIdx].ValueFrom.SecretKeyRef == nil ||
+			env[pwIdx].ValueFrom.SecretKeyRef.Name != "db-outputs" || env[pwIdx].ValueFrom.SecretKeyRef.Key != "PGPASSWORD" {
+			return fmt.Errorf("unexpected pw helper ref: %+v", env[pwIdx])
+		}
+		if env[tokIdx].ValueFrom == nil || env[tokIdx].ValueFrom.SecretKeyRef == nil ||
+			env[tokIdx].ValueFrom.SecretKeyRef.Name != "db-outputs" || env[tokIdx].ValueFrom.SecretKeyRef.Key != "ADMIN_TOKEN" {
+			return fmt.Errorf("unexpected token helper ref: %+v", env[tokIdx])
+		}
+		wantDSN := "postgres://app:$(__MOONRAKE_REF_DATABASE_URL_0)@db.compsec-staging.svc:5432/app?token=$(__MOONRAKE_REF_DATABASE_URL_2)&cost=$$10"
+		if env[dsnIdx].Value != wantDSN {
+			return fmt.Errorf("api DATABASE_URL = %q, want %q", env[dsnIdx].Value, wantDSN)
+		}
+		if env[plainIdx].Value != "price=$5" {
+			return fmt.Errorf("api PLAIN_DOLLAR = %q, want price=$5", env[plainIdx].Value)
+		}
+		return nil
+	})
+
+	eventually(t, func() error {
+		d, err := deployment("compsec-staging", "worker")
+		if err != nil {
+			return err
+		}
+		rawSpec, err := json.Marshal(d.Spec)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(rawSpec), secretPassword) {
+			return fmt.Errorf("plaintext secret leaked into worker Deployment spec: %s", rawSpec)
+		}
+		env := d.Spec.Template.Spec.Containers[0].Env
+		pwIdx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "__MOONRAKE_REF_DATABASE_URL_0" })
+		dsnIdx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "DATABASE_URL" })
+		if pwIdx < 0 || dsnIdx < 0 {
+			return fmt.Errorf("missing expected worker env vars: %+v", env)
+		}
+		if pwIdx >= dsnIdx {
+			return fmt.Errorf("worker helper index %d must precede overridden DATABASE_URL index %d: %+v", pwIdx, dsnIdx, env)
+		}
+		if env[pwIdx].ValueFrom == nil || env[pwIdx].ValueFrom.SecretKeyRef == nil ||
+			env[pwIdx].ValueFrom.SecretKeyRef.Name != "db-outputs" || env[pwIdx].ValueFrom.SecretKeyRef.Key != "PGPASSWORD" {
+			return fmt.Errorf("unexpected worker helper ref: %+v", env[pwIdx])
+		}
+		wantDSN := "postgres://app:$(__MOONRAKE_REF_DATABASE_URL_0)@db.compsec-staging.svc:5432/app"
+		if env[dsnIdx].Value != wantDSN {
+			return fmt.Errorf("worker DATABASE_URL = %q, want %q", env[dsnIdx].Value, wantDSN)
+		}
+		return nil
+	})
 }

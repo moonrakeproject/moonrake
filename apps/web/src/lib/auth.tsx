@@ -6,13 +6,7 @@ import * as api from "@/lib/api";
 import { setUnauthorizedHandler } from "@/lib/api/client";
 import { queryClient } from "@/lib/reactquery";
 
-/** A path on this site to return to after login, else "/". */
-export function safeRedirect(target: string | null): string {
-  if (!target || !target.startsWith("/") || target.startsWith("//") || target.startsWith("/\\")) {
-    return "/";
-  }
-  return target;
-}
+export { safeRedirect } from "./safe-redirect";
 
 function loginPath(pathname: string, search: string): string {
   return `/login?redirect=${encodeURIComponent(pathname + search)}`;
@@ -29,10 +23,17 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const me = useQuery(api.auth.me());
 
   useEffect(() => {
-    setUnauthorizedHandler(() => {
+    const unregister = setUnauthorizedHandler(() => {
+      unregister();
+      if (window.location.pathname === "/login") {
+        return;
+      }
       queryClient.clear();
-      navigate(loginPath(window.location.pathname, window.location.search), { replace: true });
+      navigate(loginPath(window.location.pathname, window.location.search), {
+        replace: true,
+      });
     });
+    return unregister;
   }, [navigate]);
 
   if (me.isPending) {

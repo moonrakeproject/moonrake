@@ -15,6 +15,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -28,13 +30,21 @@ const (
 	DefaultMaxLayerBytes    = 128 << 20 // 128 MiB per compressed layer
 	DefaultMaxExtractBytes  = 256 << 20 // 256 MiB total extracted per archive
 	DefaultMaxExtractFiles  = 4096      // maximum entries per tar.gz archive
+
+	// DefaultInspectTimeout bounds remote OCI manifest inspection calls when
+	// Puller.InspectTimeout is not set.
+	DefaultInspectTimeout = 30 * time.Second
+	// DefaultFetchTimeout bounds remote OCI artifact fetch calls when
+	// Puller.FetchTimeout is not set.
+	DefaultFetchTimeout = 2 * time.Minute
 )
 
 const (
-	manifestFileName  = "manifest.json"
-	uiDirName         = "ui"
-	migrationsDirName = "migrations"
-	runtimesDirName   = "runtimes"
+	manifestFileName    = "manifest.json"
+	fullCacheMarkerFile = ".complete"
+	uiDirName           = "ui"
+	migrationsDirName   = "migrations"
+	runtimesDirName     = "runtimes"
 )
 
 // PluginRegistry inspects Moonrake OCI 1.1 plugin manifests and fetches their
@@ -72,6 +82,16 @@ type Puller struct {
 
 	// MaxExtractFiles caps the number of tar entries in any tar.gz archive.
 	MaxExtractFiles int
+
+	// InspectTimeout bounds remote OCI calls in Inspect. Defaults to
+	// DefaultInspectTimeout when <= 0.
+	InspectTimeout time.Duration
+
+	// FetchTimeout bounds remote OCI calls in Fetch and FetchAssets. Defaults
+	// to DefaultFetchTimeout when <= 0.
+	FetchTimeout time.Duration
+
+	cacheMu sync.RWMutex
 }
 
 // NewPuller constructs a Puller rooted at cacheDir with default settings.
@@ -173,28 +193,7 @@ func (a *CachedArtifact) ReadRuntimeFile(runtimeName, relPath string) ([]byte, e
 		return nil, os.ErrNotExist
 	}
 
-	absDir, err := filepath.Abs(rtDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve runtime dir: %w", err)
-	}
-	target := filepath.Join(absDir, filepath.FromSlash(cleaned))
-	rel, err := filepath.Rel(absDir, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, fmt.Errorf("%w: %q escapes runtime bundle directory", ErrPathTraversal, relPath)
-	}
-
-	info, err := os.Lstat(target)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: symlinks are not allowed in runtime bundle", ErrPathTraversal)
-	}
-	if info.IsDir() {
-		return nil, os.ErrNotExist
-	}
-
-	return os.ReadFile(target)
+	return readFileInRoot(rtDir, cleaned)
 }
 
 // ReadUIFile safely reads a relative file path from the unpacked UI bundle,
@@ -225,28 +224,39 @@ func (a *CachedArtifact) ReadUIFile(relPath string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 
-	absUIDir, err := filepath.Abs(uiDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve ui dir: %w", err)
-	}
-	target := filepath.Join(absUIDir, filepath.FromSlash(cleaned))
-	rel, err := filepath.Rel(absUIDir, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, fmt.Errorf("%w: %q escapes ui bundle directory", ErrPathTraversal, relPath)
-	}
+	return readFileInRoot(uiDir, cleaned)
+}
 
-	info, err := os.Lstat(target)
+func readFileInRoot(dir, cleaned string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: symlinks are not allowed in ui bundle", ErrPathTraversal)
-	}
-	if info.IsDir() {
-		return nil, os.ErrNotExist
+	defer func() {
+		_ = root.Close()
+	}()
+
+	var sub string
+	parts := strings.Split(cleaned, "/")
+	for i, part := range parts {
+		if i == 0 {
+			sub = part
+		} else {
+			sub = filepath.Join(sub, part)
+		}
+		info, err := root.Lstat(sub)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: symlinks are not allowed in artifact bundle", ErrPathTraversal)
+		}
+		if i == len(parts)-1 && info.IsDir() {
+			return nil, os.ErrNotExist
+		}
 	}
 
-	return os.ReadFile(target)
+	return root.ReadFile(sub)
 }
 
 // Inspect resolves ref to an immutable digest, fetches only the plugin manifest
@@ -258,6 +268,9 @@ func (p *Puller) Inspect(ctx context.Context, ref string, pullSecretBytes []byte
 	if err != nil {
 		return nil, err
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.inspectTimeout())
+	defer cancel()
 
 	remoteOpts, err := p.remoteOptions(ctx, pullSecretBytes)
 	if err != nil {
@@ -312,6 +325,16 @@ func (p *Puller) Inspect(ctx context.Context, ref string, pullSecretBytes []byte
 // without contacting any registry. The boolean reports whether the digest was
 // present in CacheDir.
 func (p *Puller) GetCached(digest string) (*CachedArtifact, bool, error) {
+	return p.getCached(digest, false)
+}
+
+func (p *Puller) getCached(digest string, requireFull bool) (*CachedArtifact, bool, error) {
+	p.cacheMu.RLock()
+	defer p.cacheMu.RUnlock()
+	return p.getCachedUnlocked(digest, requireFull)
+}
+
+func (p *Puller) getCachedUnlocked(digest string, requireFull bool) (*CachedArtifact, bool, error) {
 	if p.CacheDir == "" {
 		return nil, false, fmt.Errorf("oci puller cache directory is required")
 	}
@@ -322,6 +345,15 @@ func (p *Puller) GetCached(digest string) (*CachedArtifact, bool, error) {
 	}
 
 	dir := filepath.Join(p.CacheDir, hexDigest)
+	if requireFull {
+		if _, err := os.Stat(filepath.Join(dir, fullCacheMarkerFile)); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, false, nil
+			}
+			return nil, false, fmt.Errorf("stat cache marker %s: %w", digest, err)
+		}
+	}
+
 	rawManifest, err := os.ReadFile(filepath.Join(dir, manifestFileName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -348,8 +380,9 @@ func (p *Puller) GetCached(digest string) (*CachedArtifact, bool, error) {
 }
 
 // Fetch resolves ref to an immutable digest, checks the local digest-keyed
-// cache, and if missing pulls and unpacks all artifact layers (UI and
-// migrations) atomically into <CacheDir>/<sha256-hex>/.
+// cache, and if missing (or only assets-cached) pulls and unpacks all artifact
+// layers (UI, migrations, and runtime bundles) atomically into
+// <CacheDir>/<sha256-hex>/.
 func (p *Puller) Fetch(ctx context.Context, ref string, pullSecretBytes []byte) (*CachedArtifact, error) {
 	return p.fetch(ctx, ref, pullSecretBytes, true)
 }
@@ -373,7 +406,7 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 
 	// Fast offline path: digest references already carry the cache key.
 	if digestRef, ok := parsedRef.(name.Digest); ok {
-		cached, hit, cacheErr := p.GetCached(digestRef.DigestStr())
+		cached, hit, cacheErr := p.getCached(digestRef.DigestStr(), includeMigrations)
 		if cacheErr != nil {
 			return nil, cacheErr
 		}
@@ -381,6 +414,9 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 			return cached, nil
 		}
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.fetchTimeout())
+	defer cancel()
 
 	remoteOpts, err := p.remoteOptions(ctx, pullSecretBytes)
 	if err != nil {
@@ -399,7 +435,7 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 	}
 
 	// Cache hit after tag -> digest resolution: skip downloading any blobs.
-	if cached, hit, cacheErr := p.GetCached(digest); cacheErr != nil {
+	if cached, hit, cacheErr := p.getCached(digest, includeMigrations); cacheErr != nil {
 		return nil, cacheErr
 	} else if hit {
 		return cached, nil
@@ -449,21 +485,98 @@ func (p *Puller) fetch(ctx context.Context, ref string, pullSecretBytes []byte, 
 		return nil, err
 	}
 
+	if includeMigrations {
+		if err := os.WriteFile(filepath.Join(tmpDir, fullCacheMarkerFile), nil, 0o640); err != nil {
+			return nil, fmt.Errorf("write %s: %w", fullCacheMarkerFile, err)
+		}
+	}
+
 	finalDir := filepath.Join(p.CacheDir, hexDigest)
-	if err := os.Rename(tmpDir, finalDir); err != nil {
-		// Another concurrent Fetch may have committed the same immutable digest.
-		if cached, hit, cacheErr := p.GetCached(digest); cacheErr == nil && hit {
+	return p.commitDir(tmpDir, finalDir, digest, hexDigest, manifest, includeMigrations)
+}
+
+func (p *Puller) commitDir(
+	tmpDir string,
+	finalDir string,
+	digest string,
+	hexDigest string,
+	manifest *Manifest,
+	includeMigrations bool,
+) (*CachedArtifact, error) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	artifact := &CachedArtifact{
+		Digest:    digest,
+		Dir:       finalDir,
+		Manifest:  manifest,
+		Summaries: manifest.ToStatusSummaries(),
+	}
+
+	err := os.Rename(tmpDir, finalDir)
+	if err == nil {
+		return artifact, nil
+	}
+
+	if !includeMigrations {
+		// Another concurrent Fetch or FetchAssets may have committed the same
+		// immutable digest. Never overwrite an existing directory for an
+		// assets-only fetch.
+		if cached, hit, cacheErr := p.getCachedUnlocked(digest, false); cacheErr == nil && hit {
+			return cached, nil
+		}
+		// Retry once in case another process was mid-upgrade when we checked.
+		if retryErr := os.Rename(tmpDir, finalDir); retryErr == nil {
+			return artifact, nil
+		}
+		if cached, hit, cacheErr := p.getCachedUnlocked(digest, false); cacheErr == nil && hit {
 			return cached, nil
 		}
 		return nil, fmt.Errorf("commit cached artifact %s: %w", digest, err)
 	}
 
-	return &CachedArtifact{
-		Digest:    digest,
-		Dir:       finalDir,
-		Manifest:  manifest,
-		Summaries: manifest.ToStatusSummaries(),
-	}, nil
+	// Another concurrent full Fetch may already have committed the full artifact.
+	if cached, hit, cacheErr := p.getCachedUnlocked(digest, true); cacheErr == nil && hit {
+		return cached, nil
+	}
+
+	// Safely upgrade an existing assets-only cache directory into a full entry.
+	if err := p.upgradeCacheDir(tmpDir, finalDir, hexDigest); err != nil {
+		if cached, hit, cacheErr := p.getCachedUnlocked(digest, true); cacheErr == nil && hit {
+			return cached, nil
+		}
+		return nil, fmt.Errorf("commit cached artifact %s: %w", digest, err)
+	}
+
+	return artifact, nil
+}
+
+func (p *Puller) upgradeCacheDir(tmpDir, finalDir, hexDigest string) error {
+	backupParent, err := os.MkdirTemp(p.CacheDir, ".backup-"+hexDigest+"-*")
+	if err != nil {
+		return fmt.Errorf("create backup dir in %s: %w", p.CacheDir, err)
+	}
+	defer func() {
+		_ = os.RemoveAll(backupParent)
+	}()
+
+	backupDir := filepath.Join(backupParent, hexDigest)
+	if err := os.Rename(finalDir, backupDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return os.Rename(tmpDir, finalDir)
+		}
+		return fmt.Errorf("move existing cache dir aside: %w", err)
+	}
+
+	if err := os.Rename(tmpDir, finalDir); err != nil {
+		// Restore the previous assets-only cache directory if finalDir is still absent.
+		if _, statErr := os.Stat(finalDir); errors.Is(statErr, os.ErrNotExist) {
+			_ = os.Rename(backupDir, finalDir)
+		}
+		return fmt.Errorf("promote full cache dir: %w", err)
+	}
+
+	return nil
 }
 
 func (p *Puller) pullLayersIntoDir(
@@ -474,9 +587,9 @@ func (p *Puller) pullLayersIntoDir(
 	includeMigrations bool,
 ) error {
 	var (
-		hasUI          bool
-		hasMigrations  bool
-		seenRuntimes   = make(map[string]struct{})
+		hasUI         bool
+		hasMigrations bool
+		seenRuntimes  = make(map[string]struct{})
 	)
 
 	maxLayer := p.maxLayerBytes()
@@ -601,6 +714,20 @@ func (p *Puller) maxExtractFiles() int {
 		return p.MaxExtractFiles
 	}
 	return DefaultMaxExtractFiles
+}
+
+func (p *Puller) inspectTimeout() time.Duration {
+	if p.InspectTimeout > 0 {
+		return p.InspectTimeout
+	}
+	return DefaultInspectTimeout
+}
+
+func (p *Puller) fetchTimeout() time.Duration {
+	if p.FetchTimeout > 0 {
+		return p.FetchTimeout
+	}
+	return DefaultFetchTimeout
 }
 
 // findPluginManifestDescriptor locates the manifest.json descriptor in either

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -646,6 +647,119 @@ describe("createPluginServer hardening regressions", () => {
       } else {
         process.env.MOONRAKE_PLUGIN_TOKEN = prevToken;
       }
+    }
+  });
+
+  it("returns HTTP 400 JSON for malformed request targets without crashing the server", async () => {
+    const token = "malformed-url-test-token";
+    const pluginServer = createPluginServer({
+      plugin: buildTestPlugin(),
+      token,
+    });
+    const addr = await pluginServer.listen(0);
+
+    const sendRawRequest = (
+      rawRequest: string,
+    ): Promise<{ statusCode: number; headers: string; body: string }> =>
+      new Promise((resolveResponse, rejectResponse) => {
+        const socket = net.createConnection({
+          host: addr.host,
+          port: addr.port,
+        });
+        const chunks: Buffer[] = [];
+        socket.once("error", rejectResponse);
+        socket.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        socket.once("end", () => {
+          const response = Buffer.concat(chunks).toString("utf8");
+          const sepIndex = response.indexOf("\r\n\r\n");
+          const headerSection =
+            sepIndex === -1 ? response : response.slice(0, sepIndex);
+          const body = sepIndex === -1 ? "" : response.slice(sepIndex + 4);
+          const statusLine = headerSection.split("\r\n", 1)[0] ?? "";
+          const statusMatch = /^HTTP\/1\.\d (\d{3})\b/.exec(statusLine);
+          resolveResponse({
+            statusCode: statusMatch ? Number(statusMatch[1]) : 0,
+            headers: headerSection.toLowerCase(),
+            body,
+          });
+        });
+        socket.write(rawRequest);
+      });
+
+    try {
+      const malformedTargets: readonly string[] = [
+        "//[::1",
+        "http://[invalid",
+        "http://:80/foo",
+      ];
+
+      for (const target of malformedTargets) {
+        const res = await sendRawRequest(
+          `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`,
+        );
+        assert.equal(
+          res.statusCode,
+          400,
+          `expected 400 for malformed target ${target}`,
+        );
+        assert.match(
+          res.headers,
+          /content-type:\s*application\/json;\s*charset=utf-8/,
+        );
+        assert.deepEqual(JSON.parse(res.body), {
+          error: "Invalid request URL",
+        });
+      }
+
+      // Malformed Host header on a ConnectRPC route must also return 400 without crashing
+      const badHostRes = await sendRawRequest(
+        "POST /moonrake.plugin.v1.PluginService/Health HTTP/1.1\r\nHost: [invalid\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+      );
+      assert.equal(badHostRes.statusCode, 400);
+      assert.match(
+        badHostRes.headers,
+        /content-type:\s*application\/json;\s*charset=utf-8/,
+      );
+      assert.deepEqual(JSON.parse(badHostRes.body), {
+        error: "Invalid request",
+      });
+
+      // Normal /healthz and ConnectRPC requests continue working cleanly
+      const healthRes = await fetch(`${addr.url}/healthz`);
+      assert.equal(healthRes.status, 200);
+      assert.deepEqual(await healthRes.json(), {
+        status: "ok",
+        plugin: "postgres",
+        version: "1.4.0",
+      });
+
+      const headHealthRes = await fetch(`${addr.url}/healthz`, {
+        method: "HEAD",
+      });
+      assert.equal(headHealthRes.status, 200);
+
+      const transport = createConnectTransport({
+        baseUrl: addr.url,
+        httpVersion: "1.1",
+      });
+      const client = createClient(PluginService, transport);
+
+      const rpcHealth = await client.health({});
+      assert.equal(rpcHealth.status, "ok");
+      assert.equal(rpcHealth.pluginVersion, "1.4.0");
+
+      const invokeRes = await client.invokeAction(
+        {
+          action: "sql-query",
+          payloadJson: JSON.stringify({ sql: "SELECT 1" }),
+        },
+        { headers: { [PLUGIN_TOKEN_HEADER]: token } },
+      );
+      assert.equal(JSON.parse(invokeRes.resultJson).sql, "SELECT 1");
+    } finally {
+      await pluginServer.close();
     }
   });
 });

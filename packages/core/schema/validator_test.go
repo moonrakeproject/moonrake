@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
@@ -179,6 +180,104 @@ func TestValidatorValidAndInvalidSettings(t *testing.T) {
 	})
 }
 
+func TestValidatorDistinctSchemasSameDigestAndComponentType(t *testing.T) {
+	v := schema.NewValidator()
+	const (
+		digest        = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		componentType = "postgres"
+	)
+
+	providerASchema := []byte(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"required": ["region"],
+		"additionalProperties": false,
+		"properties": {
+			"region": { "type": "string" }
+		}
+	}`)
+	providerBSchema := []byte(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"required": ["storageClass"],
+		"additionalProperties": false,
+		"properties": {
+			"storageClass": { "type": "string" }
+		}
+	}`)
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerASchema,
+		Settings:      map[string]any{"region": "us-east-1"},
+	}); err != nil {
+		t.Fatalf("provider A valid settings rejected: %v", err)
+	}
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerBSchema,
+		Settings:      map[string]any{"storageClass": "gp3"},
+	}); err != nil {
+		t.Fatalf("provider B valid settings rejected (cache poisoned by provider A): %v", err)
+	}
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerBSchema,
+		Settings:      map[string]any{"region": "us-east-1"},
+	}); err == nil {
+		t.Fatal("expected provider B schema to reject provider A settings")
+	}
+
+	if err := v.Validate(schema.ValidateArgs{
+		Digest:        digest,
+		ComponentType: componentType,
+		Schema:        providerASchema,
+		Settings:      map[string]any{"storageClass": "gp3"},
+	}); err == nil {
+		t.Fatal("expected provider A schema to reject provider B settings")
+	}
+
+	// Verify concurrent validation with distinct schemas for the same
+	// (digest, componentType) remains isolated and race-free.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
+	for range 16 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := v.Validate(schema.ValidateArgs{
+				Digest:        digest,
+				ComponentType: componentType,
+				Schema:        providerASchema,
+				Settings:      map[string]any{"region": "eu-west-1"},
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := v.Validate(schema.ValidateArgs{
+				Digest:        digest,
+				ComponentType: componentType,
+				Schema:        providerBSchema,
+				Settings:      map[string]any{"storageClass": "standard"},
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent validation failed: %v", err)
+	}
+}
+
 func TestValidateDraft2020(t *testing.T) {
 	pgSchema := []byte(`{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -246,4 +345,84 @@ func TestDeepMergeObjects(t *testing.T) {
 	if !ok || backup["enabled"] != true || backup["retentionDays"] != float64(30) {
 		t.Fatalf("merged backup = %+v", got["backup"])
 	}
+}
+
+func TestNormalizeAndMergeRejectTrailingJSON(t *testing.T) {
+	t.Parallel()
+
+	rejected := []struct {
+		name string
+		raw  string
+	}{
+		{name: "trailing object", raw: `{"a":1}{"b":2}`},
+		{name: "trailing object with space", raw: `{"a":1} {"b":2}`},
+		{name: "trailing number", raw: `{"a":1} 123`},
+		{name: "trailing string", raw: `{"a":1} "extra"`},
+		{name: "trailing boolean", raw: `{"a":1} true`},
+		{name: "trailing null", raw: `{"a":1} null`},
+		{name: "trailing garbage", raw: `{"a":1} xyz`},
+		{name: "null with trailing object", raw: `null {"a":1}`},
+	}
+
+	for _, tc := range rejected {
+		t.Run("NormalizeObject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := schema.NormalizeObject([]byte(tc.raw))
+			if err == nil {
+				t.Fatalf("NormalizeObject(%q) succeeded, want trailing JSON error", tc.raw)
+			}
+			if !strings.Contains(err.Error(), "unexpected trailing data") {
+				t.Fatalf("NormalizeObject(%q) error = %v, want substring %q", tc.raw, err, "unexpected trailing data")
+			}
+		})
+
+		t.Run("DeepMergeObjects/base/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := schema.DeepMergeObjects([]byte(tc.raw), []byte(`{"b":2}`))
+			if err == nil || !strings.Contains(err.Error(), "unexpected trailing data") {
+				t.Fatalf("DeepMergeObjects(base=%q) error = %v, want trailing JSON error", tc.raw, err)
+			}
+		})
+
+		t.Run("DeepMergeObjects/override/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := schema.DeepMergeObjects([]byte(`{"a":1}`), []byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), "unexpected trailing data") {
+				t.Fatalf("DeepMergeObjects(override=%q) error = %v, want trailing JSON error", tc.raw, err)
+			}
+		})
+	}
+
+	t.Run("accepts trailing whitespace", func(t *testing.T) {
+		t.Parallel()
+		got, err := schema.NormalizeObject([]byte("{\"a\":1}  \n\t "))
+		if err != nil {
+			t.Fatalf("NormalizeObject with trailing whitespace failed: %v", err)
+		}
+		if string(got) != `{"a":1}` {
+			t.Fatalf("NormalizeObject = %s, want %s", got, `{"a":1}`)
+		}
+
+		merged, err := schema.DeepMergeObjects([]byte("{\"a\":1}  \n\t "), []byte("{\"b\":2}\r\n\t "))
+		if err != nil {
+			t.Fatalf("DeepMergeObjects with trailing whitespace failed: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(merged, &m); err != nil {
+			t.Fatalf("unmarshal merged: %v", err)
+		}
+		if m["a"] != float64(1) || m["b"] != float64(2) {
+			t.Fatalf("merged = %+v, want a=1 b=2", m)
+		}
+	})
+
+	t.Run("rejects non-object JSON", func(t *testing.T) {
+		t.Parallel()
+		for _, raw := range []string{`[1,2]`, `"hello"`, `42`, `true`} {
+			_, err := schema.NormalizeObject([]byte(raw))
+			if err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+				t.Fatalf("NormalizeObject(%q) error = %v, want must be a JSON object", raw, err)
+			}
+		}
+	})
 }

@@ -12,7 +12,7 @@ import * as api from "@/lib/api";
 import { useComponentEventsStream } from "@/lib/api/events-stream";
 import { cn } from "@/lib/utils";
 import { componentEvents } from "./events";
-import { timeAgo } from "./timeline";
+import { timeAgo } from "./time";
 
 function formatEventTimeTitle(e: api.ComponentEvent): string {
   const last = e.lastSeen ? new Date(e.lastSeen) : null;

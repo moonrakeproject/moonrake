@@ -66,15 +66,16 @@ type ReconcileArgs struct {
 	Plugin      string
 	Artifact    *oci.CachedArtifact
 	Config      *Config
-	// InlineYAML optionally supplies inline YAML templates instead of reading
-	// from Artifact (used by Moonrake's built-in core-resource templates).
-	InlineYAML   string
-	InlineName   string
-	AllowBuiltIn bool
-	ApprovedCRDs []string
-	Settings     map[string]any
-	ResourceData map[string]any
-	Outputs      []oci.OutputManifest
+	// InlineYAML optionally supplies pre-rendered inline YAML or JSON manifests
+	// instead of reading from Artifact (used by Moonrake's built-in core-resource
+	// templates). No Go template evaluation is performed on InlineYAML.
+	InlineYAML         string
+	InlineName         string
+	AllowedBuiltInGVKs []string
+	ApprovedCRDs       []string
+	Settings           map[string]any
+	ResourceData       map[string]any
+	Outputs            []oci.OutputManifest
 	// ResourceFacts and SensitiveResourceKeys optionally supply canonical
 	// .resource.* values for core-resource templates.
 	ResourceFacts         map[string]string
@@ -114,7 +115,14 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	if args.Config != nil {
 		secretSpecs = args.Config.Secrets
 	}
-	secretsMap, err := reconcileSecrets(ctx, args, labels, secretSpecs)
+	secretsMap, err := workload.ReconcileSecrets(ctx, workload.ReconcileSecretsArgs{
+		Client:    args.Client,
+		APIReader: args.APIReader,
+		Scheme:    args.Scheme,
+		Instance:  inst,
+		Labels:    labels,
+		Specs:     secretSpecs,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +159,7 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 		if name == "" {
 			name = "builtin"
 		}
-		objects, err = RenderInlineManifests(name, args.InlineYAML, data)
+		objects, err = DecodeInlineManifests(name, args.InlineYAML)
 	case args.Config.Type == TypeManifests:
 		objects, err = RenderManifestFiles(args.Artifact, args.Config.Manifests, data)
 	case args.Config.Type == TypeHelm:
@@ -172,13 +180,13 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	seenObjects := make(map[string]struct{}, len(objects))
 	for _, obj := range objects {
 		if err := ValidateObject(ValidateObjectArgs{
-			Object:       obj,
-			InstanceName: inst.Name,
-			Namespace:    inst.Namespace,
-			RESTMapper:   args.RESTMapper,
-			DeclaredCRDs: declaredCRDs,
-			ApprovedCRDs: args.ApprovedCRDs,
-			AllowBuiltIn: args.AllowBuiltIn,
+			Object:             obj,
+			InstanceName:       inst.Name,
+			Namespace:          inst.Namespace,
+			RESTMapper:         args.RESTMapper,
+			DeclaredCRDs:       declaredCRDs,
+			ApprovedCRDs:       args.ApprovedCRDs,
+			AllowedBuiltInGVKs: args.AllowedBuiltInGVKs,
 		}); err != nil {
 			return nil, err
 		}
@@ -345,12 +353,23 @@ func prepareObjectForApply(
 	}
 	obj.SetLabels(existingLabels)
 
-	// Inject Moonrake discovery labels into Pod templates so default logs/events work.
+	// Inject Moonrake discovery labels into Pod templates and disable
+	// ServiceAccount token automounting on all workload PodSpecs.
 	switch obj.GetKind() {
-	case "Deployment", "StatefulSet", "Job":
+	case "Pod":
+		if err := unstructured.SetNestedField(obj.Object, false, "spec", "automountServiceAccountToken"); err != nil {
+			return fmt.Errorf("disable automountServiceAccountToken on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
+	case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "DaemonSet", "Job":
 		mergeNestedLabels(obj, labels, "spec", "template", "metadata", "labels")
+		if err := unstructured.SetNestedField(obj.Object, false, "spec", "template", "spec", "automountServiceAccountToken"); err != nil {
+			return fmt.Errorf("disable automountServiceAccountToken on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
 	case "CronJob":
 		mergeNestedLabels(obj, labels, "spec", "jobTemplate", "spec", "template", "metadata", "labels")
+		if err := unstructured.SetNestedField(obj.Object, false, "spec", "jobTemplate", "spec", "template", "spec", "automountServiceAccountToken"); err != nil {
+			return fmt.Errorf("disable automountServiceAccountToken on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
 	}
 
 	if err := controllerutil.SetControllerReference(inst, obj, scheme); err != nil {
@@ -462,98 +481,6 @@ func syncAndPruneInventory(
 		return controllerutil.SetControllerReference(args.Instance, cm, args.Scheme)
 	})
 	return err
-}
-
-func reconcileSecrets(
-	ctx context.Context,
-	args ReconcileArgs,
-	labels map[string]string,
-	specs map[string]oci.WorkloadSecretSpec,
-) (map[string]string, error) {
-	secretName := coreworkload.SecretsSecretName(args.Instance.Name)
-	reader := args.APIReader
-	if reader == nil {
-		reader = args.Client
-	}
-
-	var existing corev1.Secret
-	err := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secretName}, &existing)
-	exists := err == nil
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("get secrets %s/%s: %w", args.Instance.Namespace, secretName, err)
-	}
-	if len(specs) == 0 && !exists {
-		return map[string]string{}, nil
-	}
-
-	resolved := make(map[string]string, len(specs)+len(existing.Data))
-	data := make(map[string][]byte, len(specs)+len(existing.Data))
-	if exists {
-		for k, v := range existing.Data {
-			resolved[k] = string(v)
-			data[k] = slices.Clone(v)
-		}
-	}
-
-	changed := !exists
-	keys := make([]string, 0, len(specs))
-	for k := range specs {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		if existingVal, ok := resolved[k]; ok && existingVal != "" {
-			continue
-		}
-		val, genErr := coreworkload.GenerateSecretValue(specs[k])
-		if genErr != nil {
-			return nil, fmt.Errorf("generate secret %q: %w", k, genErr)
-		}
-		resolved[k] = val
-		data[k] = []byte(val)
-		changed = true
-	}
-
-	if !exists {
-		sec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      secretName,
-				Namespace: args.Instance.Namespace,
-				Labels:    maps.Clone(labels),
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: data,
-		}
-		if err := controllerutil.SetControllerReference(args.Instance, sec, args.Scheme); err != nil {
-			return nil, fmt.Errorf("set owner reference on secret %s: %w", secretName, err)
-		}
-		if err := args.Client.Create(ctx, sec); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				if getErr := reader.Get(ctx, client.ObjectKey{Namespace: args.Instance.Namespace, Name: secretName}, &existing); getErr != nil {
-					return nil, getErr
-				}
-				out := make(map[string]string, len(existing.Data))
-				for k, v := range existing.Data {
-					out[k] = string(v)
-				}
-				return out, nil
-			}
-			return nil, fmt.Errorf("create secret %s/%s: %w", args.Instance.Namespace, secretName, err)
-		}
-		return resolved, nil
-	}
-
-	if changed || !maps.Equal(existing.Labels, labels) {
-		if !metav1.IsControlledBy(&existing, args.Instance) {
-			return nil, fmt.Errorf("secret %s/%s exists and is not owned by instance %q", args.Instance.Namespace, secretName, args.Instance.Name)
-		}
-		existing.Labels = maps.Clone(labels)
-		existing.Data = data
-		if err := args.Client.Update(ctx, &existing); err != nil {
-			return nil, fmt.Errorf("update secret %s/%s: %w", args.Instance.Namespace, secretName, err)
-		}
-	}
-	return resolved, nil
 }
 
 func extractBackendOutputs(
@@ -718,6 +645,22 @@ func computeAggregateHealth(
 		case "Service", "ConfigMap", "Secret", "PersistentVolumeClaim", "PodDisruptionBudget", "HorizontalPodAutoscaler", "HTTPRoute":
 			// Non-workload supporting objects are considered ready once applied.
 
+		case "CronJob":
+			// Scheduled CronJobs are considered ready once applied.
+			if image == "" {
+				image = firstContainerImage(obj, "spec", "jobTemplate", "spec", "template", "spec", "containers")
+			}
+
+		case "Job":
+			if image == "" {
+				image = firstContainerImage(obj, "spec", "template", "spec", "containers")
+			}
+			jobReady, msg := evaluateJobReadiness(obj)
+			if !jobReady {
+				allReady = false
+				pendingMsgs = append(pendingMsgs, fmt.Sprintf("Job %q: %s", obj.GetName(), msg))
+			}
+
 		default:
 			// Third-party CRD (e.g. CloudNativePG Cluster, Strimzi Kafka, etc.).
 			if reps, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "instances"); ok && reps > 0 {
@@ -738,6 +681,103 @@ func computeAggregateHealth(
 		return false, v1alpha1.ReasonDeploying, strings.Join(pendingMsgs, "; "), desiredReplicas, readyReplicas, image
 	}
 	return true, v1alpha1.ReasonAvailable, fmt.Sprintf("%d objects reconciled and ready", len(applied)), desiredReplicas, readyReplicas, image
+}
+
+func evaluateJobReadiness(obj *unstructured.Unstructured) (bool, string) {
+	statusMap, ok, _ := unstructured.NestedMap(obj.Object, "status")
+	if !ok || len(statusMap) == 0 {
+		return false, "waiting for job completion"
+	}
+
+	var (
+		hasFailed        bool
+		failedMsg        string
+		hasFailureTarget bool
+		failureTargetMsg string
+		complete         bool
+		suspended        bool
+		suspendMsg       string
+	)
+	if conds, ok := statusMap["conditions"].([]any); ok {
+		for _, raw := range conds {
+			cm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			if cstatus != "True" {
+				continue
+			}
+			cmsg, _ := cm["message"].(string)
+			creason, _ := cm["reason"].(string)
+			switch ctype {
+			case "Failed":
+				hasFailed = true
+				if msg := firstNonEmpty(cmsg, creason); msg != "" {
+					failedMsg = msg
+				}
+			case "FailureTarget":
+				hasFailureTarget = true
+				if msg := firstNonEmpty(cmsg, creason); msg != "" {
+					failureTargetMsg = msg
+				}
+			case "Complete":
+				complete = true
+			case "Suspended":
+				suspended = true
+				if suspendMsg == "" {
+					suspendMsg = firstNonEmpty(cmsg, creason, "job suspended")
+				}
+			}
+		}
+	}
+	if hasFailed {
+		return false, firstNonEmpty(failedMsg, "job failed")
+	}
+	if hasFailureTarget {
+		return false, firstNonEmpty(failureTargetMsg, "job failed")
+	}
+	if complete {
+		return true, ""
+	}
+	if suspended {
+		return false, suspendMsg
+	}
+
+	failed, _, _ := unstructured.NestedInt64(obj.Object, "status", "failed")
+	active, _, _ := unstructured.NestedInt64(obj.Object, "status", "active")
+	succeeded, _, _ := unstructured.NestedInt64(obj.Object, "status", "succeeded")
+
+	if failed > 0 {
+		if active > 0 {
+			return false, fmt.Sprintf("job retrying (%d active, %d failed)", active, failed)
+		}
+		return false, fmt.Sprintf("job has %d failed attempt(s)", failed)
+	}
+	if active > 0 {
+		return false, "job running"
+	}
+	if succeeded > 0 {
+		want, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "completions")
+		if !ok || want <= 0 {
+			want = 1
+		}
+		if succeeded >= want {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%d/%d completions succeeded", succeeded, want)
+	}
+	return false, "waiting for job completion"
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func evaluateCRDReadiness(obj *unstructured.Unstructured) (bool, string) {

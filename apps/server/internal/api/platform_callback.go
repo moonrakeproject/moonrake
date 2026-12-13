@@ -390,7 +390,7 @@ func (h *Handler) platformPatchComponentSettings(w http.ResponseWriter, r *http.
 		return apierr.BadRequest("invalid settings patch: " + err.Error())
 	}
 
-	if err := h.validateCallbackSettingsIfSchemaAvailable(sysCtx, st, claims, mergedInstSettings); err != nil {
+	if err := h.validateCallbackSettingsIfSchemaAvailable(sysCtx, st, claims, inst, mergedInstSettings); err != nil {
 		return err
 	}
 
@@ -407,6 +407,7 @@ func (h *Handler) validateCallbackSettingsIfSchemaAvailable(
 	ctx context.Context,
 	st driver.State,
 	claims *PlatformTokenClaims,
+	inst spec.Instance,
 	instSettings []byte,
 ) error {
 	if h.plugins == nil || claims.Project == "" {
@@ -433,14 +434,15 @@ func (h *Handler) validateCallbackSettingsIfSchemaAvailable(
 		return nil
 	}
 
+	provider := effectiveInstanceProvider(inst, comp)
 	var rawSchema []byte
 	for _, ct := range assets.Manifest.ComponentTypes {
 		if ct.ID == comp.Spec.ComponentType {
-			rawSchema = bytes.TrimSpace(ct.SettingsSchema)
+			rawSchema = bytes.TrimSpace(ct.EffectiveSettingsSchema(provider))
 			break
 		}
 	}
-	if len(rawSchema) == 0 {
+	if len(rawSchema) == 0 || bytes.Equal(rawSchema, []byte("null")) {
 		return nil
 	}
 

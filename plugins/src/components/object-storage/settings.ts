@@ -1,9 +1,15 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   version: z
     .string()
     .min(1)
+    .max(128)
+    .regex(
+      settingPatterns.imageTag,
+      "Must be a valid container image tag (e.g. 3.85)",
+    )
     .default("3.85")
     .meta({
       title: "Version",
@@ -14,7 +20,7 @@ export const settings = z.object({
     }),
   storageSize: z
     .string()
-    .regex(/^\d+(Mi|Gi|Ti)$/, "Must be a storage size like 20Gi")
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 20Gi")
     .default("20Gi")
     .meta({
       title: "Storage Size",
@@ -26,6 +32,8 @@ export const settings = z.object({
   region: z
     .string()
     .min(1)
+    .max(63)
+    .regex(settingPatterns.s3Region, "Must be an S3 region like us-east-1")
     .default("us-east-1")
     .meta({
       title: "Region",
@@ -40,6 +48,11 @@ export const settings = z.object({
   }),
   publicDomain: z
     .string()
+    .max(253)
+    .regex(
+      settingPatterns.optionalHostname,
+      "Must be a valid DNS hostname like s3.example.com",
+    )
     .default("")
     .meta({
       title: "Public Domain",
@@ -67,7 +80,7 @@ export const minioSettings = z.object({
     }),
   storageSize: z
     .string()
-    .regex(/^\d+(Mi|Gi|Ti)$/, "Must be a storage size like 20Gi")
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 20Gi")
     .default("20Gi")
     .meta({
       title: "Storage Size",
@@ -78,6 +91,8 @@ export const minioSettings = z.object({
   region: z
     .string()
     .min(1)
+    .max(63)
+    .regex(settingPatterns.s3Region, "Must be an S3 region like us-east-1")
     .default("us-east-1")
     .meta({
       title: "Region",
@@ -87,6 +102,11 @@ export const minioSettings = z.object({
     }),
   publicDomain: z
     .string()
+    .max(253)
+    .regex(
+      settingPatterns.optionalHostname,
+      "Must be a valid DNS hostname like s3.example.com",
+    )
     .default("")
     .meta({
       title: "Public Domain",

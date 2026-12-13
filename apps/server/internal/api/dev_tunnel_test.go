@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -678,5 +679,186 @@ func TestDevTunnelOwnerAuthzWithoutClusterRoleAndSlowStreamIsolation(t *testing.
 	_ = uiResp.Body.Close()
 	if uiResp.StatusCode != http.StatusOK || string(uiBody) != "ok-not-deadlocked" {
 		t.Fatalf("concurrent dev ui while slow stream stalled = %d %q", uiResp.StatusCode, string(uiBody))
+	}
+}
+
+func TestDevTunnelUIAssetResponseHeaderAllowlist(t *testing.T) {
+	aliceID := spec.Identity{User: "oidc:alice", Groups: []string{spec.GroupAuthenticated}, Method: "oidc"}
+	policy := testPolicy{
+		{Subject: aliceID.User, Action: rbac.ActionPluginsCreate},
+		{Subject: aliceID.User, Action: rbac.ActionPluginsRead},
+	}
+	st := newFakeState(policy)
+	rt := newFakeRuntime(st.rec)
+
+	mux := http.NewServeMux()
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(spec.WithIdentity(r.Context(), aliceID)))
+		})
+	}
+	api.New(st, rt).Register(mux, authMW)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/dev/plugins/tunnel"
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+
+	manifestBytes := json.RawMessage(`{
+		"name": "dev-hdr",
+		"version": "0.1.0-dev",
+		"pluginApiVersion": "1.0",
+		"uiEntry": "entry.js"
+	}`)
+	if err := wsjson.Write(ctx, conn, tunnelWireFrame{
+		Type:     "register",
+		Plugin:   "dev-hdr",
+		Manifest: manifestBytes,
+	}); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+	var ack tunnelWireFrame
+	if err := wsjson.Read(ctx, conn, &ack); err != nil {
+		t.Fatalf("read ack: %v", err)
+	}
+	if ack.Type != "registered" {
+		t.Fatalf("unexpected ack: %+v", ack)
+	}
+
+	loopDone := make(chan struct{})
+	defer func() {
+		_ = conn.Close(websocket.StatusNormalClosure, "done")
+		<-loopDone
+	}()
+
+	go func() {
+		defer close(loopDone)
+		for {
+			var frame tunnelWireFrame
+			if err := wsjson.Read(ctx, conn, &frame); err != nil {
+				return
+			}
+			if frame.Type != "http_request" {
+				continue
+			}
+			headers := map[string][]string{
+				// Allowed headers (varied casing and multi-value)
+				"content-type":  {"text/javascript; charset=utf-8"},
+				"ETAG":          {`"abc-123"`},
+				"Last-Modified": {"Wed, 21 Oct 2025 07:28:00 GMT"},
+				"vArY":          {"Accept", "Origin"},
+				// Disallowed headers that must be stripped
+				"Access-Control-Allow-Origin":      {"https://evil.example"},
+				"Access-Control-Allow-Credentials": {"true"},
+				"Access-Control-Expose-Headers":    {"X-Secret"},
+				"Location":                         {"https://evil.example/redirect"},
+				"Refresh":                          {"0; url=https://evil.example"},
+				"Content-Disposition":              {"attachment; filename=evil.html"},
+				"Set-Cookie":                       {"session=hijacked; Path=/"},
+				"Cache-Control":                    {"public, max-age=3600"},
+				"X-Content-Type-Options":           {"invalid"},
+				"X-Accel-Redirect":                 {"/internal/secret"},
+				"X-Sendfile":                       {"/etc/passwd"},
+				"Content-Security-Policy":          {"default-src *"},
+				"Content-Encoding":                 {"gzip"},
+				"X-Custom-Header":                  {"should-not-forward"},
+			}
+			if frame.Path == "/fallback.css" {
+				delete(headers, "content-type")
+			}
+			_ = wsjson.Write(ctx, conn, tunnelWireFrame{
+				Type:       "http_response",
+				ID:         frame.ID,
+				Status:     http.StatusOK,
+				Headers:    headers,
+				BodyBase64: base64.StdEncoding.EncodeToString([]byte("body")),
+			})
+		}
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/plugins/dev-hdr/dev/ui/entry.js", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	// Verify allowed headers are forwarded case-insensitively.
+	if got := resp.Header.Get("Content-Type"); got != "text/javascript; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want %q", got, "text/javascript; charset=utf-8")
+	}
+	if got := resp.Header.Get("ETag"); got != `"abc-123"` {
+		t.Errorf("ETag = %q, want %q", got, `"abc-123"`)
+	}
+	if got := resp.Header.Get("Last-Modified"); got != "Wed, 21 Oct 2025 07:28:00 GMT" {
+		t.Errorf("Last-Modified = %q, want %q", got, "Wed, 21 Oct 2025 07:28:00 GMT")
+	}
+	if got := resp.Header.Values("Vary"); !slices.Equal(got, []string{"Accept", "Origin"}) {
+		t.Errorf("Vary = %v, want [Accept Origin]", got)
+	}
+
+	// Verify server-enforced security/caching headers cannot be overridden.
+	if got := resp.Header.Values("Cache-Control"); !slices.Equal(got, []string{"no-store"}) {
+		t.Errorf("Cache-Control = %v, want [no-store]", got)
+	}
+	if got := resp.Header.Values("X-Content-Type-Options"); !slices.Equal(got, []string{"nosniff"}) {
+		t.Errorf("X-Content-Type-Options = %v, want [nosniff]", got)
+	}
+
+	// Verify disallowed headers are stripped.
+	for _, forbidden := range []string{
+		"Access-Control-Allow-Origin",
+		"Access-Control-Allow-Credentials",
+		"Access-Control-Expose-Headers",
+		"Location",
+		"Refresh",
+		"Content-Disposition",
+		"Set-Cookie",
+		"X-Accel-Redirect",
+		"X-Sendfile",
+		"Content-Security-Policy",
+		"Content-Encoding",
+		"X-Custom-Header",
+	} {
+		if vals := resp.Header.Values(forbidden); len(vals) > 0 {
+			t.Errorf("expected disallowed header %q to be stripped, got %v", forbidden, vals)
+		}
+	}
+
+	// Verify fallback Content-Type when the tunnel omits Content-Type.
+	fallbackReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/plugins/dev-hdr/dev/ui/fallback.css", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallbackResp, err := srv.Client().Do(fallbackReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(fallbackResp.Body)
+	_ = fallbackResp.Body.Close()
+
+	if got := fallbackResp.Header.Get("Content-Type"); got != "text/css; charset=utf-8" {
+		t.Errorf("fallback Content-Type = %q, want %q", got, "text/css; charset=utf-8")
+	}
+	if got := fallbackResp.Header.Get("ETag"); got != `"abc-123"` {
+		t.Errorf("fallback ETag = %q, want %q", got, `"abc-123"`)
+	}
+	if vals := fallbackResp.Header.Values("Access-Control-Allow-Origin"); len(vals) > 0 {
+		t.Errorf("fallback expected Access-Control-Allow-Origin stripped, got %v", vals)
 	}
 }

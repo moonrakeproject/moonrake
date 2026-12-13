@@ -99,11 +99,23 @@ type ReconcileArgs struct {
 	ImageChanged   bool
 }
 
+// ReconcileSecretsArgs configures reconciliation of an Instance's immutable
+// generated secrets Secret (<instance>-secrets).
+type ReconcileSecretsArgs struct {
+	Client    client.Client
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Instance  *v1alpha1.Instance
+	Labels    map[string]string
+	Specs     map[string]oci.WorkloadSecretSpec
+}
+
 // ReconcileResult reports the reconciled workload state, outputs, and runtime summary.
 type ReconcileResult struct {
 	Rendered     *coreworkload.RenderedWorkload
 	Runtime      *v1alpha1.InstanceRuntimeStatus
 	Outputs      *OutputsResult
+	Secrets      map[string]string
 	URL          string
 	Available    bool
 	AvailReason  string
@@ -120,7 +132,14 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	selector := SelectorLabels(args.Component.Name, inst.Name)
 
 	// 1. Reconcile immutable generated secrets (<instance>-secrets).
-	secretsMap, err := reconcileSecrets(ctx, args, labels)
+	secretsMap, err := ReconcileSecrets(ctx, ReconcileSecretsArgs{
+		Client:    args.Client,
+		APIReader: args.APIReader,
+		Scheme:    args.Scheme,
+		Instance:  inst,
+		Labels:    labels,
+		Specs:     args.Spec.Secrets,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +174,7 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 	if err != nil {
 		return nil, err
 	}
-	if rendered.Route != nil && gw != nil && schemeFor(gw, args.Gateway.Listener, rendered.Route.Host) == "https" {
+	if rendered.Route != nil && gw != nil && SchemeFor(gw, args.Gateway.Listener, rendered.Route.Host) == "https" {
 		renderArgs.RouteScheme = "https"
 		rendered, err = coreworkload.Render(ctx, renderArgs)
 		if err != nil {
@@ -260,6 +279,7 @@ func Reconcile(ctx context.Context, args ReconcileArgs) (*ReconcileResult, error
 		Rendered:     rendered,
 		Runtime:      rt,
 		Outputs:      toV1Alpha1Outputs(rendered.Outputs),
+		Secrets:      secretsMap,
 		URL:          url,
 		Available:    available,
 		AvailReason:  availRsn,
@@ -341,7 +361,10 @@ func ListPodSummaries(ctx context.Context, c client.Reader, namespace string, se
 	return summaries, nil
 }
 
-func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string]string) (map[string]string, error) {
+// ReconcileSecrets ensures the <instance>-secrets Secret contains immutable
+// generated values for every key in args.Specs while preserving any existing
+// keys, returning the resolved secret values.
+func ReconcileSecrets(ctx context.Context, args ReconcileSecretsArgs) (map[string]string, error) {
 	secretName := SecretsSecretName(args.Instance.Name)
 	reader := args.APIReader
 	if reader == nil {
@@ -355,12 +378,12 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 		return nil, fmt.Errorf("get secrets %s/%s: %w", args.Instance.Namespace, secretName, err)
 	}
 
-	if len(args.Spec.Secrets) == 0 && !exists {
+	if len(args.Specs) == 0 && !exists {
 		return map[string]string{}, nil
 	}
 
-	resolved := make(map[string]string, len(args.Spec.Secrets)+len(existing.Data))
-	data := make(map[string][]byte, len(args.Spec.Secrets)+len(existing.Data))
+	resolved := make(map[string]string, len(args.Specs)+len(existing.Data))
+	data := make(map[string][]byte, len(args.Specs)+len(existing.Data))
 	if exists {
 		for k, v := range existing.Data {
 			resolved[k] = string(v)
@@ -369,8 +392,8 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 	}
 
 	changed := !exists
-	specKeys := make([]string, 0, len(args.Spec.Secrets))
-	for k := range args.Spec.Secrets {
+	specKeys := make([]string, 0, len(args.Specs))
+	for k := range args.Specs {
 		specKeys = append(specKeys, k)
 	}
 	slices.Sort(specKeys)
@@ -379,7 +402,7 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 		if existingVal, ok := resolved[k]; ok && existingVal != "" {
 			continue
 		}
-		val, genErr := coreworkload.GenerateSecretValue(args.Spec.Secrets[k])
+		val, genErr := coreworkload.GenerateSecretValue(args.Specs[k])
 		if genErr != nil {
 			return nil, fmt.Errorf("generate secret %q: %w", k, genErr)
 		}
@@ -393,7 +416,7 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      secretName,
 				Namespace: args.Instance.Namespace,
-				Labels:    maps.Clone(labels),
+				Labels:    maps.Clone(args.Labels),
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: data,
@@ -418,11 +441,11 @@ func reconcileSecrets(ctx context.Context, args ReconcileArgs, labels map[string
 		return resolved, nil
 	}
 
-	if changed || !maps.Equal(existing.Labels, labels) {
+	if changed || !maps.Equal(existing.Labels, args.Labels) {
 		if !metav1.IsControlledBy(&existing, args.Instance) {
 			return nil, fmt.Errorf("secret %s/%s exists and is not owned by instance %q", args.Instance.Namespace, secretName, args.Instance.Name)
 		}
-		existing.Labels = maps.Clone(labels)
+		existing.Labels = maps.Clone(args.Labels)
 		existing.Data = data
 		if err := args.Client.Update(ctx, &existing); err != nil {
 			return nil, fmt.Errorf("update secret %s/%s: %w", args.Instance.Namespace, secretName, err)
@@ -591,13 +614,14 @@ func buildPodTemplateSpec(
 				Optional:             ptr.To(true),
 			},
 		})
+		// Delete overridden entries before appending so ExtraEnv preserves its
+		// relative order (e.g., SecretKeyRef helper env vars stay before any
+		// composed env var that references them via $(VAR)).
 		for _, extra := range args.ExtraEnv {
-			idx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == extra.Name })
-			if idx >= 0 {
-				env[idx] = extra
-			} else {
-				env = append(env, extra)
+			if idx := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == extra.Name }); idx >= 0 {
+				env = slices.Delete(env, idx, idx+1)
 			}
+			env = append(env, extra)
 		}
 	}
 
@@ -882,13 +906,18 @@ func reconcileHTTPRoute(
 	if !gatewayFound {
 		return v1alpha1.ReasonGatewayNotFound, fmt.Sprintf("gateway %s/%s does not exist", args.Gateway.Namespace, args.Gateway.Name), nil
 	}
-	if msg := routeRejection(httpRoute, args.Gateway); msg != "" {
+	if msg := RouteRejection(httpRoute, args.Gateway); msg != "" {
 		return v1alpha1.ReasonRouteNotAccepted, fmt.Sprintf("gateway %s/%s rejected the route: %s", args.Gateway.Namespace, args.Gateway.Name, msg), nil
 	}
 	return "", "", nil
 }
 
-func schemeFor(gw *gatewayv1.Gateway, listener, host string) string {
+// SchemeFor returns https when a listener of gw that can serve host uses
+// HTTPS, and http otherwise. listener limits the search to one listener.
+func SchemeFor(gw *gatewayv1.Gateway, listener, host string) string {
+	if gw == nil {
+		return "http"
+	}
 	for _, l := range gw.Spec.Listeners {
 		if listener != "" && string(l.Name) != listener {
 			continue
@@ -900,6 +929,8 @@ func schemeFor(gw *gatewayv1.Gateway, listener, host string) string {
 	return "http"
 }
 
+// hostMatches reports whether a listener hostname, which may be empty or a
+// "*." wildcard, matches host.
 func hostMatches(listener *gatewayv1.Hostname, host string) bool {
 	if listener == nil || *listener == "" {
 		return true
@@ -911,7 +942,12 @@ func hostMatches(listener *gatewayv1.Hostname, host string) bool {
 	return pattern == host
 }
 
-func routeRejection(route *gatewayv1.HTTPRoute, gw GatewayConfig) string {
+// RouteRejection returns the message of an Accepted=False condition the
+// Gateway's controller set on route, or "" when it was not rejected.
+func RouteRejection(route *gatewayv1.HTTPRoute, gw GatewayConfig) string {
+	if route == nil {
+		return ""
+	}
 	for _, p := range route.Status.Parents {
 		if p.ParentRef.Name != gatewayv1.ObjectName(gw.Name) ||
 			p.ParentRef.Namespace == nil || string(*p.ParentRef.Namespace) != gw.Namespace {

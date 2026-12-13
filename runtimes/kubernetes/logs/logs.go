@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
@@ -58,6 +59,10 @@ func TailWithSelector(ctx context.Context, cs kubernetes.Interface, namespace, c
 	out := make([]spec.LogLine, 0)
 	sinceTime := metav1.NewTime(since)
 	tailLines := int64(limit)
+	var (
+		firstErr  error
+		succeeded bool
+	)
 	for _, p := range pods {
 		for _, c := range p.Spec.Containers {
 			lines, err := fetchContainer(ctx, cs, p, c.Name, &corev1.PodLogOptions{
@@ -67,10 +72,26 @@ func TailWithSelector(ctx context.Context, cs kubernetes.Interface, namespace, c
 				Container:  c.Name,
 			})
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+					return nil, err
+				}
+				if isContainerNotReady(p, err) {
+					continue
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
+			succeeded = true
 			out = append(out, lines...)
 		}
+	}
+	if !succeeded && firstErr != nil {
+		return nil, firstErr
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -173,6 +194,21 @@ func filterPodsByReplica(pods []corev1.Pod, replica string) []corev1.Pod {
 		}
 	}
 	return filtered
+}
+
+// isContainerNotReady reports whether err is a Kubernetes 400 BadRequest caused
+// by a container that has not started yet (e.g. unscheduled pod,
+// ContainerCreating, PodInitializing). Such containers legitimately have no
+// logs yet rather than indicating a runtime or authorization failure.
+func isContainerNotReady(pod corev1.Pod, err error) bool {
+	if !apierrors.IsBadRequest(err) {
+		return false
+	}
+	if pod.Status.Phase == corev1.PodPending {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "waiting to start") || strings.Contains(msg, "does not have a host assigned")
 }
 
 func fetchContainer(ctx context.Context, cs kubernetes.Interface, pod corev1.Pod, container string, opts *corev1.PodLogOptions) ([]spec.LogLine, error) {

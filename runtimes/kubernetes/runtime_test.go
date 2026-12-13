@@ -2,7 +2,11 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	k8s "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
@@ -32,6 +37,35 @@ func TestRuntimeBasics(t *testing.T) {
 	if got := rt.ServiceHost(target); got != wantHost {
 		t.Fatalf("ServiceHost() = %q, want %q", got, wantHost)
 	}
+}
+
+func TestRuntimeServiceHost(t *testing.T) {
+	target := driver.Target{Project: "shop", Environment: "prod", Component: "api"}
+
+	t.Run("default namespace", func(t *testing.T) {
+		rt := New(Config{})
+		want := "api.shop-prod.svc.cluster.local"
+		if got := rt.ServiceHost(target); got != want {
+			t.Fatalf("ServiceHost() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("custom NamespaceFor", func(t *testing.T) {
+		var seen driver.Target
+		rt := New(Config{
+			NamespaceFor: func(got driver.Target) string {
+				seen = got
+				return "custom-" + got.Project + "-" + got.Environment
+			},
+		})
+		want := "api.custom-shop-prod.svc.cluster.local"
+		if got := rt.ServiceHost(target); got != want {
+			t.Fatalf("ServiceHost() = %q, want %q", got, want)
+		}
+		if seen.Project != target.Project || seen.Environment != target.Environment || seen.Component != target.Component {
+			t.Fatalf("NamespaceFor received %+v, want %+v", seen, target)
+		}
+	})
 }
 
 func TestRuntimeEventsAndLogs(t *testing.T) {
@@ -157,6 +191,81 @@ func TestRuntimeErrorMapping(t *testing.T) {
 			}
 			if _, err := rt.StreamEvents(ctx, target); !errors.Is(err, tc.wantErr) {
 				t.Errorf("StreamEvents() err = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRuntimeTailLogsMapsPodLogAuthErrors(t *testing.T) {
+	target := driver.Target{Project: "shop", Environment: "prod", Component: "api"}
+
+	tests := []struct {
+		name    string
+		status  metav1.Status
+		wantErr error
+	}{
+		{
+			name:    "forbidden on pods/log",
+			status:  k8serrors.NewForbidden(schema.GroupResource{Resource: "pods/log"}, "api-1", errors.New("denied")).ErrStatus,
+			wantErr: driver.ErrForbidden,
+		},
+		{
+			name:    "unauthorized on pods/log",
+			status:  k8serrors.NewUnauthorized("invalid bearer token").ErrStatus,
+			wantErr: driver.ErrUnauthorized,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/pods") {
+					_ = json.NewEncoder(w).Encode(corev1.PodList{
+						TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"},
+						Items: []corev1.Pod{{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "api-1",
+								Namespace: "shop-prod",
+								Labels:    map[string]string{logs.LabelComponent: "api"},
+							},
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{{Name: "app"}},
+							},
+						}},
+					})
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/log") {
+					st := tc.status
+					st.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+					st.Status = metav1.StatusFailure
+					w.WriteHeader(int(st.Code))
+					_ = json.NewEncoder(w).Encode(st)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+
+			cs, err := k8s.NewForConfig(&rest.Config{
+				Host: srv.URL,
+				ContentConfig: rest.ContentConfig{
+					ContentType: "application/json",
+				},
+			})
+			if err != nil {
+				t.Fatalf("k8s.NewForConfig: %v", err)
+			}
+
+			rt := New(Config{
+				ClientsetFor: func(context.Context) (k8s.Interface, error) {
+					return cs, nil
+				},
+			})
+
+			if _, err := rt.TailLogs(context.Background(), target, spec.LogOptions{}); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("TailLogs() err = %v, want %v", err, tc.wantErr)
 			}
 		})
 	}

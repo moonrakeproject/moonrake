@@ -110,3 +110,104 @@ func TestRenderOutputsWithFactsTaintPropagation(t *testing.T) {
 		t.Errorf("EXTRACTED_URI should be sensitive from SensitiveExtracted")
 	}
 }
+
+func TestRenderOutputsWithFactsPopulatesSecrets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("populates secrets from args.Secrets without BaseData secrets", func(t *testing.T) {
+		t.Parallel()
+
+		baseData := map[string]any{
+			"service": map[string]any{"host": "cache.demo.svc"},
+		}
+		out, err := RenderOutputsWithFacts(RenderOutputsWithFactsArgs{
+			Declared: []oci.OutputManifest{
+				{Name: "HOST", Value: "{{ .service.host }}"},
+				{Name: "PASSWORD", Value: "{{ .secrets.password }}"},
+				{Name: "INDIRECT_KEY", Value: `{{ index . "secrets" "apiKey" }}`},
+				{Name: "REDIS_URL", Value: "redis://:{{ .outputs.PASSWORD }}@{{ .outputs.HOST }}:6379"},
+			},
+			BaseData: baseData,
+			Secrets: map[string]string{
+				"password": "s3cr3t-password",
+				"apiKey":   "k-12345",
+			},
+		})
+		if err != nil {
+			t.Fatalf("RenderOutputsWithFacts: %v", err)
+		}
+
+		if _, mutated := baseData["secrets"]; mutated {
+			t.Errorf("caller BaseData must not be mutated with secrets key")
+		}
+
+		if got := out.StatusOutputs["HOST"]; got.Sensitive || got.Value != "cache.demo.svc" {
+			t.Errorf("HOST = %+v, want non-sensitive cache.demo.svc", got)
+		}
+		if _, inSecrets := out.SecretData["HOST"]; inSecrets {
+			t.Errorf("HOST should not be stored in SecretData")
+		}
+
+		wantSecrets := map[string]string{
+			"PASSWORD":     "s3cr3t-password",
+			"INDIRECT_KEY": "k-12345",
+			"REDIS_URL":    "redis://:s3cr3t-password@cache.demo.svc:6379",
+		}
+		for name, wantVal := range wantSecrets {
+			gotStatus := out.StatusOutputs[name]
+			if !gotStatus.Sensitive || gotStatus.Value != "" {
+				t.Errorf("%s status = %+v, want sensitive with empty value", name, gotStatus)
+			}
+			if gotSecret := string(out.SecretData[name]); gotSecret != wantVal {
+				t.Errorf("SecretData[%s] = %q, want %q", name, gotSecret, wantVal)
+			}
+		}
+	})
+
+	t.Run("args.Secrets overrides BaseData secrets when non-empty", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := RenderOutputsWithFacts(RenderOutputsWithFactsArgs{
+			Declared: []oci.OutputManifest{
+				{Name: "TOKEN", Value: "{{ .secrets.token }}"},
+			},
+			BaseData: map[string]any{
+				"secrets": map[string]string{"token": "stale-token"},
+			},
+			Secrets: map[string]string{"token": "fresh-token"},
+		})
+		if err != nil {
+			t.Fatalf("RenderOutputsWithFacts: %v", err)
+		}
+
+		if !out.StatusOutputs["TOKEN"].Sensitive || out.StatusOutputs["TOKEN"].Value != "" {
+			t.Errorf("TOKEN status = %+v, want sensitive with empty value", out.StatusOutputs["TOKEN"])
+		}
+		if got := string(out.SecretData["TOKEN"]); got != "fresh-token" {
+			t.Errorf("SecretData[TOKEN] = %q, want %q", got, "fresh-token")
+		}
+	})
+
+	t.Run("preserves BaseData secrets when args.Secrets is empty", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := RenderOutputsWithFacts(RenderOutputsWithFactsArgs{
+			Declared: []oci.OutputManifest{
+				{Name: "TOKEN", Value: "{{ .secrets.token }}"},
+			},
+			BaseData: map[string]any{
+				"secrets": map[string]string{"token": "base-only-token"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("RenderOutputsWithFacts: %v", err)
+		}
+
+		if !out.StatusOutputs["TOKEN"].Sensitive || out.StatusOutputs["TOKEN"].Value != "" {
+			t.Errorf("TOKEN status = %+v, want sensitive with empty value", out.StatusOutputs["TOKEN"])
+		}
+		if got := string(out.SecretData["TOKEN"]); got != "base-only-token" {
+			t.Errorf("SecretData[TOKEN] = %q, want %q", got, "base-only-token")
+		}
+	})
+}

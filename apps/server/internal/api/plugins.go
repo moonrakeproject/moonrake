@@ -700,7 +700,7 @@ func (h *Handler) servePluginUIAsset(w http.ResponseWriter, r *http.Request) err
 	}
 
 	w.Header().Set("Content-Type", uiAssetContentType(assetPath))
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

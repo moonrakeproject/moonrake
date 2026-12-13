@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cpu": {
+      "default": "500m",
+      "description": "CPU allocation for the PostgreSQL container",
+      "examples": ["500m", "1000m"],
+      "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$",
+      "title": "CPU",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage & Resources",
+        "order": 4
+      }
+    },
+    "database": {
+      "default": "app",
+      "description": "Default database created on initialization",
+      "examples": ["app"],
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "readOnly": true,
+      "title": "Database Name",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Database",
+        "order": 1
+      }
+    },
+    "maxConnections": {
+      "default": 100,
+      "description": "Maximum concurrent client connections",
+      "maximum": 5000,
+      "minimum": 10,
+      "title": "Max Connections",
+      "type": "integer",
+      "x-moonrake": {
+        "group": "Tuning",
+        "order": 6
+      }
+    },
+    "memory": {
+      "default": "512Mi",
+      "description": "Memory allocation for the PostgreSQL container",
+      "examples": ["512Mi", "2Gi"],
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Memory",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage & Resources",
+        "order": 5
+      }
+    },
+    "sharedBuffers": {
+      "default": "256MB",
+      "description": "Memory allocated to PostgreSQL shared buffers",
+      "examples": ["256MB", "1GB"],
+      "pattern": "^[1-9][0-9]*(B|kB|MB|GB|TB)$",
+      "title": "Shared Buffers",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Tuning",
+        "order": 7
+      }
+    },
+    "storageSize": {
+      "default": "10Gi",
+      "description": "Persistent volume size (e.g. 10Gi, 50Gi)",
+      "examples": ["10Gi", "50Gi"],
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$",
+      "title": "Storage Size",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Storage & Resources",
+        "order": 3
+      }
+    },
+    "username": {
+      "default": "postgres",
+      "description": "Primary PostgreSQL superuser role",
+      "examples": ["postgres"],
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "readOnly": true,
+      "title": "Username",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Database",
+        "order": 2
+      }
+    },
+    "version": {
+      "default": "17",
+      "description": "PostgreSQL major version",
+      "enum": ["15", "16", "17"],
+      "title": "PostgreSQL Version",
+      "type": "string",
+      "x-moonrake": {
+        "group": "Engine",
+        "order": 0
+      }
+    }
+  },
+  "required": [
+    "version",
+    "database",
+    "username",
+    "storageSize",
+    "cpu",
+    "memory",
+    "maxConnections",
+    "sharedBuffers"
+  ],
+  "type": "object"
+}

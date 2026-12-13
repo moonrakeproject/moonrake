@@ -13,7 +13,9 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +46,8 @@ type Store interface {
 	ListComponents(ctx context.Context) ([]spec.Component, error)
 
 	// GetWebhookSecret returns the raw HMAC secret bytes for ref in project.
-	// Returning driver.ErrNotFound skips the component during signature verification.
+	// Returning driver.ErrNotFound, driver.ErrForbidden, or driver.ErrInvalid
+	// skips the component during signature verification.
 	GetWebhookSecret(ctx context.Context, project string, ref spec.SecretKeyRef) ([]byte, error)
 
 	// ListComponentInstances returns all Instances of component across every
@@ -154,8 +157,12 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(req.Context(), r.timeout())
+	deadline := time.Now().Add(r.timeout())
+	ctx, cancel := context.WithDeadline(req.Context(), deadline)
 	defer cancel()
+	if d, ok := ctx.Deadline(); ok {
+		_ = http.NewResponseController(w).SetReadDeadline(d)
+	}
 
 	delivery := req.Header.Get("X-GitHub-Delivery")
 	event := req.Header.Get("X-GitHub-Event")
@@ -163,6 +170,15 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxBody))
 	if err != nil {
+		if isReadTimeout(err) {
+			http.Error(w, "request timeout", http.StatusRequestTimeout)
+			return
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "cannot read body", http.StatusBadRequest)
 		return
 	}
@@ -181,7 +197,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	verified, err := r.verify(ctx, components, body, req.Header.Get("X-Hub-Signature-256"))
+	verified, err := r.verify(ctx, log, components, body, req.Header.Get("X-Hub-Signature-256"))
 	if err != nil {
 		log.ErrorContext(ctx, "verify signature", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -230,6 +246,14 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = fmt.Fprintf(w, "requested %d instances\n", requested)
 }
 
+func isReadTimeout(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 // componentsFor returns Components with a githubWebhook trigger matching repo
 // (GitHub repository names are case-insensitive).
 func (r *Receiver) componentsFor(ctx context.Context, repo string) ([]spec.Component, error) {
@@ -251,23 +275,34 @@ func (r *Receiver) componentsFor(ctx context.Context, repo string) ([]spec.Compo
 }
 
 // verify returns the Components whose webhook secret signed body.
-func (r *Receiver) verify(ctx context.Context, components []spec.Component, body []byte, signature string) ([]spec.Component, error) {
+func (r *Receiver) verify(ctx context.Context, log *slog.Logger, components []spec.Component, body []byte, signature string) ([]spec.Component, error) {
 	if !strings.HasPrefix(signature, "sha256=") {
 		return nil, nil
 	}
-	var verified []spec.Component
+	var (
+		verified   []spec.Component
+		lookupErrs []error
+	)
 	for _, comp := range components {
 		ref := comp.Spec.Source.Trigger.Config.SecretRef
 		key, err := r.Store.GetWebhookSecret(ctx, comp.Project, ref)
 		if err != nil {
-			if errors.Is(err, driver.ErrNotFound) {
+			if errors.Is(err, driver.ErrNotFound) || errors.Is(err, driver.ErrForbidden) || errors.Is(err, driver.ErrInvalid) {
 				continue
 			}
-			return nil, err
+			lookupErrs = append(lookupErrs, fmt.Errorf("%s/%s: %w", comp.Project, comp.Name, err))
+			continue
 		}
 		if VerifySignature(body, signature, key) {
 			verified = append(verified, comp)
 		}
+	}
+	if len(lookupErrs) > 0 {
+		joined := errors.Join(lookupErrs...)
+		if len(verified) == 0 {
+			return nil, joined
+		}
+		log.WarnContext(ctx, "partial webhook secret lookup errors", "error", joined)
 	}
 	return verified, nil
 }
@@ -329,6 +364,9 @@ func (s *StateStore) ListComponents(ctx context.Context) ([]spec.Component, erro
 
 // GetWebhookSecret reads ref.Key from the project-scoped Secret ref.Name.
 func (s *StateStore) GetWebhookSecret(ctx context.Context, project string, ref spec.SecretKeyRef) ([]byte, error) {
+	if strings.TrimSpace(ref.Name) == "" || strings.TrimSpace(ref.Key) == "" {
+		return nil, fmt.Errorf("%w: webhook secretRef name and key are required", driver.ErrInvalid)
+	}
 	return s.State.SystemSecrets().GetWebhookSecret(ctx, project, ref)
 }
 

@@ -534,7 +534,7 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		t.Fatalf("schema fallback to spec.ref = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 
-	// UI assets served with correct Content-Type and immutable Cache-Control.
+	// UI assets served with correct Content-Type, private immutable Cache-Control, and nosniff.
 	for _, tc := range []struct {
 		path   string
 		wantCT string
@@ -556,8 +556,11 @@ func TestPluginSchemasAndUIAssetServer(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); ct != tc.wantCT {
 			t.Errorf("ui/%s Content-Type = %q, want %q", tc.path, ct, tc.wantCT)
 		}
-		if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
-			t.Errorf("ui/%s Cache-Control = %q", tc.path, cc)
+		if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+			t.Errorf("ui/%s Cache-Control = %q, want %q", tc.path, cc, "private, max-age=31536000, immutable")
+		}
+		if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Errorf("ui/%s X-Content-Type-Options = %q, want %q", tc.path, nosniff, "nosniff")
 		}
 		if !strings.Contains(rec.Body.String(), tc.substr) {
 			t.Errorf("ui/%s body = %q, want substr %q", tc.path, rec.Body.String(), tc.substr)
@@ -702,6 +705,14 @@ func TestProjectScopedViewerCanLoadPluginSchemasAndUIBundles(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s as acme viewer = %d %s, want 200", path, rec.Code, rec.Body.String())
 		}
+		if strings.Contains(path, "/ui/") {
+			if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+				t.Errorf("GET %s Cache-Control = %q, want %q", path, cc, "private, max-age=31536000, immutable")
+			}
+			if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+				t.Errorf("GET %s X-Content-Type-Options = %q, want %q", path, nosniff, "nosniff")
+			}
+		}
 	}
 
 	for _, path := range []string{
@@ -806,5 +817,79 @@ func TestListPluginsProjectScopeFilteringAndCapabilities(t *testing.T) {
 	}
 	if !adminCaps["plugins.list"] || !adminCaps["plugins.manage"] {
 		t.Fatalf("admin plugin caps = %+v, want both true", adminCaps)
+	}
+}
+
+func TestPatchPluginRevokesRemovedRuntimePermissions(t *testing.T) {
+	installed := spec.Plugin{
+		Name: "postgres",
+		Spec: spec.PluginSpec{
+			Ref:   "ghcr.io/moonrake/plugin-pg:1.0.0",
+			Scope: spec.PluginScope{Type: spec.PluginScopeCluster},
+			ApprovedRuntimePermissions: map[string][]string{
+				"kubernetes": {"postgresql.cnpg.io/v1/Cluster", "postgresql.cnpg.io/v1/Pooler"},
+				"docker":     {"cap:net"},
+			},
+		},
+	}
+
+	s := newTestServer(t, admin, adminPolicy, installed)
+
+	// Omitting approvedRuntimePermissions (e.g. scope-only patch) preserves existing permissions.
+	rec := s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"scope": map[string]any{"type": "Projects", "projects": []string{"acme"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scope-only patch = %d %s", rec.Code, rec.Body.String())
+	}
+	var got api.PluginResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode scope-only patch: %v", err)
+	}
+	if !slices.Equal(got.ApprovedRuntimePermissions["kubernetes"], []string{"postgresql.cnpg.io/v1/Cluster", "postgresql.cnpg.io/v1/Pooler"}) ||
+		!slices.Equal(got.ApprovedRuntimePermissions["docker"], []string{"cap:net"}) {
+		t.Fatalf("scope-only patch mutated approvedRuntimePermissions: %+v", got.ApprovedRuntimePermissions)
+	}
+
+	// Patching with a narrowed runtime permission set revokes removed entries and runtimes.
+	rec = s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"ref": "ghcr.io/moonrake/plugin-pg:1.1.0",
+		"approvedRuntimePermissions": map[string][]string{
+			"kubernetes": {"postgresql.cnpg.io/v1/Cluster"},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("narrowed patch = %d %s", rec.Code, rec.Body.String())
+	}
+	got = api.PluginResponse{}
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode narrowed patch: %v", err)
+	}
+	if len(got.ApprovedRuntimePermissions) != 1 ||
+		!slices.Equal(got.ApprovedRuntimePermissions["kubernetes"], []string{"postgresql.cnpg.io/v1/Cluster"}) {
+		t.Fatalf("narrowed approvedRuntimePermissions = %+v", got.ApprovedRuntimePermissions)
+	}
+
+	// Patching with an empty map {} clears all previously approved runtime permissions.
+	rec = s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"ref":                        "ghcr.io/moonrake/plugin-pg:2.0.0",
+		"approvedRuntimePermissions": map[string][]string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear patch = %d %s", rec.Code, rec.Body.String())
+	}
+	got = api.PluginResponse{}
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode clear patch: %v", err)
+	}
+	if len(got.ApprovedRuntimePermissions) != 0 {
+		t.Fatalf("expected cleared approvedRuntimePermissions in response, got %+v", got.ApprovedRuntimePermissions)
+	}
+	stored, err := s.state.Plugins().Get(context.Background(), "postgres")
+	if err != nil {
+		t.Fatalf("get stored plugin: %v", err)
+	}
+	if len(stored.Spec.ApprovedRuntimePermissions) != 0 {
+		t.Fatalf("expected cleared approvedRuntimePermissions in state, got %+v", stored.Spec.ApprovedRuntimePermissions)
 	}
 }

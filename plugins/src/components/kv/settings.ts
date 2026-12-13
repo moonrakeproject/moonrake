@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { settingPatterns } from "../validation.ts";
 
 export const settings = z.object({
   version: z.enum(["8.1", "8.0", "7.2"]).default("8.1").meta({
@@ -36,6 +37,7 @@ export const settings = z.object({
   }),
   storageSize: z
     .string()
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 1Gi")
     .default("1Gi")
     .meta({
       title: "Storage Size",
@@ -76,6 +78,7 @@ export const redisOperatorSettings = z.object({
   }),
   storageSize: z
     .string()
+    .regex(settingPatterns.k8sMemory, "Must be a storage size like 5Gi")
     .default("5Gi")
     .meta({
       title: "Storage Size",

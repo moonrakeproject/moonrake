@@ -3,7 +3,10 @@ import { defineComponent, PluginError, resource } from "@moonrake/plugin";
 import { Client, type ClientConfig } from "pg";
 import { cnpgSettings, settings } from "./settings.ts";
 
-interface ResolvePgConfigArgs {
+export const PG_CONNECT_TIMEOUT_MS = 5000;
+export const PG_QUERY_TIMEOUT_MS = 30000;
+
+export interface ResolvePgConfigArgs {
   readonly serviceHost: string;
   readonly settings: {
     readonly database: string;
@@ -12,10 +15,17 @@ interface ResolvePgConfigArgs {
   readonly outputs: Readonly<Record<string, string | undefined>>;
 }
 
-function resolvePgConfig(args: ResolvePgConfigArgs): ClientConfig {
+export function resolvePgConfig(args: ResolvePgConfigArgs): ClientConfig {
+  const timeouts: Pick<
+    ClientConfig,
+    "connectionTimeoutMillis" | "query_timeout"
+  > = {
+    connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+    query_timeout: PG_QUERY_TIMEOUT_MS,
+  };
   const databaseUrl = args.outputs["DATABASE_URL"];
   if (databaseUrl && databaseUrl.trim().length > 0) {
-    return { connectionString: databaseUrl };
+    return { connectionString: databaseUrl, ...timeouts };
   }
   const parsedPort = Number.parseInt(args.outputs["PGPORT"] ?? "5432", 10);
   return {
@@ -24,6 +34,63 @@ function resolvePgConfig(args: ResolvePgConfigArgs): ClientConfig {
     database: args.outputs["PGDATABASE"] ?? args.settings.database,
     user: args.outputs["PGUSER"] ?? args.settings.username,
     password: args.outputs["PGPASSWORD"] ?? "",
+    ...timeouts,
+  };
+}
+
+export interface PgClientLike {
+  connect(): Promise<unknown>;
+  end(): Promise<void>;
+  on(event: "error", listener: (err: Error) => void): unknown;
+}
+
+export interface CreateWithPgArgs<TClient extends PgClientLike> {
+  readonly config: ClientConfig;
+  readonly signal: AbortSignal;
+  readonly createClient: (config: ClientConfig) => TClient;
+}
+
+export function createWithPg<TClient extends PgClientLike>(
+  args: CreateWithPgArgs<TClient>,
+): <T>(fn: (client: TClient) => Promise<T>) => Promise<T> {
+  return async <T>(fn: (client: TClient) => Promise<T>): Promise<T> => {
+    if (args.signal.aborted) {
+      throw new PluginError("UNAVAILABLE", "Request aborted");
+    }
+    const client = args.createClient(args.config);
+    let connectionError: unknown;
+    client.on("error", (err) => {
+      if (connectionError === undefined) {
+        connectionError = err;
+      }
+    });
+    let endPromise: Promise<void> | undefined;
+    const endClient = (): Promise<void> => {
+      if (endPromise === undefined) {
+        try {
+          endPromise = client.end().catch(() => undefined);
+        } catch {
+          endPromise = Promise.resolve();
+        }
+      }
+      return endPromise;
+    };
+    const onAbort = () => {
+      void endClient();
+    };
+    args.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      await client.connect();
+      if (args.signal.aborted) {
+        throw new PluginError("UNAVAILABLE", "Request aborted");
+      }
+      return await fn(client);
+    } catch (err) {
+      throw connectionError ?? err;
+    } finally {
+      args.signal.removeEventListener("abort", onAbort);
+      await endClient();
+    }
   };
 }
 
@@ -113,17 +180,11 @@ export const database = defineComponent({
   },
   use: async ({ ctx, next }) => {
     const config = resolvePgConfig(ctx);
-    const withPg = async <T>(
-      fn: (client: Client) => Promise<T>,
-    ): Promise<T> => {
-      const client = new Client(config);
-      await client.connect();
-      try {
-        return await fn(client);
-      } finally {
-        await client.end().catch(() => undefined);
-      }
-    };
+    const withPg = createWithPg({
+      config,
+      signal: ctx.signal,
+      createClient: (cfg) => new Client(cfg),
+    });
     try {
       return await next({ withPg });
     } catch (err) {

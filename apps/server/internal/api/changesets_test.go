@@ -1009,3 +1009,1092 @@ func TestChangesetSelectiveDeploy(t *testing.T) {
 		t.Fatalf("remaining changeset count = %d, want 2", len(cs.Changes))
 	}
 }
+
+func TestChangesetDeployEnforcesInstanceSubresourceRBAC(t *testing.T) {
+	base := "/api/projects/demo/environments/staging/changeset"
+	initialReplicas := int32(2)
+
+	seedInstance := func() spec.Instance {
+		r := initialReplicas
+		return spec.Instance{
+			Name:        "api",
+			Project:     "demo",
+			Environment: "staging",
+			Spec: spec.InstanceSpec{
+				Component: "api",
+				Provider:  "k8s",
+				Replicas:  &r,
+				Resources: &spec.Resources{CPU: "100m"},
+				Domains:   []string{"initial.example.com"},
+				Settings:  json.RawMessage(`{"k":"v"}`),
+			},
+		}
+	}
+
+	envRule := func(action string, resource ...string) testRule {
+		res := ""
+		if len(resource) > 0 {
+			res = resource[0]
+		}
+		return testRule{
+			Subject:     alice.User,
+			Action:      action,
+			Level:       driver.ScopeEnvironment,
+			Project:     "demo",
+			Environment: "staging",
+			Resource:    res,
+		}
+	}
+
+	tests := []struct {
+		name   string
+		patch  map[string]any
+		policy testPolicy
+		want   int
+		verify func(t *testing.T, inst spec.Instance)
+	}{
+		{
+			name:  "release denied without instances.deploy even with instances.write and instances.scale",
+			patch: map[string]any{"release": map[string]any{"type": "track"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release != nil {
+					t.Fatalf("expected release untouched, got %+v", inst.Spec.Release)
+				}
+			},
+		},
+		{
+			name:  "release allowed with instances.deploy on matching instance",
+			patch: map[string]any{"release": map[string]any{"type": "track"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release == nil || inst.Spec.Release.Type != spec.ReleaseTrack {
+					t.Fatalf("expected release=track, got %+v", inst.Spec.Release)
+				}
+			},
+		},
+		{
+			name:  "release denied when instances.deploy is scoped to a different instance",
+			patch: map[string]any{"release": map[string]any{"type": "track"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy, "other"),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release != nil {
+					t.Fatalf("expected release untouched, got %+v", inst.Spec.Release)
+				}
+			},
+		},
+		{
+			name:  "replicas denied without instances.scale even with instances.write and instances.deploy",
+			patch: map[string]any{"replicas": 5},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesDeploy),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas == nil || *inst.Spec.Replicas != initialReplicas {
+					t.Fatalf("expected replicas=%d untouched, got %v", initialReplicas, inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "replicas allowed with instances.scale",
+			patch: map[string]any{"replicas": 5},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesScale, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas == nil || *inst.Spec.Replicas != 5 {
+					t.Fatalf("expected replicas=5, got %v", inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "clearReplicas denied without instances.scale",
+			patch: map[string]any{"clearReplicas": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesDeploy),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas == nil || *inst.Spec.Replicas != initialReplicas {
+					t.Fatalf("expected replicas=%d untouched, got %v", initialReplicas, inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "clearReplicas allowed with instances.scale",
+			patch: map[string]any{"clearReplicas": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesScale, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Replicas != nil {
+					t.Fatalf("expected replicas cleared, got %d", *inst.Spec.Replicas)
+				}
+			},
+		},
+		{
+			name:  "domains denied without instances.write even with deploy and scale",
+			patch: map[string]any{"domains": []string{"evil.example.com"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if !slices.Equal(inst.Spec.Domains, []string{"initial.example.com"}) {
+					t.Fatalf("expected domains untouched, got %v", inst.Spec.Domains)
+				}
+			},
+		},
+		{
+			name:  "env denied without instances.write",
+			patch: map[string]any{"env": []map[string]any{{"name": "A", "value": "1"}}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if len(inst.Spec.Env) != 0 {
+					t.Fatalf("expected env untouched, got %+v", inst.Spec.Env)
+				}
+			},
+		},
+		{
+			name:  "provider denied without instances.write",
+			patch: map[string]any{"provider": "aws"},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Provider != "k8s" {
+					t.Fatalf("expected provider untouched, got %q", inst.Spec.Provider)
+				}
+			},
+		},
+		{
+			name:  "resources denied without instances.write",
+			patch: map[string]any{"resources": map[string]any{"cpu": "500m"}},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Resources == nil || inst.Spec.Resources.CPU != "100m" {
+					t.Fatalf("expected resources untouched, got %+v", inst.Spec.Resources)
+				}
+			},
+		},
+		{
+			name:  "clearResources denied without instances.write",
+			patch: map[string]any{"clearResources": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Resources == nil || inst.Spec.Resources.CPU != "100m" {
+					t.Fatalf("expected resources untouched, got %+v", inst.Spec.Resources)
+				}
+			},
+		},
+		{
+			name:  "clearSettings denied without instances.write",
+			patch: map[string]any{"clearSettings": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				envRule(rbac.ActionInstancesScale),
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if string(inst.Spec.Settings) != `{"k":"v"}` {
+					t.Fatalf("expected settings untouched, got %s", string(inst.Spec.Settings))
+				}
+			},
+		},
+		{
+			name:  "config fields allowed with instances.write",
+			patch: map[string]any{"domains": []string{"updated.example.com"}, "clearResources": true, "clearSettings": true},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if !slices.Equal(inst.Spec.Domains, []string{"updated.example.com"}) || inst.Spec.Resources != nil || len(inst.Spec.Settings) != 0 {
+					t.Fatalf("unexpected updated instance spec: %+v", inst.Spec)
+				}
+			},
+		},
+		{
+			name: "combined patch requires all matching permissions",
+			patch: map[string]any{
+				"release":  map[string]any{"type": "track"},
+				"replicas": 4,
+				"domains":  []string{"combo.example.com"},
+			},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite),
+				envRule(rbac.ActionInstancesDeploy),
+				// Missing ActionInstancesScale
+			},
+			want: http.StatusForbidden,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release != nil || *inst.Spec.Replicas != initialReplicas || !slices.Equal(inst.Spec.Domains, []string{"initial.example.com"}) {
+					t.Fatalf("expected instance completely untouched on combined 403, got %+v", inst.Spec)
+				}
+			},
+		},
+		{
+			name: "combined patch succeeds when all matching permissions granted",
+			patch: map[string]any{
+				"release":  map[string]any{"type": "track"},
+				"replicas": 4,
+				"domains":  []string{"combo.example.com"},
+			},
+			policy: testPolicy{
+				envRule(rbac.ActionChangesetsWrite),
+				envRule(rbac.ActionInstancesWrite, "api"),
+				envRule(rbac.ActionInstancesDeploy, "api"),
+				envRule(rbac.ActionInstancesScale, "api"),
+			},
+			want: http.StatusOK,
+			verify: func(t *testing.T, inst spec.Instance) {
+				if inst.Spec.Release == nil || inst.Spec.Release.Type != spec.ReleaseTrack ||
+					inst.Spec.Replicas == nil || *inst.Spec.Replicas != 4 ||
+					!slices.Equal(inst.Spec.Domains, []string{"combo.example.com"}) {
+					t.Fatalf("unexpected combined updated instance: %+v", inst.Spec)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(
+				t,
+				alice,
+				tc.policy,
+				project("demo"),
+				environment("demo", "staging"),
+				component("demo", "api"),
+				seedInstance(),
+			)
+			stageRec := s.do(t, http.MethodPut, base+"/changes/instance/api", map[string]any{
+				"operation": "update",
+				"patch":     tc.patch,
+			})
+			if stageRec.Code != http.StatusOK {
+				t.Fatalf("stage instance change = %d %s", stageRec.Code, stageRec.Body.String())
+			}
+
+			deployRec := s.do(t, http.MethodPost, base+"/deploy", nil)
+			if deployRec.Code != tc.want {
+				t.Fatalf("deploy = %d %s, want %d", deployRec.Code, deployRec.Body.String(), tc.want)
+			}
+
+			inst, err := s.state.Instances().Get(context.Background(), "demo", "staging", "api")
+			if err != nil {
+				t.Fatalf("get instance: %v", err)
+			}
+			tc.verify(t, inst)
+
+			if tc.want == http.StatusForbidden {
+				// Staged changeset must remain intact when deploy is rejected.
+				cs, err := s.state.Changesets().Get(context.Background(), "demo", "staging")
+				if err != nil || len(cs.Changes) != 1 {
+					t.Fatalf("expected changeset preserved on 403, got cs=%+v err=%v", cs, err)
+				}
+			}
+		})
+	}
+
+	// Pre-flight check must reject an unauthorized instance change before applying
+	// earlier-priority changes (like environment updates) in the same changeset.
+	t.Run("preflight blocks earlier changes when instance subresource permission is missing", func(t *testing.T) {
+		policy := testPolicy{
+			envRule(rbac.ActionChangesetsWrite),
+			envRule(rbac.ActionEnvironmentsUpdate),
+			envRule(rbac.ActionInstancesWrite),
+			// Missing ActionInstancesDeploy
+		}
+		s := newTestServer(
+			t,
+			alice,
+			policy,
+			project("demo"),
+			environment("demo", "staging"),
+			component("demo", "api"),
+			seedInstance(),
+		)
+		if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+			"operation": "update",
+			"patch":     map[string]any{"displayName": "Mutated"},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage env = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/instance/api", map[string]any{
+			"operation": "update",
+			"patch":     map[string]any{"release": map[string]any{"type": "track"}},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage instance = %d %s", rec.Code, rec.Body.String())
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("deploy = %d %s, want 403", rec.Code, rec.Body.String())
+		}
+		var errResp struct {
+			Details api.DeployChangesetFailure `json:"details"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("decode error details: %v", err)
+		}
+		if len(errResp.Details.Applied) != 0 ||
+			errResp.Details.Failed.Kind != spec.StagedKindInstance ||
+			errResp.Details.Failed.Name != "api" ||
+			len(errResp.Details.Remaining) != 2 {
+			t.Fatalf("unexpected preflight failure details: %+v", errResp.Details)
+		}
+
+		// Neither environment nor instance was mutated, and both staged changes remain.
+		envObj, err := s.state.Environments().Get(context.Background(), "demo", "staging")
+		if err != nil {
+			t.Fatalf("get env: %v", err)
+		}
+		if envObj.Spec.DisplayName == "Mutated" {
+			t.Fatalf("expected environment not to be mutated when preflight failed")
+		}
+		inst, err := s.state.Instances().Get(context.Background(), "demo", "staging", "api")
+		if err != nil {
+			t.Fatalf("get instance: %v", err)
+		}
+		if inst.Spec.Release != nil {
+			t.Fatalf("expected instance release untouched, got %+v", inst.Spec.Release)
+		}
+		cs, err := s.state.Changesets().Get(context.Background(), "demo", "staging")
+		if err != nil || len(cs.Changes) != 2 {
+			t.Fatalf("expected both staged changes preserved, got cs=%+v err=%v", cs, err)
+		}
+	})
+}
+
+func TestChangesetStagedNewSecretMergesKeysAndDeploys(t *testing.T) {
+	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	// 1. Stage creation of a new secret key.
+	rec := s.do(t, http.MethodPut, base+"/changes/secret/FIRST_KEY", map[string]any{
+		"operation": "create",
+		"value":     "val-1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage first key = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Stage creation of a second key.
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/SECOND_KEY", map[string]any{
+		"operation": "create",
+		"value":     "val-2",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage second key = %d %s", rec.Code, rec.Body.String())
+	}
+	cs := decodeChangeset(t, rec.Body.Bytes())
+	if len(cs.Changes) != 2 {
+		t.Fatalf("expected 2 staged secret creates, got %+v", cs.Changes)
+	}
+
+	// 3. Overwrite FIRST_KEY via operation=update while keeping operation=create and SECOND_KEY intact.
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/FIRST_KEY", map[string]any{
+		"operation": "update",
+		"value":     "val-1-updated",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overwrite first key = %d %s", rec.Code, rec.Body.String())
+	}
+	cs = decodeChangeset(t, rec.Body.Bytes())
+	if len(cs.Changes) != 2 {
+		t.Fatalf("expected 2 staged changes after key overwrite, got %+v", cs.Changes)
+	}
+	for _, ch := range cs.Changes {
+		if ch.Name == "FIRST_KEY" && ch.Operation != spec.StagedChangeCreate {
+			t.Fatalf("expected operation=create for FIRST_KEY after overwrite, got %+v", ch)
+		}
+	}
+
+	// 4. Deploy changeset and verify live secrets are created with both keys and expected decrypted values.
+	deployRec := s.do(t, http.MethodPost, base+"/deploy", nil)
+	if deployRec.Code != http.StatusOK {
+		t.Fatalf("deploy changeset = %d %s", deployRec.Code, deployRec.Body.String())
+	}
+	var deployResp api.DeployChangesetResponse
+	if err := json.Unmarshal(deployRec.Body.Bytes(), &deployResp); err != nil {
+		t.Fatalf("decode deploy response: %v", err)
+	}
+	if deployResp.Applied != 2 {
+		t.Fatalf("applied = %d, want 2", deployResp.Applied)
+	}
+
+	ctx := context.Background()
+	envScope := driver.EnvSecretScope("demo", "staging")
+	liveKeys, err := s.state.Secrets().ListKeys(ctx, envScope)
+	if err != nil {
+		t.Fatalf("list deployed secret keys: %v", err)
+	}
+	if len(liveKeys) != 2 {
+		t.Fatalf("deployed secret keys = %+v, want 2 keys", liveKeys)
+	}
+	bucket := s.state.sealedBuckets[secretBucketID(envScope)]
+	plain1, err := s.state.sealingRing.Unseal(envScope.AAD("FIRST_KEY"), bucket["FIRST_KEY"])
+	if err != nil || string(plain1) != "val-1-updated" {
+		t.Fatalf("unseal FIRST_KEY = %q err=%v, want val-1-updated", plain1, err)
+	}
+	plain2, err := s.state.sealingRing.Unseal(envScope.AAD("SECOND_KEY"), bucket["SECOND_KEY"])
+	if err != nil || string(plain2) != "val-2" {
+		t.Fatalf("unseal SECOND_KEY = %q err=%v, want val-2", plain2, err)
+	}
+	if _, err := s.state.Changesets().Get(ctx, "demo", "staging"); err == nil {
+		t.Fatalf("expected pending changeset deleted after deploy")
+	}
+}
+
+func TestChangesetStagedInstanceMergePreservesProviderAndDeploys(t *testing.T) {
+	pgPlugin := spec.Plugin{
+		Name: "postgres",
+		Spec: spec.PluginSpec{
+			Ref:     "ghcr.io/moonrakeproject/plugin-postgres:1.0.0",
+			Scope:   spec.PluginScope{Type: spec.PluginScopeCluster},
+			Enabled: boolPtr(true),
+		},
+		Status: spec.PluginStatus{
+			Phase:   spec.PluginPhaseReady,
+			Version: "1.0.0",
+			ComponentTypes: []spec.PluginComponentTypeSummary{{
+				ID:          "postgres",
+				DisplayName: "PostgreSQL",
+				Providers: []spec.PluginProviderSummary{
+					{ID: "aws-rds", DisplayName: "AWS RDS", Available: true},
+					{ID: "gcp-sql", DisplayName: "Cloud SQL", Available: true},
+				},
+			}},
+		},
+	}
+	dbComp := spec.Component{
+		Name:    "db",
+		Project: "demo",
+		Labels:  map[string]string{"moonrake.io/plugin": "postgres"},
+		Spec: spec.ComponentSpec{
+			Plugin:        "postgres",
+			ComponentType: "postgres",
+		},
+	}
+	s := newTestServer(
+		t,
+		admin,
+		adminPolicy,
+		project("demo"),
+		environment("demo", "staging"),
+		pgPlugin,
+		dbComp,
+		instance("demo", "staging", "db", spec.InstanceStatus{}),
+	)
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	// 1. Stage initial instance change without provider.
+	rec := s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"replicas": 2},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage replicas = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Stage subsequent update setting provider with surrounding whitespace.
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"provider": "  aws-rds  "},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage provider = %d %s", rec.Code, rec.Body.String())
+	}
+	cs := decodeChangeset(t, rec.Body.Bytes())
+	if len(cs.Changes) != 1 {
+		t.Fatalf("expected 1 merged instance change, got %+v", cs.Changes)
+	}
+	var merged struct {
+		Provider *string  `json:"provider"`
+		Replicas *int32   `json:"replicas"`
+		Domains  []string `json:"domains"`
+	}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &merged); err != nil {
+		t.Fatalf("decode merged patch: %v", err)
+	}
+	if merged.Provider == nil || *merged.Provider != "aws-rds" {
+		t.Fatalf("merged provider = %v, want %q", merged.Provider, "aws-rds")
+	}
+	if merged.Replicas == nil || *merged.Replicas != 2 {
+		t.Fatalf("merged replicas = %v, want 2", merged.Replicas)
+	}
+
+	// 3. Stage another update omitting provider; previously staged provider must be preserved.
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"domains": []string{"db.staging.example.com"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage domains = %d %s", rec.Code, rec.Body.String())
+	}
+	cs = decodeChangeset(t, rec.Body.Bytes())
+	merged = struct {
+		Provider *string  `json:"provider"`
+		Replicas *int32   `json:"replicas"`
+		Domains  []string `json:"domains"`
+	}{}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &merged); err != nil {
+		t.Fatalf("decode merged patch after domains: %v", err)
+	}
+	if merged.Provider == nil || *merged.Provider != "aws-rds" {
+		t.Fatalf("provider after unrelated merge = %v, want %q", merged.Provider, "aws-rds")
+	}
+
+	// 4. Deploy changeset and confirm live instance receives provider, replicas, and domains.
+	deployRec := s.do(t, http.MethodPost, base+"/deploy", nil)
+	if deployRec.Code != http.StatusOK {
+		t.Fatalf("deploy = %d %s", deployRec.Code, deployRec.Body.String())
+	}
+	inst, err := s.state.Instances().Get(context.Background(), "demo", "staging", "db")
+	if err != nil {
+		t.Fatalf("get instance after deploy: %v", err)
+	}
+	if inst.Spec.Provider != "aws-rds" {
+		t.Fatalf("deployed instance provider = %q, want %q", inst.Spec.Provider, "aws-rds")
+	}
+	if inst.Spec.Replicas == nil || *inst.Spec.Replicas != 2 {
+		t.Fatalf("deployed instance replicas = %v, want 2", inst.Spec.Replicas)
+	}
+	if !slices.Equal(inst.Spec.Domains, []string{"db.staging.example.com"}) {
+		t.Fatalf("deployed instance domains = %v, want [db.staging.example.com]", inst.Spec.Domains)
+	}
+
+	// 5. Stage initial provider with whitespace, then explicitly clear it with empty string, and deploy.
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"provider": "  gcp-sql  "},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage initial trimmed provider = %d %s", rec.Code, rec.Body.String())
+	}
+	cs = decodeChangeset(t, rec.Body.Bytes())
+	var firstPatch struct {
+		Provider *string `json:"provider"`
+	}
+	if err := json.Unmarshal(cs.Changes[0].Patch, &firstPatch); err != nil {
+		t.Fatalf("decode first provider patch: %v", err)
+	}
+	if firstPatch.Provider == nil || *firstPatch.Provider != "gcp-sql" {
+		t.Fatalf("first staged provider = %v, want %q", firstPatch.Provider, "gcp-sql")
+	}
+
+	rec = s.do(t, http.MethodPut, base+"/changes/instance/db", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"provider": ""},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage clear provider = %d %s", rec.Code, rec.Body.String())
+	}
+	deployRec = s.do(t, http.MethodPost, base+"/deploy", nil)
+	if deployRec.Code != http.StatusOK {
+		t.Fatalf("deploy clear provider = %d %s", deployRec.Code, deployRec.Body.String())
+	}
+	inst, err = s.state.Instances().Get(context.Background(), "demo", "staging", "db")
+	if err != nil {
+		t.Fatalf("get instance after clear deploy: %v", err)
+	}
+	if inst.Spec.Provider != "" {
+		t.Fatalf("deployed instance provider after clear = %q, want empty", inst.Spec.Provider)
+	}
+}
+
+func TestChangesetDeployConcurrentStagingPreserved(t *testing.T) {
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	t.Run("unchanged resourceVersion deletes changeset cleanly", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		var resp api.DeployChangesetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Applied != 1 {
+			t.Fatalf("applied = %d, want 1", resp.Applied)
+		}
+		if _, err := s.state.Changesets().Get(context.Background(), "demo", "staging"); err == nil {
+			t.Fatalf("expected changeset deleted when resourceVersion was unchanged")
+		}
+	})
+
+	t.Run("concurrent new non-secret change staged during deploy is preserved", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Stage a new environment edit while component/worker is being deployed.
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"displayName": "Concurrent Staging"},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage env = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		var resp api.DeployChangesetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Applied != 1 {
+			t.Fatalf("applied = %d, want 1", resp.Applied)
+		}
+
+		// Deployed component exists; only the concurrently staged env change remains.
+		ctx := context.Background()
+		if _, err := s.state.Components().Get(ctx, "demo", "worker"); err != nil {
+			t.Fatalf("expected worker created: %v", err)
+		}
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved with concurrent edit: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindEnvironment || remaining.Changes[0].Name != "staging" {
+			t.Fatalf("remaining changes = %+v, want only environment/staging", remaining.Changes)
+		}
+
+		// Subsequent deploy applies the preserved concurrent edit and deletes the changeset.
+		s.state.onCreateComponent = nil
+		rec = s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		envObj, err := s.state.Environments().Get(ctx, "demo", "staging")
+		if err != nil || envObj.Spec.DisplayName != "Concurrent Staging" {
+			t.Fatalf("env after second deploy = %+v, err=%v", envObj, err)
+		}
+		if _, err := s.state.Changesets().Get(ctx, "demo", "staging"); err == nil {
+			t.Fatalf("expected changeset deleted after second deploy")
+		}
+	})
+
+	t.Run("concurrent new secret staged during non-secret deploy preserves secret values", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/secret/API_TOKEN", map[string]any{
+				"operation": "create",
+				"value":     "keep-me",
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage secret = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		envScope := driver.EnvSecretScope("demo", "staging")
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindSecret || remaining.Changes[0].Name != "API_TOKEN" {
+			t.Fatalf("remaining changes = %+v, want only secret/API_TOKEN", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("GetStagedSecrets: %v", err)
+		}
+		plain, err := s.state.sealingRing.Unseal(envScope.AAD("API_TOKEN"), stagedSecrets["env__API_TOKEN"])
+		if err != nil || string(plain) != "keep-me" {
+			t.Fatalf("unseal staged API_TOKEN = %q err=%v, want keep-me", plain, err)
+		}
+
+		// Subsequent deploy creates live secret from preserved staged values.
+		s.state.onCreateComponent = nil
+		if rec := s.do(t, http.MethodPost, base+"/deploy", nil); rec.Code != http.StatusOK {
+			t.Fatalf("second deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		bucket := s.state.sealedBuckets[secretBucketID(envScope)]
+		livePlain, err := s.state.sealingRing.Unseal(envScope.AAD("API_TOKEN"), bucket["API_TOKEN"])
+		if err != nil || string(livePlain) != "keep-me" {
+			t.Fatalf("live secret after second deploy = %q, err=%v", livePlain, err)
+		}
+	})
+
+	t.Run("concurrent new secret staged during secret deploy prunes deployed secret and preserves concurrent secret", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/secret/OLD", map[string]any{
+			"operation": "create",
+			"value":     "v1",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage OLD = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/secret/NEW", map[string]any{
+				"operation": "create",
+				"value":     "v2",
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage secret = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		envScope := driver.EnvSecretScope("demo", "staging")
+		bucket := s.state.sealedBuckets[secretBucketID(envScope)]
+		liveOld, err := s.state.sealingRing.Unseal(envScope.AAD("OLD"), bucket["OLD"])
+		if err != nil || string(liveOld) != "v1" {
+			t.Fatalf("live OLD = %q, err=%v", liveOld, err)
+		}
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindSecret || remaining.Changes[0].Name != "NEW" {
+			t.Fatalf("remaining changes = %+v, want only secret/NEW", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("GetStagedSecrets: %v", err)
+		}
+		plainNew, err := s.state.sealingRing.Unseal(envScope.AAD("NEW"), stagedSecrets["env__NEW"])
+		if len(stagedSecrets) != 1 || err != nil || string(plainNew) != "v2" {
+			t.Fatalf("stagedSecrets = %+v, unseal=%q err=%v, want only NEW=v2 (OLD pruned)", stagedSecrets, plainNew, err)
+		}
+	})
+
+	t.Run("concurrent update to same kind and name is preserved", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			// Advance timestamp beyond coarse clocks and modify the same component/worker entry.
+			time.Sleep(2 * time.Millisecond)
+			rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"port": 9090},
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent update worker = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected updated worker change preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindComponent || remaining.Changes[0].Name != "worker" {
+			t.Fatalf("remaining changes = %+v, want updated component/worker", remaining.Changes)
+		}
+		var patchDoc struct {
+			Port int `json:"port"`
+		}
+		if err := json.Unmarshal(remaining.Changes[0].Patch, &patchDoc); err != nil {
+			t.Fatalf("unmarshal remaining patch: %v", err)
+		}
+		if patchDoc.Port != 9090 {
+			t.Fatalf("remaining component/worker port = %d, want 9090", patchDoc.Port)
+		}
+	})
+
+	t.Run("concurrent secret value update to same secret name is preserved", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/secret/KEY", map[string]any{
+			"operation": "create",
+			"value":     "v1",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage KEY = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodPut, base+"/changes/secret/KEY", map[string]any{
+				"operation": "update",
+				"value":     "v2",
+			})
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent update KEY = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy = %d %s", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		envScope := driver.EnvSecretScope("demo", "staging")
+		bucket := s.state.sealedBuckets[secretBucketID(envScope)]
+		liveV1, err := s.state.sealingRing.Unseal(envScope.AAD("KEY"), bucket["KEY"])
+		if err != nil || string(liveV1) != "v1" {
+			t.Fatalf("live KEY = %q, err=%v, want v1", liveV1, err)
+		}
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected updated secret/KEY preserved: %v", err)
+		}
+		if len(remaining.Changes) != 1 || remaining.Changes[0].Kind != spec.StagedKindSecret || remaining.Changes[0].Name != "KEY" {
+			t.Fatalf("remaining changes = %+v, want only secret/KEY", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("GetStagedSecrets: %v", err)
+		}
+		stagedV2, err := s.state.sealingRing.Unseal(envScope.AAD("KEY"), stagedSecrets["env__KEY"])
+		if err != nil || string(stagedV2) != "v2" {
+			t.Fatalf("staged KEY = %q, err=%v, want v2", stagedV2, err)
+		}
+
+		// Redeploy applies the updated secret value and deletes the changeset.
+		s.state.onCreateComponent = nil
+		if rec := s.do(t, http.MethodPost, base+"/deploy", nil); rec.Code != http.StatusOK {
+			t.Fatalf("second deploy = %d %s", rec.Code, rec.Body.String())
+		}
+		bucket = s.state.sealedBuckets[secretBucketID(envScope)]
+		liveV2, err := s.state.sealingRing.Unseal(envScope.AAD("KEY"), bucket["KEY"])
+		if err != nil || string(liveV2) != "v2" {
+			t.Fatalf("live KEY after second deploy = %q, err=%v, want v2", liveV2, err)
+		}
+	})
+
+	t.Run("concurrent discard during deploy returns 200 without error", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			rec := s.do(t, http.MethodDelete, base, nil)
+			if rec.Code != http.StatusNoContent {
+				t.Errorf("concurrent discard = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy after concurrent discard = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		var resp api.DeployChangesetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Applied != 1 {
+			t.Fatalf("applied = %d, want 1", resp.Applied)
+		}
+		if _, err := s.state.Components().Get(context.Background(), "demo", "worker"); err != nil {
+			t.Fatalf("expected worker created: %v", err)
+		}
+		if _, err := s.state.Changesets().Get(context.Background(), "demo", "staging"); err == nil {
+			t.Fatalf("expected changeset to remain deleted")
+		}
+	})
+
+	t.Run("reconcile retries on ErrConflict and preserves both concurrent edits", func(t *testing.T) {
+		s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			// First concurrent edit triggers the non-delete reconcile path.
+			if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"displayName": "Edit One"},
+			}); rec.Code != http.StatusOK {
+				t.Errorf("concurrent edit 1 = %d %s", rec.Code, rec.Body.String())
+			}
+			// Inject a second concurrent edit right before reconcile's Upsert to force ErrConflict.
+			s.state.onBeforeChangesetUpsert = func(spec.Changeset) {
+				s.state.onBeforeChangesetUpsert = nil
+				if rec := s.do(t, http.MethodPut, base+"/changes/secret/LATE", map[string]any{
+					"operation": "create",
+					"value":     "yes",
+				}); rec.Code != http.StatusOK {
+					t.Errorf("concurrent edit 2 = %d %s", rec.Code, rec.Body.String())
+				}
+			}
+		}
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deploy with upsert conflict retry = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+
+		ctx := context.Background()
+		envScope := driver.EnvSecretScope("demo", "staging")
+		remaining, err := s.state.Changesets().Get(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 2 {
+			t.Fatalf("remaining changes = %+v, want 2 concurrent edits", remaining.Changes)
+		}
+		stagedSecrets, err := s.state.Changesets().GetStagedSecrets(ctx, "demo", "staging")
+		if err != nil {
+			t.Fatalf("GetStagedSecrets: %v", err)
+		}
+		plainLate, err := s.state.sealingRing.Unseal(envScope.AAD("LATE"), stagedSecrets["env__LATE"])
+		if err != nil || string(plainLate) != "yes" {
+			t.Fatalf("staged LATE = %q, err=%v, want yes", plainLate, err)
+		}
+	})
+
+	t.Run("partial deploy failure preserves both unapplied and concurrently staged changes", func(t *testing.T) {
+		s := newTestServer(
+			t,
+			admin,
+			adminPolicy,
+			project("demo"),
+			environment("demo", "staging"),
+			component("demo", "api"),
+		)
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/worker", map[string]any{
+			"operation": "create",
+			"patch":     map[string]any{"port": 8080},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage worker = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := s.do(t, http.MethodPut, base+"/changes/component/api", map[string]any{
+			"operation": "update",
+			"patch":     map[string]any{"port": 9090},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("stage api = %d %s", rec.Code, rec.Body.String())
+		}
+
+		s.state.onCreateComponent = func(spec.Component) {
+			if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+				"operation": "update",
+				"patch":     map[string]any{"displayName": "During Partial Failure"},
+			}); rec.Code != http.StatusOK {
+				t.Errorf("concurrent stage env = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+		s.state.failUpdate["component"] = fmt.Errorf("%w: transient conflict", driver.ErrConflict)
+
+		rec := s.do(t, http.MethodPost, base+"/deploy", nil)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("partial failure deploy = %d %s, want 409", rec.Code, rec.Body.String())
+		}
+
+		remaining, err := s.state.Changesets().Get(context.Background(), "demo", "staging")
+		if err != nil {
+			t.Fatalf("expected remaining changeset preserved: %v", err)
+		}
+		if len(remaining.Changes) != 2 {
+			t.Fatalf("remaining changes = %+v, want component/api + environment/staging", remaining.Changes)
+		}
+		names := []string{
+			remaining.Changes[0].Kind + "/" + remaining.Changes[0].Name,
+			remaining.Changes[1].Kind + "/" + remaining.Changes[1].Name,
+		}
+		slices.Sort(names)
+		want := []string{"component/api", "environment/staging"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("remaining change keys = %v, want %v", names, want)
+		}
+	})
+}

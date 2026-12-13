@@ -635,12 +635,11 @@ func (h *Handler) serveDevPluginUIAsset(w http.ResponseWriter, r *http.Request) 
 	}
 
 	for k, vals := range resp.Headers {
-		lower := strings.ToLower(k)
-		if lower == "connection" || lower == "transfer-encoding" || lower == "content-length" || lower == "set-cookie" || lower == "cache-control" {
-			continue
-		}
-		for _, v := range vals {
-			w.Header().Add(k, v)
+		switch strings.ToLower(k) {
+		case "content-type", "etag", "last-modified", "vary":
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
 		}
 	}
 	if w.Header().Get("Content-Type") == "" {

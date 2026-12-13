@@ -43,8 +43,13 @@ export {
 } from "./components/charts";
 export {
   CodeEditor,
+  type CodeEditorDocUpdate,
+  type CodeEditorDocView,
   type CodeEditorLanguage,
   type CodeEditorProps,
+  codeEditor,
+  type HandleDocUpdateArgs,
+  type SyncControlledValueArgs,
 } from "./components/code-editor";
 export {
   Command,
@@ -60,8 +65,12 @@ export {
 export {
   Checkbox,
   type CheckboxProps,
+  type ClipboardWriter,
   CopyButton,
   type CopyButtonProps,
+  type CopyController,
+  type CreateCopyControllerArgs,
+  copyButton,
   MonoChip,
   type MonoChipProps,
   SegmentedControl,

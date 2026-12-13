@@ -26,7 +26,7 @@ test("basic auth with the old default login is not accepted", async () => {
 test("system namespace names are reserved for projects", async ({
   request,
 }) => {
-  for (const name of ["kube", "default", "kube-tools"]) {
+  for (const name of ["kube", "default", "kube-tools", "moonrake-plugin"]) {
     const res = await request.post("/api/projects", { data: { name } });
     expect(res.status(), name).toBeGreaterThanOrEqual(400);
   }

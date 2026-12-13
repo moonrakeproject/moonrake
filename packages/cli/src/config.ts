@@ -36,6 +36,7 @@ export interface SetServerAuthArgs {
   config: CliConfig;
   serverUrl: string;
   auth: StoredAuth;
+  setCurrent?: boolean;
 }
 
 export interface ClearServerAuthArgs {
@@ -59,6 +60,21 @@ export function normalizeServerUrl(raw: string): string {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new CliError(
       `Unsupported server URL protocol "${parsed.protocol}". Expected http: or https:.`,
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new CliError(
+      "Server URL must not contain embedded username or password credentials.",
+    );
+  }
+  if (
+    parsed.search ||
+    parsed.hash ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    throw new CliError(
+      `Invalid server URL "${raw}": query strings and fragments are not supported.`,
     );
   }
   const normalized = parsed.toString();
@@ -215,8 +231,10 @@ function setServerAuth(args: SetServerAuthArgs): CliConfig {
     url,
     auth: { ...args.auth },
   };
+  const nextCurrent =
+    args.setCurrent === false ? args.config.currentServer : url;
   return {
-    currentServer: url,
+    ...(nextCurrent ? { currentServer: nextCurrent } : {}),
     servers: {
       ...args.config.servers,
       [url]: updated,

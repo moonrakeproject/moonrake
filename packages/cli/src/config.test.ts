@@ -3,13 +3,99 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { ApiError, createClient } from "./client.ts";
-import { configStore } from "./config.ts";
+import { configStore, normalizeServerUrl } from "./config.ts";
 import {
   createTempConfigDir,
   sendJson,
   startMockServer,
 } from "./test_helpers.ts";
-import { isRecord, readString } from "./types.ts";
+import { CliError, isRecord, readString } from "./types.ts";
+
+describe("normalizeServerUrl", () => {
+  it("normalizes valid http and https URLs with optional ports, paths, and trailing slashes", () => {
+    assert.equal(
+      normalizeServerUrl("http://localhost:8080"),
+      "http://localhost:8080",
+    );
+    assert.equal(
+      normalizeServerUrl("http://localhost:8080/"),
+      "http://localhost:8080",
+    );
+    assert.equal(
+      normalizeServerUrl("https://moonrake.example.com"),
+      "https://moonrake.example.com",
+    );
+    assert.equal(
+      normalizeServerUrl("https://moonrake.example.com/"),
+      "https://moonrake.example.com",
+    );
+    assert.equal(
+      normalizeServerUrl("https://moonrake.example.com/subpath"),
+      "https://moonrake.example.com/subpath",
+    );
+    assert.equal(
+      normalizeServerUrl("  https://moonrake.example.com:8443/subpath/  "),
+      "https://moonrake.example.com:8443/subpath",
+    );
+  });
+
+  it("rejects empty, malformed, and non-http(s) URLs", () => {
+    for (const bad of ["", "   ", "not-a-url", "ftp://moonrake.example.com"]) {
+      assert.throws(
+        () => normalizeServerUrl(bad),
+        (err: unknown) => err instanceof CliError,
+      );
+    }
+  });
+
+  it("rejects URLs with embedded credentials without echoing secrets", () => {
+    const cases = [
+      "https://alice:s3cr3t@moonrake.example.com",
+      "https://alice@moonrake.example.com",
+      "https://:s3cr3t@moonrake.example.com",
+      "https://alice:@moonrake.example.com",
+      "https://alice:s3cr3t@moonrake.example.com/?a=1#frag",
+    ];
+    for (const url of cases) {
+      assert.throws(
+        () => normalizeServerUrl(url),
+        (err: unknown) => {
+          assert.ok(err instanceof CliError);
+          assert.match(err.message, /embedded username or password/i);
+          assert.doesNotMatch(err.message, /alice|s3cr3t/);
+          return true;
+        },
+      );
+    }
+  });
+
+  it("rejects URLs with query strings or fragments including bare delimiters", () => {
+    const cases = [
+      "https://moonrake.example.com?a=1",
+      "https://moonrake.example.com/?a=1&b=2",
+      "https://moonrake.example.com?",
+      "https://moonrake.example.com/?",
+      "https://moonrake.example.com/subpath?a=1",
+      "https://moonrake.example.com#section",
+      "https://moonrake.example.com/#section",
+      "https://moonrake.example.com#",
+      "https://moonrake.example.com/#",
+      "https://moonrake.example.com/subpath#frag",
+      "https://moonrake.example.com/?a=1#frag",
+      "https://moonrake.example.com/?#",
+    ];
+    for (const url of cases) {
+      assert.throws(
+        () => normalizeServerUrl(url),
+        (err: unknown) => {
+          assert.ok(err instanceof CliError);
+          assert.match(err.message, /query strings and fragments/i);
+          return true;
+        },
+      );
+    }
+  });
+});
 
 describe("configStore", () => {
   it("resolves config path respecting MOONRAKE_CONFIG_DIR and XDG_CONFIG_HOME", () => {
@@ -74,6 +160,71 @@ describe("configStore", () => {
     } finally {
       temp.cleanup();
     }
+  });
+
+  it("updates currentServer by default and preserves it when setCurrent is false", () => {
+    const primaryUrl = "https://primary.example.com";
+    const secondaryUrl = "https://staging.example.com";
+
+    // Default behavior (setCurrent omitted) updates currentServer.
+    const withPrimary = configStore.setServerAuth({
+      config: { servers: {} },
+      serverUrl: `${primaryUrl}/`,
+      auth: { accessToken: "primary-tok", user: "alice" },
+    });
+    assert.equal(withPrimary.currentServer, primaryUrl);
+    assert.equal(
+      withPrimary.servers[primaryUrl]?.auth?.accessToken,
+      "primary-tok",
+    );
+
+    // setCurrent: false preserves existing currentServer while updating target auth.
+    const withSecondaryPreserved = configStore.setServerAuth({
+      config: withPrimary,
+      serverUrl: `${secondaryUrl}/`,
+      auth: { accessToken: "staging-tok-1", refreshToken: "staging-ref-1" },
+      setCurrent: false,
+    });
+    assert.equal(withSecondaryPreserved.currentServer, primaryUrl);
+    assert.equal(
+      withSecondaryPreserved.servers[primaryUrl]?.auth?.accessToken,
+      "primary-tok",
+    );
+    assert.equal(
+      withSecondaryPreserved.servers[secondaryUrl]?.auth?.accessToken,
+      "staging-tok-1",
+    );
+    assert.equal(
+      withSecondaryPreserved.servers[secondaryUrl]?.auth?.refreshToken,
+      "staging-ref-1",
+    );
+
+    // Explicit setCurrent: true switches currentServer.
+    const switchedToSecondary = configStore.setServerAuth({
+      config: withSecondaryPreserved,
+      serverUrl: secondaryUrl,
+      auth: { accessToken: "staging-tok-2" },
+      setCurrent: true,
+    });
+    assert.equal(switchedToSecondary.currentServer, secondaryUrl);
+    assert.equal(
+      switchedToSecondary.servers[secondaryUrl]?.auth?.accessToken,
+      "staging-tok-2",
+    );
+
+    // setCurrent: false leaves currentServer omitted when none was previously set.
+    const withoutCurrent = configStore.setServerAuth({
+      config: { servers: {} },
+      serverUrl: secondaryUrl,
+      auth: { accessToken: "staging-tok-3" },
+      setCurrent: false,
+    });
+    assert.equal(withoutCurrent.currentServer, undefined);
+    assert.equal("currentServer" in withoutCurrent, false);
+    assert.equal(
+      withoutCurrent.servers[secondaryUrl]?.auth?.accessToken,
+      "staging-tok-3",
+    );
   });
 });
 

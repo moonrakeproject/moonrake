@@ -2,43 +2,43 @@
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ .instance }}-kc-db
+  name: {{ printf "%s-kc-db" .instance | json }}
 type: Opaque
 stringData:
-  username: "{{ pgUser .settings.databaseUrl }}"
-  password: "{{ pgPassword .settings.databaseUrl }}"
+  username: {{ pgUser .settings.databaseUrl | json }}
+  password: {{ pgPassword .settings.databaseUrl | json }}
 ---
 {{ end -}}
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: Keycloak
 metadata:
-  name: {{ .instance }}
+  name: {{ .instance | json }}
 spec:
-  instances: {{ .settings.replicas }}
-  image: quay.io/keycloak/keycloak:{{ .settings.version }}
+  instances: {{ .settings.replicas | json }}
+  image: {{ printf "quay.io/keycloak/keycloak:%s" .settings.version | json }}
   http:
     httpEnabled: true
   {{ if .settings.hostname -}}
   hostname:
-    hostname: {{ .settings.hostname }}
+    hostname: {{ .settings.hostname | json }}
   {{ end -}}
   proxy:
-    headers: {{ .settings.proxyHeaders }}
+    headers: {{ .settings.proxyHeaders | json }}
   {{ if .settings.databaseUrl -}}
   db:
     vendor: postgres
-    url: "{{ pgToJdbc .settings.databaseUrl }}"
+    url: {{ pgToJdbc .settings.databaseUrl | json }}
     usernameSecret:
-      name: {{ .instance }}-kc-db
+      name: {{ printf "%s-kc-db" .instance | json }}
       key: username
     passwordSecret:
-      name: {{ .instance }}-kc-db
+      name: {{ printf "%s-kc-db" .instance | json }}
       key: password
   {{ end -}}
   resources:
     requests:
-      cpu: {{ .settings.cpu }}
-      memory: {{ .settings.memory }}
+      cpu: {{ .settings.cpu | json }}
+      memory: {{ .settings.memory | json }}
     limits:
-      cpu: {{ .settings.cpu }}
-      memory: {{ .settings.memory }}
+      cpu: {{ .settings.cpu | json }}
+      memory: {{ .settings.memory | json }}

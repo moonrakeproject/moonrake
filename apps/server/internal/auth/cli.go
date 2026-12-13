@@ -30,12 +30,20 @@ const (
 	cliCodeTTL            = 2 * time.Minute
 	cliTokenTTL           = 12 * time.Hour
 	cliRefreshTTL         = 7 * 24 * time.Hour
+	cliRefreshMaxTTL      = 30 * 24 * time.Hour
 	cliDeviceTTL          = 10 * time.Minute
 	cliDevicePollInterval = 2
+
+	maxPendingCLIDevices  = 1024
+	cliStartRateLimit     = 20
+	cliStartRateWindow    = time.Minute
+	cliStartMaxTrackedIPs = 4096
 
 	cliMinPort = 1024
 	cliMaxPort = 65535
 )
+
+var errTooManyPendingDevices = errors.New("auth: too many pending device authorizations")
 
 const userCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -56,13 +64,13 @@ type cliTokenPayload struct {
 	Session       Session   `json:"s"`
 	IDToken       string    `json:"id,omitempty"`
 	IDTokenExpiry time.Time `json:"ite,omitempty"`
-	RefreshToken  string    `json:"rt,omitempty"`
 }
 
 type cliRefreshPayload struct {
 	Session          Session   `json:"s"`
 	OIDCRefreshToken string    `json:"ort,omitempty"`
 	Exp              time.Time `json:"exp"`
+	MaxExp           time.Time `json:"maxExp,omitempty"`
 }
 
 type cliStartPostRequest struct {
@@ -145,6 +153,9 @@ func (d *cliDeviceStore) create(challenge string, now time.Time) (*cliDeviceEntr
 		d.byUser = make(map[string]string)
 	}
 	d.cleanupLocked(now)
+	if len(d.byDevice) >= maxPendingCLIDevices {
+		return nil, errTooManyPendingDevices
+	}
 
 	dc := base64.RawURLEncoding.EncodeToString(randomBytes(32))
 	var uc string
@@ -369,7 +380,71 @@ func (s *Service) cliStartGet(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+// cliStartLimiter enforces a per-IP fixed-window rate limit for
+// POST /api/auth/cli/start while bounding tracked IPs in memory.
+type cliStartLimiter struct {
+	mu          sync.Mutex
+	windows     map[string]*window
+	lastCleanup time.Time
+}
+
+func (l *cliStartLimiter) pruneLocked(now time.Time) {
+	for ip, w := range l.windows {
+		if !now.Before(w.start.Add(cliStartRateWindow)) {
+			delete(l.windows, ip)
+		}
+	}
+	l.lastCleanup = now
+}
+
+func (l *cliStartLimiter) allow(ip string, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.windows == nil {
+		l.windows = make(map[string]*window)
+		l.lastCleanup = now
+	} else if l.lastCleanup.IsZero() || !now.Before(l.lastCleanup.Add(cliStartRateWindow)) {
+		l.pruneLocked(now)
+	}
+
+	if w, ok := l.windows[ip]; ok {
+		if !now.Before(w.start.Add(cliStartRateWindow)) {
+			w.start = now
+			w.n = 1
+			return true, 0
+		}
+		if w.n >= cliStartRateLimit {
+			return false, w.start.Add(cliStartRateWindow).Sub(now)
+		}
+		w.n++
+		return true, 0
+	}
+
+	if len(l.windows) >= cliStartMaxTrackedIPs {
+		l.pruneLocked(now)
+		if len(l.windows) >= cliStartMaxTrackedIPs {
+			return false, cliStartRateWindow
+		}
+	}
+	l.windows[ip] = &window{start: now, n: 1}
+	return true, 0
+}
+
+func setRetryAfter(w http.ResponseWriter, d time.Duration) {
+	secs := int((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+}
+
 func (s *Service) cliStartPost(w http.ResponseWriter, r *http.Request) {
+	now := s.Codec.now()
+	if ok, retryAfter := s.cliStartLimiter.allow(clientIP(r), now); !ok {
+		setRetryAfter(w, retryAfter)
+		httpx.WriteError(w, r, apierr.TooManyRequests("too many CLI login attempts; try again shortly"))
+		return
+	}
 	var req cliStartPostRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, r, err)
@@ -380,8 +455,13 @@ func (s *Service) cliStartPost(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apierr.BadRequest("invalid or missing PKCE challenge"))
 		return
 	}
-	entry, err := s.cliDevices.create(challenge, s.Codec.now())
+	entry, err := s.cliDevices.create(challenge, now)
 	if err != nil {
+		if errors.Is(err, errTooManyPendingDevices) {
+			setRetryAfter(w, cliStartRateWindow)
+			httpx.WriteError(w, r, apierr.TooManyRequests("too many pending CLI login requests; try again later"))
+			return
+		}
 		httpx.WriteError(w, r, apierr.Internal(err))
 		return
 	}
@@ -542,7 +622,7 @@ func (s *Service) cliToken(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		resp, err := s.issueCLITokens(entry.session, entry.idToken, entry.idTokenExpiry, entry.refreshToken)
+		resp, err := s.issueCLITokens(entry.session, entry.idToken, entry.idTokenExpiry, entry.refreshToken, time.Time{})
 		if err != nil {
 			httpx.WriteError(w, r, apierr.Internal(err))
 			return
@@ -596,7 +676,7 @@ func (s *Service) cliToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.issueCLITokens(session, payload.BearerToken, payload.IDTokenExpiry, payload.RefreshToken)
+	resp, err := s.issueCLITokens(session, payload.BearerToken, payload.IDTokenExpiry, payload.RefreshToken, time.Time{})
 	if err != nil {
 		httpx.WriteError(w, r, apierr.Internal(err))
 		return
@@ -627,6 +707,14 @@ func (s *Service) cliRefresh(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apierr.Unauthorized("refresh token expired"))
 		return
 	}
+	maxExp := payload.MaxExp
+	if maxExp.IsZero() {
+		maxExp = payload.Exp
+	}
+	if !now.Before(maxExp) {
+		httpx.WriteError(w, r, apierr.Unauthorized("refresh token expired"))
+		return
+	}
 
 	// Re-validate auth method and admin password tag against current config.
 	checkSession := payload.Session
@@ -642,18 +730,25 @@ func (s *Service) cliRefresh(w http.ResponseWriter, r *http.Request) {
 		idTokenExpiry time.Time
 		oidcRT        = payload.OIDCRefreshToken
 	)
-	if checkSession.Method == "oidc" && oidcRT != "" && s.OIDC != nil {
-		ts, err := s.OIDC.Refresh(r.Context(), checkSession.SID, oidcRT)
-		if err != nil {
+	if checkSession.Method == "oidc" {
+		if oidcRT == "" || s.OIDC == nil {
+			httpx.WriteError(w, r, apierr.Unauthorized("OIDC session cannot be refreshed; log in again"))
+			return
+		}
+		ts, refreshedID, err := s.OIDC.RefreshWithIdentity(r.Context(), checkSession.SID, oidcRT)
+		if err != nil || refreshedID.User != checkSession.User {
 			httpx.WriteError(w, r, apierr.Unauthorized("failed to refresh OIDC token"))
 			return
 		}
+		checkSession.Groups = refreshedID.Groups
+		checkSession.Name = refreshedID.Name
+		checkSession.Email = refreshedID.Email
 		idToken = ts.IDToken
 		idTokenExpiry = ts.IDTokenExpiry
 		oidcRT = ts.RefreshToken
 	}
 
-	resp, err := s.issueCLITokens(checkSession, idToken, idTokenExpiry, oidcRT)
+	resp, err := s.issueCLITokens(checkSession, idToken, idTokenExpiry, oidcRT, maxExp)
 	if err != nil {
 		httpx.WriteError(w, r, apierr.Internal(err))
 		return
@@ -666,27 +761,37 @@ func (s *Service) cliRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) issueCLITokens(session Session, idToken string, idTokenExpiry time.Time, oidcRefreshToken string) (cliTokenResponse, error) {
+func (s *Service) issueCLITokens(session Session, idToken string, idTokenExpiry time.Time, oidcRefreshToken string, maxExp time.Time) (cliTokenResponse, error) {
 	now := s.Codec.now()
+	if maxExp.IsZero() {
+		maxExp = now.Add(cliRefreshMaxTTL)
+	}
 	cliSess := session
 	cliSess.IssuedAt = now
 	cliSess.Expiry = now.Add(cliTokenTTL)
+	if cliSess.Expiry.After(maxExp) {
+		cliSess.Expiry = maxExp
+	}
 
 	accessPayload := cliTokenPayload{
 		Session:       cliSess,
 		IDToken:       idToken,
 		IDTokenExpiry: idTokenExpiry,
-		RefreshToken:  oidcRefreshToken,
 	}
 	accessToken, err := s.Codec.sealRaw(cliTokenAAD, accessPayload)
 	if err != nil {
 		return cliTokenResponse{}, err
 	}
 
+	refreshExp := now.Add(cliRefreshTTL)
+	if refreshExp.After(maxExp) {
+		refreshExp = maxExp
+	}
 	refreshPayload := cliRefreshPayload{
 		Session:          cliSess,
 		OIDCRefreshToken: oidcRefreshToken,
-		Exp:              now.Add(cliRefreshTTL),
+		Exp:              refreshExp,
+		MaxExp:           maxExp,
 	}
 	refreshToken, err := s.Codec.sealRaw(cliRefreshAAD, refreshPayload)
 	if err != nil {
@@ -741,19 +846,9 @@ func (s *Service) authenticateBearer(rawToken string) (cliTokenPayload, error) {
 }
 
 func (s *Service) currentOIDCTokens(ctx context.Context, w http.ResponseWriter, r *http.Request, session Session) (TokenSet, bool) {
-	ts, err := s.Codec.ReadTokens(r)
+	ts, err := s.ensureFreshTokenSet(ctx, w, r, session)
 	if err != nil {
 		return TokenSet{}, false
-	}
-	if session.SID != "" && ts.SID != session.SID {
-		return TokenSet{}, false
-	}
-	now := s.Codec.now()
-	if ts.IDTokenExpiry.Sub(now) <= tokenRefreshWindow && ts.RefreshToken != "" && s.OIDC != nil {
-		if refreshed, err := s.OIDC.Refresh(ctx, session.SID, ts.RefreshToken); err == nil {
-			_ = s.Codec.WriteTokens(w, r, refreshed, session.Expiry)
-			return refreshed, true
-		}
 	}
 	return ts, true
 }

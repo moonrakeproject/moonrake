@@ -1,4 +1,15 @@
-export { CLI_VERSION, createProgram, type RunCliArgs, runCli } from "./cli.ts";
+export {
+  type BrowserOpenChildProcess,
+  type BrowserOpenCommand,
+  type BrowserOpenSpawnFn,
+  type BuildBrowserOpenCommandArgs,
+  browserOpen,
+  CLI_VERSION,
+  createProgram,
+  type OpenBrowserArgs,
+  type RunCliArgs,
+  runCli,
+} from "./cli.ts";
 export {
   ApiError,
   type ApiErrorArgs,
@@ -153,6 +164,7 @@ export {
 } from "./schema_snapshot.ts";
 export {
   type CreateTarGzArgs,
+  MAX_GUNZIP_BYTES,
   type PackDirectoryArgs,
   type ReadTarGzArgs,
   type TarEntryInput,
