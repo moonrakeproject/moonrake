@@ -168,10 +168,29 @@ func (a *Authorizer) canIdentity(ctx context.Context, id spec.Identity, perm dri
 	return a.allowedSAR(ctx, id, check)
 }
 
-// PermissionToSAR translates a semantic driver.Permission into its Kubernetes
-// SubjectAccessReview ResourceAttributes check.
+// permissionToSAR translates a semantic driver.Permission into its Kubernetes
+// SubjectAccessReview ResourceAttributes check. Namespaced resources require a
+// non-empty namespace so incomplete scopes fail closed rather than evaluating
+// cluster-wide permissions.
 func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
+	check, err := a.buildSARCheck(perm)
+	if err != nil {
+		return SARCheck{}, err
+	}
+	if !isClusterScopedSAR(check) && check.Namespace == "" {
+		return SARCheck{}, fmt.Errorf("%w: incomplete scope for action %q", driver.ErrInvalid, perm.Action)
+	}
+	return check, nil
+}
+
+func isClusterScopedSAR(c SARCheck) bool {
+	return (c.Group == groupMoonrake && (c.Resource == "projects" || c.Resource == "plugins")) ||
+		(c.Group == groupRBAC && c.Resource == "clusterrolebindings")
+}
+
+func (a *Authorizer) buildSARCheck(perm driver.Permission) (SARCheck, error) {
 	scopeNS := a.scopeNamespace(perm.Scope)
+	projNS := projectScopeNamespace(perm.Scope)
 
 	if rbac.IsPluginAction(perm.Action) {
 		return SARCheck{
@@ -186,10 +205,14 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 
 	switch perm.Action {
 	case rbac.ActionProjectsRead:
-		if perm.Scope.Level == driver.ScopeProject {
-			return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "components", Namespace: perm.Scope.Project}, nil
+		switch perm.Scope.Level {
+		case driver.ScopeCluster:
+			return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "projects", Name: perm.Resource}, nil
+		case driver.ScopeProject:
+			return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "components", Namespace: projNS}, nil
+		default:
+			return SARCheck{}, fmt.Errorf("%w: unsupported scope level %q for action %q", driver.ErrInvalid, perm.Scope.Level, perm.Action)
 		}
-		return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "projects", Name: perm.Resource}, nil
 	case rbac.ActionProjectsCreate:
 		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "projects"}, nil
 	case rbac.ActionProjectsUpdate:
@@ -209,13 +232,13 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 		if perm.Scope.Level == driver.ScopeEnvironment {
 			return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "instances", Namespace: scopeNS}, nil
 		}
-		return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "environments", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "environments", Namespace: projNS, Name: perm.Resource}, nil
 	case rbac.ActionEnvironmentsCreate:
-		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "environments", Namespace: perm.Scope.Project}, nil
+		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "environments", Namespace: projNS}, nil
 	case rbac.ActionEnvironmentsUpdate:
 		return SARCheck{Verb: "update", Group: groupMoonrake, Resource: "environments", Namespace: scopeNS, Name: perm.Resource}, nil
 	case rbac.ActionEnvironmentsDelete:
-		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "environments", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "environments", Namespace: projNS, Name: perm.Resource}, nil
 	case rbac.ActionEnvironmentsWrite:
 		if perm.Scope.Level == driver.ScopeEnvironment {
 			return SARCheck{Verb: "update", Group: groupMoonrake, Resource: "environments", Namespace: scopeNS, Name: perm.Resource}, nil
@@ -224,22 +247,22 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 		if perm.Resource != "" {
 			verb = "delete"
 		}
-		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "environments", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "environments", Namespace: projNS, Name: perm.Resource}, nil
 
 	case rbac.ActionComponentsRead:
-		return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "components", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: "list", Group: groupMoonrake, Resource: "components", Namespace: projNS, Name: perm.Resource}, nil
 	case rbac.ActionComponentsCreate:
-		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "components", Namespace: perm.Scope.Project}, nil
+		return SARCheck{Verb: "create", Group: groupMoonrake, Resource: "components", Namespace: projNS}, nil
 	case rbac.ActionComponentsUpdate:
-		return SARCheck{Verb: "patch", Group: groupMoonrake, Resource: "components", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: "patch", Group: groupMoonrake, Resource: "components", Namespace: projNS, Name: perm.Resource}, nil
 	case rbac.ActionComponentsDelete:
-		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "components", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: "delete", Group: groupMoonrake, Resource: "components", Namespace: projNS, Name: perm.Resource}, nil
 	case rbac.ActionComponentsWrite:
 		verb := "create"
 		if perm.Resource != "" {
 			verb = "patch"
 		}
-		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "components", Namespace: perm.Scope.Project, Name: perm.Resource}, nil
+		return SARCheck{Verb: verb, Group: groupMoonrake, Resource: "components", Namespace: projNS, Name: perm.Resource}, nil
 
 	case rbac.ActionInstancesRead:
 		verb := "list"
@@ -318,33 +341,33 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 		return SARCheck{Verb: verb, Group: groupCore, Resource: "secrets", Namespace: scopeNS, Name: perm.Resource}, nil
 
 	case rbac.ActionRegistriesRead:
-		ns := a.operatorNS
-		if perm.Scope.Level == driver.ScopeProject {
-			ns = perm.Scope.Project
+		ns, err := a.registryNamespace(perm.Scope)
+		if err != nil {
+			return SARCheck{}, err
 		}
 		return SARCheck{Verb: "list", Group: groupCore, Resource: "secrets", Namespace: ns, Name: perm.Resource}, nil
 	case rbac.ActionRegistriesCreate:
-		ns := a.operatorNS
-		if perm.Scope.Level == driver.ScopeProject {
-			ns = perm.Scope.Project
+		ns, err := a.registryNamespace(perm.Scope)
+		if err != nil {
+			return SARCheck{}, err
 		}
 		return SARCheck{Verb: "create", Group: groupCore, Resource: "secrets", Namespace: ns}, nil
 	case rbac.ActionRegistriesUpdate:
-		ns := a.operatorNS
-		if perm.Scope.Level == driver.ScopeProject {
-			ns = perm.Scope.Project
+		ns, err := a.registryNamespace(perm.Scope)
+		if err != nil {
+			return SARCheck{}, err
 		}
 		return SARCheck{Verb: "update", Group: groupCore, Resource: "secrets", Namespace: ns, Name: perm.Resource}, nil
 	case rbac.ActionRegistriesDelete:
-		ns := a.operatorNS
-		if perm.Scope.Level == driver.ScopeProject {
-			ns = perm.Scope.Project
+		ns, err := a.registryNamespace(perm.Scope)
+		if err != nil {
+			return SARCheck{}, err
 		}
 		return SARCheck{Verb: "delete", Group: groupCore, Resource: "secrets", Namespace: ns, Name: perm.Resource}, nil
 	case rbac.ActionRegistriesWrite:
-		ns := a.operatorNS
-		if perm.Scope.Level == driver.ScopeProject {
-			ns = perm.Scope.Project
+		ns, err := a.registryNamespace(perm.Scope)
+		if err != nil {
+			return SARCheck{}, err
 		}
 		verb := "create"
 		if perm.Resource != "" {
@@ -387,11 +410,38 @@ func (a *Authorizer) permissionToSAR(perm driver.Permission) (SARCheck, error) {
 	}
 }
 
+func (a *Authorizer) registryNamespace(scope driver.Scope) (string, error) {
+	switch scope.Level {
+	case driver.ScopeCluster:
+		if a.operatorNS == "" {
+			return "", fmt.Errorf("%w: operator namespace is required for cluster registry scope", driver.ErrInvalid)
+		}
+		return a.operatorNS, nil
+	case driver.ScopeProject:
+		if scope.Project == "" {
+			return "", fmt.Errorf("%w: project is required for project registry scope", driver.ErrInvalid)
+		}
+		return scope.Project, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported scope level %q for registry action", driver.ErrInvalid, scope.Level)
+	}
+}
+
+func projectScopeNamespace(scope driver.Scope) string {
+	if scope.Level == driver.ScopeProject {
+		return scope.Project
+	}
+	return ""
+}
+
 func (a *Authorizer) scopeNamespace(scope driver.Scope) string {
 	switch scope.Level {
 	case driver.ScopeProject:
 		return scope.Project
 	case driver.ScopeEnvironment:
+		if scope.Project == "" || scope.Environment == "" {
+			return ""
+		}
 		return v1alpha1.EnvironmentNamespace(scope.Project, scope.Environment)
 	default:
 		return ""
@@ -556,7 +606,7 @@ func (a *Authorizer) CreateBinding(ctx context.Context, scope driver.Scope, b sp
 
 	case driver.ScopeProject, driver.ScopeEnvironment:
 		ns := a.scopeNamespace(scope)
-		if ns == "" || (scope.Level == driver.ScopeEnvironment && (scope.Project == "" || scope.Environment == "")) {
+		if ns == "" {
 			return spec.RoleBinding{}, fmt.Errorf("%w: incomplete scope", driver.ErrInvalid)
 		}
 		return createNamespacedBinding(ctx, cl, ns, scope, b, k8sSubjects, outSubjects)
