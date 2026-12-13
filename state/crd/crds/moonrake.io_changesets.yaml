@@ -67,11 +67,13 @@ spec:
                       - component
                       - instance
                       - secret
+                      - instanceSecret
                       - environment
                       type: string
                     name:
-                      description: Name is the target resource name.
-                      maxLength: 63
+                      description: Name is the target resource or secret key name
+                        (for instanceSecret, "<instance>/<KEY>").
+                      maxLength: 320
                       minLength: 1
                       type: string
                     operation:

@@ -128,18 +128,34 @@ spec:
                             namespace.
                           properties:
                             key:
-                              description: Key within the Secret.
+                              description: Key within the scoped secret store or named
+                                Secret.
                               maxLength: 253
                               minLength: 1
                               type: string
                             name:
-                              description: Name of the Secret.
+                              description: |-
+                                Name of an external or plugin-managed Secret (for example <component>-outputs).
+                                When omitted, Key resolves through Moonrake's scoped secret hierarchy
+                                (Instance -> Environment -> Project -> Shared).
                               maxLength: 253
-                              minLength: 1
+                              type: string
+                            scope:
+                              description: Scope optionally pins resolution to one
+                                scope instead of cascading.
+                              enum:
+                              - instance
+                              - environment
+                              - project
+                              - store
+                              type: string
+                            store:
+                              description: Store optionally pins resolution to a specific
+                                SecretStore name.
+                              maxLength: 63
                               type: string
                           required:
                           - key
-                          - name
                           type: object
                       type: object
                       x-kubernetes-validations:

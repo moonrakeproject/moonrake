@@ -2,8 +2,8 @@ package crd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"maps"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +40,7 @@ func (c *changesetStore) Get(ctx context.Context, project, env string) (spec.Cha
 func (c *changesetStore) Upsert(
 	ctx context.Context,
 	cs spec.Changeset,
-	stagedSecrets map[string]map[string]string,
+	stagedSecrets map[string]string,
 ) (spec.Changeset, error) {
 	if cs.Project == "" || cs.Environment == "" {
 		return spec.Changeset{}, fmt.Errorf("%w: project and environment are required", driver.ErrInvalid)
@@ -97,7 +97,7 @@ func (c *changesetStore) Upsert(
 	}
 
 	if stagedSecrets != nil {
-		if err := syncChangesetSecrets(ctx, cl, ns, obj, stagedSecrets); err != nil {
+		if err := syncChangesetSealedSecrets(ctx, cl, ns, obj, stagedSecrets); err != nil {
 			return spec.Changeset{}, err
 		}
 	}
@@ -105,37 +105,30 @@ func (c *changesetStore) Upsert(
 	return ChangesetFromCRD(obj, cs.Project, cs.Environment), nil
 }
 
-func syncChangesetSecrets(
+// syncChangesetSealedSecrets stores sealed ciphertexts in a companion ConfigMap
+// owned by Changeset/pending so apps/server never touches user v1/Secrets.
+func syncChangesetSealedSecrets(
 	ctx context.Context,
 	cl client.Client,
 	ns string,
 	owner *v1alpha1.Changeset,
-	stagedSecrets map[string]map[string]string,
+	stagedSecrets map[string]string,
 ) error {
 	if len(stagedSecrets) == 0 {
-		sec := &corev1.Secret{
+		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: ns,
-				Name:      v1alpha1.ChangesetSecretsName,
+				Name:      v1alpha1.ChangesetSealedSecretsConfigMap,
 			},
 		}
-		if err := cl.Delete(ctx, sec); err != nil && !k8serrors.IsNotFound(err) {
+		if err := cl.Delete(ctx, cm); err != nil && !k8serrors.IsNotFound(err) {
 			return MapError(err)
 		}
 		return nil
 	}
 
-	data := make(map[string][]byte, len(stagedSecrets))
-	for secretName, kv := range stagedSecrets {
-		if kv == nil {
-			kv = map[string]string{}
-		}
-		raw, err := json.Marshal(kv)
-		if err != nil {
-			return fmt.Errorf("%w: encode staged secret %q: %v", driver.ErrInvalid, secretName, err)
-		}
-		data[secretName] = raw
-	}
+	data := make(map[string]string, len(stagedSecrets))
+	maps.Copy(data, stagedSecrets)
 
 	controller := true
 	blockOwnerDeletion := true
@@ -148,8 +141,8 @@ func syncChangesetSecrets(
 		BlockOwnerDeletion: &blockOwnerDeletion,
 	}
 
-	var existing corev1.Secret
-	key := client.ObjectKey{Namespace: ns, Name: v1alpha1.ChangesetSecretsName}
+	var existing corev1.ConfigMap
+	key := client.ObjectKey{Namespace: ns, Name: v1alpha1.ChangesetSealedSecretsConfigMap}
 	err := cl.Get(ctx, key, &existing)
 	switch {
 	case err == nil:
@@ -165,19 +158,18 @@ func syncChangesetSecrets(
 		return nil
 
 	case k8serrors.IsNotFound(err):
-		sec := &corev1.Secret{
+		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      v1alpha1.ChangesetSecretsName,
+				Name:      v1alpha1.ChangesetSealedSecretsConfigMap,
 				Namespace: ns,
 				Labels: map[string]string{
 					LabelSecretType: v1alpha1.SecretTypeChangeset,
 				},
 				OwnerReferences: []metav1.OwnerReference{ownerRef},
 			},
-			Type: corev1.SecretTypeOpaque,
 			Data: data,
 		}
-		if err := cl.Create(ctx, sec); err != nil {
+		if err := cl.Create(ctx, cm); err != nil {
 			return MapError(err)
 		}
 		return nil
@@ -187,7 +179,7 @@ func syncChangesetSecrets(
 	}
 }
 
-func (c *changesetStore) GetStagedSecrets(ctx context.Context, project, env string) (map[string]map[string]string, error) {
+func (c *changesetStore) GetStagedSecrets(ctx context.Context, project, env string) (map[string]string, error) {
 	if project == "" || env == "" {
 		return nil, fmt.Errorf("%w: project and environment are required", driver.ErrInvalid)
 	}
@@ -195,26 +187,16 @@ func (c *changesetStore) GetStagedSecrets(ctx context.Context, project, env stri
 	if err != nil {
 		return nil, err
 	}
-	var sec corev1.Secret
+	var cm corev1.ConfigMap
 	ns := v1alpha1.EnvironmentNamespace(project, env)
-	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: v1alpha1.ChangesetSecretsName}, &sec); err != nil {
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: v1alpha1.ChangesetSealedSecretsConfigMap}, &cm); err != nil {
 		if k8serrors.IsNotFound(err) {
-			return map[string]map[string]string{}, nil
+			return map[string]string{}, nil
 		}
 		return nil, MapError(err)
 	}
-
-	out := make(map[string]map[string]string, len(sec.Data))
-	for secretName, raw := range sec.Data {
-		var kv map[string]string
-		if err := json.Unmarshal(raw, &kv); err != nil {
-			return nil, fmt.Errorf("decode staged secret %q: %w", secretName, err)
-		}
-		if kv == nil {
-			kv = map[string]string{}
-		}
-		out[secretName] = kv
-	}
+	out := make(map[string]string, len(cm.Data))
+	maps.Copy(out, cm.Data)
 	return out, nil
 }
 
@@ -228,15 +210,13 @@ func (c *changesetStore) Delete(ctx context.Context, project, env string) error 
 	}
 	ns := v1alpha1.EnvironmentNamespace(project, env)
 
-	// Best-effort direct cleanup of companion Secret; Kubernetes GC via
-	// OwnerReference also guarantees deletion once Changeset/pending is removed.
-	sec := &corev1.Secret{
+	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: ns,
-			Name:      v1alpha1.ChangesetSecretsName,
+			Name:      v1alpha1.ChangesetSealedSecretsConfigMap,
 		},
 	}
-	if err := cl.Delete(ctx, sec); err != nil && !k8serrors.IsNotFound(err) && !k8serrors.IsForbidden(err) {
+	if err := cl.Delete(ctx, cm); err != nil && !k8serrors.IsNotFound(err) && !k8serrors.IsForbidden(err) {
 		return MapError(err)
 	}
 

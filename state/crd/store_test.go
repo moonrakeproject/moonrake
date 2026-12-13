@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
+	"github.com/moonrakeproject/moonrake/packages/core/seal"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 	"github.com/moonrakeproject/moonrake/packages/core/webhook"
 	"github.com/moonrakeproject/moonrake/state/crd"
@@ -355,45 +356,92 @@ func TestStoreSecretsAndRegistries(t *testing.T) {
 		OperatorNamespace: "moonrake",
 	})
 
-	// Environment secrets CRUD & protection.
-	if _, err := store.Secrets().Upsert(ctx, spec.Secret{
-		Name:        "app-secrets",
-		Project:     "acme",
-		Environment: "staging",
-		Data:        map[string][]byte{"API_KEY": []byte("k1")},
-	}); err != nil {
-		t.Fatalf("Secrets.Upsert: %v", err)
-	}
-	list, err := store.Secrets().List(ctx, "acme", "staging")
+	kp, err := seal.GenerateKeyPair("k1")
 	if err != nil {
-		t.Fatalf("Secrets.List: %v", err)
+		t.Fatalf("GenerateKeyPair: %v", err)
 	}
-	// Should include app-secrets and spoof-outputs, but NOT EnvironmentVariablesSecret or db-outputs.
-	if len(list) != 2 || list[0].Name != "app-secrets" || list[1].Name != "spoof-outputs" {
-		t.Fatalf("unexpected secret list: %+v", list)
+	ring, err := seal.NewKeyRing("k1", []seal.KeyPair{kp})
+	if err != nil {
+		t.Fatalf("NewKeyRing: %v", err)
 	}
-	if _, err := store.Secrets().Get(ctx, "acme", "staging", v1alpha1.EnvironmentVariablesSecret); !errors.Is(err, driver.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for operator variables secret, got %v", err)
-	}
-	if err := store.Secrets().Delete(ctx, "acme", "staging", "db-outputs"); !errors.Is(err, driver.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden deleting operator-managed secret, got %v", err)
+	if err := cl.Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      v1alpha1.SealingPublicKeyConfigMap,
+			Namespace: "moonrake",
+		},
+		Data: map[string]string{
+			"keyId":     kp.PublicKey().KeyID,
+			"algorithm": kp.PublicKey().Algorithm,
+			"publicKey": kp.PublicKey().EncodeBase64(),
+		},
+	}); err != nil {
+		t.Fatalf("seed sealing pubkey configmap: %v", err)
 	}
 
-	// Component outputs.
-	outs, err := store.Secrets().GetComponentOutputs(ctx, "acme", "staging", "db")
+	// Flat sealed secrets across Project, Environment, and Instance scopes.
+	envScope := driver.EnvSecretScope("acme", "staging")
+	projScope := driver.ProjectSecretScope("acme")
+	instScope := driver.InstanceSecretScope("acme", "staging", "api")
+
+	sealedStore, ok := store.Secrets().(driver.SealedSecretStore)
+	if !ok {
+		t.Fatal("expected crd SecretStore to implement driver.SealedSecretStore")
+	}
+	pubKey, err := sealedStore.GetPublicKey(ctx, envScope)
+	if err != nil || pubKey.KeyID != "k1" {
+		t.Fatalf("GetPublicKey = %+v, err=%v", pubKey, err)
+	}
+	// Pre-sealed client write (zero plaintext to server).
+	ct, err := seal.Seal(kp.PublicKey(), envScope.AAD("API_KEY"), []byte("k1"))
+	if err != nil {
+		t.Fatalf("seal.Seal: %v", err)
+	}
+	if err := sealedStore.SetSealedKeys(ctx, envScope, map[string]string{"API_KEY": ct}); err != nil {
+		t.Fatalf("SetSealedKeys: %v", err)
+	}
+	// Server-side sealing fallback (SetKeys).
+	if err := store.Secrets().SetKeys(ctx, projScope, map[string]string{"STRIPE_KEY": "sk_test_1"}); err != nil {
+		t.Fatalf("SetKeys(project): %v", err)
+	}
+	if err := store.Secrets().SetKeys(ctx, instScope, map[string]string{"WORKER_KEY": "wk_1"}); err != nil {
+		t.Fatalf("SetKeys(instance): %v", err)
+	}
+
+	envKeys, err := store.Secrets().ListKeys(ctx, envScope)
+	if err != nil || len(envKeys) != 1 || envKeys[0].Key != "API_KEY" {
+		t.Fatalf("ListKeys(env) = %+v, err=%v", envKeys, err)
+	}
+	// Verify stored value in ConfigMap is ciphertext and decrypts only with matching AAD.
+	var envCM corev1.ConfigMap
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.EnvironmentSealedSecretsConfigMap}, &envCM); err != nil {
+		t.Fatalf("get sealed configmap: %v", err)
+	}
+	plain, err := ring.Unseal(envScope.AAD("API_KEY"), envCM.Data["API_KEY"])
+	if err != nil || string(plain) != "k1" {
+		t.Fatalf("unseal env key = %q, err=%v", plain, err)
+	}
+	if err := store.Secrets().DeleteKeys(ctx, envScope, []string{"API_KEY"}); err != nil {
+		t.Fatalf("DeleteKeys: %v", err)
+	}
+	if afterDel, err := store.Secrets().ListKeys(ctx, envScope); err != nil || len(afterDel) != 0 {
+		t.Fatalf("ListKeys after delete = %+v, err=%v", afterDel, err)
+	}
+
+	// Component outputs (on SystemSecrets).
+	outs, err := store.SystemSecrets().GetComponentOutputs(ctx, "acme", "staging", "db")
 	if err != nil || string(outs["password"]) != "super-secret" {
 		t.Fatalf("GetComponentOutputs(db) = %v, err=%v", outs, err)
 	}
-	if spoof, err := store.Secrets().GetComponentOutputs(ctx, "acme", "staging", "spoof"); err != nil || spoof != nil {
+	if spoof, err := store.SystemSecrets().GetComponentOutputs(ctx, "acme", "staging", "spoof"); err != nil || spoof != nil {
 		t.Fatalf("GetComponentOutputs(spoof) = %v, err=%v; want nil, nil", spoof, err)
 	}
 
 	// Plugin token.
-	tok, err := store.Secrets().GetPluginToken(ctx, "postgres")
+	tok, err := store.SystemSecrets().GetPluginToken(ctx, "postgres")
 	if err != nil || tok != "tok-123" {
 		t.Fatalf("GetPluginToken = %q, err=%v", tok, err)
 	}
-	if _, err := store.Secrets().GetPluginToken(ctx, "missing"); !errors.Is(err, driver.ErrNotFound) {
+	if _, err := store.SystemSecrets().GetPluginToken(ctx, "missing"); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing plugin token, got %v", err)
 	}
 
@@ -403,11 +451,11 @@ func TestStoreSecretsAndRegistries(t *testing.T) {
 		genCalls++
 		return map[string][]byte{"key": []byte("generated")}, nil
 	}
-	first, err := store.Secrets().LoadOrCreateSystemSecret(ctx, "moonrake-ui-session", gen)
+	first, err := store.SystemSecrets().LoadOrCreateSystemSecret(ctx, "moonrake-ui-session", gen)
 	if err != nil || string(first["key"]) != "generated" || genCalls != 1 {
 		t.Fatalf("first LoadOrCreate = %v, calls=%d, err=%v", first, genCalls, err)
 	}
-	second, err := store.Secrets().LoadOrCreateSystemSecret(ctx, "moonrake-ui-session", gen)
+	second, err := store.SystemSecrets().LoadOrCreateSystemSecret(ctx, "moonrake-ui-session", gen)
 	if err != nil || string(second["key"]) != "generated" || genCalls != 1 {
 		t.Fatalf("second LoadOrCreate = %v, calls=%d, err=%v", second, genCalls, err)
 	}
@@ -435,10 +483,10 @@ func TestStoreSecretsAndRegistries(t *testing.T) {
 	}
 
 	// Project registry + conflict with existing Opaque secret.
-	if _, err := store.Secrets().Upsert(ctx, spec.Secret{
-		Name:    "opaque-conflict",
-		Project: "acme",
-		Data:    map[string][]byte{"k": []byte("v")},
+	if err := cl.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "opaque-conflict", Namespace: "acme"},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{"k": []byte("v")},
 	}); err != nil {
 		t.Fatalf("create opaque secret: %v", err)
 	}
@@ -518,10 +566,10 @@ func TestWebhookStateStoreWithCRDStore(t *testing.T) {
 	if _, err := store.Environments().Create(ctx, spec.Environment{Name: "staging", Project: "acme"}); err != nil {
 		t.Fatalf("create env: %v", err)
 	}
-	if _, err := store.Secrets().Upsert(ctx, spec.Secret{
-		Name:    "gh-hook",
-		Project: "acme",
-		Data:    map[string][]byte{"secret": []byte("topsecret")},
+	if err := cl.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "gh-hook", Namespace: "acme"},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{"secret": []byte("topsecret")},
 	}); err != nil {
 		t.Fatalf("create webhook secret: %v", err)
 	}

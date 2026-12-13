@@ -67,17 +67,16 @@ func TestChangesetStoreCRUDAndSecrets(t *testing.T) {
 			},
 			{
 				Kind:      spec.StagedKindSecret,
-				Name:      "app-secrets",
+				Name:      "API_KEY",
 				Operation: spec.StagedChangeCreate,
-				Patch:     json.RawMessage(`{"keys":["API_KEY","DB_PASS"]}`),
-				SecretRef: v1alpha1.ChangesetSecretsName,
+				SecretRef: v1alpha1.ChangesetSealedSecretsConfigMap,
 				Actor:     "alice",
 				UpdatedAt: now,
 			},
 		},
-	}, map[string]map[string]string{
-		"app-secrets": {"API_KEY": "secret-1", "DB_PASS": "pw-1"},
-		"extra-sec":   {"TOKEN": "tok-1"},
+	}, map[string]string{
+		"env:API_KEY":      "v1:k1:ct-1",
+		"instance:api:TOK": "v1:k1:ct-2",
 	})
 	if err != nil {
 		t.Fatalf("Upsert create: %v", err)
@@ -86,18 +85,18 @@ func TestChangesetStoreCRUDAndSecrets(t *testing.T) {
 		t.Fatalf("unexpected created changeset: %+v", created)
 	}
 
-	// Verify companion Secret labels and OwnerReference.
-	var compSec corev1.Secret
-	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSecretsName}, &compSec); err != nil {
-		t.Fatalf("get companion secret: %v", err)
+	// Verify companion sealed ConfigMap labels and OwnerReference.
+	var compCM corev1.ConfigMap
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSealedSecretsConfigMap}, &compCM); err != nil {
+		t.Fatalf("get companion configmap: %v", err)
 	}
-	if compSec.Labels[crd.LabelSecretType] != v1alpha1.SecretTypeChangeset {
-		t.Fatalf("companion secret labels = %+v, want %s=%s", compSec.Labels, crd.LabelSecretType, v1alpha1.SecretTypeChangeset)
+	if compCM.Labels[crd.LabelSecretType] != v1alpha1.SecretTypeChangeset {
+		t.Fatalf("companion configmap labels = %+v, want %s=%s", compCM.Labels, crd.LabelSecretType, v1alpha1.SecretTypeChangeset)
 	}
-	if len(compSec.OwnerReferences) != 1 {
-		t.Fatalf("expected 1 OwnerReference, got %+v", compSec.OwnerReferences)
+	if len(compCM.OwnerReferences) != 1 {
+		t.Fatalf("expected 1 OwnerReference, got %+v", compCM.OwnerReferences)
 	}
-	ref := compSec.OwnerReferences[0]
+	ref := compCM.OwnerReferences[0]
 	if ref.APIVersion != v1alpha1.GroupVersion.String() ||
 		ref.Kind != "Changeset" ||
 		ref.Name != v1alpha1.ChangesetPendingName ||
@@ -107,35 +106,21 @@ func TestChangesetStoreCRUDAndSecrets(t *testing.T) {
 		t.Fatalf("unexpected OwnerReference: %+v", ref)
 	}
 
-	// Companion Secret must be hidden from Secrets().List/Get/Delete and blocked on Secrets().Upsert.
-	listedSecrets, err := store.Secrets().List(ctx, "acme", "staging")
+	// Companion ConfigMap must not leak into live Secrets.ListKeys.
+	listedKeys, err := store.Secrets().ListKeys(ctx, driver.EnvSecretScope("acme", "staging"))
 	if err != nil {
-		t.Fatalf("Secrets.List: %v", err)
+		t.Fatalf("Secrets.ListKeys: %v", err)
 	}
-	if len(listedSecrets) != 0 {
-		t.Fatalf("companion secret leaked into Secrets.List: %+v", listedSecrets)
-	}
-	if _, err := store.Secrets().Get(ctx, "acme", "staging", v1alpha1.ChangesetSecretsName); !errors.Is(err, driver.ErrForbidden) {
-		t.Fatalf("Secrets.Get companion secret = %v, want ErrForbidden", err)
-	}
-	if err := store.Secrets().Delete(ctx, "acme", "staging", v1alpha1.ChangesetSecretsName); !errors.Is(err, driver.ErrForbidden) {
-		t.Fatalf("Secrets.Delete companion secret = %v, want ErrForbidden", err)
-	}
-	if _, err := store.Secrets().Upsert(ctx, spec.Secret{
-		Name:        v1alpha1.ChangesetSecretsName,
-		Project:     "acme",
-		Environment: "staging",
-		Data:        map[string][]byte{"k": []byte("v")},
-	}); !errors.Is(err, driver.ErrInvalid) {
-		t.Fatalf("Secrets.Upsert companion secret name = %v, want ErrInvalid", err)
+	if len(listedKeys) != 0 {
+		t.Fatalf("companion configmap leaked into Secrets.ListKeys: %+v", listedKeys)
 	}
 
-	// GetStagedSecrets decodes companion Secret contents.
+	// GetStagedSecrets reads companion sealed ConfigMap contents.
 	staged, err = store.Changesets().GetStagedSecrets(ctx, "acme", "staging")
 	if err != nil {
 		t.Fatalf("GetStagedSecrets: %v", err)
 	}
-	if staged["app-secrets"]["API_KEY"] != "secret-1" || staged["extra-sec"]["TOKEN"] != "tok-1" {
+	if staged["env:API_KEY"] != "v1:k1:ct-1" || staged["instance:api:TOK"] != "v1:k1:ct-2" {
 		t.Fatalf("unexpected staged secrets: %+v", staged)
 	}
 
@@ -162,8 +147,8 @@ func TestChangesetStoreCRUDAndSecrets(t *testing.T) {
 		t.Fatalf("expected ResourceVersion to advance on update, stayed %q", updated.ResourceVersion)
 	}
 	stagedAfterNil, err := store.Changesets().GetStagedSecrets(ctx, "acme", "staging")
-	if err != nil || stagedAfterNil["app-secrets"]["API_KEY"] != "secret-1" || stagedAfterNil["extra-sec"]["TOKEN"] != "tok-1" {
-		t.Fatalf("nil stagedSecrets modified companion secret: %+v, err=%v", stagedAfterNil, err)
+	if err != nil || stagedAfterNil["env:API_KEY"] != "v1:k1:ct-1" || stagedAfterNil["instance:api:TOK"] != "v1:k1:ct-2" {
+		t.Fatalf("nil stagedSecrets modified companion configmap: %+v, err=%v", stagedAfterNil, err)
 	}
 
 	// Optimistic concurrency: stale ResourceVersion must return ErrConflict.
@@ -182,39 +167,39 @@ func TestChangesetStoreCRUDAndSecrets(t *testing.T) {
 		Environment:     "staging",
 		ResourceVersion: updated.ResourceVersion,
 		Changes:         updated.Changes,
-	}, map[string]map[string]string{
-		"app-secrets": {"API_KEY": "secret-2"},
+	}, map[string]string{
+		"env:API_KEY": "v1:k1:ct-3",
 	})
 	if err != nil {
 		t.Fatalf("Upsert sync subset secrets: %v", err)
 	}
 	stagedSubset, err := store.Changesets().GetStagedSecrets(ctx, "acme", "staging")
-	if err != nil || len(stagedSubset) != 1 || stagedSubset["app-secrets"]["API_KEY"] != "secret-2" {
-		t.Fatalf("expected only app-secrets after sync, got %+v, err=%v", stagedSubset, err)
+	if err != nil || len(stagedSubset) != 1 || stagedSubset["env:API_KEY"] != "v1:k1:ct-3" {
+		t.Fatalf("expected only env:API_KEY after sync, got %+v, err=%v", stagedSubset, err)
 	}
 
-	// Syncing stagedSecrets with empty map deletes the companion Secret.
+	// Syncing stagedSecrets with empty map deletes the companion ConfigMap.
 	updated3, err := store.Changesets().Upsert(ctx, spec.Changeset{
 		Project:         "acme",
 		Environment:     "staging",
 		ResourceVersion: updated2.ResourceVersion,
 		Changes:         updated2.Changes,
-	}, map[string]map[string]string{})
+	}, map[string]string{})
 	if err != nil {
 		t.Fatalf("Upsert empty stagedSecrets: %v", err)
 	}
-	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSecretsName}, &compSec); !k8serrors.IsNotFound(err) {
-		t.Fatalf("expected companion secret to be deleted, got err=%v", err)
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSealedSecretsConfigMap}, &compCM); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected companion configmap to be deleted, got err=%v", err)
 	}
 
-	// Re-create companion secret then test Delete removes both Secret and Changeset.
+	// Re-create companion configmap then test Delete removes both ConfigMap and Changeset.
 	if _, err := store.Changesets().Upsert(ctx, spec.Changeset{
 		Project:         "acme",
 		Environment:     "staging",
 		ResourceVersion: updated3.ResourceVersion,
 		Changes:         updated3.Changes,
-	}, map[string]map[string]string{
-		"app-secrets": {"K": "V"},
+	}, map[string]string{
+		"env:K": "v1:k1:ct-4",
 	}); err != nil {
 		t.Fatalf("Upsert recreate secret: %v", err)
 	}
@@ -224,8 +209,8 @@ func TestChangesetStoreCRUDAndSecrets(t *testing.T) {
 	if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("Get after Delete = %v, want ErrNotFound", err)
 	}
-	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSecretsName}, &compSec); !k8serrors.IsNotFound(err) {
-		t.Fatalf("expected companion secret deleted by Delete, got err=%v", err)
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "acme-staging", Name: v1alpha1.ChangesetSealedSecretsConfigMap}, &compCM); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected companion configmap deleted by Delete, got err=%v", err)
 	}
 	if err := store.Changesets().Delete(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("second Delete = %v, want ErrNotFound", err)
@@ -279,7 +264,7 @@ func TestChangesetStoreWatchAndUserClientRouting(t *testing.T) {
 			Patch:     json.RawMessage(`{"variables":[]}`),
 			Actor:     "alice",
 		}},
-	}, map[string]map[string]string{"s1": {"k": "v"}})
+	}, map[string]string{"env:K": "v1:k1:ct"})
 	if err != nil {
 		t.Fatalf("Upsert: %v", err)
 	}
@@ -307,7 +292,7 @@ func TestChangesetStoreWatchAndUserClientRouting(t *testing.T) {
 	if got, err := store.Changesets().Get(aliceCtx, "acme", "staging"); err != nil || got.Name != v1alpha1.ChangesetPendingName {
 		t.Fatalf("Get via userClient = %+v, err=%v", got, err)
 	}
-	if sec, err := store.Changesets().GetStagedSecrets(aliceCtx, "acme", "staging"); err != nil || sec["s1"]["k"] != "v" {
+	if sec, err := store.Changesets().GetStagedSecrets(aliceCtx, "acme", "staging"); err != nil || sec["env:K"] != "v1:k1:ct" {
 		t.Fatalf("GetStagedSecrets via userClient = %+v, err=%v", sec, err)
 	}
 	var saObj v1alpha1.Changeset

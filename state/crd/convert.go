@@ -129,8 +129,10 @@ func EnvVarsFromCRD(in []v1alpha1.EnvVar) []spec.EnvVar {
 			}
 			if e.ValueFrom.SecretRef != nil {
 				src.SecretRef = &spec.SecretKeyRef{
-					Name: e.ValueFrom.SecretRef.Name,
-					Key:  e.ValueFrom.SecretRef.Key,
+					Name:  e.ValueFrom.SecretRef.Name,
+					Key:   e.ValueFrom.SecretRef.Key,
+					Scope: e.ValueFrom.SecretRef.Scope,
+					Store: e.ValueFrom.SecretRef.Store,
 				}
 			}
 			ev.ValueFrom = src
@@ -162,8 +164,10 @@ func EnvVarsToCRD(in []spec.EnvVar) []v1alpha1.EnvVar {
 			}
 			if e.ValueFrom.SecretRef != nil {
 				src.SecretRef = &v1alpha1.SecretKeyRef{
-					Name: e.ValueFrom.SecretRef.Name,
-					Key:  e.ValueFrom.SecretRef.Key,
+					Name:  e.ValueFrom.SecretRef.Name,
+					Key:   e.ValueFrom.SecretRef.Key,
+					Scope: e.ValueFrom.SecretRef.Scope,
+					Store: e.ValueFrom.SecretRef.Store,
 				}
 			}
 			ev.ValueFrom = src
@@ -384,8 +388,10 @@ func sourceFromCRD(s v1alpha1.Source) *spec.Source {
 			Config: spec.TriggerConfig{
 				Events: events,
 				SecretRef: spec.SecretKeyRef{
-					Name: s.Trigger.Config.SecretRef.Name,
-					Key:  s.Trigger.Config.SecretRef.Key,
+					Name:  s.Trigger.Config.SecretRef.Name,
+					Key:   s.Trigger.Config.SecretRef.Key,
+					Scope: s.Trigger.Config.SecretRef.Scope,
+					Store: s.Trigger.Config.SecretRef.Store,
 				},
 			},
 		}
@@ -421,8 +427,10 @@ func sourceToCRD(s *spec.Source) v1alpha1.Source {
 			Config: v1alpha1.TriggerConfig{
 				Events: events,
 				SecretRef: v1alpha1.SecretKeyRef{
-					Name: s.Trigger.Config.SecretRef.Name,
-					Key:  s.Trigger.Config.SecretRef.Key,
+					Name:  s.Trigger.Config.SecretRef.Name,
+					Key:   s.Trigger.Config.SecretRef.Key,
+					Scope: s.Trigger.Config.SecretRef.Scope,
+					Store: s.Trigger.Config.SecretRef.Store,
 				},
 			},
 		}
@@ -1263,6 +1271,94 @@ func ChangesetToCRD(cs spec.Changeset) *v1alpha1.Changeset {
 		},
 		Spec: v1alpha1.ChangesetSpec{
 			Changes: changes,
+		},
+	}
+}
+
+// SecretStoreFromCRD converts a v1alpha1.SecretStore to a spec.SecretStore.
+func SecretStoreFromCRD(s *v1alpha1.SecretStore) spec.SecretStore {
+	var keys []spec.SecretKeyMeta
+	if len(s.Status.Keys) > 0 {
+		keys = make([]spec.SecretKeyMeta, len(s.Status.Keys))
+		for i, k := range s.Status.Keys {
+			keys[i] = spec.SecretKeyMeta{
+				Key:       k.Key,
+				UpdatedAt: k.UpdatedAt.Time,
+			}
+		}
+	}
+	return spec.SecretStore{
+		Name:            s.Name,
+		Labels:          maps.Clone(s.Labels),
+		Annotations:     maps.Clone(s.Annotations),
+		Generation:      s.Generation,
+		ResourceVersion: s.ResourceVersion,
+		CreatedAt:       s.CreationTimestamp.Time,
+		Spec: spec.SecretStoreSpec{
+			DisplayName: s.Spec.DisplayName,
+			Provider:    s.Spec.Provider,
+			Delivery:    s.Spec.Delivery,
+			Writable:    cloneBoolPtr(s.Spec.Writable),
+			Access: spec.SecretStoreAccess{
+				AllProjects:         s.Spec.Access.AllProjects,
+				Projects:            slices.Clone(s.Spec.Access.Projects),
+				ProjectSelector:     maps.Clone(s.Spec.Access.ProjectSelector),
+				EnvironmentSelector: maps.Clone(s.Spec.Access.EnvironmentSelector),
+			},
+			Config: rawJSONFromCRD(s.Spec.Config),
+		},
+		Status: spec.SecretStoreStatus{
+			Phase:              spec.SecretStorePhase(s.Status.Phase),
+			MatchedProjects:    slices.Clone(s.Status.MatchedProjects),
+			KeyCount:           s.Status.KeyCount,
+			Keys:               keys,
+			Conditions:         ConditionsFromCRD(s.Status.Conditions),
+			ObservedGeneration: s.Status.ObservedGeneration,
+		},
+	}
+}
+
+// SecretStoreToCRD converts a spec.SecretStore to a v1alpha1.SecretStore.
+func SecretStoreToCRD(s spec.SecretStore) *v1alpha1.SecretStore {
+	var keys []v1alpha1.SecretKeyMeta
+	if len(s.Status.Keys) > 0 {
+		keys = make([]v1alpha1.SecretKeyMeta, len(s.Status.Keys))
+		for i, k := range s.Status.Keys {
+			keys[i] = v1alpha1.SecretKeyMeta{
+				Key:       k.Key,
+				UpdatedAt: metav1.NewTime(k.UpdatedAt),
+			}
+		}
+	}
+	return &v1alpha1.SecretStore{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              s.Name,
+			Labels:            maps.Clone(s.Labels),
+			Annotations:       maps.Clone(s.Annotations),
+			Generation:        s.Generation,
+			ResourceVersion:   s.ResourceVersion,
+			CreationTimestamp: metav1.NewTime(s.CreatedAt),
+		},
+		Spec: v1alpha1.SecretStoreSpec{
+			DisplayName: s.Spec.DisplayName,
+			Provider:    s.Spec.Provider,
+			Delivery:    s.Spec.Delivery,
+			Writable:    cloneBoolPtr(s.Spec.Writable),
+			Access: v1alpha1.SecretStoreAccess{
+				AllProjects:         s.Spec.Access.AllProjects,
+				Projects:            slices.Clone(s.Spec.Access.Projects),
+				ProjectSelector:     maps.Clone(s.Spec.Access.ProjectSelector),
+				EnvironmentSelector: maps.Clone(s.Spec.Access.EnvironmentSelector),
+			},
+			Config: rawJSONToCRD(s.Spec.Config),
+		},
+		Status: v1alpha1.SecretStoreStatus{
+			Phase:              v1alpha1.SecretStorePhase(s.Status.Phase),
+			MatchedProjects:    slices.Clone(s.Status.MatchedProjects),
+			KeyCount:           s.Status.KeyCount,
+			Keys:               keys,
+			Conditions:         ConditionsToCRD(s.Status.Conditions),
+			ObservedGeneration: s.Status.ObservedGeneration,
 		},
 	}
 }
