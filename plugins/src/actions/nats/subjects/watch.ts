@@ -11,6 +11,94 @@ const messageEventSchema = z.object({
   timestamp: z.string(),
 });
 
+export interface NatsMessageLike {
+  readonly subject: string;
+  readonly data: Uint8Array;
+  readonly headers?: Iterable<[string, string[]]>;
+}
+
+export interface NatsSubscriptionLike extends AsyncIterable<NatsMessageLike> {
+  unsubscribe(): void;
+}
+
+export interface NatsConnectionLike {
+  subscribe(subject: string): NatsSubscriptionLike;
+}
+
+export interface WatchSubjectArgs {
+  readonly subject: string;
+  readonly signal: AbortSignal;
+  readonly getNats: () => Promise<NatsConnectionLike>;
+}
+
+export interface WatchMessageEvent {
+  readonly event: "message";
+  readonly data: {
+    readonly subject: string;
+    readonly payload: string;
+    readonly headers: Record<string, string>;
+    readonly timestamp: string;
+  };
+}
+
+export async function* watchSubject(
+  args: WatchSubjectArgs,
+): AsyncGenerator<WatchMessageEvent> {
+  const subject = assertNonBlankSubject(args.subject);
+  if (args.signal.aborted) {
+    return;
+  }
+
+  const nc = await args.getNats();
+  if (args.signal.aborted) {
+    return;
+  }
+
+  const sub = nc.subscribe(subject);
+  let unsubscribed = false;
+  const unsubscribe = () => {
+    if (unsubscribed) {
+      return;
+    }
+    unsubscribed = true;
+    sub.unsubscribe();
+  };
+  const onAbort = () => {
+    unsubscribe();
+  };
+
+  try {
+    args.signal.addEventListener("abort", onAbort, { once: true });
+    if (args.signal.aborted) {
+      return;
+    }
+
+    for await (const msg of sub) {
+      if (args.signal.aborted) {
+        break;
+      }
+      const msgHeaders: Record<string, string> = {};
+      if (msg.headers) {
+        for (const [k, values] of msg.headers) {
+          msgHeaders[k] = values.join(", ");
+        }
+      }
+      yield {
+        event: "message",
+        data: {
+          subject: msg.subject,
+          payload: decoder.decode(msg.data),
+          headers: msgHeaders,
+          timestamp: new Date().toISOString(),
+        },
+      };
+    }
+  } finally {
+    args.signal.removeEventListener("abort", onAbort);
+    unsubscribe();
+  }
+}
+
 export const watch = nats.stream
   .role("viewer")
   .displayName("Watch Subject")
@@ -24,41 +112,9 @@ export const watch = nats.stream
   )
   .output(messageEventSchema)
   .handler(async function* ({ ctx, input }) {
-    const subject = assertNonBlankSubject(input.subject);
-    if (ctx.signal.aborted) {
-      return;
-    }
-
-    const nc = await ctx.getNats();
-    const sub = nc.subscribe(subject);
-    const onAbort = () => {
-      sub.unsubscribe();
-    };
-    ctx.signal.addEventListener("abort", onAbort, { once: true });
-
-    try {
-      for await (const msg of sub) {
-        if (ctx.signal.aborted) {
-          break;
-        }
-        const msgHeaders: Record<string, string> = {};
-        if (msg.headers) {
-          for (const [k, values] of msg.headers) {
-            msgHeaders[k] = values.join(", ");
-          }
-        }
-        yield {
-          event: "message",
-          data: {
-            subject: msg.subject,
-            payload: decoder.decode(msg.data),
-            headers: msgHeaders,
-            timestamp: new Date().toISOString(),
-          },
-        };
-      }
-    } finally {
-      ctx.signal.removeEventListener("abort", onAbort);
-      sub.unsubscribe();
-    }
+    yield* watchSubject({
+      subject: input.subject,
+      signal: ctx.signal,
+      getNats: ctx.getNats,
+    });
   });
