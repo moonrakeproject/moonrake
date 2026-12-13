@@ -45,7 +45,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/operator/go.mod
+          go-version-file: runtimes/kubernetes/go.mod
           cache: false
 
       - run: pnpm install --frozen-lockfile
@@ -143,9 +143,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push backend image
+      - name: Build and push server image
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}/backend"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/server"
           sha_tag="sha-$(git rev-parse --short=12 HEAD)"
 
           tags=(
@@ -158,11 +158,11 @@ jobs:
           # pre-releases included, while Moonrake is in alpha.
           tags+=("-t" "${image}:latest")
 
-          docker buildx create --use --name backend
+          docker buildx create --use --name server
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.version=${VERSION}" \
-            "${tags[@]}" -f apps/backend/Dockerfile .
+            "${tags[@]}" -f apps/server/Dockerfile .
 
   release-operator:
     needs: [version, release]
@@ -206,11 +206,11 @@ jobs:
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.version=${VERSION}" \
-            "${tags[@]}" apps/operator
+            "${tags[@]}" -f runtimes/kubernetes/Dockerfile .
 
       - name: Package and push chart
         run: |
-          helm package apps/operator/chart --version "${VERSION}" --app-version "${VERSION}" --destination dist
+          helm package runtimes/kubernetes/chart --version "${VERSION}" --app-version "${VERSION}" --destination dist
           helm push "dist/moonrake-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
       - name: Render install.yaml
@@ -220,7 +220,7 @@ jobs:
             printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: moonrake\n---\n'
             helm template moonrake "dist/moonrake-${VERSION}.tgz" --namespace moonrake --include-crds \
               --set image.repository="${repo}/operator" \
-              --set ui.image.repository="${repo}/backend"
+              --set ui.image.repository="${repo}/server"
           } > dist/install.yaml
 
       - name: Attach install.yaml to the GitHub release

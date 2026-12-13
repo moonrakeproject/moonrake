@@ -26,7 +26,7 @@ helm install moonrake oci://ghcr.io/moonrakeproject/charts/moonrake --version <v
 | `leaderElection` | `true` | Enable leader election across operator replicas. |
 | `logLevel` | `info` | Operator log verbosity (`debug`, `info`, or `error`). |
 | `ui.enabled` | `true` | Deploy the web UI and API (`svc/moonrake-ui`, port `8080`). |
-| `ui.image.repository` | `ghcr.io/moonrakeproject/moonrake/backend` | Web UI & backend image repository. |
+| `ui.image.repository` | `ghcr.io/moonrakeproject/moonrake/server` | Web UI & server image repository. |
 | `ui.publicURL` | `""` | Public URL where users reach the UI (required with `ui.route.enabled`; `https://` sets `Secure` cookies). |
 | `ui.auth.admin.enabled` | `true` | Enable the built-in admin account (`moonrake:admin`, password in `moonrake-ui-auth`). |
 | `ui.auth.admin.username` | `admin` | Username for the built-in admin. |
@@ -43,7 +43,7 @@ helm install moonrake oci://ghcr.io/moonrakeproject/charts/moonrake --version <v
 | `access.bindAdminGroup` | `true` | Bind `moonrake:admins` to `moonrake-admin` cluster-wide. |
 | `access.clusterBindings` | `[]` | Additional cluster-wide role bindings (`{ role, users, groups }`). |
 
-The complete annotated file is in [apps/operator/chart/values.yaml](https://github.com/moonrakeproject/moonrake/blob/main/apps/operator/chart/values.yaml).
+The complete annotated file is in [runtimes/kubernetes/chart/values.yaml](https://github.com/moonrakeproject/moonrake/blob/main/runtimes/kubernetes/chart/values.yaml).
 
 ## Operator flags
 

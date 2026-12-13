@@ -1,8 +1,8 @@
 node_modules/
 dist/
-!apps/backend/internal/web/dist/
-apps/backend/internal/web/dist/*
-!apps/backend/internal/web/dist/.gitkeep
+!apps/server/internal/web/dist/
+apps/server/internal/web/dist/*
+!apps/server/internal/web/dist/.gitkeep
 .astro/
 .nx/cache/
 .nx/workspace-data/
@@ -12,7 +12,7 @@ apps/backend/internal/web/dist/*
 .env
 .env*.local
 .kube/
-apps/operator/bin/
+runtimes/kubernetes/bin/
 coverage/
 e2e/playwright-report/
 e2e/test-results/

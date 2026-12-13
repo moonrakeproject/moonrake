@@ -41,8 +41,12 @@ jobs:
       - if: matrix.language == 'go'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/operator/go.mod
-          cache-dependency-path: apps/*/go.sum
+          go-version-file: runtimes/kubernetes/go.mod
+          cache-dependency-path: |
+            packages/core/go.sum
+            state/crd/go.sum
+            runtimes/kubernetes/go.sum
+            apps/server/go.sum
 
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:

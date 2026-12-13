@@ -41,10 +41,10 @@ kubectl -n moonrake get secret moonrake-ui-auth -o jsonpath='{.data.password}' |
 
 See [moonrake.io/docs](https://moonrake.io/docs/getting-started/installation/) for options, single sign-on and granting access.
 
-The core is a Kubernetes operator in [apps/operator](apps/operator): describe
+The core is a Kubernetes operator in [runtimes/kubernetes](runtimes/kubernetes): describe
 projects, environments and services as Kubernetes resources, build with GitHub
 Actions, and deploy on a GitHub webhook. Its
-[README](apps/operator/README.md#quickstart-deploy-an-app-from-github) has a
+[README](runtimes/kubernetes/README.md#quickstart-deploy-an-app-from-github) has a
 quickstart.
 
 ## Docs

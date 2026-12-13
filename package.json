@@ -7,9 +7,9 @@
   },
   "scripts": {
     "predev": "pnpm cluster:ensure",
-    "dev": "nx run-many -t dev -p @moonrake/backend web @moonrake/marketing @moonrake/docs --outputStyle stream",
+    "dev": "nx run-many -t dev -p @moonrake/server web @moonrake/marketing @moonrake/docs --outputStyle stream",
     "predev:app": "pnpm cluster:ensure",
-    "dev:app": "nx run-many -t dev -p @moonrake/backend web --outputStyle stream",
+    "dev:app": "nx run-many -t dev -p @moonrake/server web --outputStyle stream",
     "dev:site": "pnpm --filter @moonrake/marketing --filter @moonrake/docs --parallel dev",
     "build": "nx run-many -t build --outputStyle stream",
     "test": "nx run-many -t test --outputStyle stream",

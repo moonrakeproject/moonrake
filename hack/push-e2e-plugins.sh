@@ -20,7 +20,7 @@ kind() {
   if type -P kind >/dev/null; then
     command kind "$@"
   else
-    (cd "${ROOT}/apps/operator" && go run "sigs.k8s.io/kind@${KIND_VERSION}" "$@")
+    (cd "${ROOT}/runtimes/kubernetes" && go run "sigs.k8s.io/kind@${KIND_VERSION}" "$@")
   fi
 }
 

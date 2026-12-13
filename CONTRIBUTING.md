@@ -16,7 +16,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` starts a local kind cluster with the operator on first run, then runs the backend, web app, marketing site, and docs on your machine against it. The cluster's kubeconfig is written to `.kube/config`, so your own kubeconfig is never touched.
+`pnpm dev` starts a local kind cluster with the operator on first run, then runs the server, web app, marketing site, and docs on your machine against it. The cluster's kubeconfig is written to `.kube/config`, so your own kubeconfig is never touched.
 
 ## Commands
 
@@ -26,7 +26,7 @@ pnpm dev
 | `pnpm test` | Run Nx `test` targets across packages (Playwright uses the separate `e2e` target) |
 | `pnpm test:e2e` | Run Playwright (`nx run @moonrake/e2e:e2e`) |
 | `pnpm lint` | Run ESLint (web) and golangci-lint (operator) |
-| `pnpm dev:app` | Run only the backend and web app against the dev cluster |
+| `pnpm dev:app` | Run only the server and web app against the dev cluster |
 | `pnpm dev:site` | Run only the marketing and docs sites (no cluster required) |
 | `pnpm cluster:up` | Start the kind cluster without installing Moonrake |
 | `pnpm cluster:ensure` | Start the cluster and install Moonrake only if it is missing (runs before `pnpm dev`) |
@@ -39,7 +39,7 @@ pnpm dev
 
 The e2e suite tests what is deployed in the cluster, not local dev servers. Deploy your changes with `pnpm cluster:deploy:e2e`, then run `pnpm test:e2e`: Playwright port-forwards to the UI and to Dex, logs in as the admin (password read from the cluster) and as Dex users, and checks logins, permissions, admission rules and the app flows. Set `KUBECONFIG` to run it against another cluster, for example one installed from a release with `kubectl apply -f https://moonrake.io/install.yaml` and `hack/dex`. `pnpm test:e2e:site` checks the public site at moonrake.io.
 
-`pnpm dev` runs the backend and web app locally against the dev cluster; log in as `admin` with the password from `pnpm cluster:password`. After changing the CRDs' scope, recreate the cluster with `pnpm cluster:reset`.
+`pnpm dev` runs the server and web app locally against the dev cluster; log in as `admin` with the password from `pnpm cluster:password`. After changing the CRDs' scope, recreate the cluster with `pnpm cluster:reset`.
 
 ## Code Style
 

@@ -33,7 +33,7 @@ kind() {
   if type -P kind >/dev/null; then
     command kind "$@"
   else
-    (cd "${ROOT}/apps/operator" && go run "sigs.k8s.io/kind@${KIND_VERSION}" "$@")
+    (cd "${ROOT}/runtimes/kubernetes" && go run "sigs.k8s.io/kind@${KIND_VERSION}" "$@")
   fi
 }
 
@@ -55,7 +55,7 @@ up() {
   kubectl wait --for=condition=Ready node --all --timeout=120s >/dev/null
 
   local gateway_dir
-  gateway_dir="$(cd "${ROOT}/apps/operator" && go mod download sigs.k8s.io/gateway-api && go list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)"
+  gateway_dir="$(cd "${ROOT}/runtimes/kubernetes" && go mod download sigs.k8s.io/gateway-api && go list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)"
   kubectl apply --server-side -f "${gateway_dir}/config/crd/standard" >/dev/null
 
   echo "kind cluster '${CLUSTER}' is up. KUBECONFIG=${KUBECONFIG_PATH}"
@@ -96,10 +96,10 @@ deploy() {
 
   up
   check_crd_scope
-  load_image "${OPERATOR_IMAGE}" "${ROOT}/apps/operator"
+  load_image "${OPERATOR_IMAGE}" -f "${ROOT}/runtimes/kubernetes/Dockerfile" "${ROOT}"
   local ui_args=(--set ui.enabled=false)
   if [ "${ui}" = true ]; then
-    load_image "${UI_IMAGE}" -f "${ROOT}/apps/backend/Dockerfile" "${ROOT}"
+    load_image "${UI_IMAGE}" -f "${ROOT}/apps/server/Dockerfile" "${ROOT}"
     ui_args=(
       --set ui.enabled=true
       --set ui.image.repository="${UI_IMAGE%:*}"
@@ -129,8 +129,8 @@ deploy() {
   fi
 
   # Helm installs CRDs only on first install; apply them so reruns upgrade them.
-  kubectl apply --server-side -f "${ROOT}/apps/operator/chart/crds" >/dev/null
-  helm upgrade --install moonrake "${ROOT}/apps/operator/chart" \
+  kubectl apply --server-side -f "${ROOT}/runtimes/kubernetes/chart/crds" >/dev/null
+  helm upgrade --install moonrake "${ROOT}/runtimes/kubernetes/chart" \
     --namespace moonrake --create-namespace \
     --set image.repository="${OPERATOR_IMAGE%:*}" \
     --set image.tag="${OPERATOR_IMAGE##*:}" \

@@ -62,7 +62,7 @@ test("install.yaml installs the moonrake namespace, operator and UI", async ({
   expect(manifest).toMatch(/kind: Namespace\nmetadata:\n {2}name: moonrake\n/);
   expect(manifest).toContain("kind: CustomResourceDefinition");
   expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/operator:/);
-  expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/backend:/);
+  expect(manifest).toMatch(/image: "ghcr\.io\/[^/]+\/moonrake\/server:/);
 });
 
 test("the homepage lists every official plugin", async ({ page }) => {

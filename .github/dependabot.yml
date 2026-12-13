@@ -31,7 +31,7 @@ updates:
           - "*"
 
   - package-ecosystem: gomod
-    directory: /apps/backend
+    directory: /apps/server
     schedule:
       interval: weekly
     cooldown:
@@ -50,7 +50,45 @@ updates:
           - major
 
   - package-ecosystem: gomod
-    directory: /apps/operator
+    directory: /packages/core
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-minor:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      gomod-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  - package-ecosystem: gomod
+    directory: /state/crd
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-minor:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      gomod-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  - package-ecosystem: gomod
+    directory: /runtimes/kubernetes
     schedule:
       interval: weekly
     cooldown:
@@ -70,8 +108,8 @@ updates:
 
   - package-ecosystem: docker
     directories:
-      - /apps/backend
-      - /apps/operator
+      - /apps/server
+      - /runtimes/kubernetes
     schedule:
       interval: weekly
     cooldown:

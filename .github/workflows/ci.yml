@@ -35,8 +35,12 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/operator/go.mod
-          cache-dependency-path: apps/*/go.sum
+          go-version-file: runtimes/kubernetes/go.mod
+          cache-dependency-path: |
+            packages/core/go.sum
+            state/crd/go.sum
+            runtimes/kubernetes/go.sum
+            apps/server/go.sum
 
       - run: pnpm install --frozen-lockfile
 
@@ -44,6 +48,17 @@ jobs:
         run: |
           pnpm --filter @moonrake/plugin --filter @moonrake/ui --filter @moonrake/cli build
           pnpm install --offline --frozen-lockfile
+
+      - name: Setup envtest binaries
+        working-directory: runtimes/kubernetes
+        run: make setup-envtest
+
+      - name: Go vet all modules
+        run: go vet ./packages/core/... ./state/crd/... ./runtimes/kubernetes/... ./apps/server/...
+
+      - name: Go test packages/core, state/crd, runtimes/kubernetes, and apps/server
+        run: |
+          go test -race -count=1 ./packages/core/... ./state/crd/... ./runtimes/kubernetes/... ./apps/server/...
 
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
 
@@ -59,8 +74,11 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/operator/go.mod
-          cache-dependency-path: apps/operator/go.sum
+          go-version-file: runtimes/kubernetes/go.mod
+          cache-dependency-path: |
+            packages/core/go.sum
+            state/crd/go.sum
+            runtimes/kubernetes/go.sum
 
       - name: install kind
         run: |
@@ -70,11 +88,11 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: lint chart
-        working-directory: apps/operator
+        working-directory: runtimes/kubernetes
         run: make chart-lint
 
       - name: install on kind and deploy the samples
-        working-directory: apps/operator
+        working-directory: runtimes/kubernetes
         run: make e2e
 
   e2e:
@@ -94,8 +112,12 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/backend/go.mod
-          cache-dependency-path: apps/*/go.sum
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: |
+            packages/core/go.sum
+            state/crd/go.sum
+            runtimes/kubernetes/go.sum
+            apps/server/go.sum
 
       - name: install kind
         run: |
