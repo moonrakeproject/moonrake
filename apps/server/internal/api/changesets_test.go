@@ -270,39 +270,24 @@ func TestChangesetComponentUpdateDeepMergeAndPluginSchemaValidation(t *testing.T
 }
 
 func TestChangesetSecretsMaskingCoalescingAndRBAC(t *testing.T) {
-	liveSecret := spec.Secret{
-		Name:        "existing-sec",
-		Project:     "demo",
-		Environment: "staging",
-		Data:        map[string][]byte{"OLD": []byte("old-val")},
+	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+	if err := s.state.Secrets().SetKeys(context.Background(), driver.EnvSecretScope("demo", "staging"), map[string]string{"EXISTING_KEY": "old-val"}); err != nil {
+		t.Fatalf("seed live key: %v", err)
 	}
-	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"), liveSecret)
 	base := "/api/projects/demo/environments/staging/changeset"
 
-	// Reserved secret names rejected.
-	for _, reserved := range []string{"moonrake-env-vars", "moonrake-variables", "changeset-pending-secrets"} {
-		rec := s.do(t, http.MethodPut, base+"/changes/secret/"+reserved, map[string]any{
-			"operation":  "create",
-			"secretData": map[string]string{"K": "v"},
-		})
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("reserved secret %q = %d %s, want 400", reserved, rec.Code, rec.Body.String())
-		}
-	}
-
-	// Empty secretData rejected for create/update.
-	rec := s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
-		"operation":  "create",
-		"secretData": map[string]string{},
+	// Missing sealed/value rejected for create/update.
+	rec := s.do(t, http.MethodPut, base+"/changes/secret/API_KEY", map[string]any{
+		"operation": "create",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("empty secretData = %d %s, want 400", rec.Code, rec.Body.String())
+		t.Fatalf("missing value = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 
-	// Stage secret create.
-	rec = s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
-		"operation":  "create",
-		"secretData": map[string]string{"DB_PASS": "super-secret-value-1", "API_KEY": "super-secret-value-2"},
+	// Stage flat env secret key create (preserves uppercase key name, seals value).
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/API_KEY", map[string]any{
+		"operation": "create",
+		"value":     "super-secret-value-1",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stage secret create = %d %s", rec.Code, rec.Body.String())
@@ -311,7 +296,7 @@ func TestChangesetSecretsMaskingCoalescingAndRBAC(t *testing.T) {
 		t.Fatalf("PUT response leaked secret value: %s", rec.Body.String())
 	}
 
-	// GET changeset returns ONLY sorted key names, NEVER secret values.
+	// GET changeset returns key name only, NEVER secret values or ciphertext.
 	getRec := s.do(t, http.MethodGet, base, nil)
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET changeset = %d %s", getRec.Code, getRec.Body.String())
@@ -320,62 +305,51 @@ func TestChangesetSecretsMaskingCoalescingAndRBAC(t *testing.T) {
 		t.Fatalf("GET changeset leaked secret value: %s", getRec.Body.String())
 	}
 	cs := decodeChangeset(t, getRec.Body.Bytes())
-	if len(cs.Changes) != 1 || cs.Changes[0].SecretRef != "changeset-pending-secrets" {
+	if len(cs.Changes) != 1 || cs.Changes[0].Name != "API_KEY" || cs.Changes[0].SecretRef != "changeset-pending-sealed-secrets" {
 		t.Fatalf("unexpected secret change: %+v", cs.Changes)
 	}
-	var keysPatch struct {
-		Keys []string `json:"keys"`
-	}
-	if err := json.Unmarshal(cs.Changes[0].Patch, &keysPatch); err != nil {
-		t.Fatalf("decode secret patch: %v", err)
-	}
-	if !slices.Equal(keysPatch.Keys, []string{"API_KEY", "DB_PASS"}) {
-		t.Fatalf("secret patch keys = %v, want [API_KEY DB_PASS]", keysPatch.Keys)
-	}
 
-	// Merge update into staged secret create => merges keys & values, keeps operation=create.
-	rec = s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
-		"operation":  "update",
-		"secretData": map[string]string{"EXTRA": "super-secret-value-3"},
+	// Updating a staged create keeps operation=create and replaces sealed ciphertext.
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/API_KEY", map[string]any{
+		"operation": "update",
+		"value":     "super-secret-value-2",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stage secret update into create = %d %s", rec.Code, rec.Body.String())
 	}
 	cs = decodeChangeset(t, rec.Body.Bytes())
 	if cs.Changes[0].Operation != spec.StagedChangeCreate {
-		t.Fatalf("expected operation=create after merge, got %s", cs.Changes[0].Operation)
-	}
-	if err := json.Unmarshal(cs.Changes[0].Patch, &keysPatch); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(keysPatch.Keys, []string{"API_KEY", "DB_PASS", "EXTRA"}) {
-		t.Fatalf("merged secret keys = %v", keysPatch.Keys)
+		t.Fatalf("expected operation=create after update, got %s", cs.Changes[0].Operation)
 	}
 
-	// Stage update on existing secret, then second update replaces secretData cleanly.
-	rec = s.do(t, http.MethodPut, base+"/changes/secret/existing-sec", map[string]any{
-		"operation":  "update",
-		"secretData": map[string]string{"A": "1", "B": "2"},
+	// Stage update on existing key + instanceSecret create.
+	rec = s.do(t, http.MethodPut, base+"/changes/secret/EXISTING_KEY", map[string]any{
+		"operation": "update",
+		"value":     "rotated-val",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stage existing secret update = %d %s", rec.Code, rec.Body.String())
 	}
-	rec = s.do(t, http.MethodPut, base+"/changes/secret/existing-sec", map[string]any{
-		"operation":  "update",
-		"secretData": map[string]string{"C": "3"},
+	rec = s.do(t, http.MethodPut, base+"/changes/instanceSecret/api:WORKER_KEY", map[string]any{
+		"operation": "create",
+		"value":     "inst-val",
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("second update on existing secret = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("stage instanceSecret create = %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Companion ConfigMap holds SEALED ciphertexts (decryptable only with matching AAD).
 	stagedSecrets, err := s.state.Changesets().GetStagedSecrets(context.Background(), "demo", "staging")
 	if err != nil {
 		t.Fatalf("GetStagedSecrets: %v", err)
 	}
-	if len(stagedSecrets["existing-sec"]) != 1 || stagedSecrets["existing-sec"]["C"] != "3" {
-		t.Fatalf("expected replaced secretData {C:3}, got %+v", stagedSecrets["existing-sec"])
+	plainAPI, err := s.state.sealingRing.Unseal(driver.EnvSecretScope("demo", "staging").AAD("API_KEY"), stagedSecrets["env__API_KEY"])
+	if err != nil || string(plainAPI) != "super-secret-value-2" {
+		t.Fatalf("unseal staged env__API_KEY = %q, err=%v", plainAPI, err)
 	}
-	if len(stagedSecrets["app-sec"]) != 3 || stagedSecrets["app-sec"]["EXTRA"] != "super-secret-value-3" {
-		t.Fatalf("expected merged secretData for app-sec, got %+v", stagedSecrets["app-sec"])
+	plainInst, err := s.state.sealingRing.Unseal(driver.InstanceSecretScope("demo", "staging", "api").AAD("WORKER_KEY"), stagedSecrets["inst__api__WORKER_KEY"])
+	if err != nil || string(plainInst) != "inst-val" {
+		t.Fatalf("unseal staged inst__api__WORKER_KEY = %q, err=%v", plainInst, err)
 	}
 
 	// Custom role with changesets.write WITHOUT secrets.write cannot stage secrets,
@@ -385,9 +359,9 @@ func TestChangesetSecretsMaskingCoalescingAndRBAC(t *testing.T) {
 		{Subject: alice.User, Action: rbac.ActionChangesetsWrite, Level: driver.ScopeEnvironment, Project: "demo", Environment: "staging"},
 	}
 	sNoSec := newTestServer(t, alice, noSecretPolicy, project("demo"), environment("demo", "staging"))
-	rec = sNoSec.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
-		"operation":  "create",
-		"secretData": map[string]string{"K": "v"},
+	rec = sNoSec.do(t, http.MethodPut, base+"/changes/secret/API_KEY", map[string]any{
+		"operation": "create",
+		"value":     "v",
 	})
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("user without secrets.write staging secret = %d %s, want 403", rec.Code, rec.Body.String())
@@ -553,9 +527,9 @@ func TestChangesetSingleItemDiscardAndFullDiscard(t *testing.T) {
 		"operation": "update",
 		"patch":     map[string]any{"replicas": 2},
 	})
-	s.do(t, http.MethodPut, base+"/changes/secret/app-sec", map[string]any{
-		"operation":  "create",
-		"secretData": map[string]string{"TOKEN": "xyz"},
+	s.do(t, http.MethodPut, base+"/changes/secret/TOKEN", map[string]any{
+		"operation": "create",
+		"value":     "xyz",
 	})
 	s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
 		"operation": "update",
@@ -572,10 +546,10 @@ func TestChangesetSingleItemDiscardAndFullDiscard(t *testing.T) {
 		t.Fatalf("expected 2 remaining changes (secret + env), got %+v", cs.Changes)
 	}
 
-	// Discard secret/app-sec => removes secret from companion secrets.
-	rec = s.do(t, http.MethodDelete, base+"/changes/secret/app-sec", nil)
+	// Discard secret/TOKEN => removes secret from companion sealed secrets.
+	rec = s.do(t, http.MethodDelete, base+"/changes/secret/TOKEN", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("discard secret/app-sec = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("discard secret/TOKEN = %d %s", rec.Code, rec.Body.String())
 	}
 	stagedSecrets, err := s.state.Changesets().GetStagedSecrets(context.Background(), "demo", "staging")
 	if err != nil {
@@ -597,10 +571,10 @@ func TestChangesetSingleItemDiscardAndFullDiscard(t *testing.T) {
 		t.Fatalf("expected Changeset/pending deleted when last item discarded")
 	}
 
-	// Full discard: stage two items, then DELETE .../changeset returns 204 and clears everything.
-	s.do(t, http.MethodPut, base+"/changes/secret/s1", map[string]any{
-		"operation":  "create",
-		"secretData": map[string]string{"K": "v"},
+	// Full discard: stage item, then DELETE .../changeset returns 204 and clears everything.
+	s.do(t, http.MethodPut, base+"/changes/secret/K", map[string]any{
+		"operation": "create",
+		"value":     "v",
 	})
 	rec = s.do(t, http.MethodDelete, base, nil)
 	if rec.Code != http.StatusNoContent {
@@ -629,8 +603,10 @@ func TestChangesetDeployOrderOperatorWaitAndCleanup(t *testing.T) {
 		component("demo", "api"),
 		component("demo", "legacy"),
 		instance("demo", "staging", "api", spec.InstanceStatus{}),
-		spec.Secret{Name: "old-sec", Project: "demo", Environment: "staging", Data: map[string][]byte{"K": []byte("old")}},
 	)
+	if err := s.state.Secrets().SetKeys(context.Background(), driver.EnvSecretScope("demo", "staging"), map[string]string{"OLD_KEY": "old"}); err != nil {
+		t.Fatalf("seed OLD_KEY: %v", err)
+	}
 
 	// Simulate operator asynchronously creating the Instance CR shortly after a new Component is created.
 	s.state.onCreateComponent = func(comp spec.Component) {
@@ -672,8 +648,8 @@ func TestChangesetDeployOrderOperatorWaitAndCleanup(t *testing.T) {
 	mustStage("instance", "api", map[string]any{"operation": "update", "patch": map[string]any{"domains": []string{"api.example.com"}}})
 	mustStage("component", "api", map[string]any{"operation": "update", "patch": map[string]any{"port": 9090}})
 	mustStage("component", "worker", map[string]any{"operation": "create", "patch": map[string]any{"port": 8081, "position": map[string]any{"x": 10, "y": 20}}})
-	mustStage("secret", "old-sec", map[string]any{"operation": "delete"})
-	mustStage("secret", "new-sec", map[string]any{"operation": "create", "secretData": map[string]string{"DB_URL": "postgres://db"}})
+	mustStage("secret", "OLD_KEY", map[string]any{"operation": "delete"})
+	mustStage("secret", "DB_URL", map[string]any{"operation": "create", "value": "postgres://db"})
 	mustStage("environment", "staging", map[string]any{
 		"operation": "update",
 		"patch": map[string]any{
@@ -705,7 +681,7 @@ func TestChangesetDeployOrderOperatorWaitAndCleanup(t *testing.T) {
 	}
 	wantOrder := []string{
 		"update:environment",
-		"create:secret",
+		"update:secret",
 		"delete:secret",
 		"create:component",
 		"update:component",
@@ -724,12 +700,15 @@ func TestChangesetDeployOrderOperatorWaitAndCleanup(t *testing.T) {
 	if err != nil || envObj.Spec.DisplayName != "Staging Live" || len(envObj.Spec.Variables) != 1 {
 		t.Fatalf("env after deploy = %+v, err=%v", envObj, err)
 	}
-	secObj, err := s.state.Secrets().Get(ctx, "demo", "staging", "new-sec")
-	if err != nil || string(secObj.Data["DB_URL"]) != "postgres://db" {
-		t.Fatalf("new-sec after deploy = %+v, err=%v", secObj, err)
+	envScope := driver.EnvSecretScope("demo", "staging")
+	liveKeys, err := s.state.Secrets().ListKeys(ctx, envScope)
+	if err != nil || len(liveKeys) != 1 || liveKeys[0].Key != "DB_URL" {
+		t.Fatalf("live secret keys after deploy = %+v, err=%v", liveKeys, err)
 	}
-	if _, err := s.state.Secrets().Get(ctx, "demo", "staging", "old-sec"); err == nil {
-		t.Fatalf("expected old-sec to be deleted")
+	ct := s.state.sealedBuckets[secretBucketID(envScope)]["DB_URL"]
+	plainDB, err := s.state.sealingRing.Unseal(envScope.AAD("DB_URL"), ct)
+	if err != nil || string(plainDB) != "postgres://db" {
+		t.Fatalf("unseal deployed DB_URL = %q, err=%v", plainDB, err)
 	}
 	apiComp, err := s.state.Components().Get(ctx, "demo", "api")
 	if err != nil || apiComp.Spec.Port != 9090 {
@@ -776,9 +755,9 @@ func TestChangesetDeployPartialFailurePreservesRemainingForRetry(t *testing.T) {
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("stage env = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := s.do(t, http.MethodPut, base+"/changes/secret/s1", map[string]any{
-		"operation":  "create",
-		"secretData": map[string]string{"KEY": "val"},
+	if rec := s.do(t, http.MethodPut, base+"/changes/secret/KEY", map[string]any{
+		"operation": "create",
+		"value":     "val",
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("stage secret = %d %s", rec.Code, rec.Body.String())
 	}
@@ -960,5 +939,73 @@ func TestChangesetCapabilitiesExposed(t *testing.T) {
 	if !adminCaps.Capabilities["changesets.read"] || !adminCaps.Capabilities["changesets.write"] {
 		t.Fatalf("admin changeset capabilities = read:%v write:%v, want true/true",
 			adminCaps.Capabilities["changesets.read"], adminCaps.Capabilities["changesets.write"])
+	}
+}
+
+func TestChangesetSelectiveDeploy(t *testing.T) {
+	s := newTestServer(t, admin, adminPolicy, project("demo"), environment("demo", "staging"))
+	base := "/api/projects/demo/environments/staging/changeset"
+
+	// Stage an environment update and a new component + its instance override.
+	if rec := s.do(t, http.MethodPut, base+"/changes/environment/staging", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"displayName": "Staging Live"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("stage env = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := s.do(t, http.MethodPut, base+"/changes/component/api", map[string]any{
+		"operation": "create",
+		"patch": map[string]any{
+			"name":   "api",
+			"port":   8080,
+			"source": map[string]any{"type": "github", "config": map[string]any{"repo": "acme/api", "image": "ghcr.io/acme/api"}},
+		},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("stage component = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := s.do(t, http.MethodPut, base+"/changes/instance/api", map[string]any{
+		"operation": "update",
+		"patch":     map[string]any{"replicas": 2},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("stage instance = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Reject deploying an instance whose newly staged component is excluded.
+	if rec := s.do(t, http.MethodPost, base+"/deploy", map[string]any{
+		"changes": []map[string]any{{"kind": "instance", "name": "api"}},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("deploy dependent instance without component = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// Deploy only the environment update; component + instance stay staged.
+	rec := s.do(t, http.MethodPost, base+"/deploy", map[string]any{
+		"changes": []map[string]any{{"kind": "environment", "name": "staging"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("selective deploy = %d %s", rec.Code, rec.Body.String())
+	}
+	var resp api.DeployChangesetResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Applied != 1 || resp.Remaining != 2 {
+		t.Fatalf("selective deploy resp = %+v, want applied=1 remaining=2", resp)
+	}
+
+	envObj, err := s.state.Environments().Get(t.Context(), "demo", "staging")
+	if err != nil || envObj.Spec.DisplayName != "Staging Live" {
+		t.Fatalf("env after selective deploy = %+v err=%v", envObj, err)
+	}
+	if _, err := s.state.Components().Get(t.Context(), "demo", "api"); err == nil {
+		t.Fatal("deferred component 'api' should not have been created yet")
+	}
+
+	csRec := s.do(t, http.MethodGet, base, nil)
+	var cs api.ChangesetResponse
+	if err := json.Unmarshal(csRec.Body.Bytes(), &cs); err != nil {
+		t.Fatal(err)
+	}
+	if len(cs.Changes) != 2 {
+		t.Fatalf("remaining changeset count = %d, want 2", len(cs.Changes))
 	}
 }

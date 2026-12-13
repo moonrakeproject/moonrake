@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -26,19 +27,113 @@ import (
 	"github.com/moonrakeproject/moonrake/state/crd"
 )
 
+// RouteRegistrar mounts additional HTTP routes onto the server mux.
+// Use require to guard routes with Moonrake session authentication.
+type RouteRegistrar func(mux *http.ServeMux, require func(http.Handler) http.Handler)
+
+type options struct {
+	state       driver.State
+	runtime     driver.Runtime
+	bus         driver.Bus
+	auditSink   driver.AuditSink
+	deployGate  driver.DeployGate
+	webHandler  http.Handler
+	extraRoutes []RouteRegistrar
+	features    func(context.Context) map[string]bool
+}
+
+// Option customizes a Moonrake server constructed with Run or New.
+type Option func(*options)
+
+// WithState overrides the default Kubernetes CRD State store.
+func WithState(state driver.State) Option {
+	return func(o *options) { o.state = state }
+}
+
+// WithRuntime overrides the default Kubernetes Runtime adapter.
+func WithRuntime(rt driver.Runtime) Option {
+	return func(o *options) { o.runtime = rt }
+}
+
+// WithBus overrides the default in-memory pub/sub Bus (for example with NATS).
+func WithBus(b driver.Bus) Option {
+	return func(o *options) { o.bus = b }
+}
+
+// WithAuditSink registers an AuditSink to receive all API and plugin action audit events.
+func WithAuditSink(sink driver.AuditSink) Option {
+	return func(o *options) { o.auditSink = sink }
+}
+
+// WithDeployGate registers a DeployGate evaluated before changeset deploys and image promotions.
+func WithDeployGate(gate driver.DeployGate) Option {
+	return func(o *options) { o.deployGate = gate }
+}
+
+// WithWebHandler overrides the static web UI handler mounted at "/".
+func WithWebHandler(h http.Handler) Option {
+	return func(o *options) { o.webHandler = h }
+}
+
+// WithExtraRoutes registers additional HTTP routes onto the server mux.
+func WithExtraRoutes(reg RouteRegistrar) Option {
+	return func(o *options) {
+		if reg != nil {
+			o.extraRoutes = append(o.extraRoutes, reg)
+		}
+	}
+}
+
+// WithFeatures advertises static extension feature flags on GET /api/auth/me.
+func WithFeatures(features map[string]bool) Option {
+	cloned := maps.Clone(features)
+	return func(o *options) {
+		o.features = func(context.Context) map[string]bool {
+			return maps.Clone(cloned)
+		}
+	}
+}
+
+// WithFeaturesFunc advertises dynamic extension feature flags on GET /api/auth/me.
+func WithFeaturesFunc(fn func(context.Context) map[string]bool) Option {
+	return func(o *options) { o.features = fn }
+}
+
+func resolveOptions(opts []Option) options {
+	var o options
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	return o
+}
+
 // Run starts the backend and blocks until ctx ends. It refuses to start
 // without a configured State and Runtime backend, because logins and
 // authorization depend on them.
-func Run(ctx context.Context) error {
+func Run(ctx context.Context, opts ...Option) error {
 	cfg, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	state, rt, settingsStore, err := connectKubernetes(cfg)
-	if err != nil {
-		return fmt.Errorf("connect to kubernetes: %w", err)
+	o := resolveOptions(opts)
+	state, rt := o.state, o.runtime
+	var settingsStore *k8ssettings.Store
+	if state == nil || rt == nil {
+		k8sState, k8sRt, k8sSettings, err := connectKubernetes(cfg)
+		if err != nil {
+			return fmt.Errorf("connect to kubernetes: %w", err)
+		}
+		if state == nil {
+			state = k8sState
+		}
+		if rt == nil {
+			rt = k8sRt
+		}
+		settingsStore = k8sSettings
 	}
-	authService, err := newAuthService(ctx, cfg, state.Secrets())
+	authService, err := newAuthService(ctx, cfg, state.SystemSecrets())
 	if err != nil {
 		return err
 	}
@@ -49,7 +144,7 @@ func Run(ctx context.Context) error {
 		}
 	}
 
-	srv := New(cfg, authService, state, rt)
+	srv := New(cfg, authService, state, rt, opts...)
 	slog.Info("backend listening",
 		"addr", cfg.Addr,
 		"admin_login", authService.Admin != nil,
@@ -160,7 +255,7 @@ func loadRestConfig(path string) (*rest.Config, error) {
 
 // newAuthService loads the session keys and, when enabled, the admin
 // password from the state secret store, creating them on first start.
-func newAuthService(ctx context.Context, cfg Config, secrets driver.SecretStore) (*auth.Service, error) {
+func newAuthService(ctx context.Context, cfg Config, secrets driver.SystemSecretStore) (*auth.Service, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -197,7 +292,8 @@ func newAuthService(ctx context.Context, cfg Config, secrets driver.SecretStore)
 // New builds the HTTP server. Outermost first: security headers, then
 // cross-origin protection for unsafe methods, then routing. The health check,
 // login endpoints and the web app are public; the API requires a session.
-func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Runtime) *http.Server {
+func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Runtime, opts ...Option) *http.Server {
+	o := resolveOptions(opts)
 	adminCfg := api.AdminSettingsConfig{
 		OIDCConfigured: authService.OIDC != nil,
 	}
@@ -209,15 +305,26 @@ func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Ru
 	pluginPuller := oci.NewPuller(cfg.PluginCacheDir)
 	pluginPuller.Insecure = cfg.PluginOCIInsecure
 
-	eventBus := memory.New()
+	eventBus := o.bus
+	ownsBus := false
+	if eventBus == nil {
+		eventBus = memory.New()
+		ownsBus = true
+	}
 	handlerOpts := []api.Option{
 		api.WithBus(eventBus),
 		api.WithAdminSettings(adminCfg),
 		api.WithPluginRegistry(pluginPuller),
 	}
+	if o.auditSink != nil {
+		handlerOpts = append(handlerOpts, api.WithAuditSink(o.auditSink))
+	}
+	if o.deployGate != nil {
+		handlerOpts = append(handlerOpts, api.WithDeployGate(o.deployGate))
+	}
 	if state != nil {
 		handlerOpts = append(handlerOpts, api.WithActionProxy(
-			pluginrpc.NewProxy(pluginrpc.NewSecretTokenProvider(state.Secrets())),
+			pluginrpc.NewProxy(pluginrpc.NewSecretTokenProvider(state.SystemSecrets())),
 		))
 	}
 	if cfg.InternalURL != "" {
@@ -229,12 +336,22 @@ func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Ru
 
 	handler := api.New(state, rt, handlerOpts...)
 	authService.Capabilities = handler.GlobalCapabilities
+	if o.features != nil {
+		authService.Features = o.features
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	authService.Register(mux)
 	handler.Register(mux, authService.Require)
-	mux.Handle("/", web.NewStaticHandler())
+	for _, reg := range o.extraRoutes {
+		reg(mux, authService.Require)
+	}
+	webHandler := o.webHandler
+	if webHandler == nil {
+		webHandler = web.NewStaticHandler()
+	}
+	mux.Handle("/", webHandler)
 
 	cop := http.NewCrossOriginProtection()
 	if cfg.PublicURL != "" {
@@ -253,9 +370,11 @@ func New(cfg Config, authService *auth.Service, state driver.State, rt driver.Ru
 		Handler:           securityHeaders(csrfProtect(cop, sessionCookie, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	srv.RegisterOnShutdown(func() {
-		_ = eventBus.Close()
-	})
+	if ownsBus {
+		srv.RegisterOnShutdown(func() {
+			_ = eventBus.Close()
+		})
+	}
 	return srv
 }
 

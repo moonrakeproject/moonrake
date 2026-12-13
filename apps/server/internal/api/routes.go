@@ -80,8 +80,15 @@ var (
 
 	listEnvSecrets   = rule{action: rbac.ActionSecretsRead, scope: driver.ScopeEnvironment}
 	createEnvSecrets = rule{action: rbac.ActionSecretsCreate, scope: driver.ScopeEnvironment}
-	updateEnvSecrets = rule{action: rbac.ActionSecretsUpdate, scope: driver.ScopeEnvironment, nameParam: "name"}
-	deleteEnvSecrets = rule{action: rbac.ActionSecretsDelete, scope: driver.ScopeEnvironment, nameParam: "name"}
+	updateEnvSecrets = rule{action: rbac.ActionSecretsUpdate, scope: driver.ScopeEnvironment}
+	deleteEnvSecrets = rule{action: rbac.ActionSecretsDelete, scope: driver.ScopeEnvironment}
+
+	listClusterSecrets = rule{action: rbac.ActionSecretsRead, scope: driver.ScopeCluster}
+
+	listProjSecrets   = rule{action: rbac.ActionSecretsRead, scope: driver.ScopeProject}
+	createProjSecrets = rule{action: rbac.ActionSecretsCreate, scope: driver.ScopeProject}
+	updateProjSecrets = rule{action: rbac.ActionSecretsUpdate, scope: driver.ScopeProject}
+	deleteProjSecrets = rule{action: rbac.ActionSecretsDelete, scope: driver.ScopeProject}
 
 	readChangeset  = rule{action: rbac.ActionChangesetsRead, scope: driver.ScopeEnvironment}
 	watchChangeset = rule{action: rbac.ActionChangesetsWatch, scope: driver.ScopeEnvironment}
@@ -120,6 +127,12 @@ var (
 	createPlugins = rule{action: rbac.ActionPluginsCreate, scope: driver.ScopeCluster}
 	patchPlugin   = rule{action: rbac.ActionPluginsUpdate, scope: driver.ScopeCluster, nameParam: "name"}
 	deletePlugin  = rule{action: rbac.ActionPluginsDelete, scope: driver.ScopeCluster, nameParam: "name"}
+
+	listSecretStores   = rule{action: rbac.ActionSecretStoresRead, scope: driver.ScopeCluster}
+	getSecretStore     = rule{action: rbac.ActionSecretStoresRead, scope: driver.ScopeCluster, nameParam: "store"}
+	createSecretStores = rule{action: rbac.ActionSecretStoresCreate, scope: driver.ScopeCluster}
+	patchSecretStore   = rule{action: rbac.ActionSecretStoresUpdate, scope: driver.ScopeCluster, nameParam: "store"}
+	deleteSecretStore  = rule{action: rbac.ActionSecretStoresDelete, scope: driver.ScopeCluster, nameParam: "store"}
 
 	executePluginAction = rule{
 		actionFunc: func(r *http.Request) string {
@@ -183,9 +196,31 @@ func (h *Handler) Routes() []route {
 		// Promote also needs to read the source instance; the handler checks.
 		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{instance}/promote", handler: h.promoteInstance, rules: []rule{deployInstances}, mutating: true},
 
+		{pattern: "GET /api/secrets/public-key", handler: h.getSecretPublicKey, rules: []rule{listClusterSecrets}, allowProjectQueryViewer: true},
+
+		{pattern: "GET /api/secret-stores/providers", handler: h.listSecretStoreProviders, rules: []rule{listSecretStores}},
+		{pattern: "POST /api/secret-stores/preview", handler: h.previewSecretStoreAccess, rules: []rule{listSecretStores}},
+		{pattern: "GET /api/secret-stores", handler: h.listSecretStores, rules: []rule{listSecretStores}},
+		{pattern: "POST /api/secret-stores", handler: h.createSecretStore, rules: []rule{createSecretStores}, mutating: true},
+		{pattern: "GET /api/secret-stores/{store}", handler: h.getSecretStore, rules: []rule{getSecretStore}},
+		{pattern: "PATCH /api/secret-stores/{store}", handler: h.patchSecretStore, rules: []rule{patchSecretStore}, mutating: true},
+		{pattern: "DELETE /api/secret-stores/{store}", handler: h.deleteSecretStore, rules: []rule{deleteSecretStore}, mutating: true},
+		{pattern: "GET /api/secret-stores/{store}/keys", handler: h.listSecretStoreKeys, rules: []rule{getSecretStore}},
+		{pattern: "PUT /api/secret-stores/{store}/keys", handler: h.upsertSecretStoreKeys, rules: []rule{patchSecretStore}, mutating: true},
+		{pattern: "DELETE /api/secret-stores/{store}/keys/{key}", handler: h.deleteSecretStoreKey, rules: []rule{patchSecretStore}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/secrets", handler: h.listProjectSecrets, rules: []rule{listProjSecrets}},
+		{pattern: "PUT /api/projects/{project}/secrets", handler: h.upsertProjectSecrets, rules: []rule{createProjSecrets, updateProjSecrets}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/secrets/{key}", handler: h.deleteProjectSecretKey, rules: []rule{deleteProjSecrets}, mutating: true},
+
 		{pattern: "GET /api/projects/{project}/environments/{env}/secrets", handler: h.listEnvSecrets, rules: []rule{listEnvSecrets}},
-		{pattern: "PUT /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.upsertEnvSecret, rules: []rule{createEnvSecrets, updateEnvSecrets}, mutating: true},
-		{pattern: "DELETE /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.deleteEnvSecret, rules: []rule{deleteEnvSecrets}, mutating: true},
+		{pattern: "GET /api/projects/{project}/environments/{env}/shared-secrets", handler: h.listSharedEnvSecrets, rules: []rule{listEnvSecrets}},
+		{pattern: "PUT /api/projects/{project}/environments/{env}/secrets", handler: h.upsertEnvSecrets, rules: []rule{createEnvSecrets, updateEnvSecrets}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}/secrets/{key}", handler: h.deleteEnvSecretKey, rules: []rule{deleteEnvSecrets}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/environments/{env}/instances/{instance}/secrets", handler: h.listInstanceSecrets, rules: []rule{listEnvSecrets}},
+		{pattern: "PUT /api/projects/{project}/environments/{env}/instances/{instance}/secrets", handler: h.upsertInstanceSecrets, rules: []rule{createEnvSecrets, updateEnvSecrets}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}/instances/{instance}/secrets/{key}", handler: h.deleteInstanceSecretKey, rules: []rule{deleteEnvSecrets}, mutating: true},
 
 		{pattern: "GET /api/projects/{project}/environments/{env}/changeset", handler: h.getEnvChangeset, rules: []rule{readChangeset}},
 		// Staging a secret also requires secrets.write; the handler enforces it.
@@ -387,15 +422,31 @@ func (h *Handler) audit(r *http.Request, rt route, id spec.Identity, err error) 
 	if err != nil {
 		status = apierr.FromDriver(err).Status
 	}
+	project := r.PathValue("project")
+	env := r.PathValue("env")
+	name := firstNonEmpty(r.PathValue("component"), r.PathValue("instance"), r.PathValue("store"), r.PathValue("name"))
 	slog.InfoContext(r.Context(), "audit",
 		"actor", id.User,
 		"method", id.Method,
 		"route", rt.pattern,
-		"project", r.PathValue("project"),
-		"environment", r.PathValue("env"),
-		"name", firstNonEmpty(r.PathValue("component"), r.PathValue("instance"), r.PathValue("name")),
+		"project", project,
+		"environment", env,
+		"name", name,
 		"status", status,
 	)
+	if h.auditSink != nil {
+		h.auditSink.Record(r.Context(), driver.AuditEvent{
+			Type:        "api",
+			Actor:       id.User,
+			Method:      id.Method,
+			Route:       rt.pattern,
+			Project:     project,
+			Environment: env,
+			Resource:    name,
+			Status:      status,
+			Timestamp:   time.Now().UTC(),
+		})
+	}
 }
 
 func firstNonEmpty(values ...string) string {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/moonrakeproject/moonrake/packages/core/driver"
+	"github.com/moonrakeproject/moonrake/packages/core/seal"
 	"github.com/moonrakeproject/moonrake/packages/core/spec"
 )
 
@@ -151,8 +152,13 @@ type fakeState struct {
 	plugins           map[string]spec.Plugin
 	tasks             map[string]spec.Task
 	changesets        map[string]spec.Changeset
-	changesetSecrets  map[string]map[string]map[string]string
+	changesetSecrets  map[string]map[string]string
 	changesetRV       int64
+	sealingKey        seal.KeyPair
+	sealingRing       *seal.KeyRing
+	sealedBuckets     map[string]map[string]string
+	sealedMeta        map[string]map[string]time.Time
+	secretStores      map[string]spec.SecretStore
 	secrets           map[string]spec.Secret
 	operatorSecrets   map[string]bool
 	componentOutputs  map[string]map[string][]byte
@@ -175,6 +181,8 @@ type fakeState struct {
 }
 
 func newFakeState(policy testPolicy, items ...any) *fakeState {
+	kp, _ := seal.GenerateKeyPair("test-k1")
+	ring, _ := seal.NewKeyRing("test-k1", []seal.KeyPair{kp})
 	rec := &opRecorder{}
 	s := &fakeState{
 		rec:               rec,
@@ -185,7 +193,12 @@ func newFakeState(policy testPolicy, items ...any) *fakeState {
 		plugins:           make(map[string]spec.Plugin),
 		tasks:             make(map[string]spec.Task),
 		changesets:        make(map[string]spec.Changeset),
-		changesetSecrets:  make(map[string]map[string]map[string]string),
+		changesetSecrets:  make(map[string]map[string]string),
+		sealingKey:        kp,
+		sealingRing:       ring,
+		sealedBuckets:     make(map[string]map[string]string),
+		sealedMeta:        make(map[string]map[string]time.Time),
+		secretStores:      make(map[string]spec.SecretStore),
 		secrets:           make(map[string]spec.Secret),
 		operatorSecrets:   make(map[string]bool),
 		componentOutputs:  make(map[string]map[string][]byte),
@@ -237,6 +250,12 @@ func (s *fakeState) seed(item any) {
 		}
 	case spec.Instance:
 		s.instances[instKey(v.Project, v.Environment, v.Name)] = v
+	case spec.SecretStore:
+		s.secretStores[v.Name] = v
+	case *spec.SecretStore:
+		if v != nil {
+			s.secretStores[v.Name] = *v
+		}
 	case *spec.Instance:
 		if v != nil {
 			s.instances[instKey(v.Project, v.Environment, v.Name)] = *v
@@ -322,7 +341,8 @@ func (s *fakeState) snapshot() string {
 		Plugins           map[string]spec.Plugin
 		Tasks             map[string]spec.Task
 		Changesets        map[string]spec.Changeset
-		ChangesetSecrets  map[string]map[string]map[string]string
+		ChangesetSecrets  map[string]map[string]string
+		SecretStores      map[string]spec.SecretStore
 		Secrets           map[string]spec.Secret
 		ClusterRegistries map[string]spec.Registry
 		ProjectRegistries map[string]spec.Registry
@@ -336,6 +356,7 @@ func (s *fakeState) snapshot() string {
 		Tasks:             s.tasks,
 		Changesets:        s.changesets,
 		ChangesetSecrets:  s.changesetSecrets,
+		SecretStores:      s.secretStores,
 		Secrets:           s.secrets,
 		ClusterRegistries: s.clusterRegistries,
 		ProjectRegistries: s.projectRegistries,
@@ -352,7 +373,9 @@ func (s *fakeState) Instances() driver.InstanceStore       { return &fakeInstSto
 func (s *fakeState) Plugins() driver.PluginStore           { return &fakePluginStore{s} }
 func (s *fakeState) Tasks() driver.TaskStore               { return &fakeTaskStore{s} }
 func (s *fakeState) Changesets() driver.ChangesetStore     { return &fakeChangesetStore{s} }
-func (s *fakeState) Secrets() driver.SecretStore           { return &fakeSecretStore{s} }
+func (s *fakeState) Secrets() driver.SecretStore                 { return &fakeSecretStore{s} }
+func (s *fakeState) SecretStores() driver.SecretStoreConfigStore { return &fakeSecretStoreConfigStore{s} }
+func (s *fakeState) SystemSecrets() driver.SystemSecretStore     { return &fakeSystemSecretStore{s} }
 func (s *fakeState) Registries() driver.RegistryStore      { return &fakeRegistryStore{s} }
 func (s *fakeState) Access() driver.Authorizer             { return s.az }
 
@@ -931,11 +954,9 @@ func cloneChangeset(cs spec.Changeset) spec.Changeset {
 	return out
 }
 
-func cloneStagedSecrets(in map[string]map[string]string) map[string]map[string]string {
-	out := make(map[string]map[string]string, len(in))
-	for name, kv := range in {
-		out[name] = maps.Clone(kv)
-	}
+func cloneStagedSecrets(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	maps.Copy(out, in)
 	return out
 }
 
@@ -955,7 +976,7 @@ func (c *fakeChangesetStore) Get(ctx context.Context, project, env string) (spec
 func (c *fakeChangesetStore) Upsert(
 	ctx context.Context,
 	cs spec.Changeset,
-	stagedSecrets map[string]map[string]string,
+	stagedSecrets map[string]string,
 ) (spec.Changeset, error) {
 	ek := envKey(cs.Project, cs.Environment)
 	c.s.mu.Lock()
@@ -1020,7 +1041,7 @@ func (c *fakeChangesetStore) Upsert(
 	return cloneChangeset(stored), nil
 }
 
-func (c *fakeChangesetStore) GetStagedSecrets(ctx context.Context, project, env string) (map[string]map[string]string, error) {
+func (c *fakeChangesetStore) GetStagedSecrets(ctx context.Context, project, env string) (map[string]string, error) {
 	if err := c.s.checkUser(ctx, "get", "changeset-secret"); err != nil {
 		return nil, err
 	}
@@ -1028,7 +1049,7 @@ func (c *fakeChangesetStore) GetStagedSecrets(ctx context.Context, project, env 
 	defer c.s.mu.Unlock()
 	secMap, ok := c.s.changesetSecrets[envKey(project, env)]
 	if !ok {
-		return map[string]map[string]string{}, nil
+		return map[string]string{}, nil
 	}
 	return cloneStagedSecrets(secMap), nil
 }
@@ -1090,92 +1111,105 @@ func (c *fakeChangesetStore) broadcastLocked(project, env string, typ driver.Wat
 // --- Secrets ---
 
 type fakeSecretStore struct{ s *fakeState }
+type fakeSystemSecretStore struct{ s *fakeState }
 
-func secretKeys(data map[string][]byte) []string {
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+var (
+	_ driver.SecretStore       = (*fakeSecretStore)(nil)
+	_ driver.SealedSecretStore = (*fakeSecretStore)(nil)
+	_ driver.SystemSecretStore = (*fakeSystemSecretStore)(nil)
+)
+
+func secretBucketID(scope driver.SecretScope) string {
+	return scope.EffectiveStore() + ":" + scope.Path()
 }
 
-func (sec *fakeSecretStore) Get(ctx context.Context, project, env, name string) (spec.Secret, error) {
-	if err := sec.s.checkUser(ctx, "get", "secret"); err != nil {
-		return spec.Secret{}, err
+func (sec *fakeSecretStore) Capabilities(_ context.Context, scope driver.SecretScope) (driver.SecretStoreCapabilities, error) {
+	if err := scope.Validate(); err != nil {
+		return driver.SecretStoreCapabilities{}, err
 	}
-	sec.s.mu.Lock()
-	defer sec.s.mu.Unlock()
-	k := instKey(project, env, name)
-	if sec.s.operatorSecrets[k] {
-		return spec.Secret{}, fmt.Errorf("%w: operator-managed secret %q", driver.ErrForbidden, name)
-	}
-	obj, ok := sec.s.secrets[k]
-	if !ok {
-		return spec.Secret{}, fmt.Errorf("%w: secret %q not found", driver.ErrNotFound, name)
-	}
-	obj.Keys = secretKeys(obj.Data)
-	return obj, nil
+	return driver.SecretStoreCapabilities{Writable: true, ClientSealing: true}, nil
 }
 
-func (sec *fakeSecretStore) List(ctx context.Context, project, env string) ([]spec.Secret, error) {
+func (sec *fakeSecretStore) GetPublicKey(_ context.Context, scope driver.SecretScope) (spec.SealingKey, error) {
+	if scope.Level != "" {
+		if err := scope.Validate(); err != nil {
+			return spec.SealingKey{}, err
+		}
+	}
+	pub := sec.s.sealingKey.PublicKey()
+	return spec.SealingKey{
+		KeyID:     pub.KeyID,
+		Algorithm: pub.Algorithm,
+		PublicKey: pub.EncodeBase64(),
+	}, nil
+}
+
+func (sec *fakeSecretStore) ListKeys(ctx context.Context, scope driver.SecretScope) ([]spec.SecretKeyMeta, error) {
+	if err := scope.Validate(); err != nil {
+		return nil, err
+	}
 	if err := sec.s.checkUser(ctx, "list", "secret"); err != nil {
 		return nil, err
 	}
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
-	out := make([]spec.Secret, 0)
-	for k, v := range sec.s.secrets {
-		if sec.s.operatorSecrets[k] {
-			continue
-		}
-		if v.Project == project && v.Environment == env {
-			v.Keys = secretKeys(v.Data)
-			out = append(out, v)
-		}
+	bucket := sec.s.sealedBuckets[secretBucketID(scope)]
+	meta := sec.s.sealedMeta[secretBucketID(scope)]
+	out := make([]spec.SecretKeyMeta, 0, len(bucket))
+	for k := range bucket {
+		out = append(out, spec.SecretKeyMeta{Key: k, UpdatedAt: meta[k]})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, nil
 }
 
-func (sec *fakeSecretStore) Upsert(ctx context.Context, sObj spec.Secret) (spec.Secret, error) {
-	sec.s.mu.Lock()
-	k := instKey(sObj.Project, sObj.Environment, sObj.Name)
-	_, exists := sec.s.secrets[k]
-	isOp := sec.s.operatorSecrets[k]
-	sec.s.mu.Unlock()
-
-	op := "create"
-	if exists {
-		op = "update"
+func (sec *fakeSecretStore) SetSealedKeys(ctx context.Context, scope driver.SecretScope, sealed map[string]string) error {
+	if err := scope.Validate(); err != nil {
+		return err
 	}
-	if err := sec.s.checkUser(ctx, op, "secret"); err != nil {
-		return spec.Secret{}, err
+	if err := sec.s.checkUser(ctx, "update", "secret"); err != nil {
+		return err
 	}
-	if isOp {
-		return spec.Secret{}, fmt.Errorf("%w: cannot modify operator-managed secret %q", driver.ErrForbidden, sObj.Name)
-	}
-
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
-	if exists {
-		if err := sec.s.failUpdate["secret"]; err != nil {
-			return spec.Secret{}, err
-		}
-	} else {
-		if err := sec.s.failCreate["secret"]; err != nil {
-			return spec.Secret{}, err
-		}
+	if err := sec.s.failUpdate["secret"]; err != nil {
+		return err
 	}
-	if sObj.CreatedAt.IsZero() {
-		sObj.CreatedAt = time.Now().UTC()
+	id := secretBucketID(scope)
+	if sec.s.sealedBuckets[id] == nil {
+		sec.s.sealedBuckets[id] = map[string]string{}
+		sec.s.sealedMeta[id] = map[string]time.Time{}
 	}
-	sObj.Keys = secretKeys(sObj.Data)
-	sec.s.secrets[k] = sObj
-	return sObj, nil
+	now := time.Now().UTC()
+	for k, ct := range sealed {
+		if _, err := seal.ParseEnvelope(ct); err != nil {
+			return fmt.Errorf("%w: %v", driver.ErrInvalid, err)
+		}
+		sec.s.sealedBuckets[id][k] = ct
+		sec.s.sealedMeta[id][k] = now
+	}
+	return nil
 }
 
-func (sec *fakeSecretStore) Delete(ctx context.Context, project, env, name string) error {
+func (sec *fakeSecretStore) SetKeys(ctx context.Context, scope driver.SecretScope, values map[string]string) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	sealed := make(map[string]string, len(values))
+	for k, v := range values {
+		ct, err := seal.Seal(sec.s.sealingKey.PublicKey(), scope.AAD(k), []byte(v))
+		if err != nil {
+			return err
+		}
+		sealed[k] = ct
+	}
+	return sec.SetSealedKeys(ctx, scope, sealed)
+}
+
+func (sec *fakeSecretStore) DeleteKeys(ctx context.Context, scope driver.SecretScope, keys []string) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
 	if err := sec.s.checkUser(ctx, "delete", "secret"); err != nil {
 		return err
 	}
@@ -1184,18 +1218,15 @@ func (sec *fakeSecretStore) Delete(ctx context.Context, project, env, name strin
 	if err := sec.s.failDelete["secret"]; err != nil {
 		return err
 	}
-	k := instKey(project, env, name)
-	if sec.s.operatorSecrets[k] {
-		return fmt.Errorf("%w: cannot delete operator-managed secret %q", driver.ErrForbidden, name)
+	id := secretBucketID(scope)
+	for _, k := range keys {
+		delete(sec.s.sealedBuckets[id], k)
+		delete(sec.s.sealedMeta[id], k)
 	}
-	if _, ok := sec.s.secrets[k]; !ok {
-		return fmt.Errorf("%w: secret %q not found", driver.ErrNotFound, name)
-	}
-	delete(sec.s.secrets, k)
 	return nil
 }
 
-func (sec *fakeSecretStore) GetComponentOutputs(_ context.Context, project, env, component string) (map[string][]byte, error) {
+func (sec *fakeSystemSecretStore) GetComponentOutputs(_ context.Context, project, env, component string) (map[string][]byte, error) {
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
 	if sec.s.outputsErr != nil {
@@ -1212,7 +1243,7 @@ func (sec *fakeSecretStore) GetComponentOutputs(_ context.Context, project, env,
 	return out, nil
 }
 
-func (sec *fakeSecretStore) GetPluginToken(_ context.Context, plugin string) (string, error) {
+func (sec *fakeSystemSecretStore) GetPluginToken(_ context.Context, plugin string) (string, error) {
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
 	tok, ok := sec.s.pluginTokens[plugin]
@@ -1222,7 +1253,21 @@ func (sec *fakeSecretStore) GetPluginToken(_ context.Context, plugin string) (st
 	return tok, nil
 }
 
-func (sec *fakeSecretStore) LoadOrCreateSystemSecret(_ context.Context, name string, generate func() (map[string][]byte, error)) (map[string][]byte, error) {
+func (sec *fakeSystemSecretStore) GetWebhookSecret(_ context.Context, project string, ref spec.SecretKeyRef) ([]byte, error) {
+	sec.s.mu.Lock()
+	defer sec.s.mu.Unlock()
+	obj, ok := sec.s.secrets[instKey(project, "", ref.Name)]
+	if !ok {
+		return nil, driver.ErrNotFound
+	}
+	val, ok := obj.Data[ref.Key]
+	if !ok || len(val) == 0 {
+		return nil, driver.ErrNotFound
+	}
+	return slices.Clone(val), nil
+}
+
+func (sec *fakeSystemSecretStore) LoadOrCreateSystemSecret(_ context.Context, name string, generate func() (map[string][]byte, error)) (map[string][]byte, error) {
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
 	if data, ok := sec.s.systemSecrets[name]; ok {
@@ -1644,6 +1689,107 @@ func (r *fakeRuntime) GetAuthSettings(_ context.Context) (spec.RuntimeAuthSettin
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.authSettings, nil
+}
+
+func (r *fakeRuntime) SecretStoreProviders(_ context.Context) []spec.SecretStoreProviderSummary {
+	return []spec.SecretStoreProviderSummary{
+		{
+			ID:            "kubernetes",
+			DisplayName:   "Kubernetes Vault",
+			Delivery:      "k8s-secret",
+			Writable:      true,
+			ClientSealing: true,
+			Available:     true,
+		},
+		{
+			ID:                "vault",
+			DisplayName:       "HashiCorp Vault",
+			Delivery:          "csi",
+			Writable:          false,
+			ClientSealing:     false,
+			Available:         false,
+			UnavailableReason: "Not installed on this runtime",
+		},
+	}
+}
+
+type fakeSecretStoreConfigStore struct{ s *fakeState }
+
+func (f *fakeSecretStoreConfigStore) Get(_ context.Context, name string) (spec.SecretStore, error) {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	obj, ok := f.s.secretStores[name]
+	if !ok {
+		return spec.SecretStore{}, fmt.Errorf("%w: secret store %q not found", driver.ErrNotFound, name)
+	}
+	return obj, nil
+}
+
+func (f *fakeSecretStoreConfigStore) List(_ context.Context) ([]spec.SecretStore, error) {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	out := make([]spec.SecretStore, 0, len(f.s.secretStores))
+	for _, v := range f.s.secretStores {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (f *fakeSecretStoreConfigStore) Create(ctx context.Context, st spec.SecretStore) (spec.SecretStore, error) {
+	if err := f.s.checkUser(ctx, "create", "secretstore"); err != nil {
+		return spec.SecretStore{}, err
+	}
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if _, exists := f.s.secretStores[st.Name]; exists {
+		return spec.SecretStore{}, fmt.Errorf("%w: secret store %q already exists", driver.ErrAlreadyExists, st.Name)
+	}
+	if st.CreatedAt.IsZero() {
+		st.CreatedAt = time.Now().UTC()
+	}
+	st.ResourceVersion = "1"
+	f.s.secretStores[st.Name] = st
+	return st, nil
+}
+
+func (f *fakeSecretStoreConfigStore) Update(ctx context.Context, st spec.SecretStore) (spec.SecretStore, error) {
+	if err := f.s.checkUser(ctx, "update", "secretstore"); err != nil {
+		return spec.SecretStore{}, err
+	}
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if _, ok := f.s.secretStores[st.Name]; !ok {
+		return spec.SecretStore{}, fmt.Errorf("%w: secret store %q not found", driver.ErrNotFound, st.Name)
+	}
+	f.s.secretStores[st.Name] = st
+	return st, nil
+}
+
+func (f *fakeSecretStoreConfigStore) UpdateStatus(ctx context.Context, st spec.SecretStore) (spec.SecretStore, error) {
+	return f.Update(ctx, st)
+}
+
+func (f *fakeSecretStoreConfigStore) Delete(ctx context.Context, name string) error {
+	if err := f.s.checkUser(ctx, "delete", "secretstore"); err != nil {
+		return err
+	}
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if _, ok := f.s.secretStores[name]; !ok {
+		return fmt.Errorf("%w: secret store %q not found", driver.ErrNotFound, name)
+	}
+	delete(f.s.secretStores, name)
+	return nil
+}
+
+func (f *fakeSecretStoreConfigStore) Watch(ctx context.Context) (<-chan driver.WatchEvent[spec.SecretStore], error) {
+	ch := make(chan driver.WatchEvent[spec.SecretStore])
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
 }
 
 func (r *fakeRuntime) TestAuthSettings(ctx context.Context, opts spec.RuntimeAuthTestOptions) (spec.RuntimeAuthTestResult, error) {

@@ -278,7 +278,7 @@ func TestPluginActionUnaryRoundTripContextAndAudit(t *testing.T) {
 
 	st := newFakeState(viewerPolicy, proj, envObj, comp, inst, apiInst, outputsSeed, tokenSeed, readyPostgresPlugin(srv.URL))
 	rt := newFakeRuntime(st.rec)
-	proxy := pluginrpc.NewProxy(pluginrpc.NewSecretTokenProvider(st.Secrets()))
+	proxy := pluginrpc.NewProxy(pluginrpc.NewSecretTokenProvider(st.SystemSecrets()))
 
 	mux := http.NewServeMux()
 	as := func(next http.Handler) http.Handler {
@@ -389,7 +389,7 @@ func TestPluginActionStreamSSERoundTrip(t *testing.T) {
 		readyPostgresPlugin(srv.URL),
 	)
 	rt := newFakeRuntime(st.rec)
-	proxy := pluginrpc.NewProxy(pluginrpc.NewSecretTokenProvider(st.Secrets()))
+	proxy := pluginrpc.NewProxy(pluginrpc.NewSecretTokenProvider(st.SystemSecrets()))
 
 	mux := http.NewServeMux()
 	as := func(next http.Handler) http.Handler {
