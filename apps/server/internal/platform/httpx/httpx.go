@@ -4,11 +4,14 @@ package httpx
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
 	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/apierr"
 )
+
+const maxJSONBodyBytes int64 = 1 << 20 // 1 MiB
 
 func WriteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -39,12 +42,34 @@ func NoContent(w http.ResponseWriter) {
 }
 
 func DecodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
+	if r.Body == nil {
+		return apierr.BadRequest("invalid JSON body: empty body")
+	}
+	body := http.MaxBytesReader(nil, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return apierr.BadRequest("invalid JSON body: " + err.Error())
+		return decodeJSONError(err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err != nil {
+			return decodeJSONError(err)
+		}
+		return apierr.BadRequest("invalid JSON body: unexpected trailing data")
 	}
 	return nil
+}
+
+func decodeJSONError(err error) error {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return &apierr.APIError{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    apierr.CodeBadRequest,
+			Message: "request body exceeds maximum allowed size",
+		}
+	}
+	return apierr.BadRequest("invalid JSON body: " + err.Error())
 }
 
 func PathString(r *http.Request, name string) (string, error) {
