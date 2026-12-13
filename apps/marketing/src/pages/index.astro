@@ -71,7 +71,7 @@ const workspaceTabs = [
     <meta name="theme-color" content="#0e1011" />
     <meta
       name="description"
-      content={`Open source platform for running apps and their databases on your own infrastructure${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Deploy from GitHub, add PostgreSQL or Valkey from the canvas, and promote verified image digests.`}
+      content={`Self-hosted platform for running apps and their databases on your own infrastructure${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Deploy from GitHub, add PostgreSQL or Valkey from the canvas, and promote verified image digests.`}
     />
     <meta property="og:site_name" content="Moonrake" />
     <meta property="og:title" content="Moonrake — Deploy to your own infrastructure" />
@@ -490,8 +490,10 @@ const workspaceTabs = [
                 Self-host for free, or use Moonrake Cloud.
               </h2>
               <p class="m-lead mt-3">
-                The control plane and web UI are Apache-2.0 open source with no
-                feature gates between self-hosted and managed clusters.
+                Self-host the full single-cluster platform for free. The
+                operator, CRDs, and plugin SDK are Apache-2.0; the control
+                plane and web UI are FSL-1.1-Apache-2.0 (converting to
+                Apache-2.0 after two years).
               </p>
 
               <div
@@ -505,7 +507,7 @@ const workspaceTabs = [
                         class="m-mono text-[12px]"
                         style="color: var(--m-ink-muted);"
                       >
-                        Apache-2.0
+                        Apache-2.0 / FSL-1.1
                       </span>
                     </div>
                     <div class="mt-2 flex items-baseline gap-2">
@@ -593,7 +595,7 @@ const workspaceTabs = [
             </span>
           </span>
           <span>&middot;</span>
-          <span>Apache-2.0</span>
+          <span>Apache-2.0 / FSL-1.1</span>
         </div>
         <div class="flex items-center gap-6">
           <a href="/docs/" class="m-nav-link">Docs</a>

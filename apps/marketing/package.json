@@ -2,6 +2,7 @@
   "name": "@moonrake/marketing",
   "type": "module",
   "version": "0.1.0-alpha.2",
+  "license": "UNLICENSED",
   "private": true,
   "scripts": {
     "dev": "astro dev --port 4321",
@@ -16,8 +17,5 @@
     "@moonrake/ui": "workspace:*",
     "astro": "^7.4.14",
     "tailwindcss": "^4.3.5"
-  },
-  "devDependencies": {
-    "vite": "^8.4.2"
   }
 }
