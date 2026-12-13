@@ -1,666 +1,172 @@
-import { parseCommandArgs } from "../args.ts";
-import { resolveClientContext } from "../context.ts";
-import { formatter } from "../format.ts";
-import { confirmPrompt } from "../prompt.ts";
-import {
-  CliError,
-  type CliRuntime,
-  isRecord,
-  type PluginComponentTypeSummary,
-  type PluginDependentEnvironment,
-  type PluginDependentProject,
-  type PluginDependentsResponse,
-  type PluginInspectResponse,
-  type PluginPanelSummary,
-  type PluginResponse,
-  type PluginScope,
-  readBoolean,
-  readNumber,
-  readString,
-  readStringArray,
-} from "../types.ts";
+import type { Command } from "commander";
+import type { CliRuntime } from "../types.ts";
+import { buildCommand } from "./build.ts";
+import { initCommand } from "./init.ts";
+import { migrateCommand } from "./migrate.ts";
+import { serveCommand } from "./serve.ts";
 
-export interface PluginCommandArgs {
-  argv: readonly string[];
+export interface RegisterPluginCommandsArgs {
+  program: Command;
   runtime: CliRuntime;
-  globalUrl?: string;
 }
 
-function parseCapabilities(raw: unknown): string[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const caps: string[] = [];
-  for (const item of raw) {
-    if (typeof item === "string" && item.trim().length > 0) {
-      caps.push(item.trim());
-    }
-  }
-  return caps;
-}
+function register(args: RegisterPluginCommandsArgs): void {
+  const plugin = args.program
+    .command("plugin")
+    .description("Create, serve, migrate, and build Moonrake plugins");
 
-function parseComponentTypes(raw: unknown): PluginComponentTypeSummary[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const out: PluginComponentTypeSummary[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const id = readString(item, "id");
-    if (!id) {
-      continue;
-    }
-    const displayName = readString(item, "displayName");
-    const description = readString(item, "description");
-    const schemaVersion = readNumber(item, "schemaVersion");
-    out.push({
-      id,
-      ...(displayName ? { displayName } : {}),
-      ...(description ? { description } : {}),
-      ...(schemaVersion !== undefined ? { schemaVersion } : {}),
-    });
-  }
-  return out;
-}
-
-function parsePanels(raw: unknown): PluginPanelSummary[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const out: PluginPanelSummary[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const id = readString(item, "id");
-    if (!id) {
-      continue;
-    }
-    const title = readString(item, "title");
-    const icon = readString(item, "icon");
-    const componentTypes = readStringArray(item, "componentTypes");
-    out.push({
-      id,
-      ...(title ? { title } : {}),
-      ...(icon ? { icon } : {}),
-      ...(componentTypes && componentTypes.length > 0
-        ? { componentTypes }
-        : {}),
-    });
-  }
-  return out;
-}
-
-function parsePluginScope(raw: unknown): PluginScope {
-  if (!isRecord(raw)) {
-    return { type: "Cluster" };
-  }
-  const rawType = readString(raw, "type");
-  const projects = readStringArray(raw, "projects");
-  if (rawType === "Projects") {
-    return { type: "Projects", projects: projects ?? [] };
-  }
-  return { type: "Cluster" };
-}
-
-function parsePluginResponse(raw: unknown): PluginResponse {
-  if (!isRecord(raw)) {
-    throw new CliError("Invalid plugin response from server.");
-  }
-  const name = readString(raw, "name") ?? "";
-  const ref = readString(raw, "ref") ?? "";
-  const scope = parsePluginScope(raw["scope"]);
-  const enabled = readBoolean(raw, "enabled") ?? true;
-  const approvedCapabilities = parseCapabilities(raw["approvedCapabilities"]);
-  const rawStatus = isRecord(raw["status"]) ? raw["status"] : {};
-  const phase = readString(rawStatus, "phase") ?? "Pending";
-  const version = readString(rawStatus, "version");
-  const resolvedDigest = readString(rawStatus, "resolvedDigest");
-  const pluginApiVersion = readString(rawStatus, "pluginApiVersion");
-  const uiEntry = readString(rawStatus, "uiEntry");
-  const backendEndpoint = readString(rawStatus, "backendEndpoint");
-  const componentTypes = parseComponentTypes(rawStatus["componentTypes"]);
-  const panels = Array.isArray(rawStatus["panels"])
-    ? parsePanels(rawStatus["panels"])
-    : undefined;
-  const declaredCapabilities = parseCapabilities(
-    rawStatus["declaredCapabilities"],
-  );
-
-  const rawPullSecret = raw["pullSecretRef"];
-  let pullSecretRef: { name: string } | undefined;
-  if (isRecord(rawPullSecret)) {
-    const secretName = readString(rawPullSecret, "name");
-    if (secretName) {
-      pullSecretRef = { name: secretName };
-    }
-  }
-
-  return {
-    name,
-    ref,
-    ...(pullSecretRef ? { pullSecretRef } : {}),
-    scope,
-    enabled,
-    approvedCapabilities,
-    status: {
-      phase,
-      ...(version ? { version } : {}),
-      ...(resolvedDigest ? { resolvedDigest } : {}),
-      ...(pluginApiVersion ? { pluginApiVersion } : {}),
-      ...(uiEntry ? { uiEntry } : {}),
-      ...(backendEndpoint ? { backendEndpoint } : {}),
-      componentTypes,
-      ...(panels ? { panels } : {}),
-      declaredCapabilities,
-    },
-    ...(readString(raw, "createdAt")
-      ? { createdAt: readString(raw, "createdAt") }
-      : {}),
-  };
-}
-
-function parsePluginInspectResponse(raw: unknown): PluginInspectResponse {
-  if (!isRecord(raw)) {
-    throw new CliError("Invalid plugin inspect response from server.");
-  }
-  const name = readString(raw, "name") ?? "";
-  const version = readString(raw, "version") ?? "";
-  const resolvedDigest = readString(raw, "resolvedDigest") ?? "";
-  const pluginApiVersion = readString(raw, "pluginApiVersion") ?? "";
-  const uiEntry = readString(raw, "uiEntry");
-  const compatible = readBoolean(raw, "compatible") ?? false;
-  const incompatibleReason = readString(raw, "incompatibleReason");
-  const displayName = readString(raw, "displayName");
-  const description = readString(raw, "description");
-  const componentTypes = parseComponentTypes(raw["componentTypes"]);
-  const panels = Array.isArray(raw["panels"])
-    ? parsePanels(raw["panels"])
-    : undefined;
-  const declaredCapabilities = parseCapabilities(raw["declaredCapabilities"]);
-  const addedCapabilities = Array.isArray(raw["addedCapabilities"])
-    ? parseCapabilities(raw["addedCapabilities"])
-    : undefined;
-  const existingApprovedCapabilities = Array.isArray(
-    raw["existingApprovedCapabilities"],
-  )
-    ? parseCapabilities(raw["existingApprovedCapabilities"])
-    : undefined;
-
-  return {
-    name,
-    ...(displayName ? { displayName } : {}),
-    ...(description ? { description } : {}),
-    version,
-    resolvedDigest,
-    pluginApiVersion,
-    ...(uiEntry ? { uiEntry } : {}),
-    compatible,
-    ...(incompatibleReason ? { incompatibleReason } : {}),
-    componentTypes,
-    ...(panels ? { panels } : {}),
-    declaredCapabilities,
-    ...(addedCapabilities ? { addedCapabilities } : {}),
-    ...(existingApprovedCapabilities ? { existingApprovedCapabilities } : {}),
-  };
-}
-
-function parsePluginDependentsResponse(raw: unknown): PluginDependentsResponse {
-  if (!isRecord(raw)) {
-    throw new CliError("Invalid plugin dependents response from server.");
-  }
-  const plugin = readString(raw, "plugin") ?? "";
-  const totalComponents = readNumber(raw, "totalComponents") ?? 0;
-  const rawProjects = raw["projects"];
-  const projects: PluginDependentProject[] = [];
-
-  if (Array.isArray(rawProjects)) {
-    for (const rawProj of rawProjects) {
-      if (!isRecord(rawProj)) {
-        continue;
-      }
-      const projectName = readString(rawProj, "project") ?? "";
-      const rawEnvs = rawProj["environments"];
-      const environments: PluginDependentEnvironment[] = [];
-      if (Array.isArray(rawEnvs)) {
-        for (const rawEnv of rawEnvs) {
-          if (!isRecord(rawEnv)) {
-            continue;
-          }
-          const envName = readString(rawEnv, "environment") ?? "";
-          const components = readStringArray(rawEnv, "components") ?? [];
-          environments.push({ environment: envName, components });
-        }
-      }
-      projects.push({ project: projectName, environments });
-    }
-  }
-
-  return { plugin, totalComponents, projects };
-}
-
-function formatScopeSummary(scope: PluginScope): string {
-  if (scope.type === "Projects") {
-    const list = scope.projects ?? [];
-    return list.length > 0 ? `Projects (${list.join(", ")})` : "Projects";
-  }
-  return "Cluster";
-}
-
-function parseInstallScope(
-  rawScope: string | undefined,
-  rawProjects: string | undefined,
-): PluginScope | undefined {
-  const projects = rawProjects
-    ? rawProjects
-        .split(",")
-        .map((p) => p.trim())
-        .filter((p) => p.length > 0)
-    : undefined;
-
-  if (!rawScope && !projects) {
-    return undefined;
-  }
-
-  const normalized = (rawScope ?? "projects").trim().toLowerCase();
-  if (normalized === "cluster") {
-    if (projects && projects.length > 0) {
-      throw new CliError('Cannot combine "--scope cluster" with "--projects".');
-    }
-    return { type: "Cluster" };
-  }
-
-  if (normalized === "projects") {
-    if (!projects || projects.length === 0) {
-      throw new CliError(
-        '"--projects a,b" is required when "--scope projects" is used.',
-      );
-    }
-    return { type: "Projects", projects };
-  }
-
-  throw new CliError(
-    `Invalid "--scope" value "${rawScope}". Expected "cluster" or "projects".`,
-  );
-}
-
-async function list(args: PluginCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      project: { kind: "string", short: "p" },
-      json: { kind: "boolean" },
-      url: { kind: "string", short: "u" },
-    },
-  });
-
-  if (parsed.positionals.length > 0) {
-    throw new CliError(
-      `Unexpected argument "${parsed.positionals[0]}". Usage: moonrake plugin list [--project <p>] [--json]`,
-    );
-  }
-
-  const ctx = resolveClientContext({
-    runtime: args.runtime,
-    serverUrl: parsed.strings["url"] ?? args.globalUrl,
-  });
-
-  const projectFilter = parsed.strings["project"];
-  const raw = await ctx.client.requestJson({
-    method: "GET",
-    path: "/api/plugins",
-    query: projectFilter ? { project: projectFilter } : undefined,
-    signal: args.runtime.signal,
-  });
-
-  const plugins: PluginResponse[] = Array.isArray(raw)
-    ? raw.map((item) => parsePluginResponse(item))
-    : [];
-
-  if (parsed.booleans["json"]) {
-    args.runtime.stdout.write(`${JSON.stringify(plugins, null, 2)}\n`);
-    return 0;
-  }
-
-  if (plugins.length === 0) {
-    args.runtime.stdout.write("No plugins installed.\n");
-    return 0;
-  }
-
-  const rows = plugins.map((plugin) => {
-    const componentTypes =
-      plugin.status.componentTypes.length > 0
-        ? plugin.status.componentTypes.map((ct) => ct.id).join(", ")
-        : "-";
-    return [
-      plugin.name,
-      plugin.status.phase,
-      plugin.status.version ?? "-",
-      formatScopeSummary(plugin.scope),
-      componentTypes,
-    ];
-  });
-
-  const table = formatter.formatTable({
-    headers: ["NAME", "PHASE", "VERSION", "SCOPE", "COMPONENT TYPES"],
-    rows,
-  });
-  args.runtime.stdout.write(`${table}\n`);
-  return 0;
-}
-
-async function install(args: PluginCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      name: { kind: "string", short: "n" },
-      scope: { kind: "string" },
-      projects: { kind: "string" },
-      "pull-secret": { kind: "string" },
-      yes: { kind: "boolean", short: "y" },
-      json: { kind: "boolean" },
-      url: { kind: "string", short: "u" },
-    },
-  });
-
-  const ociRef = parsed.positionals[0]?.trim();
-  if (!ociRef || parsed.positionals.length > 1) {
-    throw new CliError(
-      "Usage: moonrake plugin install <oci-ref> [--name <n>] [--scope cluster|projects] [--projects a,b] [--pull-secret <s>] [--yes]",
-    );
-  }
-
-  const scope = parseInstallScope(
-    parsed.strings["scope"],
-    parsed.strings["projects"],
-  );
-  const pullSecret = parsed.strings["pull-secret"]?.trim();
-
-  const ctx = resolveClientContext({
-    runtime: args.runtime,
-    serverUrl: parsed.strings["url"] ?? args.globalUrl,
-  });
-
-  const rawInspect = await ctx.client.requestJson({
-    method: "POST",
-    path: "/api/plugins/inspect",
-    body: {
-      ref: ociRef,
-      ...(pullSecret ? { pullSecretRef: pullSecret } : {}),
-    },
-    signal: args.runtime.signal,
-  });
-  const inspect = parsePluginInspectResponse(rawInspect);
-
-  if (!inspect.compatible) {
-    const reason =
-      inspect.incompatibleReason ??
-      `plugin API version "${inspect.pluginApiVersion || "unknown"}" is not compatible with this Moonrake server`;
-    throw new CliError(
-      `Plugin "${inspect.name || ociRef}" is incompatible: ${reason}`,
-    );
-  }
-
-  const pluginName = parsed.strings["name"]?.trim() || inspect.name;
-  const componentTypesSummary =
-    inspect.componentTypes.length > 0
-      ? inspect.componentTypes.map((ct) => ct.id).join(", ")
-      : "(none)";
-
-  args.runtime.stdout.write(
-    `Plugin:          ${pluginName} (${inspect.version || "unknown"})\n`,
-  );
-  args.runtime.stdout.write(`Component types: ${componentTypesSummary}\n`);
-  if (inspect.uiEntry) {
-    args.runtime.stdout.write(`UI entry:        ${inspect.uiEntry}\n`);
-  }
-
-  if (inspect.declaredCapabilities.length === 0) {
-    args.runtime.stdout.write("No platform capabilities requested\n");
-  } else {
-    args.runtime.stdout.write("Requested platform capabilities:\n");
-    for (const capability of inspect.declaredCapabilities) {
-      args.runtime.stdout.write(
-        `  - ${formatter.formatCapability(capability)}\n`,
-      );
-    }
-  }
-
-  if (!parsed.booleans["yes"]) {
-    const approved = await confirmPrompt({
-      question: "Approve capabilities and install?",
-      prompt: args.runtime.prompt,
-    });
-    if (!approved) {
-      throw new CliError("Plugin installation cancelled.");
-    }
-  }
-
-  const rawCreated = await ctx.client.requestJson({
-    method: "POST",
-    path: "/api/plugins",
-    body: {
-      ...(pluginName ? { name: pluginName } : {}),
-      ref: ociRef,
-      ...(pullSecret ? { pullSecretRef: pullSecret } : {}),
-      ...(scope ? { scope } : {}),
-      approvedCapabilities: inspect.declaredCapabilities,
-    },
-    signal: args.runtime.signal,
-  });
-  const created = parsePluginResponse(rawCreated);
-
-  if (parsed.booleans["json"]) {
-    args.runtime.stdout.write(`${JSON.stringify(created, null, 2)}\n`);
-    return 0;
-  }
-
-  args.runtime.stdout.write(
-    `Installed plugin "${created.name}" (${created.status.phase}).\n`,
-  );
-  return 0;
-}
-
-async function update(args: PluginCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      "pull-secret": { kind: "string" },
-      yes: { kind: "boolean", short: "y" },
-      json: { kind: "boolean" },
-      url: { kind: "string", short: "u" },
-    },
-  });
-
-  const name = parsed.positionals[0]?.trim();
-  const ociRef = parsed.positionals[1]?.trim();
-  if (!name || !ociRef || parsed.positionals.length > 2) {
-    throw new CliError(
-      "Usage: moonrake plugin update <name> <oci-ref> [--pull-secret <s>] [--yes]",
-    );
-  }
-
-  const pullSecret = parsed.strings["pull-secret"]?.trim();
-  const ctx = resolveClientContext({
-    runtime: args.runtime,
-    serverUrl: parsed.strings["url"] ?? args.globalUrl,
-  });
-
-  const rawInspect = await ctx.client.requestJson({
-    method: "POST",
-    path: "/api/plugins/inspect",
-    body: {
-      ref: ociRef,
-      existingPlugin: name,
-      ...(pullSecret ? { pullSecretRef: pullSecret } : {}),
-    },
-    signal: args.runtime.signal,
-  });
-  const inspect = parsePluginInspectResponse(rawInspect);
-
-  if (!inspect.compatible) {
-    const reason =
-      inspect.incompatibleReason ??
-      `plugin API version "${inspect.pluginApiVersion || "unknown"}" is not compatible with this Moonrake server`;
-    throw new CliError(`Plugin "${name}" update is incompatible: ${reason}`);
-  }
-
-  const addedCapabilities = inspect.addedCapabilities ?? [];
-  if (addedCapabilities.length > 0) {
-    args.runtime.stdout.write(
-      `Plugin "${name}" (${inspect.version || ociRef}) requests newly added platform capabilities:\n`,
-    );
-    for (const capability of addedCapabilities) {
-      args.runtime.stdout.write(
-        `  + ${formatter.formatCapability(capability)}\n`,
-      );
-    }
-
-    if (!parsed.booleans["yes"]) {
-      const approved = await confirmPrompt({
-        question: "Approve newly added capabilities and update?",
-        prompt: args.runtime.prompt,
+  plugin
+    .command("init [name]")
+    .description("Scaffold a new Moonrake plugin repository")
+    .option("-d, --dir <path>", "Target directory (defaults to ./<name>)")
+    .action(async (name: string | undefined, opts: { dir?: string }) => {
+      await initCommand.run({
+        runtime: args.runtime,
+        name,
+        dir: opts.dir,
       });
-      if (!approved) {
-        throw new CliError("Plugin update cancelled.");
-      }
-    }
-  }
+    });
 
-  const rawUpdated = await ctx.client.requestJson({
-    method: "PATCH",
-    path: `/api/plugins/${encodeURIComponent(name)}`,
-    body: {
-      ref: ociRef,
-      ...(pullSecret ? { pullSecretRef: pullSecret } : {}),
-      approvedCapabilities: inspect.declaredCapabilities,
-    },
-    signal: args.runtime.signal,
-  });
-  const updated = parsePluginResponse(rawUpdated);
-
-  if (parsed.booleans["json"]) {
-    args.runtime.stdout.write(`${JSON.stringify(updated, null, 2)}\n`);
-    return 0;
-  }
-
-  args.runtime.stdout.write(
-    `Updated plugin "${updated.name}" to ${updated.ref} (${updated.status.phase}).\n`,
-  );
-  return 0;
-}
-
-async function remove(args: PluginCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      force: { kind: "boolean", short: "f" },
-      yes: { kind: "boolean", short: "y" },
-      url: { kind: "string", short: "u" },
-    },
-  });
-
-  const name = parsed.positionals[0]?.trim();
-  if (!name || parsed.positionals.length > 1) {
-    throw new CliError(
-      "Usage: moonrake plugin remove <name> [--force] [--yes]",
-    );
-  }
-
-  const ctx = resolveClientContext({
-    runtime: args.runtime,
-    serverUrl: parsed.strings["url"] ?? args.globalUrl,
-  });
-
-  const rawDependents = await ctx.client.requestJson({
-    method: "GET",
-    path: `/api/plugins/${encodeURIComponent(name)}/dependents`,
-    signal: args.runtime.signal,
-  });
-  const dependents = parsePluginDependentsResponse(rawDependents);
-
-  const force = parsed.booleans["force"] === true;
-
-  if (dependents.totalComponents > 0) {
-    const tree = formatter.formatDependentsTree(dependents);
-    args.runtime.stderr.write(`${tree}\n`);
-
-    if (!force) {
-      throw new CliError(
-        `Cannot remove plugin "${name}": ${dependents.totalComponents} component(s) still depend on it. Delete those components first or pass "--force" to remove anyway.`,
-      );
-    }
-
-    args.runtime.stderr.write(
-      `Warning: force-removing plugin "${name}" leaves existing workloads and data running unmanaged in the cluster.\n`,
+  plugin
+    .command("serve [entry]")
+    .description(
+      "Run the ConnectRPC backend server directly from a plugin definition",
+    )
+    .option(
+      "-e, --entry <path>",
+      "Plugin entry file (defaults to dist/plugin.js, src/plugin.ts, or plugin.ts)",
+    )
+    .option("-d, --dir <path>", "Plugin repository directory (defaults to cwd)")
+    .option("-p, --port <port>", "Port to listen on (default: $PORT or 8080)")
+    .option(
+      "-H, --host <addr>",
+      "Host address to bind (default: $HOST or 0.0.0.0)",
+    )
+    .option(
+      "-t, --token <secret>",
+      "Plugin bearer token (default: $MOONRAKE_PLUGIN_TOKEN)",
+    )
+    .action(
+      async (
+        positionalEntry: string | undefined,
+        opts: {
+          entry?: string;
+          dir?: string;
+          port?: string;
+          host?: string;
+          token?: string;
+        },
+      ) => {
+        await serveCommand.run({
+          runtime: args.runtime,
+          entry: opts.entry ?? positionalEntry,
+          dir: opts.dir,
+          port: opts.port,
+          host: opts.host,
+          token: opts.token,
+        });
+      },
     );
 
-    if (!parsed.booleans["yes"]) {
-      const confirmed = await confirmPrompt({
-        question: `Force remove plugin "${name}" anyway?`,
-        prompt: args.runtime.prompt,
-      });
-      if (!confirmed) {
-        throw new CliError("Plugin removal cancelled.");
-      }
-    }
-  }
+  plugin
+    .command("migrate [name]")
+    .description("Diff settings schemas and generate gojq (.jq) migrations")
+    .option("-d, --dir <path>", "Plugin repository directory (defaults to cwd)")
+    .option("-y, --yes", "Auto-confirm single rename pairs without prompting")
+    .option(
+      "--no-renames",
+      "Treat removed + added properties as delete + add without prompting",
+    )
+    .option(
+      "--non-interactive",
+      "Fail instead of prompting on ambiguous schema changes",
+    )
+    .option(
+      "--empty <type>",
+      "Scaffold a custom empty .jq migration for <type> and bump schemaVersion",
+    )
+    .option("--name <slug>", "Custom slug for the generated migration tag")
+    .action(
+      async (
+        positionalName: string | undefined,
+        opts: {
+          dir?: string;
+          yes?: boolean;
+          renames?: boolean;
+          nonInteractive?: boolean;
+          empty?: string;
+          name?: string;
+        },
+      ) => {
+        await migrateCommand.run({
+          runtime: args.runtime,
+          dir: opts.dir,
+          yes: opts.yes === true,
+          noRenames: opts.renames === false,
+          nonInteractive: opts.nonInteractive === true,
+          empty: opts.empty,
+          name: opts.name ?? positionalName,
+        });
+      },
+    );
 
-  await ctx.client.requestJson({
-    method: "DELETE",
-    path: `/api/plugins/${encodeURIComponent(name)}`,
-    query: force ? { force: "true" } : undefined,
-    signal: args.runtime.signal,
-  });
-
-  args.runtime.stdout.write(`Removed plugin "${name}".\n`);
-  return 0;
-}
-
-async function dispatch(args: PluginCommandArgs): Promise<number> {
-  const [subcommand, ...rest] = args.argv;
-  switch (subcommand) {
-    case "list":
-    case "ls":
-      return list({ ...args, argv: rest });
-    case "install":
-      return install({ ...args, argv: rest });
-    case "update":
-      return update({ ...args, argv: rest });
-    case "remove":
-    case "rm":
-    case "delete":
-      return remove({ ...args, argv: rest });
-    case undefined:
-    case "help":
-    case "--help":
-    case "-h":
-      args.runtime.stdout.write(
-        [
-          "Usage: moonrake plugin <command> [options]",
-          "",
-          "Commands:",
-          "  list     List installed plugins [--project <p>] [--json]",
-          "  install  Inspect and install a plugin from an OCI reference",
-          "  update   Update an installed plugin to a new OCI reference",
-          "  remove   Remove an installed plugin [--force] [--yes]",
-          "",
-        ].join("\n"),
-      );
-      return 0;
-    default:
-      throw new CliError(
-        `Unknown plugin subcommand "${subcommand}". Run "moonrake plugin --help" for usage.`,
-      );
-  }
+  plugin
+    .command("build")
+    .description(
+      "Validate, bundle, and package (or --push) an OCI 1.1 plugin artifact",
+    )
+    .option("-d, --dir <path>", "Plugin repository directory (defaults to cwd)")
+    .option(
+      "-o, --out <dir>",
+      "Output directory for local artifact files (defaults to .moonrake/dist)",
+    )
+    .option(
+      "--version <semver>",
+      "Override manifest.version (e.g. from git tag in CI)",
+    )
+    .option(
+      "--image <image-ref>",
+      "Override manifest.backend.image for the plugin backend container",
+    )
+    .option(
+      "--push <oci-ref>",
+      "Push OCI 1.1 artifact to registry (:latest forbidden)",
+    )
+    .option("--username <user>", "Registry username for --push")
+    .option("--password <pass>", "Registry password/token for --push")
+    .option("--insecure", "Allow plain HTTP registry connections for --push")
+    .option(
+      "--skip-migration-check",
+      "Skip checking schema drift against latest migration snapshots",
+    )
+    .action(
+      async (opts: {
+        dir?: string;
+        out?: string;
+        version?: string;
+        image?: string;
+        push?: string;
+        username?: string;
+        password?: string;
+        insecure?: boolean;
+        skipMigrationCheck?: boolean;
+      }) => {
+        await buildCommand.run({
+          runtime: args.runtime,
+          dir: opts.dir,
+          out: opts.out,
+          version: opts.version,
+          image: opts.image,
+          push: opts.push,
+          username: opts.username,
+          password: opts.password,
+          insecure: opts.insecure === true,
+          skipMigrationCheck: opts.skipMigrationCheck === true,
+        });
+      },
+    );
 }
 
 export const pluginCommands = {
-  dispatch,
-  list,
-  install,
-  update,
-  remove,
+  register,
 };

@@ -11,6 +11,9 @@ export const MEDIA_TYPE_MANIFEST =
 export const MEDIA_TYPE_UI = "application/vnd.moonrake.plugin.ui.v1+tar+gzip";
 export const MEDIA_TYPE_MIGRATIONS =
   "application/vnd.moonrake.plugin.migrations.v1+tar+gzip";
+export const MEDIA_TYPE_RUNTIME_BUNDLE =
+  "application/vnd.moonrake.plugin.runtime.v1+tar+gzip";
+export const ANNOTATION_RUNTIME_NAME = "org.moonrake.runtime";
 
 export interface ParsedOciRef {
   raw: string;

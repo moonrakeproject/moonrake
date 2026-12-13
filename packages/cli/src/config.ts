@@ -17,7 +17,6 @@ import {
   readString,
   type ServerConfig,
   type StoredAuth,
-  type StoredContext,
 } from "./types.ts";
 
 export interface ResolveConfigPathArgs {
@@ -42,13 +41,6 @@ export interface SetServerAuthArgs {
 export interface ClearServerAuthArgs {
   config: CliConfig;
   serverUrl?: string;
-}
-
-export interface SetContextArgs {
-  config: CliConfig;
-  serverUrl?: string;
-  project: string;
-  environment?: string;
 }
 
 export function normalizeServerUrl(raw: string): string {
@@ -115,25 +107,6 @@ function parseStoredAuth(raw: unknown): StoredAuth | undefined {
   return auth;
 }
 
-function parseStoredContext(raw: unknown): StoredContext | undefined {
-  if (!isRecord(raw)) {
-    return undefined;
-  }
-  const project = readString(raw, "project");
-  const environment = readString(raw, "environment");
-  if (!project && !environment) {
-    return undefined;
-  }
-  const context: StoredContext = {};
-  if (project) {
-    context.project = project;
-  }
-  if (environment) {
-    context.environment = environment;
-  }
-  return context;
-}
-
 function parseConfig(raw: unknown): CliConfig {
   if (!isRecord(raw)) {
     return { servers: {} };
@@ -150,10 +123,6 @@ function parseConfig(raw: unknown): CliConfig {
       const auth = parseStoredAuth(entry["auth"]);
       if (auth) {
         serverConfig.auth = auth;
-      }
-      const context = parseStoredContext(entry["context"]);
-      if (context) {
-        serverConfig.context = context;
       }
       servers[url] = serverConfig;
     }
@@ -242,11 +211,9 @@ function getActiveServer(
 
 function setServerAuth(args: SetServerAuthArgs): CliConfig {
   const url = normalizeServerUrl(args.serverUrl);
-  const existing = args.config.servers[url];
   const updated: ServerConfig = {
     url,
     auth: { ...args.auth },
-    ...(existing?.context ? { context: { ...existing.context } } : {}),
   };
   return {
     currentServer: url,
@@ -275,7 +242,6 @@ function clearServerAuth(args: ClearServerAuthArgs): {
   const hadToken = existing.auth !== undefined;
   const nextServer: ServerConfig = {
     url: existing.url,
-    ...(existing.context ? { context: { ...existing.context } } : {}),
   };
   return {
     config: {
@@ -292,43 +258,6 @@ function clearServerAuth(args: ClearServerAuthArgs): {
   };
 }
 
-function setContext(args: SetContextArgs): CliConfig {
-  const targetUrl = args.serverUrl
-    ? normalizeServerUrl(args.serverUrl)
-    : args.config.currentServer;
-  const key = targetUrl ?? "default";
-  const existing = args.config.servers[key];
-  const nextContext: StoredContext = {
-    project: args.project,
-  };
-  if (args.environment !== undefined) {
-    nextContext.environment = args.environment;
-  } else if (
-    existing?.context?.project === args.project &&
-    existing.context.environment !== undefined
-  ) {
-    nextContext.environment = existing.context.environment;
-  }
-
-  const nextServer: ServerConfig = {
-    url: existing?.url ?? key,
-    ...(existing?.auth ? { auth: { ...existing.auth } } : {}),
-    context: nextContext,
-  };
-
-  return {
-    ...(args.config.currentServer
-      ? { currentServer: args.config.currentServer }
-      : targetUrl
-        ? { currentServer: targetUrl }
-        : {}),
-    servers: {
-      ...args.config.servers,
-      [key]: nextServer,
-    },
-  };
-}
-
 export const configStore = {
   resolvePath,
   load,
@@ -336,6 +265,5 @@ export const configStore = {
   getActiveServer,
   setServerAuth,
   clearServerAuth,
-  setContext,
   normalizeServerUrl,
 };

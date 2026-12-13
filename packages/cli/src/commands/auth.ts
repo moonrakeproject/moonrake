@@ -4,7 +4,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { parseCommandArgs } from "../args.ts";
+import type { Command } from "commander";
 import { ApiError, createClient } from "../client.ts";
 import { configStore, normalizeServerUrl } from "../config.ts";
 import { resolveClientContext } from "../context.ts";
@@ -20,11 +20,29 @@ import {
   type StoredAuth,
   type TokenResponse,
 } from "../types.ts";
+import { type CliUi, cliUi } from "../ui.ts";
 
-export interface AuthCommandArgs {
-  argv: readonly string[];
+export interface AuthLoginArgs {
   runtime: CliRuntime;
-  globalUrl?: string;
+  url?: string;
+  noBrowser?: boolean;
+}
+
+export interface AuthLogoutArgs {
+  runtime: CliRuntime;
+  url?: string;
+}
+
+export interface AuthWhoamiArgs {
+  runtime: CliRuntime;
+  url?: string;
+  json?: boolean;
+}
+
+export interface RegisterAuthCommandsArgs {
+  program: Command;
+  runtime: CliRuntime;
+  getGlobalUrl: () => string | undefined;
 }
 
 export interface PkcePair {
@@ -128,6 +146,7 @@ async function waitForLoopbackCallback(args: {
   serverUrl: string;
   challenge: string;
   runtime: CliRuntime;
+  ui: CliUi;
 }): Promise<{ code: string; redirectUri: string }> {
   const timeoutMs = args.runtime.loginTimeoutMs ?? 5 * 60 * 1000;
 
@@ -211,12 +230,15 @@ async function waitForLoopbackCallback(args: {
   const redirectUri = `http://127.0.0.1:${port}/callback`;
   const authUrl = `${args.serverUrl}/api/auth/cli/start?port=${port}&state=${encodeURIComponent(args.expectedState)}&challenge=${encodeURIComponent(args.challenge)}`;
 
-  args.runtime.stdout.write(`Open this URL to sign in:\n  ${authUrl}\n`);
+  args.ui.info(`Open this URL to sign in:\n  ${args.ui.pc.cyan(authUrl)}`);
   try {
     await args.runtime.openBrowser(authUrl);
   } catch {
     // URL is already printed so users can open it manually.
   }
+
+  const waitSpinner = args.ui.spinner();
+  waitSpinner.start("Waiting for browser authentication...");
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onAbort = (): void => {
@@ -239,7 +261,11 @@ async function waitForLoopbackCallback(args: {
 
   try {
     const result = await callbackPromise;
+    waitSpinner.stop("Browser authentication received");
     return { code: result.code, redirectUri };
+  } catch (err) {
+    waitSpinner.error("Browser authentication failed");
+    throw err;
   } finally {
     if (timer) {
       clearTimeout(timer);
@@ -273,6 +299,7 @@ async function runNoBrowserLogin(args: {
   serverUrl: string;
   pkce: PkcePair;
   runtime: CliRuntime;
+  ui: CliUi;
 }): Promise<TokenResponse> {
   const client = createClient({
     serverUrl: args.serverUrl,
@@ -306,11 +333,15 @@ async function runNoBrowserLogin(args: {
     startResp?.authUrl ??
     `${args.serverUrl}/api/auth/cli/start?state=${encodeURIComponent(args.pkce.state)}&challenge=${encodeURIComponent(args.pkce.challenge)}`;
 
-  args.runtime.stdout.write(
-    `Open this URL to sign in:\n  ${verificationUrl}\n`,
-  );
   if (startResp?.userCode) {
-    args.runtime.stdout.write(`Verification code: ${startResp.userCode}\n`);
+    args.ui.note(
+      `URL:  ${args.ui.pc.cyan(verificationUrl)}\nVerification code: ${args.ui.pc.bold(startResp.userCode)}`,
+      "Sign in",
+    );
+  } else {
+    args.ui.info(
+      `Open this URL to sign in:\n  ${args.ui.pc.cyan(verificationUrl)}`,
+    );
   }
 
   if (startResp?.deviceCode) {
@@ -320,41 +351,58 @@ async function runNoBrowserLogin(args: {
       args.runtime.pollIntervalMs ??
       Math.max(100, (startResp.interval ?? 2) * 1000);
 
-    while (Date.now() < deadline) {
-      await sleep(intervalMs, args.runtime.signal);
-      try {
-        const raw = await client.requestJson({
-          method: "POST",
-          path: "/api/auth/cli/token",
-          body: {
-            deviceCode: startResp.deviceCode,
-            verifier: args.pkce.verifier,
-          },
-          skipAuth: true,
-          signal: args.runtime.signal,
-        });
-        if (isRecord(raw) && readString(raw, "accessToken")) {
-          return parseTokenResponse(raw);
-        }
-      } catch (err) {
-        if (err instanceof ApiError) {
-          const lowered = `${err.code} ${err.message}`.toLowerCase();
-          if (lowered.includes("authorization_pending") || err.status === 202) {
-            continue;
+    const pollSpinner = args.ui.spinner();
+    pollSpinner.start("Waiting for device authorization...");
+    try {
+      while (Date.now() < deadline) {
+        await sleep(intervalMs, args.runtime.signal);
+        try {
+          const raw = await client.requestJson({
+            method: "POST",
+            path: "/api/auth/cli/token",
+            body: {
+              deviceCode: startResp.deviceCode,
+              verifier: args.pkce.verifier,
+            },
+            skipAuth: true,
+            signal: args.runtime.signal,
+          });
+          if (isRecord(raw) && readString(raw, "accessToken")) {
+            pollSpinner.stop("Device authorized");
+            return parseTokenResponse(raw);
           }
-          if (lowered.includes("slow_down")) {
-            intervalMs += 1000;
-            continue;
+        } catch (err) {
+          if (err instanceof ApiError) {
+            const lowered = `${err.code} ${err.message}`.toLowerCase();
+            if (
+              lowered.includes("authorization_pending") ||
+              err.status === 202
+            ) {
+              continue;
+            }
+            if (lowered.includes("slow_down")) {
+              intervalMs += 1000;
+              continue;
+            }
           }
+          throw err;
         }
-        throw err;
       }
+      throw new CliError("Login timed out waiting for device authorization.");
+    } catch (err) {
+      pollSpinner.error("Device authorization failed");
+      throw err;
     }
-    throw new CliError("Login timed out waiting for device authorization.");
   }
 
   const pasted = (
-    await args.runtime.prompt("Enter authorization code: ")
+    await args.ui.text({
+      message: "Enter authorization code:",
+      validate: (value) =>
+        !value || value.trim().length === 0
+          ? "Authorization code cannot be empty."
+          : undefined,
+    })
   ).trim();
   if (pasted.length === 0) {
     throw new CliError("Authorization code cannot be empty.");
@@ -374,28 +422,37 @@ async function runNoBrowserLogin(args: {
   return parseTokenResponse(rawToken);
 }
 
-async function login(args: AuthCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      url: { kind: "string", short: "u" },
-      "no-browser": { kind: "boolean" },
-    },
-  });
-
-  if (parsed.positionals.length > 0) {
-    throw new CliError(
-      `Unexpected argument "${parsed.positionals[0]}". Usage: moonrake login [--url <url>] [--no-browser]`,
-    );
-  }
-
+async function login(args: AuthLoginArgs): Promise<number> {
+  const ui = cliUi.create(args.runtime);
   const config = configStore.load({ env: args.runtime.env });
   const envUrl = args.runtime.env["MOONRAKE_URL"]?.trim();
-  const rawUrl =
-    parsed.strings["url"] ??
-    args.globalUrl ??
+  let rawUrl =
+    args.url ??
     (envUrl && envUrl.length > 0 ? envUrl : undefined) ??
     config.currentServer;
+
+  if (!rawUrl && ui.interactive) {
+    ui.intro("moonrake auth login");
+    rawUrl = (
+      await ui.text({
+        message: "Moonrake server URL",
+        placeholder: "https://moonrake.example.com",
+        validate: (value) => {
+          if (!value || value.trim().length === 0) {
+            return "Server URL is required.";
+          }
+          try {
+            normalizeServerUrl(value);
+            return undefined;
+          } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+          }
+        },
+      })
+    ).trim();
+  } else {
+    ui.intro("moonrake auth login");
+  }
 
   if (!rawUrl) {
     throw new CliError(
@@ -407,11 +464,12 @@ async function login(args: AuthCommandArgs): Promise<number> {
   const pkce = generatePkce();
   let tokenResp: TokenResponse;
 
-  if (parsed.booleans["no-browser"]) {
+  if (args.noBrowser) {
     tokenResp = await runNoBrowserLogin({
       serverUrl,
       pkce,
       runtime: args.runtime,
+      ui,
     });
   } else {
     const callback = await waitForLoopbackCallback({
@@ -419,24 +477,33 @@ async function login(args: AuthCommandArgs): Promise<number> {
       serverUrl,
       challenge: pkce.challenge,
       runtime: args.runtime,
+      ui,
     });
 
-    const client = createClient({
-      serverUrl,
-      fetchFn: args.runtime.fetchFn,
-    });
-    const rawToken = await client.requestJson({
-      method: "POST",
-      path: "/api/auth/cli/token",
-      body: {
-        code: callback.code,
-        verifier: pkce.verifier,
-        redirectUri: callback.redirectUri,
-      },
-      skipAuth: true,
-      signal: args.runtime.signal,
-    });
-    tokenResp = parseTokenResponse(rawToken);
+    const tokenSpinner = ui.spinner();
+    tokenSpinner.start("Exchanging authorization code...");
+    try {
+      const client = createClient({
+        serverUrl,
+        fetchFn: args.runtime.fetchFn,
+      });
+      const rawToken = await client.requestJson({
+        method: "POST",
+        path: "/api/auth/cli/token",
+        body: {
+          code: callback.code,
+          verifier: pkce.verifier,
+          redirectUri: callback.redirectUri,
+        },
+        skipAuth: true,
+        signal: args.runtime.signal,
+      });
+      tokenResp = parseTokenResponse(rawToken);
+      tokenSpinner.stop("Credentials saved");
+    } catch (err) {
+      tokenSpinner.error("Failed to exchange authorization code");
+      throw err;
+    }
   }
 
   const auth: StoredAuth = {
@@ -453,66 +520,38 @@ async function login(args: AuthCommandArgs): Promise<number> {
   });
   configStore.save({ config: nextConfig, env: args.runtime.env });
 
-  const who = auth.user ? ` as ${auth.user}` : "";
-  args.runtime.stdout.write(`Logged in to ${serverUrl}${who}\n`);
+  const who = auth.user ? ` as ${ui.pc.bold(auth.user)}` : "";
+  ui.outro(`Logged in to ${ui.pc.cyan(serverUrl)}${who}`);
   return 0;
 }
 
-async function logout(args: AuthCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      url: { kind: "string", short: "u" },
-    },
-  });
-
-  if (parsed.positionals.length > 0) {
-    throw new CliError(
-      `Unexpected argument "${parsed.positionals[0]}". Usage: moonrake logout [--url <url>]`,
-    );
-  }
-
+async function logout(args: AuthLogoutArgs): Promise<number> {
+  const ui = cliUi.create(args.runtime);
   const config = configStore.load({ env: args.runtime.env });
-  const targetUrl = parsed.strings["url"] ?? args.globalUrl;
   const result = configStore.clearServerAuth({
     config,
-    serverUrl: targetUrl,
+    serverUrl: args.url,
   });
 
   if (!result.clearedServer) {
-    args.runtime.stdout.write("Not currently logged in.\n");
+    ui.info("Not currently logged in.");
     return 0;
   }
 
   configStore.save({ config: result.config, env: args.runtime.env });
   if (result.hadToken) {
-    args.runtime.stdout.write(`Logged out from ${result.clearedServer}\n`);
+    ui.success(`Logged out from ${ui.pc.cyan(result.clearedServer)}`);
   } else {
-    args.runtime.stdout.write(
-      `No active credentials found for ${result.clearedServer}\n`,
-    );
+    ui.info(`No active credentials found for ${result.clearedServer}`);
   }
   return 0;
 }
 
-async function whoami(args: AuthCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      url: { kind: "string", short: "u" },
-      json: { kind: "boolean" },
-    },
-  });
-
-  if (parsed.positionals.length > 0) {
-    throw new CliError(
-      `Unexpected argument "${parsed.positionals[0]}". Usage: moonrake whoami [--json]`,
-    );
-  }
-
+async function whoami(args: AuthWhoamiArgs): Promise<number> {
+  const ui = cliUi.create(args.runtime);
   const ctx = resolveClientContext({
     runtime: args.runtime,
-    serverUrl: parsed.strings["url"] ?? args.globalUrl,
+    serverUrl: args.url,
   });
 
   const raw = await ctx.client.requestJson({
@@ -522,17 +561,12 @@ async function whoami(args: AuthCommandArgs): Promise<number> {
   });
   const me = parseMeResponse(raw);
 
-  const project = ctx.server.context?.project;
-  const environment = ctx.server.context?.environment;
-
-  if (parsed.booleans["json"]) {
+  if (args.json) {
     args.runtime.stdout.write(
       `${JSON.stringify(
         {
           ...me,
           server: ctx.server.url,
-          project: project ?? null,
-          environment: environment ?? null,
         },
         null,
         2,
@@ -544,81 +578,64 @@ async function whoami(args: AuthCommandArgs): Promise<number> {
   const userDisplay =
     me.name && me.name !== me.user ? `${me.user} (${me.name})` : me.user;
   const lines = [
-    `User:        ${userDisplay}`,
-    `Method:      ${me.method || "-"}`,
-    `Groups:      ${me.groups.length > 0 ? me.groups.join(", ") : "(none)"}`,
-    `Server:      ${ctx.server.url}`,
-    `Project:     ${project ?? "(none)"}`,
-    `Environment: ${environment ?? "(none)"}`,
+    `${ui.pc.dim("User:")}        ${ui.pc.bold(userDisplay)}`,
+    `${ui.pc.dim("Method:")}      ${me.method || "-"}`,
+    `${ui.pc.dim("Groups:")}      ${me.groups.length > 0 ? me.groups.join(", ") : "(none)"}`,
+    `${ui.pc.dim("Server:")}      ${ui.pc.cyan(ctx.server.url)}`,
   ];
   args.runtime.stdout.write(`${lines.join("\n")}\n`);
   return 0;
 }
 
-async function useContext(args: AuthCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      url: { kind: "string", short: "u" },
-    },
-  });
+function register(args: RegisterAuthCommandsArgs): void {
+  const auth = args.program
+    .command("auth")
+    .description("Authenticate with a Moonrake server");
 
-  const project = parsed.positionals[0]?.trim();
-  const environment = parsed.positionals[1]?.trim();
-
-  if (!project || parsed.positionals.length > 2) {
-    throw new CliError("Usage: moonrake use <project> [environment]");
-  }
-
-  const config = configStore.load({ env: args.runtime.env });
-  const envUrl = args.runtime.env["MOONRAKE_URL"]?.trim();
-  const explicitUrl =
-    parsed.strings["url"] ??
-    args.globalUrl ??
-    (envUrl && envUrl.length > 0 ? envUrl : undefined);
-  const server = configStore.getActiveServer(config, explicitUrl);
-
-  if (server?.auth?.accessToken) {
-    const ctx = resolveClientContext({
-      runtime: args.runtime,
-      serverUrl: server.url,
-    });
-    await ctx.client.requestJson({
-      method: "GET",
-      path: `/api/projects/${encodeURIComponent(project)}`,
-      signal: args.runtime.signal,
-    });
-    if (environment) {
-      await ctx.client.requestJson({
-        method: "GET",
-        path: `/api/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(environment)}`,
-        signal: args.runtime.signal,
+  auth
+    .command("login")
+    .description("Authenticate via browser PKCE flow (or --no-browser)")
+    .option("-u, --url <url>", "Moonrake server URL")
+    .option(
+      "--no-browser",
+      "Use headless device/code flow instead of opening a browser",
+    )
+    .action(async (opts: { url?: string; browser?: boolean }) => {
+      await login({
+        runtime: args.runtime,
+        url: opts.url ?? args.getGlobalUrl(),
+        noBrowser: opts.browser === false,
       });
-    }
-  }
+    });
 
-  const latest = configStore.load({ env: args.runtime.env });
-  const updated = configStore.setContext({
-    config: latest,
-    serverUrl: server?.url,
-    project,
-    ...(environment !== undefined ? { environment } : {}),
-  });
-  configStore.save({ config: updated, env: args.runtime.env });
+  auth
+    .command("logout")
+    .description("Clear saved credentials for the active server")
+    .option("-u, --url <url>", "Moonrake server URL")
+    .action(async (opts: { url?: string }) => {
+      await logout({
+        runtime: args.runtime,
+        url: opts.url ?? args.getGlobalUrl(),
+      });
+    });
 
-  if (environment) {
-    args.runtime.stdout.write(
-      `Active context set to project "${project}", environment "${environment}".\n`,
-    );
-  } else {
-    args.runtime.stdout.write(`Active context set to project "${project}".\n`);
-  }
-  return 0;
+  auth
+    .command("whoami")
+    .description("Display the authenticated user and active server")
+    .option("-u, --url <url>", "Moonrake server URL")
+    .option("--json", "Output raw JSON")
+    .action(async (opts: { url?: string; json?: boolean }) => {
+      await whoami({
+        runtime: args.runtime,
+        url: opts.url ?? args.getGlobalUrl(),
+        json: opts.json === true,
+      });
+    });
 }
 
 export const authCommands = {
+  register,
   login,
   logout,
   whoami,
-  use: useContext,
 };

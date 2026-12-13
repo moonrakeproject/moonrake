@@ -1,16 +1,10 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Command, CommanderError } from "commander";
 import { ApiError } from "./client.ts";
-import { actionCommands } from "./commands/action.ts";
 import { authCommands } from "./commands/auth.ts";
-import { buildCommand } from "./commands/build.ts";
-import { componentCommands } from "./commands/component.ts";
-import { devCommand } from "./commands/dev.ts";
-import { initCommand } from "./commands/init.ts";
-import { migrateCommand } from "./commands/migrate.ts";
 import { pluginCommands } from "./commands/plugin.ts";
-import { serveCommand } from "./commands/serve.ts";
 import { createTerminalPrompt } from "./prompt.ts";
 import {
   type BrowserOpener,
@@ -18,6 +12,7 @@ import {
   type CliRuntime,
   formatErrorMessage,
 } from "./types.ts";
+import { type CliUi, cliUi } from "./ui.ts";
 
 function readCliVersion(): string {
   try {
@@ -79,197 +74,106 @@ function createRuntime(overrides?: Partial<CliRuntime>): CliRuntime {
     signal: overrides?.signal,
     loginTimeoutMs: overrides?.loginTimeoutMs,
     pollIntervalMs: overrides?.pollIntervalMs,
+    interactive: overrides?.interactive,
+    color: overrides?.color,
   };
 }
 
-function printMainHelp(runtime: CliRuntime): void {
-  runtime.stdout.write(
-    [
-      "Usage: moonrake [options] <command> [subcommand] [args]",
-      "",
-      "Auth & Context Commands:",
-      "  login    Authenticate via browser PKCE flow (or --no-browser)",
-      "  logout   Clear saved credentials for the active server",
-      "  whoami   Display the authenticated user and active context",
-      "  use      Set active default project and optional environment",
-      "",
-      "Management Commands:",
-      "  plugin     Manage cluster plugins (list, install, update, remove)",
-      "  component  Manage project components (list, create, config)",
-      "  action     Run a unary or streaming plugin action on a component",
-      "",
-      "Plugin Authoring Commands:",
-      "  init     Scaffold a new Moonrake plugin repository",
-      "  migrate  Diff settings schemas and generate gojq (.jq) migrations",
-      "  serve    Run the ConnectRPC backend server directly from a plugin definition",
-      "  build    Validate, bundle, and package (or --push) an OCI 1.1 plugin artifact",
-      "  dev      Run local UI + ConnectRPC backend over a dev tunnel",
-      "",
-      "Global Options:",
-      "  --url <url>    Override active Moonrake server URL",
-      "  -h, --help     Show help",
-      "  -v, --version  Show CLI version",
-      "",
-    ].join("\n"),
-  );
-}
+function configureCommandTree(
+  cmd: Command,
+  runtime: CliRuntime,
+  ui: CliUi,
+): void {
+  const { pc } = ui;
+  cmd.exitOverride();
+  cmd.showSuggestionAfterError(true);
+  cmd.configureOutput({
+    writeOut: (str) => runtime.stdout.write(str),
+    writeErr: (str) => runtime.stderr.write(str),
+    outputError: (str, write) => write(pc.red(str)),
+  });
+  cmd.configureHelp({
+    styleTitle: (str) => pc.bold(str),
+    styleCommandText: (str) => pc.cyan(str),
+    styleSubcommandText: (str) => pc.cyan(str),
+    styleOptionText: (str) => pc.yellow(str),
+    styleArgumentText: (str) => pc.magenta(str),
+    styleDescriptionText: (str) => pc.dim(str),
+  });
 
-function extractLeadingOptions(argv: readonly string[]): {
-  globalUrl?: string;
-  showHelp: boolean;
-  showVersion: boolean;
-  command?: string;
-  rest: string[];
-} {
-  let globalUrl: string | undefined;
-  let showHelp = false;
-  let showVersion = false;
-  let index = 0;
-
-  while (index < argv.length) {
-    const token = argv[index];
-    if (token === undefined) {
-      break;
-    }
-    if (token === "-h" || token === "--help") {
-      showHelp = true;
-      index += 1;
-      continue;
-    }
-    if (token === "-v" || token === "--version") {
-      showVersion = true;
-      index += 1;
-      continue;
-    }
-    if (token === "--url" || token === "-u") {
-      const value = argv[index + 1];
-      if (!value) {
-        throw new CliError('Flag "--url" requires a value.');
-      }
-      globalUrl = value;
-      index += 2;
-      continue;
-    }
-    if (token.startsWith("--url=")) {
-      globalUrl = token.slice("--url=".length);
-      index += 1;
-      continue;
-    }
-    break;
+  for (const sub of cmd.commands) {
+    configureCommandTree(sub, runtime, ui);
   }
+}
 
-  return {
-    globalUrl,
-    showHelp,
-    showVersion,
-    command: argv[index],
-    rest: argv.slice(index + 1),
+export function createProgram(args: {
+  runtime: CliRuntime;
+  ui: CliUi;
+}): Command {
+  const { runtime, ui } = args;
+  const { pc } = ui;
+
+  const program = new Command();
+  program
+    .name("moonrake")
+    .description("Moonrake CLI for authentication and plugin authoring")
+    .enablePositionalOptions()
+    .version(`moonrake ${CLI_VERSION}`, "-v, --version", "Show CLI version")
+    .option("-u, --url <url>", "Override active Moonrake server URL")
+    .addHelpText(
+      "before",
+      `${pc.bold(pc.cyan("moonrake"))} ${pc.dim(`v${CLI_VERSION}`)}\n`,
+    );
+
+  const getGlobalUrl = (): string | undefined => {
+    const opts: Record<string, unknown> = program.opts();
+    return typeof opts["url"] === "string" ? opts["url"] : undefined;
   };
+
+  authCommands.register({ program, runtime, getGlobalUrl });
+  pluginCommands.register({ program, runtime });
+  configureCommandTree(program, runtime, ui);
+
+  return program;
+}
+
+function normalizeHelpArgv(argv: readonly string[]): string[] {
+  if (argv.length === 0) {
+    return ["--help"];
+  }
+  if (argv.length === 1 && (argv[0] === "auth" || argv[0] === "plugin")) {
+    return [argv[0], "--help"];
+  }
+  return [...argv];
 }
 
 export async function runCli(args: RunCliArgs): Promise<number> {
   const runtime = createRuntime(args.runtime);
+  const ui = cliUi.create(runtime);
+  const program = createProgram({ runtime, ui });
 
   try {
-    const leading = extractLeadingOptions(args.argv);
-
-    if (leading.showVersion && !leading.command) {
-      runtime.stdout.write(`moonrake ${CLI_VERSION}\n`);
-      return 0;
-    }
-
-    if (leading.showHelp || !leading.command || leading.command === "help") {
-      printMainHelp(runtime);
-      return 0;
-    }
-
-    switch (leading.command) {
-      case "login":
-        return await authCommands.login({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "logout":
-        return await authCommands.logout({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "whoami":
-        return await authCommands.whoami({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "use":
-        return await authCommands.use({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "plugin":
-      case "plugins":
-        return await pluginCommands.dispatch({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "component":
-      case "components":
-        return await componentCommands.dispatch({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "action":
-      case "actions":
-        return await actionCommands.run({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      case "init":
-        return await initCommand.run({
-          argv: leading.rest,
-          runtime,
-        });
-      case "migrate":
-        return await migrateCommand.run({
-          argv: leading.rest,
-          runtime,
-        });
-      case "serve":
-        return await serveCommand.run({
-          argv: leading.rest,
-          runtime,
-        });
-      case "build":
-        return await buildCommand.run({
-          argv: leading.rest,
-          runtime,
-        });
-      case "dev":
-        return await devCommand.run({
-          argv: leading.rest,
-          runtime,
-          globalUrl: leading.globalUrl,
-        });
-      default:
-        throw new CliError(
-          `Unknown command "${leading.command}". Run "moonrake --help" for usage.`,
-        );
-    }
+    await program.parseAsync(normalizeHelpArgv(args.argv), { from: "user" });
+    return 0;
   } catch (err) {
+    if (err instanceof CommanderError) {
+      if (
+        err.code === "commander.helpDisplayed" ||
+        err.code === "commander.version"
+      ) {
+        return 0;
+      }
+      return err.exitCode || 1;
+    }
     if (err instanceof CliError) {
-      runtime.stderr.write(`Error: ${err.message}\n`);
+      ui.error(err.message);
       return err.exitCode;
     }
     if (err instanceof ApiError) {
-      runtime.stderr.write(`Error (${err.code}): ${err.message}\n`);
+      ui.error(`(${err.code}) ${err.message}`);
       return 1;
     }
-    runtime.stderr.write(`Error: ${formatErrorMessage(err)}\n`);
+    ui.error(formatErrorMessage(err));
     return 1;
   }
 }

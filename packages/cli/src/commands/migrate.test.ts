@@ -91,7 +91,7 @@ describe("migrate command", () => {
         cwd: pluginDir,
       });
       const initCode = await runCli({
-        argv: ["migrate", "--dir", pluginDir],
+        argv: ["plugin", "migrate", "--dir", pluginDir],
         runtime: capInit.runtime,
       });
       assert.equal(initCode, 0, capInit.getStderr());
@@ -122,7 +122,7 @@ describe("migrate command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["migrate", "--dir", pluginDir],
+          argv: ["plugin", "migrate", "--dir", pluginDir],
           runtime: capNoop.runtime,
         }),
         0,
@@ -145,7 +145,7 @@ describe("migrate command", () => {
       });
 
       const code = await runCli({
-        argv: ["migrate", "--dir", pluginDir],
+        argv: ["plugin", "migrate", "--dir", pluginDir],
         runtime: captured.runtime,
       });
 
@@ -223,7 +223,7 @@ describe("migrate command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["migrate", "--dir", pluginDir],
+          argv: ["plugin", "migrate", "--dir", pluginDir],
           runtime: capInit.runtime,
         }),
         0,
@@ -245,7 +245,7 @@ describe("migrate command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["migrate", "--dir", pluginDir, "--non-interactive"],
+          argv: ["plugin", "migrate", "--dir", pluginDir, "--non-interactive"],
           runtime: capFail.runtime,
         }),
         1,
@@ -259,7 +259,7 @@ describe("migrate command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["migrate", "--dir", pluginDir, "--yes"],
+          argv: ["plugin", "migrate", "--dir", pluginDir, "--yes"],
           runtime: capYes.runtime,
         }),
         0,
@@ -292,7 +292,7 @@ describe("migrate command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["migrate", "--dir", pluginDir, "--no-renames"],
+          argv: ["plugin", "migrate", "--dir", pluginDir, "--no-renames"],
           runtime: capNoRenames.runtime,
         }),
         0,
@@ -317,6 +317,7 @@ describe("migrate command", () => {
       assert.equal(
         await runCli({
           argv: [
+            "plugin",
             "migrate",
             "--dir",
             pluginDir,

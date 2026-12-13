@@ -1,11 +1,15 @@
 import { resolve } from "node:path";
-import { parseCommandArgs } from "../args.ts";
 import { pluginLoader } from "../plugin_loader.ts";
 import { CliError, type CliRuntime } from "../types.ts";
+import { cliUi } from "../ui.ts";
 
 export interface ServeCommandArgs {
-  argv: readonly string[];
   runtime: CliRuntime;
+  entry?: string;
+  dir?: string;
+  port?: string;
+  host?: string;
+  token?: string;
 }
 
 export interface StartPluginBackendServerArgs {
@@ -95,66 +99,45 @@ export async function startPluginBackendServer(
   };
 }
 
-function printHelp(runtime: CliRuntime): void {
-  runtime.stdout.write(
-    [
-      "Usage: moonrake serve [entry] [options]",
-      "",
-      "Start the ConnectRPC backend server for a Moonrake plugin directly from its plugin definition.",
-      "",
-      "Options:",
-      "  --entry <path>    Plugin entry file (defaults to dist/plugin.js, src/plugin.ts, or plugin.ts)",
-      "  --dir <path>      Plugin repository directory (defaults to cwd)",
-      "  --port <n>        Port to listen on (default: $PORT or 8080)",
-      "  --host <addr>     Host address to bind (default: $HOST or 0.0.0.0)",
-      "  --token <secret>  Plugin bearer token (default: $MOONRAKE_PLUGIN_TOKEN)",
-      "  -h, --help        Show help",
-      "",
-    ].join("\n"),
-  );
-}
-
 async function run(args: ServeCommandArgs): Promise<number> {
-  const parsed = parseCommandArgs({
-    argv: args.argv,
-    flags: {
-      entry: { kind: "string", short: "e" },
-      dir: { kind: "string", short: "d" },
-      port: { kind: "string", short: "p" },
-      host: { kind: "string", short: "H" },
-      token: { kind: "string", short: "t" },
-      help: { kind: "boolean", short: "h" },
-    },
-  });
+  const ui = cliUi.create(args.runtime);
+  ui.intro("moonrake plugin serve");
 
-  if (parsed.booleans["help"]) {
-    printHelp(args.runtime);
-    return 0;
-  }
-
-  const pluginDir = parsed.strings["dir"]
-    ? resolve(args.runtime.cwd, parsed.strings["dir"])
+  const pluginDir = args.dir
+    ? resolve(args.runtime.cwd, args.dir)
     : resolve(args.runtime.cwd);
-  const entryFile = parsed.strings["entry"] ?? parsed.positionals[0];
+  const entryFile = args.entry;
 
   const envPortRaw = args.runtime.env["PORT"];
   const defaultPort = parsePort(envPortRaw, 8080);
-  const port = parsePort(parsed.strings["port"], defaultPort);
-  const host = parsed.strings["host"] ?? args.runtime.env["HOST"] ?? "0.0.0.0";
-  const token =
-    parsed.strings["token"] ?? args.runtime.env["MOONRAKE_PLUGIN_TOKEN"];
+  const port = parsePort(args.port, defaultPort);
+  const host = args.host ?? args.runtime.env["HOST"] ?? "0.0.0.0";
+  const token = args.token ?? args.runtime.env["MOONRAKE_PLUGIN_TOKEN"];
 
-  const server = await startPluginBackendServer({
-    pluginDir,
-    entryFile,
-    port,
-    host,
-    token,
-  });
+  const spin = ui.spinner();
+  spin.start("Starting ConnectRPC plugin backend...");
 
-  args.runtime.stdout.write(
-    `Plugin "${server.pluginName}" v${server.pluginVersion} listening on ${server.url}\n`,
+  let server: RunningPluginBackendServer;
+  try {
+    server = await startPluginBackendServer({
+      pluginDir,
+      entryFile,
+      port,
+      host,
+      token,
+    });
+    spin.stop("Plugin backend ready");
+  } catch (err) {
+    spin.error("Failed to start plugin backend");
+    throw err;
+  }
+
+  ui.success(
+    `Plugin "${server.pluginName}" v${server.pluginVersion} listening on ${ui.pc.cyan(server.url)}`,
   );
+  if (ui.interactive) {
+    ui.info(ui.pc.dim("Press Ctrl+C to stop."));
+  }
 
   try {
     await new Promise<void>((resolveWait) => {

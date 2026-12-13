@@ -1,23 +1,20 @@
-export {
-  type FlagDefinition,
-  type FlagKind,
-  type ParseArgsInput,
-  type ParsedArgs,
-  parseCommandArgs,
-} from "./args.ts";
-export { CLI_VERSION, type RunCliArgs, runCli } from "./cli.ts";
+export { CLI_VERSION, createProgram, type RunCliArgs, runCli } from "./cli.ts";
 export {
   ApiError,
   type ApiErrorArgs,
   type CreateClientArgs,
   createClient,
   MoonrakeClient,
-  parseSseStream,
   type RequestArgs,
-  type StreamOrUnaryResult,
 } from "./client.ts";
-export { actionCommands } from "./commands/action.ts";
-export { authCommands, generatePkce } from "./commands/auth.ts";
+export {
+  type AuthLoginArgs,
+  type AuthLogoutArgs,
+  type AuthWhoamiArgs,
+  authCommands,
+  generatePkce,
+  type RegisterAuthCommandsArgs,
+} from "./commands/auth.ts";
 export {
   type BuildCommandArgs,
   buildCommand,
@@ -25,20 +22,15 @@ export {
   PLUGIN_SHIM_PATHS,
   PLUGIN_UI_EXTERNALS,
 } from "./commands/build.ts";
-export { componentCommands } from "./commands/component.ts";
-export {
-  type CreateDevTunnelBridgeArgs,
-  type DevCommandArgs,
-  type DevTunnelBridge,
-  devCommand,
-  type PortForwardTarget,
-} from "./commands/dev.ts";
 export { type InitCommandArgs, initCommand } from "./commands/init.ts";
 export {
   type MigrateCommandArgs,
   migrateCommand,
 } from "./commands/migrate.ts";
-export { pluginCommands } from "./commands/plugin.ts";
+export {
+  pluginCommands,
+  type RegisterPluginCommandsArgs,
+} from "./commands/plugin.ts";
 export {
   type RunningPluginBackendServer,
   type ServeCommandArgs,
@@ -53,10 +45,8 @@ export {
   normalizeServerUrl,
   type ResolveConfigPathArgs,
   type SaveConfigArgs,
-  type SetContextArgs,
   type SetServerAuthArgs,
 } from "./config.ts";
-export { type FormatTableArgs, formatter } from "./format.ts";
 export {
   type CoerceTargetType,
   type DiffSchemasArgs,
@@ -131,13 +121,6 @@ export {
   createTerminalPrompt,
 } from "./prompt.ts";
 export {
-  formatValidationErrors,
-  type SchemaValidationError,
-  schemaValidator,
-  type ValidateSchemaArgs,
-  validateAgainstSchema,
-} from "./schema.ts";
-export {
   assertSafeRelativeMigrationPath,
   canonicalizeJson,
   canonicalJsonString,
@@ -181,33 +164,25 @@ export {
   CliError,
   type CliRuntime,
   type CliStartResponse,
-  type ComponentResponse,
-  type ComponentSpec,
-  type ComponentStatus,
-  type InstanceResponse,
-  type InstanceSpec,
-  type InstanceStatus,
   type JsonObject,
   type MeResponse,
   type OutputStream,
-  type PluginActionSummary,
-  type PluginCapability,
-  type PluginComponentTypeSummary,
-  type PluginDependentEnvironment,
-  type PluginDependentProject,
-  type PluginDependentsResponse,
-  type PluginInspectResponse,
-  type PluginPanelSummary,
-  type PluginResponse,
-  type PluginScope,
-  type PluginStatusResponse,
   type PromptReader,
   type ServerConfig,
-  type SseEvent,
   type StoredAuth,
-  type StoredContext,
   type TokenResponse,
 } from "./types.ts";
+export {
+  type CliUi,
+  cliUi,
+  createUi,
+  formatBytes,
+  isColorEnabled,
+  isInteractiveRuntime,
+  type UiConfirmArgs,
+  type UiSpinner,
+  type UiTextArgs,
+} from "./ui.ts";
 export {
   type CreatePluginUiRollupOptionsArgs,
   createPluginUiRollupOptions,

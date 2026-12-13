@@ -16,7 +16,7 @@ describe("init command", () => {
       });
 
       const code = await runCli({
-        argv: ["init", "redis", "--dir", targetDir],
+        argv: ["plugin", "init", "redis", "--dir", targetDir],
         runtime: captured.runtime,
       });
 
@@ -65,10 +65,10 @@ describe("init command", () => {
       const pkg = JSON.parse(
         readFileSync(join(targetDir, "package.json"), "utf8"),
       );
-      assert.equal(pkg.scripts.dev, "moonrake dev");
-      assert.equal(pkg.scripts.serve, "moonrake serve");
-      assert.equal(pkg.scripts.build, "moonrake build");
-      assert.equal(pkg.scripts.migrate, "moonrake migrate");
+      assert.equal(pkg.scripts.dev, undefined);
+      assert.equal(pkg.scripts.serve, "moonrake plugin serve");
+      assert.equal(pkg.scripts.build, "moonrake plugin build");
+      assert.equal(pkg.scripts.migrate, "moonrake plugin migrate");
       assert.equal(pkg.scripts.typecheck, "tsc --noEmit");
       assert.equal(pkg.scripts.test, "node --test src/**/*.test.ts");
       assert.ok(pkg.dependencies["@moonrake/plugin"]);
@@ -202,7 +202,10 @@ describe("init command", () => {
         cwd: temp.dir,
       });
       assert.equal(
-        await runCli({ argv: ["init", "BadName"], runtime: cap1.runtime }),
+        await runCli({
+          argv: ["plugin", "init", "BadName"],
+          runtime: cap1.runtime,
+        }),
         1,
       );
       assert.match(cap1.getStderr(), /DNS-1035/);
@@ -213,7 +216,10 @@ describe("init command", () => {
         cwd: temp.dir,
       });
       assert.equal(
-        await runCli({ argv: ["init", longName], runtime: cap2.runtime }),
+        await runCli({
+          argv: ["plugin", "init", longName],
+          runtime: cap2.runtime,
+        }),
         1,
       );
       assert.match(cap2.getStderr(), /max 47 chars/);
@@ -225,7 +231,7 @@ describe("init command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["init", "cache", "--dir", existingDir],
+          argv: ["plugin", "init", "cache", "--dir", existingDir],
           runtime: cap3.runtime,
         }),
         0,
@@ -238,7 +244,7 @@ describe("init command", () => {
       });
       assert.equal(
         await runCli({
-          argv: ["init", "cache", "--dir", existingDir],
+          argv: ["plugin", "init", "cache", "--dir", existingDir],
           runtime: cap4.runtime,
         }),
         1,

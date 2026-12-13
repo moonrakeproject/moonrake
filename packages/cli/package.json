@@ -31,5 +31,10 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "~6.0.3"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "commander": "^15.1.0",
+    "picocolors": "^1.1.1"
   }
 }

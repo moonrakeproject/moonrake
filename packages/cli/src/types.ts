@@ -7,15 +7,9 @@ export interface StoredAuth {
   user?: string;
 }
 
-export interface StoredContext {
-  project?: string;
-  environment?: string;
-}
-
 export interface ServerConfig {
   url: string;
   auth?: StoredAuth;
-  context?: StoredContext;
 }
 
 export interface CliConfig {
@@ -49,167 +43,6 @@ export interface CliStartResponse {
   interval?: number;
 }
 
-export type PluginCapability =
-  | "component:read"
-  | "component:write"
-  | "jobs:run";
-
-export interface PluginScope {
-  type: "Cluster" | "Projects";
-  projects?: string[];
-}
-
-export interface PluginComponentTypeSummary {
-  id: string;
-  displayName?: string;
-  description?: string;
-  schemaVersion?: number;
-}
-
-export interface PluginPanelSummary {
-  id: string;
-  title?: string;
-  icon?: string;
-  componentTypes?: string[];
-}
-
-export interface PluginActionSummary {
-  id: string;
-  displayName?: string;
-  description?: string;
-  componentTypes?: string[];
-  role?: string;
-  mutating?: boolean;
-  streaming?: boolean;
-}
-
-export interface PluginStatusResponse {
-  phase: string;
-  version?: string;
-  resolvedDigest?: string;
-  pluginApiVersion?: string;
-  uiEntry?: string;
-  backendEndpoint?: string;
-  componentTypes: PluginComponentTypeSummary[];
-  panels?: PluginPanelSummary[];
-  actions?: PluginActionSummary[];
-  declaredCapabilities?: string[];
-}
-
-export interface PluginResponse {
-  name: string;
-  ref: string;
-  pullSecretRef?: { name: string };
-  scope: PluginScope;
-  enabled: boolean;
-  approvedCapabilities: string[];
-  status: PluginStatusResponse;
-  createdAt?: string;
-}
-
-export interface PluginInspectResponse {
-  name: string;
-  displayName?: string;
-  description?: string;
-  version: string;
-  resolvedDigest: string;
-  pluginApiVersion: string;
-  uiEntry?: string;
-  compatible: boolean;
-  incompatibleReason?: string;
-  componentTypes: PluginComponentTypeSummary[];
-  panels?: PluginPanelSummary[];
-  actions?: PluginActionSummary[];
-  declaredCapabilities: string[];
-  addedCapabilities?: string[];
-  existingApprovedCapabilities?: string[];
-}
-
-export interface PluginDependentEnvironment {
-  environment: string;
-  components: string[];
-}
-
-export interface PluginDependentProject {
-  project: string;
-  environments: PluginDependentEnvironment[];
-}
-
-export interface PluginDependentsResponse {
-  plugin: string;
-  totalComponents: number;
-  projects: PluginDependentProject[];
-}
-
-export interface ComponentSpec {
-  displayName?: string;
-  plugin?: string;
-  type?: string;
-  settings?: JsonObject;
-  source?: {
-    type?: string;
-    config?: {
-      repo?: string;
-      image?: string;
-      tag?: string;
-    };
-  };
-  port?: number;
-  replicas?: number;
-}
-
-export interface ComponentStatus {
-  instances?: string[];
-}
-
-export interface ComponentResponse {
-  name: string;
-  createdAt?: string;
-  plugin?: string;
-  type?: string;
-  settings?: JsonObject;
-  spec?: ComponentSpec;
-  status?: ComponentStatus;
-}
-
-export interface InstanceSpec {
-  component?: string;
-  plugin?: string;
-  type?: string;
-  settings?: JsonObject;
-  release?: {
-    type?: string;
-    config?: {
-      tag?: string;
-      digest?: string;
-    };
-  };
-  replicas?: number;
-  domains?: string[];
-}
-
-export interface InstanceStatus {
-  phase?: string;
-  digest?: string;
-  image?: string;
-  url?: string;
-  readyReplicas?: number;
-}
-
-export interface InstanceResponse {
-  name: string;
-  namespace?: string;
-  createdAt?: string;
-  spec?: InstanceSpec;
-  status?: InstanceStatus;
-}
-
-export interface SseEvent {
-  event?: string;
-  id?: string;
-  data: string;
-}
-
 export type PromptReader = (question: string) => Promise<string>;
 export type BrowserOpener = (url: string) => Promise<void> | void;
 
@@ -228,6 +61,8 @@ export interface CliRuntime {
   signal?: AbortSignal;
   loginTimeoutMs?: number;
   pollIntervalMs?: number;
+  interactive?: boolean;
+  color?: boolean;
 }
 
 export class CliError extends Error {
