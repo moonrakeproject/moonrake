@@ -8,8 +8,10 @@ import {
   AreaChart,
   BarChart,
   CodeEditor,
+  type CodeEditorDocView,
   CopyButton,
   chartUtils,
+  codeEditor,
   copyButton,
   DataTable,
   type DataTableColumn,
@@ -618,5 +620,155 @@ describe("copyButton controller", () => {
     await flushMicrotasks();
     t.mock.timers.tick(2000);
     assert.deepEqual(states, []);
+  });
+});
+
+describe("codeEditor controlled value sync", () => {
+  function createMockView(
+    initialDoc: string,
+    onUpdate: (docChanged: boolean, doc: string) => void,
+  ): {
+    view: CodeEditorDocView;
+    getDoc(): string;
+    getDispatchCount(): number;
+    simulateUserEdit(nextDoc: string): void;
+    simulateNonDocUpdate(): void;
+  } {
+    let doc = initialDoc;
+    let dispatchCount = 0;
+
+    const view: CodeEditorDocView = {
+      state: {
+        doc: {
+          toString: () => doc,
+        },
+      },
+      dispatch({ changes }) {
+        dispatchCount += 1;
+        doc = `${doc.slice(0, changes.from)}${changes.insert}${doc.slice(changes.to)}`;
+        onUpdate(true, doc);
+      },
+    };
+
+    return {
+      view,
+      getDoc: () => doc,
+      getDispatchCount: () => dispatchCount,
+      simulateUserEdit(nextDoc: string) {
+        doc = nextDoc;
+        onUpdate(true, doc);
+      },
+      simulateNonDocUpdate() {
+        onUpdate(false, doc);
+      },
+    };
+  }
+
+  it("suppresses onChange during controlled value prop sync while firing on user edits", () => {
+    const syncingRef = { current: false };
+    const changes: string[] = [];
+    const editor = createMockView("SELECT 1;", (docChanged, doc) => {
+      codeEditor.handleDocUpdate({
+        update: {
+          docChanged,
+          state: { doc: { toString: () => doc } },
+        },
+        syncingRef,
+        onChange: (next) => changes.push(next),
+      });
+    });
+
+    const synced = codeEditor.syncControlledValue({
+      view: editor.view,
+      value: "SELECT 2;",
+      syncingRef,
+    });
+    assert.equal(synced, true);
+    assert.equal(editor.getDoc(), "SELECT 2;");
+    assert.equal(editor.getDispatchCount(), 1);
+    assert.equal(syncingRef.current, false);
+    assert.deepEqual(changes, []);
+
+    // Normal user edit still emits onChange.
+    editor.simulateUserEdit("SELECT 2; -- edited");
+    assert.deepEqual(changes, ["SELECT 2; -- edited"]);
+
+    // Non-doc updates (e.g. selection or compartment reconfiguration) never emit onChange.
+    editor.simulateNonDocUpdate();
+    assert.deepEqual(changes, ["SELECT 2; -- edited"]);
+  });
+
+  it("does not dispatch when controlled value already matches document", () => {
+    const syncingRef = { current: false };
+    const changes: string[] = [];
+    const editor = createMockView('{"ok":true}', (docChanged, doc) => {
+      codeEditor.handleDocUpdate({
+        update: {
+          docChanged,
+          state: { doc: { toString: () => doc } },
+        },
+        syncingRef,
+        onChange: (next) => changes.push(next),
+      });
+    });
+
+    const synced = codeEditor.syncControlledValue({
+      view: editor.view,
+      value: '{"ok":true}',
+      syncingRef,
+    });
+    assert.equal(synced, false);
+    assert.equal(editor.getDispatchCount(), 0);
+    assert.equal(syncingRef.current, false);
+    assert.deepEqual(changes, []);
+  });
+
+  it("resets syncingRef in finally when view.dispatch throws so subsequent user edits still fire onChange", () => {
+    const syncingRef = { current: false };
+    const changes: string[] = [];
+    const throwingView: CodeEditorDocView = {
+      state: {
+        doc: {
+          toString: () => "old",
+        },
+      },
+      dispatch() {
+        assert.equal(syncingRef.current, true);
+        throw new Error("dispatch failed");
+      },
+    };
+
+    assert.throws(
+      () =>
+        codeEditor.syncControlledValue({
+          view: throwingView,
+          value: "new",
+          syncingRef,
+        }),
+      /dispatch failed/,
+    );
+    assert.equal(syncingRef.current, false);
+
+    // Subsequent user-driven update must not be stuck suppressed.
+    codeEditor.handleDocUpdate({
+      update: {
+        docChanged: true,
+        state: { doc: { toString: () => "user typed" } },
+      },
+      syncingRef,
+      onChange: (next) => changes.push(next),
+    });
+    assert.deepEqual(changes, ["user typed"]);
+
+    // Missing onChange callback is a safe no-op.
+    assert.doesNotThrow(() =>
+      codeEditor.handleDocUpdate({
+        update: {
+          docChanged: true,
+          state: { doc: { toString: () => "ignored" } },
+        },
+        syncingRef,
+      }),
+    );
   });
 });
