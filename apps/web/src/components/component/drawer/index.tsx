@@ -40,6 +40,7 @@ import {
   type CustomizeVisibilityItem,
   CustomizeVisibilityPopover,
 } from "./customize-popover";
+import { envVarEditor } from "./env-var-editor";
 import { EventsTab } from "./events-tab";
 import { drawerKeys } from "./keys";
 import {
@@ -2175,6 +2176,10 @@ function EnvVarEditor({
   const [refComponent, setRefComponent] = useState(
     otherComponents[0]?.name ?? "",
   );
+  const effectiveRefComponent = envVarEditor.resolveEffectiveRefComponent({
+    refComponent,
+    otherComponents,
+  });
   const [refOutput, setRefOutput] =
     useState<api.ComponentOutput>("internalUrl");
   const [secretName, setSecretName] = useState("");
@@ -2185,10 +2190,12 @@ function EnvVarEditor({
     if (!cleanName) return;
     let entry: api.EnvVar;
     if (kind === "componentRef") {
-      if (!refComponent) return;
+      if (!effectiveRefComponent) return;
       entry = {
         name: cleanName,
-        valueFrom: { componentRef: { name: refComponent, output: refOutput } },
+        valueFrom: {
+          componentRef: { name: effectiveRefComponent, output: refOutput },
+        },
       };
     } else if (kind === "secretRef") {
       if (!secretName.trim() || !secretKey.trim()) return;
@@ -2308,7 +2315,7 @@ function EnvVarEditor({
               <Select
                 selectSize="sm"
                 wrapperClassName="flex-1"
-                value={refComponent}
+                value={effectiveRefComponent}
                 onChange={(e) => setRefComponent(e.target.value)}
               >
                 {otherComponents.map((c) => (
