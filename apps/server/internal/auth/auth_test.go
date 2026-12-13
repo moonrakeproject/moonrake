@@ -10,6 +10,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +24,14 @@ import (
 )
 
 const strong = "correct-horse-battery"
+
+func TestMain(m *testing.M) {
+	if defaultPBKDF2Iterations < 210_000 || pbkdf2Iterations != defaultPBKDF2Iterations {
+		panic("auth: unexpected default PBKDF2 iteration count")
+	}
+	pbkdf2Iterations = 1_000
+	os.Exit(m.Run())
+}
 
 func key(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 
@@ -64,6 +73,20 @@ func TestCredentials(t *testing.T) {
 	if c.Tag() == other.Tag() {
 		t.Error("password tag does not change with the password")
 	}
+
+	t.Run("production cost", func(t *testing.T) {
+		prev := pbkdf2Iterations
+		pbkdf2Iterations = defaultPBKDF2Iterations
+		defer func() { pbkdf2Iterations = prev }()
+
+		prod, err := NewCredentials("admin", strong)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !prod.Verify("admin", strong) {
+			t.Error("production-cost Verify rejected valid credentials")
+		}
+	})
 }
 
 func TestSessionRoundTripAndCookieFlags(t *testing.T) {
