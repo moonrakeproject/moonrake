@@ -17,7 +17,7 @@ kubectl get plugins       # list installed Plugins
 Cluster-scoped (`projects`). Groups Environments and Components and owns a namespace matching `metadata.name` on the Kubernetes backend.
 
 - Name must match `^[a-z]([-a-z0-9]*[a-z0-9])?$` and be at most 61 characters.
-- Reserved names rejected: `default`, `kube`, `moonrake`, `kube-*`, and `moonrake-plugin-*`.
+- Reserved names rejected: `default`, `kube`, `moonrake`, `moonrake-plugin`, `kube-*`, and `moonrake-plugin-*`.
 
 ### `Project.spec`
 

@@ -1,0 +1,5 @@
+# error: name is reserved: default, kube, moonrake, moonrake-plugin, kube-* and moonrake-plugin-* are reserved namespaces
+apiVersion: moonrake.io/v1alpha1
+kind: Project
+metadata:
+  name: moonrake-plugin

@@ -72,7 +72,7 @@ type ProjectStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 61",message="name must be at most 61 characters so environment names fit in 63"
-// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['default', 'kube', 'moonrake']) && !self.metadata.name.startsWith('kube-') && !self.metadata.name.startsWith('moonrake-plugin-')",message="name is reserved: default, kube, moonrake, kube-* and moonrake-plugin-* are reserved namespaces"
+// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['default', 'kube', 'moonrake', 'moonrake-plugin']) && !self.metadata.name.startsWith('kube-') && !self.metadata.name.startsWith('moonrake-plugin-')",message="name is reserved: default, kube, moonrake, moonrake-plugin, kube-* and moonrake-plugin-* are reserved namespaces"
 type Project struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
