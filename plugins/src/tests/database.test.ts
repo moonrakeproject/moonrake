@@ -7,7 +7,14 @@ import {
   type PluginErrorCode,
 } from "@moonrake/plugin";
 import { testPlugin } from "@moonrake/plugin/test";
-import type { ClientConfig } from "pg";
+import type { ClientConfig, FieldDef, QueryResult } from "pg";
+import { executeSql } from "../actions/database/sql/execute.ts";
+import {
+  normalizeQueryResult,
+  type PgQueryResultLike,
+  runSqlQuery,
+  type SqlQueryClient,
+} from "../actions/database/sql/query.ts";
 import {
   createWithPg,
   PG_CONNECT_TIMEOUT_MS,
@@ -501,5 +508,269 @@ describe("@moonrake/plugins (database)", () => {
     assert.equal(fnCalled, false);
     assert.equal(endCalls, 1);
     assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  });
+
+  it("handles single and multi-statement QueryResult responses in executeSql", async () => {
+    const field = (name: string): FieldDef => ({
+      name,
+      tableID: 0,
+      columnID: 0,
+      dataTypeID: 25,
+      dataTypeSize: -1,
+      dataTypeModifier: -1,
+      format: "text",
+    });
+
+    const singleResult: QueryResult<Record<string, unknown>> = {
+      command: "INSERT",
+      rowCount: 2,
+      oid: 0,
+      fields: [field("id"), field("name")],
+      rows: [
+        { id: 1, name: "alpha" },
+        { id: 2, name: "beta" },
+      ],
+    };
+
+    const executedStatements: string[] = [];
+    const singleClient: SqlQueryClient = {
+      async query(sql) {
+        executedStatements.push(sql);
+        return singleResult;
+      },
+    };
+
+    const single = await executeSql({
+      client: singleClient,
+      sql: "  INSERT INTO items (name) VALUES ('alpha'), ('beta') RETURNING id, name  ",
+    });
+    assert.deepEqual(executedStatements, [
+      "INSERT INTO items (name) VALUES ('alpha'), ('beta') RETURNING id, name",
+    ]);
+    assert.deepEqual(single.columns, ["id", "name"]);
+    assert.deepEqual(single.rows, [
+      { id: 1, name: "alpha" },
+      { id: 2, name: "beta" },
+    ]);
+    assert.equal(single.rowCount, 2);
+    assert.equal(single.command, "INSERT");
+    assert.ok(single.durationMs >= 0);
+
+    // Multi-statement script: pg resolves to QueryResult[] at runtime.
+    const multiResults: QueryResult<Record<string, unknown>>[] = [
+      {
+        command: "CREATE",
+        rowCount: null,
+        oid: 0,
+        fields: [],
+        rows: [],
+      },
+      {
+        command: "INSERT",
+        rowCount: 2,
+        oid: 0,
+        fields: [],
+        rows: [],
+      },
+      {
+        command: "SELECT",
+        rowCount: 2,
+        oid: 0,
+        fields: [field("id"), field("total")],
+        rows: [
+          { id: 1, total: 100 },
+          { id: 2, total: 250 },
+        ],
+      },
+    ];
+
+    const multiClient: SqlQueryClient = {
+      async query() {
+        return multiResults;
+      },
+    };
+
+    const multi = await executeSql({
+      client: multiClient,
+      sql: "CREATE TABLE t (id INT); INSERT INTO t VALUES (1), (2); SELECT id, total FROM t;",
+    });
+    assert.deepEqual(multi.columns, ["id", "total"]);
+    assert.deepEqual(multi.rows, [
+      { id: 1, total: 100 },
+      { id: 2, total: 250 },
+    ]);
+    assert.equal(multi.rowCount, 2);
+    assert.equal(multi.command, "SELECT");
+    assert.ok(multi.durationMs >= 0);
+
+    // Multi-statement script ending in DDL with rowCount: null and empty fields/rows.
+    const ddlMultiClient: SqlQueryClient = {
+      async query() {
+        return [
+          { command: "INSERT", rowCount: 3, fields: [], rows: [] },
+          { command: "ANALYZE", rowCount: null, fields: [], rows: [] },
+        ];
+      },
+    };
+    const ddlMulti = await executeSql({
+      client: ddlMultiClient,
+      sql: "INSERT INTO t VALUES (3); ANALYZE t;",
+    });
+    assert.deepEqual(ddlMulti.columns, []);
+    assert.deepEqual(ddlMulti.rows, []);
+    assert.equal(ddlMulti.rowCount, 0);
+    assert.equal(ddlMulti.command, "ANALYZE");
+
+    // Empty QueryResult[] array.
+    const emptyClient: SqlQueryClient = {
+      async query() {
+        return [];
+      },
+    };
+    const empty = await executeSql({
+      client: emptyClient,
+      sql: "SELECT 1",
+    });
+    assert.deepEqual(empty.columns, []);
+    assert.deepEqual(empty.rows, []);
+    assert.equal(empty.rowCount, 0);
+    assert.equal(empty.command, "");
+  });
+
+  it("handles rowCount null fallback and defensive missing fields/rows in normalizeQueryResult", () => {
+    const nullRowCount = normalizeQueryResult({
+      command: "SELECT",
+      rowCount: null,
+      fields: [{ name: "v" }],
+      rows: [{ v: 1 }, { v: 2 }, { v: 3 }],
+    });
+    assert.deepEqual(nullRowCount, {
+      columns: ["v"],
+      rows: [{ v: 1 }, { v: 2 }, { v: 3 }],
+      rowCount: 3,
+      command: "SELECT",
+    });
+
+    const zeroRowCount = normalizeQueryResult({
+      command: "DELETE",
+      rowCount: 0,
+      fields: [],
+      rows: [],
+    });
+    assert.deepEqual(zeroRowCount, {
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      command: "DELETE",
+    });
+
+    const affectedWithoutRows = normalizeQueryResult({
+      command: "UPDATE",
+      rowCount: 4,
+      fields: [],
+      rows: [],
+    });
+    assert.deepEqual(affectedWithoutRows, {
+      columns: [],
+      rows: [],
+      rowCount: 4,
+      command: "UPDATE",
+    });
+
+    const sparse: PgQueryResultLike = {};
+    assert.deepEqual(normalizeQueryResult(sparse), {
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      command: "",
+    });
+  });
+
+  it("handles multi-statement QueryResult arrays, truncation, and rollback in runSqlQuery", async () => {
+    const queries: string[] = [];
+    const client: SqlQueryClient = {
+      async query(sql) {
+        queries.push(sql);
+        if (sql === "BEGIN TRANSACTION READ ONLY" || sql === "COMMIT") {
+          return {
+            command: sql.split(" ")[0],
+            rowCount: null,
+            fields: [],
+            rows: [],
+          };
+        }
+        return [
+          { command: "SET", rowCount: null, fields: [], rows: [] },
+          {
+            command: "SELECT",
+            rowCount: null,
+            fields: [{ name: "id" }],
+            rows: [{ id: 1 }, { id: 2 }, { id: 3 }],
+          },
+        ];
+      },
+    };
+
+    const res = await runSqlQuery({
+      client,
+      sql: "SET LOCAL statement_timeout = '5s'; SELECT id FROM items;",
+      readOnly: true,
+      maxRows: 2,
+    });
+
+    assert.deepEqual(queries, [
+      "BEGIN TRANSACTION READ ONLY",
+      "SET LOCAL statement_timeout = '5s'; SELECT id FROM items;",
+      "COMMIT",
+    ]);
+    assert.deepEqual(res.columns, ["id"]);
+    assert.deepEqual(res.rows, [{ id: 1 }, { id: 2 }]);
+    assert.equal(res.rowCount, 3);
+    assert.equal(res.command, "SELECT");
+    assert.equal(res.truncated, true);
+    assert.ok(res.durationMs >= 0);
+
+    const emptyClient: SqlQueryClient = {
+      async query() {
+        return [];
+      },
+    };
+    const empty = await runSqlQuery({
+      client: emptyClient,
+      sql: "SELECT 1",
+      readOnly: false,
+      maxRows: 10,
+    });
+    assert.deepEqual(empty.columns, []);
+    assert.deepEqual(empty.rows, []);
+    assert.equal(empty.rowCount, 0);
+    assert.equal(empty.command, "");
+    assert.equal(empty.truncated, false);
+
+    const rollbackQueries: string[] = [];
+    const failingClient: SqlQueryClient = {
+      async query(sql) {
+        rollbackQueries.push(sql);
+        if (sql === "SELECT fail()") {
+          throw new Error("syntax error");
+        }
+        return { command: "", rowCount: null, fields: [], rows: [] };
+      },
+    };
+    await assert.rejects(
+      () =>
+        runSqlQuery({
+          client: failingClient,
+          sql: "SELECT fail()",
+          readOnly: true,
+          maxRows: 10,
+        }),
+      (err: unknown) => err instanceof Error && err.message === "syntax error",
+    );
+    assert.deepEqual(rollbackQueries, [
+      "BEGIN TRANSACTION READ ONLY",
+      "SELECT fail()",
+      "ROLLBACK",
+    ]);
   });
 });
