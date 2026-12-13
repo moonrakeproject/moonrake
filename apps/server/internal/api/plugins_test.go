@@ -808,3 +808,77 @@ func TestListPluginsProjectScopeFilteringAndCapabilities(t *testing.T) {
 		t.Fatalf("admin plugin caps = %+v, want both true", adminCaps)
 	}
 }
+
+func TestPatchPluginRevokesRemovedRuntimePermissions(t *testing.T) {
+	installed := spec.Plugin{
+		Name: "postgres",
+		Spec: spec.PluginSpec{
+			Ref:   "ghcr.io/moonrake/plugin-pg:1.0.0",
+			Scope: spec.PluginScope{Type: spec.PluginScopeCluster},
+			ApprovedRuntimePermissions: map[string][]string{
+				"kubernetes": {"postgresql.cnpg.io/v1/Cluster", "postgresql.cnpg.io/v1/Pooler"},
+				"docker":     {"cap:net"},
+			},
+		},
+	}
+
+	s := newTestServer(t, admin, adminPolicy, installed)
+
+	// Omitting approvedRuntimePermissions (e.g. scope-only patch) preserves existing permissions.
+	rec := s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"scope": map[string]any{"type": "Projects", "projects": []string{"acme"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scope-only patch = %d %s", rec.Code, rec.Body.String())
+	}
+	var got api.PluginResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode scope-only patch: %v", err)
+	}
+	if !slices.Equal(got.ApprovedRuntimePermissions["kubernetes"], []string{"postgresql.cnpg.io/v1/Cluster", "postgresql.cnpg.io/v1/Pooler"}) ||
+		!slices.Equal(got.ApprovedRuntimePermissions["docker"], []string{"cap:net"}) {
+		t.Fatalf("scope-only patch mutated approvedRuntimePermissions: %+v", got.ApprovedRuntimePermissions)
+	}
+
+	// Patching with a narrowed runtime permission set revokes removed entries and runtimes.
+	rec = s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"ref": "ghcr.io/moonrake/plugin-pg:1.1.0",
+		"approvedRuntimePermissions": map[string][]string{
+			"kubernetes": {"postgresql.cnpg.io/v1/Cluster"},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("narrowed patch = %d %s", rec.Code, rec.Body.String())
+	}
+	got = api.PluginResponse{}
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode narrowed patch: %v", err)
+	}
+	if len(got.ApprovedRuntimePermissions) != 1 ||
+		!slices.Equal(got.ApprovedRuntimePermissions["kubernetes"], []string{"postgresql.cnpg.io/v1/Cluster"}) {
+		t.Fatalf("narrowed approvedRuntimePermissions = %+v", got.ApprovedRuntimePermissions)
+	}
+
+	// Patching with an empty map {} clears all previously approved runtime permissions.
+	rec = s.do(t, http.MethodPatch, "/api/plugins/postgres", map[string]any{
+		"ref":                        "ghcr.io/moonrake/plugin-pg:2.0.0",
+		"approvedRuntimePermissions": map[string][]string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear patch = %d %s", rec.Code, rec.Body.String())
+	}
+	got = api.PluginResponse{}
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode clear patch: %v", err)
+	}
+	if len(got.ApprovedRuntimePermissions) != 0 {
+		t.Fatalf("expected cleared approvedRuntimePermissions in response, got %+v", got.ApprovedRuntimePermissions)
+	}
+	stored, err := s.state.Plugins().Get(context.Background(), "postgres")
+	if err != nil {
+		t.Fatalf("get stored plugin: %v", err)
+	}
+	if len(stored.Spec.ApprovedRuntimePermissions) != 0 {
+		t.Fatalf("expected cleared approvedRuntimePermissions in state, got %+v", stored.Spec.ApprovedRuntimePermissions)
+	}
+}
