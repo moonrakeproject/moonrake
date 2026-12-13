@@ -1066,6 +1066,85 @@ func (r *InstanceReconciler) resolveStringRefs(
 	return b.String(), "", nil
 }
 
+// resolveEnvStringRefs resolves ${{ <targetComponent>.<OUTPUT> }} references in
+// a container env var value. Sensitive outputs are never inlined into Pod specs;
+// instead, a secretKeyRef-backed helper env var is returned (to be placed before
+// the composed env var) and referenced via Kubernetes $(VAR) substitution.
+func (r *InstanceReconciler) resolveEnvStringRefs(
+	ctx context.Context,
+	namespace, envName, raw string,
+	usedNames map[string]bool,
+) (helperVars []corev1.EnvVar, value, waiting string, err error) {
+	if !strings.Contains(raw, "${{") {
+		return nil, raw, "", nil
+	}
+	matches := varRefPattern.FindAllStringSubmatchIndex(raw, -1)
+	if len(matches) == 0 {
+		return nil, raw, "", nil
+	}
+
+	var b strings.Builder
+	last := 0
+	safeEnvName := sanitizeEnvIdent(envName)
+	for idx, m := range matches {
+		b.WriteString(strings.ReplaceAll(raw[last:m[0]], "$", "$$"))
+		targetComp := raw[m[2]:m[3]]
+		outputName := raw[m[4]:m[5]]
+		out, err := r.lookupComponentOutput(ctx, namespace, targetComp, outputName)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !out.found {
+			return nil, "", fmt.Sprintf("waiting for output %s of component %q", outputName, targetComp), nil
+		}
+		if out.sensitive {
+			refVar := nextHelperEnvName(safeEnvName, idx, usedNames)
+			helperVars = append(helperVars, corev1.EnvVar{
+				Name: refVar,
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: out.secretName},
+						Key:                  out.secretKey,
+					},
+				},
+			})
+			b.WriteString("$(" + refVar + ")")
+		} else {
+			b.WriteString(strings.ReplaceAll(out.value, "$", "$$"))
+		}
+		last = m[1]
+	}
+	b.WriteString(strings.ReplaceAll(raw[last:], "$", "$$"))
+	return helperVars, b.String(), "", nil
+}
+
+func sanitizeEnvIdent(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := range len(name) {
+		c := name[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func nextHelperEnvName(safeEnvName string, idx int, usedNames map[string]bool) string {
+	base := fmt.Sprintf("__MOONRAKE_REF_%s_%d", safeEnvName, idx)
+	if usedNames == nil {
+		return base
+	}
+	name := base
+	for n := 1; usedNames[name]; n++ {
+		name = fmt.Sprintf("%s_%d", base, n)
+	}
+	usedNames[name] = true
+	return name
+}
+
 // resolvedWorkloadEnv resolves merged Component + Instance env vars into
 // corev1.EnvVar entries, using secretKeyRef for sensitive component outputs so
 // secrets are never passed in plaintext Pod specs.
@@ -1075,6 +1154,10 @@ func (r *InstanceReconciler) resolvedWorkloadEnv(
 	comp *v1alpha1.Component,
 ) (vars []corev1.EnvVar, waiting string, err error) {
 	merged := mergeEnv(comp.Spec.Env, inst.Spec.Env)
+	usedNames := make(map[string]bool, len(merged))
+	for _, v := range merged {
+		usedNames[v.Name] = true
+	}
 	vars = make([]corev1.EnvVar, 0, len(merged))
 	for _, v := range merged {
 		switch {
@@ -1102,13 +1185,14 @@ func (r *InstanceReconciler) resolvedWorkloadEnv(
 				vars = append(vars, corev1.EnvVar{Name: v.Name, Value: out.value})
 				continue
 			}
-			resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
+			helperVars, resolved, waitMsg, err := r.resolveEnvStringRefs(ctx, inst.Namespace, v.Name, *v.Value, usedNames)
 			if err != nil {
 				return nil, "", err
 			}
 			if waitMsg != "" {
 				return nil, fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
 			}
+			vars = append(vars, helperVars...)
 			vars = append(vars, corev1.EnvVar{Name: v.Name, Value: resolved})
 
 		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:

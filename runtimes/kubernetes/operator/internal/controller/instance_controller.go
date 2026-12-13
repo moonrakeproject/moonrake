@@ -331,58 +331,25 @@ func (r *InstanceReconciler) resolve(ctx context.Context, inst *v1alpha1.Instanc
 // containerEnv resolves the merged env. waiting is set when a componentRef or
 // ${{ <component>.<OUTPUT> }} reference points at an output that does not exist
 // yet. Sensitive outputs are emitted as secretKeyRef pointing at
-// <targetComponent>-outputs so secret values are never inlined in Pod specs.
+// <targetComponent>-outputs (or secretKeyRef-backed helper vars referenced via
+// $(VAR) for composite values) so secret values are never inlined in Pod specs.
 func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.Instance, comp *v1alpha1.Component) (
 	vars []*corev1ac.EnvVarApplyConfiguration, waiting string, err error,
 ) {
-	for _, v := range mergeEnv(comp.Spec.Env, inst.Spec.Env) {
+	resolved, waiting, err := r.resolvedWorkloadEnv(ctx, inst, comp)
+	if err != nil || waiting != "" {
+		return nil, waiting, err
+	}
+	vars = make([]*corev1ac.EnvVarApplyConfiguration, 0, len(resolved))
+	for _, v := range resolved {
 		ev := corev1ac.EnvVar().WithName(v.Name)
-		switch {
-		case v.Value != nil:
-			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
-				out, err := r.lookupComponentOutput(ctx, inst.Namespace, m[1], m[2])
-				if err != nil {
-					return nil, "", err
-				}
-				if !out.found {
-					return nil, fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
-				}
-				if out.sensitive {
-					ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
-						corev1ac.SecretKeySelector().WithName(out.secretName).WithKey(out.secretKey)))
-				} else {
-					ev.WithValue(out.value)
-				}
-			} else {
-				resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
-				if err != nil {
-					return nil, "", err
-				}
-				if waitMsg != "" {
-					return nil, fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
-				}
-				ev.WithValue(resolved)
-			}
-		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
+		if v.ValueFrom != nil && v.ValueFrom.SecretKeyRef != nil {
 			ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
-				corev1ac.SecretKeySelector().WithName(v.ValueFrom.SecretRef.Name).WithKey(v.ValueFrom.SecretRef.Key)))
-		case v.ValueFrom != nil && v.ValueFrom.ComponentRef != nil:
-			ref := v.ValueFrom.ComponentRef
-			out, err := r.lookupComponentOutput(ctx, inst.Namespace, ref.Name, string(ref.Output))
-			if err != nil {
-				return nil, "", err
-			}
-			if !out.found {
-				return nil, fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
-			}
-			if out.sensitive {
-				ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
-					corev1ac.SecretKeySelector().WithName(out.secretName).WithKey(out.secretKey)))
-			} else {
-				ev.WithValue(out.value)
-			}
-		default:
-			continue
+				corev1ac.SecretKeySelector().
+					WithName(v.ValueFrom.SecretKeyRef.Name).
+					WithKey(v.ValueFrom.SecretKeyRef.Key)))
+		} else {
+			ev.WithValue(v.Value)
 		}
 		vars = append(vars, ev)
 	}
