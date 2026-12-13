@@ -236,7 +236,7 @@ func TestInstanceReconcilerReconcileDeletesStalePullSecret(t *testing.T) {
 		if err := c.Update(t.Context(), comp); err != nil {
 			t.Fatalf("update component: %v", err)
 		}
-		st = &instanceStatus{InstanceStatus: st.InstanceStatus.DeepCopy(), generation: inst.Generation}
+		st = &instanceStatus{InstanceStatus: st.DeepCopy(), generation: inst.Generation}
 		res, err := r.reconcile(t.Context(), inst, st)
 		if err != nil {
 			t.Fatalf("reconcile() after clearing pullSecret unexpected error: %v", err)
