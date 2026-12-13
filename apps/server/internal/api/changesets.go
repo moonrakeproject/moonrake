@@ -1079,34 +1079,9 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		if applyErr != nil {
 			remaining := ordered[i:]
 			if len(applied) > 0 {
-				var secretsToSync map[string]map[string]string
-				if stagedSecrets != nil {
-					appliedSecret := false
-					for _, a := range applied {
-						if a.Kind == spec.StagedKindSecret && a.Operation != spec.StagedChangeDelete {
-							appliedSecret = true
-							break
-						}
-					}
-					if appliedSecret {
-						secretsToSync = make(map[string]map[string]string)
-						for _, rem := range remaining {
-							if rem.Kind == spec.StagedKindSecret && rem.Operation != spec.StagedChangeDelete {
-								if kv, ok := stagedSecrets[rem.Name]; ok {
-									secretsToSync[rem.Name] = maps.Clone(kv)
-								}
-							}
-						}
-					}
-				}
-				partial := cs
-				partial.Changes = slices.Clone(remaining)
-				partial.UpdatedAt = time.Now().UTC()
-				if savedPartial, upsertErr := st.Changesets().Upsert(ctx, partial, secretsToSync); upsertErr != nil {
+				if reconcileErr := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, false); reconcileErr != nil {
 					slog.WarnContext(ctx, "failed to persist remaining changeset after partial deploy failure",
-						"project", project, "environment", env, "error", upsertErr)
-				} else {
-					h.publishChangeset(ctx, toChangesetResponse(savedPartial))
+						"project", project, "environment", env, "error", reconcileErr)
 				}
 			}
 
@@ -1121,11 +1096,127 @@ func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) err
 		applied = append(applied, ch)
 	}
 
-	if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+	if err := h.reconcileDeployedChangeset(ctx, st, project, env, cs, applied, stagedSecrets, true); err != nil {
 		return apierr.FromDriver(err)
 	}
-	h.publishChangeset(ctx, emptyChangesetResponse(project, env))
 	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: len(applied)})
+	return nil
+}
+
+const maxChangesetReconcileAttempts = 3
+
+func hasAppliedSecretData(applied []spec.StagedChange) bool {
+	for _, a := range applied {
+		if a.Kind == spec.StagedKindSecret && a.Operation != spec.StagedChangeDelete {
+			return true
+		}
+	}
+	return false
+}
+
+func isAppliedChange(
+	applied []spec.StagedChange,
+	ch spec.StagedChange,
+	appliedSecrets map[string]map[string]string,
+	latestSecrets map[string]map[string]string,
+) bool {
+	idx := findStagedChange(applied, ch.Kind, ch.Name)
+	if idx < 0 {
+		return false
+	}
+	a := applied[idx]
+	if !a.UpdatedAt.Equal(ch.UpdatedAt) ||
+		a.Operation != ch.Operation ||
+		a.Actor != ch.Actor ||
+		!bytes.Equal(a.Patch, ch.Patch) ||
+		a.SecretRef != ch.SecretRef {
+		return false
+	}
+	if ch.Kind == spec.StagedKindSecret && ch.Operation != spec.StagedChangeDelete && latestSecrets != nil {
+		if !maps.Equal(appliedSecrets[ch.Name], latestSecrets[ch.Name]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) reconcileDeployedChangeset(
+	ctx context.Context,
+	st driver.State,
+	project, env string,
+	snapshot spec.Changeset,
+	applied []spec.StagedChange,
+	appliedSecrets map[string]map[string]string,
+	fullDeploy bool,
+) error {
+	appliedSecret := hasAppliedSecretData(applied)
+
+	for attempt := range maxChangesetReconcileAttempts {
+		latest, err := st.Changesets().Get(ctx, project, env)
+		if err != nil {
+			if errors.Is(err, driver.ErrNotFound) {
+				h.publishChangeset(ctx, emptyChangesetResponse(project, env))
+				return nil
+			}
+			return err
+		}
+
+		if fullDeploy && snapshot.ResourceVersion != "" && latest.ResourceVersion == snapshot.ResourceVersion {
+			if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+				return err
+			}
+			h.publishChangeset(ctx, emptyChangesetResponse(project, env))
+			return nil
+		}
+
+		var latestSecrets map[string]map[string]string
+		if appliedSecret {
+			latestSecrets, err = st.Changesets().GetStagedSecrets(ctx, project, env)
+			if err != nil {
+				return err
+			}
+		}
+
+		remaining := make([]spec.StagedChange, 0, len(latest.Changes))
+		for _, ch := range latest.Changes {
+			if isAppliedChange(applied, ch, appliedSecrets, latestSecrets) {
+				continue
+			}
+			remaining = append(remaining, ch)
+		}
+
+		if len(remaining) == 0 {
+			if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+				return err
+			}
+			h.publishChangeset(ctx, emptyChangesetResponse(project, env))
+			return nil
+		}
+
+		var secretsToSync map[string]map[string]string
+		if appliedSecret {
+			secretsToSync = make(map[string]map[string]string)
+			for _, rem := range remaining {
+				if rem.Kind == spec.StagedKindSecret && rem.Operation != spec.StagedChangeDelete {
+					if kv, ok := latestSecrets[rem.Name]; ok {
+						secretsToSync[rem.Name] = maps.Clone(kv)
+					}
+				}
+			}
+		}
+
+		latest.Changes = remaining
+		latest.UpdatedAt = time.Now().UTC()
+		saved, err := st.Changesets().Upsert(ctx, latest, secretsToSync)
+		if err != nil {
+			if errors.Is(err, driver.ErrConflict) && attempt < maxChangesetReconcileAttempts-1 {
+				continue
+			}
+			return err
+		}
+		h.publishChangeset(ctx, toChangesetResponse(saved))
+		return nil
+	}
 	return nil
 }
 
