@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1374,4 +1375,498 @@ spec:
 	if deploy.Spec.Template.Spec.AutomountServiceAccountToken == nil || *deploy.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Fatalf("Deployment AutomountServiceAccountToken = %v, want false", deploy.Spec.Template.Spec.AutomountServiceAccountToken)
 	}
+}
+
+func TestComputeAggregateHealthBatchResources(t *testing.T) {
+	t.Parallel()
+
+	makeJob := func(name string, specExtras, status map[string]any) *unstructured.Unstructured {
+		spec := map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{
+						map[string]any{"name": "migrate", "image": "app:1.2.3"},
+					},
+				},
+			},
+		}
+		for k, v := range specExtras {
+			spec[k] = v
+		}
+		obj := map[string]any{
+			"apiVersion": "batch/v1",
+			"kind":       "Job",
+			"metadata":   map[string]any{"name": name},
+			"spec":       spec,
+		}
+		if status != nil {
+			obj["status"] = status
+		}
+		return &unstructured.Unstructured{Object: obj}
+	}
+
+	makeCronJob := func(name string, status map[string]any) *unstructured.Unstructured {
+		obj := map[string]any{
+			"apiVersion": "batch/v1",
+			"kind":       "CronJob",
+			"metadata":   map[string]any{"name": name},
+			"spec": map[string]any{
+				"schedule": "0 * * * *",
+				"jobTemplate": map[string]any{
+					"spec": map[string]any{
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{
+									map[string]any{"name": "backup", "image": "backup:2.0"},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		if status != nil {
+			obj["status"] = status
+		}
+		return &unstructured.Unstructured{Object: obj}
+	}
+
+	cases := []struct {
+		name       string
+		objs       []*unstructured.Unstructured
+		wantAvail  bool
+		wantReason string
+		wantMsgSub string
+		wantImage  string
+	}{
+		{
+			name:       "CronJob without status is ready and extracts image",
+			objs:       []*unstructured.Unstructured{makeCronJob("nightly", nil)},
+			wantAvail:  true,
+			wantReason: v1alpha1.ReasonAvailable,
+			wantImage:  "backup:2.0",
+		},
+		{
+			name:       "CronJob with empty status is ready",
+			objs:       []*unstructured.Unstructured{makeCronJob("nightly", map[string]any{})},
+			wantAvail:  true,
+			wantReason: v1alpha1.ReasonAvailable,
+			wantImage:  "backup:2.0",
+		},
+		{
+			name:       "Job without status is pending",
+			objs:       []*unstructured.Unstructured{makeJob("migrate", nil, nil)},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "waiting for job completion",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name:       "Job with empty status is pending",
+			objs:       []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "waiting for job completion",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name:       "Job with active pod is running",
+			objs:       []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{"active": int64(1)})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "job running",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name:       "Job with failed count and no Complete condition is not ready",
+			objs:       []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{"failed": int64(2)})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "2 failed attempt(s)",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name:       "Job retrying with active and failed pods is not ready",
+			objs:       []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{"active": int64(1), "failed": int64(1)})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "job retrying (1 active, 1 failed)",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Failed=True condition message is not ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"failed": int64(3),
+				"conditions": []any{
+					map[string]any{
+						"type":    "Failed",
+						"status":  "True",
+						"reason":  "BackoffLimitExceeded",
+						"message": "Job has reached the specified backoff limit",
+					},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "Job has reached the specified backoff limit",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Failed=True condition reason fallback is not ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"type":   "Failed",
+						"status": "True",
+						"reason": "DeadlineExceeded",
+					},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "DeadlineExceeded",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Failed=True without message or reason falls back to job failed",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"type":   "Failed",
+						"status": "True",
+					},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "job failed",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Failed=True takes precedence over succeeded count",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"succeeded": int64(1),
+				"failed":    int64(2),
+				"conditions": []any{
+					map[string]any{
+						"type":    "Failed",
+						"status":  "True",
+						"message": "backoff exceeded",
+					},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "backoff exceeded",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Complete=True then Failed=True treats Failed as authoritative",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "Complete", "status": "True"},
+					map[string]any{"type": "Failed", "status": "True", "reason": "PodFailurePolicy"},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "PodFailurePolicy",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with FailureTarget=True is not ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"succeeded": int64(1),
+				"conditions": []any{
+					map[string]any{"type": "FailureTarget", "status": "True", "reason": "BackoffLimitExceeded"},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "BackoffLimitExceeded",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Suspended=True is not ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "Suspended", "status": "True", "message": "Job suspended"},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "Job suspended",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Complete=False and Failed=False is not ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "Complete", "status": "False"},
+					map[string]any{"type": "Failed", "status": "False"},
+				},
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "waiting for job completion",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Complete=True is ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"succeeded": int64(1),
+				"conditions": []any{
+					map[string]any{"type": "Complete", "status": "True"},
+				},
+			})},
+			wantAvail:  true,
+			wantReason: v1alpha1.ReasonAvailable,
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "Job with Complete=True after earlier failed attempt is ready",
+			objs: []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{
+				"failed":    int64(1),
+				"succeeded": int64(1),
+				"conditions": []any{
+					map[string]any{"type": "Complete", "status": "True"},
+				},
+			})},
+			wantAvail:  true,
+			wantReason: v1alpha1.ReasonAvailable,
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name:       "Job with succeeded=1 and no conditions is ready",
+			objs:       []*unstructured.Unstructured{makeJob("migrate", nil, map[string]any{"succeeded": int64(1)})},
+			wantAvail:  true,
+			wantReason: v1alpha1.ReasonAvailable,
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "multi-completion Job with partial completions is not ready",
+			objs: []*unstructured.Unstructured{makeJob("batch", map[string]any{"completions": int64(3)}, map[string]any{
+				"succeeded": int64(1),
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "1/3 completions succeeded",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "multi-completion Job still running is not ready",
+			objs: []*unstructured.Unstructured{makeJob("batch", map[string]any{"completions": int64(3)}, map[string]any{
+				"succeeded": int64(1),
+				"active":    int64(1),
+			})},
+			wantAvail:  false,
+			wantReason: v1alpha1.ReasonDeploying,
+			wantMsgSub: "job running",
+			wantImage:  "app:1.2.3",
+		},
+		{
+			name: "multi-completion Job reaching desired completions is ready",
+			objs: []*unstructured.Unstructured{makeJob("batch", map[string]any{"completions": int64(3)}, map[string]any{
+				"succeeded": int64(3),
+			})},
+			wantAvail:  true,
+			wantReason: v1alpha1.ReasonAvailable,
+			wantImage:  "app:1.2.3",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			avail, reason, msg, _, _, img := computeAggregateHealth(tc.objs, nil)
+			if avail != tc.wantAvail {
+				t.Errorf("available = %v, want %v (reason=%q, msg=%q)", avail, tc.wantAvail, reason, msg)
+			}
+			if reason != tc.wantReason {
+				t.Errorf("reason = %q, want %q", reason, tc.wantReason)
+			}
+			if tc.wantMsgSub != "" && !strings.Contains(msg, tc.wantMsgSub) {
+				t.Errorf("message = %q, want substring %q", msg, tc.wantMsgSub)
+			}
+			if img != tc.wantImage {
+				t.Errorf("image = %q, want %q", img, tc.wantImage)
+			}
+		})
+	}
+}
+
+func TestReconcileBatchCronJobAndJob(t *testing.T) {
+	t.Parallel()
+
+	scheme := testScheme(t)
+	mapper := testRESTMapper()
+
+	t.Run("CronJob is immediately available with empty status", func(t *testing.T) {
+		inst := &v1alpha1.Instance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "cron",
+				Namespace: "demo-prod",
+				UID:       types.UID("inst-uid-cron"),
+			},
+			Spec: v1alpha1.InstanceSpec{Component: "cron"},
+		}
+		comp := &v1alpha1.Component{
+			ObjectMeta: metav1.ObjectMeta{Name: "cron", Namespace: "demo"},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(inst).Build()
+
+		res, err := Reconcile(context.Background(), ReconcileArgs{
+			Client:      c,
+			APIReader:   c,
+			Scheme:      scheme,
+			RESTMapper:  mapper,
+			Instance:    inst,
+			Component:   comp,
+			Environment: "prod",
+			Project:     "demo",
+			Plugin:      "demo",
+			InlineName:  "cron",
+			InlineYAML: `apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: runner
+              image: busybox:1.36
+`,
+		})
+		if err != nil {
+			t.Fatalf("Reconcile CronJob: %v", err)
+		}
+		if !res.Available || res.AvailReason != v1alpha1.ReasonAvailable {
+			t.Fatalf("CronJob Available=(%v, %q, %q), want (true, %q)", res.Available, res.AvailReason, res.AvailMessage, v1alpha1.ReasonAvailable)
+		}
+		if res.RequeueAfter != 0 {
+			t.Errorf("RequeueAfter = %v, want 0", res.RequeueAfter)
+		}
+		if res.Image != "busybox:1.36" {
+			t.Errorf("Image = %q, want busybox:1.36", res.Image)
+		}
+		var cj batchv1.CronJob
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "cron"}, &cj); err != nil {
+			t.Fatalf("expected CronJob to be applied: %v", err)
+		}
+	})
+
+	t.Run("Job stays deploying until Complete condition is True", func(t *testing.T) {
+		inst := &v1alpha1.Instance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "migrate",
+				Namespace: "demo-prod",
+				UID:       types.UID("inst-uid-job"),
+			},
+			Spec: v1alpha1.InstanceSpec{Component: "migrate"},
+		}
+		comp := &v1alpha1.Component{
+			ObjectMeta: metav1.ObjectMeta{Name: "migrate", Namespace: "demo"},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&batchv1.Job{}).WithObjects(inst).Build()
+
+		jobYAML := `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: busybox:1.36
+`
+		reconcileJob := func() *ReconcileResult {
+			t.Helper()
+			res, err := Reconcile(context.Background(), ReconcileArgs{
+				Client:      c,
+				APIReader:   c,
+				Scheme:      scheme,
+				RESTMapper:  mapper,
+				Instance:    inst,
+				Component:   comp,
+				Environment: "prod",
+				Project:     "demo",
+				Plugin:      "demo",
+				InlineName:  "migrate",
+				InlineYAML:  jobYAML,
+			})
+			if err != nil {
+				t.Fatalf("Reconcile Job: %v", err)
+			}
+			return res
+		}
+
+		// Initial apply: empty status -> Deploying.
+		res := reconcileJob()
+		if res.Available || res.AvailReason != v1alpha1.ReasonDeploying {
+			t.Fatalf("initial Job Available=(%v, %q, %q), want (false, %q)", res.Available, res.AvailReason, res.AvailMessage, v1alpha1.ReasonDeploying)
+		}
+		if res.Image != "busybox:1.36" {
+			t.Errorf("Image = %q, want busybox:1.36", res.Image)
+		}
+
+		// Update Job status to running -> still Deploying.
+		var job batchv1.Job
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "migrate"}, &job); err != nil {
+			t.Fatalf("get Job: %v", err)
+		}
+		job.Status = batchv1.JobStatus{Active: 1}
+		if err := c.Status().Update(context.Background(), &job); err != nil {
+			t.Fatalf("update Job status running: %v", err)
+		}
+		res = reconcileJob()
+		if res.Available || !strings.Contains(res.AvailMessage, "job running") {
+			t.Fatalf("running Job Available=(%v, %q, %q), want (false, contains 'job running')", res.Available, res.AvailReason, res.AvailMessage)
+		}
+
+		// Update Job status to Failed -> still Deploying (not Available).
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "migrate"}, &job); err != nil {
+			t.Fatalf("get Job: %v", err)
+		}
+		job.Status = batchv1.JobStatus{
+			Failed: 1,
+			Conditions: []batchv1.JobCondition{{
+				Type:    batchv1.JobFailed,
+				Status:  corev1.ConditionTrue,
+				Reason:  "BackoffLimitExceeded",
+				Message: "backoff limit reached",
+			}},
+		}
+		if err := c.Status().Update(context.Background(), &job); err != nil {
+			t.Fatalf("update Job status failed: %v", err)
+		}
+		res = reconcileJob()
+		if res.Available || !strings.Contains(res.AvailMessage, "backoff limit reached") {
+			t.Fatalf("failed Job Available=(%v, %q, %q), want (false, contains 'backoff limit reached')", res.Available, res.AvailReason, res.AvailMessage)
+		}
+
+		// Update Job status to Complete -> Available.
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "demo-prod", Name: "migrate"}, &job); err != nil {
+			t.Fatalf("get Job: %v", err)
+		}
+		job.Status = batchv1.JobStatus{
+			Succeeded: 1,
+			Conditions: []batchv1.JobCondition{{
+				Type:   batchv1.JobComplete,
+				Status: corev1.ConditionTrue,
+			}},
+		}
+		if err := c.Status().Update(context.Background(), &job); err != nil {
+			t.Fatalf("update Job status complete: %v", err)
+		}
+		res = reconcileJob()
+		if !res.Available || res.AvailReason != v1alpha1.ReasonAvailable {
+			t.Fatalf("complete Job Available=(%v, %q, %q), want (true, %q)", res.Available, res.AvailReason, res.AvailMessage, v1alpha1.ReasonAvailable)
+		}
+	})
 }
