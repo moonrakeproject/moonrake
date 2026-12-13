@@ -329,15 +329,7 @@ func (s *StateStore) ListComponents(ctx context.Context) ([]spec.Component, erro
 
 // GetWebhookSecret reads ref.Key from the project-scoped Secret ref.Name.
 func (s *StateStore) GetWebhookSecret(ctx context.Context, project string, ref spec.SecretKeyRef) ([]byte, error) {
-	sec, err := s.State.Secrets().Get(ctx, project, "", ref.Name)
-	if err != nil {
-		return nil, err
-	}
-	val, ok := sec.Data[ref.Key]
-	if !ok || len(val) == 0 {
-		return nil, driver.ErrNotFound
-	}
-	return val, nil
+	return s.State.SystemSecrets().GetWebhookSecret(ctx, project, ref)
 }
 
 // ListComponentInstances lists every Instance of component across all

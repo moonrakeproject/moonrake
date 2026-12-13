@@ -79,6 +79,7 @@ const (
 	ConditionAPICompatible       = "ApiCompatible"
 	ConditionPermissionsApproved = "PermissionsApproved"
 	ConditionDependentsClear     = "DependentsClear"
+	ConditionSecretsReady        = "SecretsReady"
 )
 
 // Condition reports a single status condition on a Moonrake resource.
@@ -108,10 +109,35 @@ type ComponentRef struct {
 	Output ComponentOutput `json:"output"`
 }
 
-// SecretKeyRef points at a single key inside a named Secret.
+// SecretKeyRef points at a single key in a scoped secret store or a named
+// external/plugin Secret (for example <component>-outputs).
 type SecretKeyRef struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
+	Key   string `json:"key"`
+	Name  string `json:"name,omitempty"`
+	Scope string `json:"scope,omitempty"`
+	Store string `json:"store,omitempty"`
+}
+
+// SecretKeyMeta describes one secret key without exposing its value.
+type SecretKeyMeta struct {
+	Key       string    `json:"key"`
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+}
+
+// SealingKey is the public half of a store's asymmetric sealing keypair.
+type SealingKey struct {
+	KeyID     string `json:"keyId"`
+	Algorithm string `json:"algorithm"`
+	PublicKey string `json:"publicKey"`
+}
+
+// SecretStoreConfig identifies a configured secret backend passed to runtime binders.
+type SecretStoreConfig struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	Delivery string `json:"delivery,omitempty"`
+	Writable bool   `json:"writable,omitempty"`
+	Config   []byte `json:"config,omitempty"`
 }
 
 // EnvVarSource reads an environment variable from another Component or a Secret.

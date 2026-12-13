@@ -34,6 +34,8 @@ type State interface {
 	Changesets() ChangesetStore
 
 	Secrets() SecretStore
+	SecretStores() SecretStoreConfigStore
+	SystemSecrets() SystemSecretStore
 	Registries() RegistryStore
 	Access() Authorizer
 }
@@ -107,27 +109,15 @@ type TaskStore interface {
 type ChangesetStore interface {
 	Get(ctx context.Context, project, env string) (spec.Changeset, error)
 	// Upsert creates or updates the pending Changeset for an environment.
-	// stagedSecrets maps <secretName> -> map[key]value:
-	//   - If stagedSecrets == nil, any existing companion Secret is left untouched.
-	//   - If stagedSecrets is non-nil (including an empty map), the companion Secret
-	//     is synced to contain ONLY keys present in stagedSecrets (and deleted if empty).
-	Upsert(ctx context.Context, changeset spec.Changeset, stagedSecrets map[string]map[string]string) (spec.Changeset, error)
-	GetStagedSecrets(ctx context.Context, project, env string) (map[string]map[string]string, error)
+	// stagedSecrets maps <entryID> -> sealedCiphertext:
+	//   - If stagedSecrets == nil, any existing companion sealed ConfigMap is left untouched.
+	//   - If stagedSecrets is non-nil (including an empty map), the companion
+	//     ConfigMap is synced to contain ONLY entries present in stagedSecrets
+	//     (and deleted if empty).
+	Upsert(ctx context.Context, changeset spec.Changeset, stagedSecrets map[string]string) (spec.Changeset, error)
+	GetStagedSecrets(ctx context.Context, project, env string) (map[string]string, error)
 	Delete(ctx context.Context, project, env string) error
 	Watch(ctx context.Context, project, env string) (<-chan WatchEvent[spec.Changeset], error)
-}
-
-// SecretStore manages environment secrets, resolved component outputs, plugin
-// shared tokens, and platform system secrets.
-type SecretStore interface {
-	Get(ctx context.Context, project, env, name string) (spec.Secret, error)
-	List(ctx context.Context, project, env string) ([]spec.Secret, error)
-	Upsert(ctx context.Context, secret spec.Secret) (spec.Secret, error)
-	Delete(ctx context.Context, project, env, name string) error
-
-	GetComponentOutputs(ctx context.Context, project, env, component string) (map[string][]byte, error)
-	GetPluginToken(ctx context.Context, plugin string) (string, error)
-	LoadOrCreateSystemSecret(ctx context.Context, name string, generate func() (map[string][]byte, error)) (map[string][]byte, error)
 }
 
 // RegistryStore manages cluster-shared and project-scoped container registry credentials.

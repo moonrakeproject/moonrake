@@ -13,6 +13,8 @@ const (
 	ScopeCluster     ScopeLevel = "cluster"
 	ScopeProject     ScopeLevel = "project"
 	ScopeEnvironment ScopeLevel = "environment"
+	ScopeInstance    ScopeLevel = "instance"
+	ScopeStore       ScopeLevel = "store"
 )
 
 // Scope identifies the cluster, project, or environment a permission check or

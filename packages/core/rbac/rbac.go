@@ -76,9 +76,14 @@ const (
 	ActionAccessRead     = "access.read"
 	ActionAccessManage   = "access.manage"
 	ActionAccessCreate   = "access.create"
-	ActionAccessDelete   = "access.delete"
-	ActionSettingsRead   = "settings.read"
-	ActionSettingsManage = "settings.manage"
+	ActionAccessDelete       = "access.delete"
+	ActionSettingsRead       = "settings.read"
+	ActionSettingsManage     = "settings.manage"
+	ActionSecretStoresRead   = "secretstores.read"
+	ActionSecretStoresCreate = "secretstores.create"
+	ActionSecretStoresUpdate = "secretstores.update"
+	ActionSecretStoresDelete = "secretstores.delete"
+	ActionSecretStoresManage = "secretstores.manage"
 )
 
 const pluginActionPrefix = "plugin."
@@ -143,8 +148,13 @@ var actionMinRole = map[string]Role{
 	ActionAccessManage:   RoleAdmin,
 	ActionAccessCreate:   RoleAdmin,
 	ActionAccessDelete:   RoleAdmin,
-	ActionSettingsRead:   RoleAdmin,
-	ActionSettingsManage: RoleAdmin,
+	ActionSettingsRead:       RoleAdmin,
+	ActionSettingsManage:     RoleAdmin,
+	ActionSecretStoresRead:   RoleAdmin,
+	ActionSecretStoresCreate: RoleAdmin,
+	ActionSecretStoresUpdate: RoleAdmin,
+	ActionSecretStoresDelete: RoleAdmin,
+	ActionSecretStoresManage: RoleAdmin,
 }
 
 // IsValidRole reports whether role is one of the 4 canonical Moonrake roles.

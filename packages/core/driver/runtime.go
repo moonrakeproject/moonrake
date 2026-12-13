@@ -40,3 +40,9 @@ type RuntimeSettings interface {
 	UpdateAuthSettings(ctx context.Context, cfg spec.RuntimeAuthSettings) error
 	TestAuthSettings(ctx context.Context, opts spec.RuntimeAuthTestOptions) (spec.RuntimeAuthTestResult, error)
 }
+
+// RuntimeSecretStoreProviders is an optional interface a Runtime may implement
+// to advertise which SecretStore providers are supported on the active runtime.
+type RuntimeSecretStoreProviders interface {
+	SecretStoreProviders(ctx context.Context) []spec.SecretStoreProviderSummary
+}
