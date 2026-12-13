@@ -57,7 +57,7 @@ rules:
     resources: [projects, instances]
     verbs: [update, patch]
   - apiGroups: [""]
-    resources: [secrets]
+    resources: [secrets, configmaps]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -72,7 +72,7 @@ rules:
     resources: [projects]
     verbs: [create, delete]
   - apiGroups: [moonrake.io]
-    resources: [plugins]
+    resources: [plugins, secretstores]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, rolebindings, clusterrolebindings]

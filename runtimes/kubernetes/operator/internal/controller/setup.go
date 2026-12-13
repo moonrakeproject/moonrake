@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -12,11 +13,13 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	settingsschema "github.com/moonrakeproject/moonrake/packages/core/schema"
 	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/k8sbackend"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/secrets"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
@@ -106,8 +109,43 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 	if err := (&ProjectReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("project controller: %w", err)
 	}
-	if err := (&EnvironmentReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&EnvironmentReconciler{
+		Client:            mgr.GetClient(),
+		OperatorNamespace: opts.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("environment controller: %w", err)
+	}
+
+	keyMgr := &secrets.KeyManager{
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		OperatorNamespace: opts.OperatorNamespace,
+	}
+	if opts.OperatorNamespace != "" {
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			if _, err := keyMgr.Ensure(ctx); err != nil {
+				// In envtest, the operator namespace may be created after Start;
+				// SecretVaultReconciler will lazily bootstrap on first reconcile.
+				ctrl.LoggerFrom(ctx).Info("deferred sealing keypair bootstrap", "error", err.Error())
+			}
+			return nil
+		})); err != nil {
+			return fmt.Errorf("sealing key bootstrap runnable: %w", err)
+		}
+	}
+	if err := (&SecretVaultReconciler{
+		Client:     mgr.GetClient(),
+		KeyManager: keyMgr,
+		Recorder:   mgr.GetEventRecorder("moonrake-operator"),
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("secret vault controller: %w", err)
+	}
+	if err := (&SecretStoreReconciler{
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		OperatorNamespace: opts.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("secret store controller: %w", err)
 	}
 	if err := (&ComponentReconciler{
 		Client:            mgr.GetClient(),
@@ -133,13 +171,14 @@ func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 		return fmt.Errorf("discover gateway api: %w", err)
 	}
 	instances := &InstanceReconciler{
-		Client:     mgr.GetClient(),
-		APIReader:  mgr.GetAPIReader(),
-		Resolver:   resolver,
-		Puller:     puller,
-		Validator:  validator,
-		Options:    opts,
-		gatewayAPI: err == nil,
+		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
+		Resolver:      resolver,
+		Puller:        puller,
+		Validator:     validator,
+		SecretsBinder: &secrets.KubernetesBinder{Client: mgr.GetClient()},
+		Options:       opts,
+		gatewayAPI:    err == nil,
 	}
 	if err := instances.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("instance controller: %w", err)

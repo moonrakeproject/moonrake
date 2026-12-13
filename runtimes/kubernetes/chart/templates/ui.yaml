@@ -34,7 +34,7 @@ metadata:
     {{- include "moonrake.ui.labels" . | nindent 4 }}
 rules:
   - apiGroups: [moonrake.io]
-    resources: [projects, environments, components, instances, plugins]
+    resources: [projects, environments, components, instances, plugins, secretstores]
     verbs: [get, list, watch]
   - apiGroups: [moonrake.io]
     resources: [tasks]
@@ -88,7 +88,7 @@ rules:
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [moonrake-settings]
+    resourceNames: [moonrake-settings, moonrake-secret-sealing-pub]
     verbs: [get, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

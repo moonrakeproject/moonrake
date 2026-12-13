@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/secrets"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
@@ -28,13 +30,15 @@ import (
 // moonrake.io/owner-uid annotation instead of an owner reference.
 type EnvironmentReconciler struct {
 	client.Client
+	OperatorNamespace string
 }
 
 // +kubebuilder:rbac:groups=moonrake.io,resources=environments,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=environments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=moonrake.io,resources=environments/finalizers,verbs=update
+// +kubebuilder:rbac:groups=moonrake.io,resources=secretstores,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile ensures the Environment's namespace and variables Secret, and
 // deletes the namespace when the Environment is deleted.
@@ -107,6 +111,13 @@ func (r *EnvironmentReconciler) reconcile(ctx context.Context, env *v1alpha1.Env
 		WithData(mergeVariables(project.Spec.Variables, env.Spec.Variables))
 	if err := r.Apply(ctx, secretApply, client.FieldOwner(v1alpha1.FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("apply variables secret: %w", err)
+	}
+
+	if err := r.mirrorProjectSecrets(ctx, projectName, env.Name, name, labels); err != nil {
+		return fmt.Errorf("mirror project secrets: %w", err)
+	}
+	if err := r.mirrorSharedSecretStores(ctx, &project, env, name, labels); err != nil {
+		return fmt.Errorf("mirror shared secret stores: %w", err)
 	}
 
 	status.Namespace = name
@@ -184,13 +195,171 @@ func mergeVariables(lists ...[]v1alpha1.EnvVar) map[string][]byte {
 	return data
 }
 
+// mirrorProjectSecrets mirrors the Project's unsealed moonrake-project-secrets
+// Secret into the Environment's namespace so Pods can bind Project keys via
+// native same-namespace secretKeyRef without per-instance duplication.
+func (r *EnvironmentReconciler) mirrorProjectSecrets(ctx context.Context, project, envName, envNS string, envLabels map[string]string) error {
+	var src corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{Namespace: project, Name: v1alpha1.ProjectSecretsSecret}, &src)
+	if apierrors.IsNotFound(err) || (err == nil && len(src.Data) == 0) {
+		var dst corev1.Secret
+		if getErr := r.Get(ctx, client.ObjectKey{Namespace: envNS, Name: v1alpha1.ProjectSecretsSecret}, &dst); getErr == nil {
+			if dst.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue {
+				return client.IgnoreNotFound(r.Delete(ctx, &dst))
+			}
+		} else if !apierrors.IsNotFound(getErr) {
+			return getErr
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if src.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
+		return nil
+	}
+	mirrorLabels := make(map[string]string, len(envLabels)+2)
+	for k, v := range envLabels {
+		mirrorLabels[k] = v
+	}
+	mirrorLabels[v1alpha1.LabelSecretScope] = "project"
+	mirrorLabels[v1alpha1.LabelSecretStore] = "default"
+	_ = envName
+
+	mirrorApply := corev1ac.Secret(v1alpha1.ProjectSecretsSecret, envNS).
+		WithLabels(mirrorLabels).
+		WithType(corev1.SecretTypeOpaque).
+		WithData(src.Data)
+	return r.Apply(ctx, mirrorApply, client.FieldOwner(v1alpha1.FieldManager), client.ForceOwnership)
+}
+
+// mirrorSharedSecretStores mirrors every cluster-scoped SecretStore matching
+// (project, env) from OperatorNamespace into envNS and removes any stale
+// mirrors whose access was revoked or whose source Secret was deleted.
+func (r *EnvironmentReconciler) mirrorSharedSecretStores(
+	ctx context.Context,
+	project *v1alpha1.Project,
+	env *v1alpha1.Environment,
+	envNS string,
+	envLabels map[string]string,
+) error {
+	if r.OperatorNamespace == "" {
+		return nil
+	}
+	var stores v1alpha1.SecretStoreList
+	if err := r.List(ctx, &stores); err != nil {
+		return err
+	}
+
+	wantActive := map[string]struct{}{}
+	for i := range stores.Items {
+		st := &stores.Items[i]
+		if !st.DeletionTimestamp.IsZero() || st.Spec.Provider != secrets.ProviderKubernetes {
+			continue
+		}
+		if !toSpecSecretStoreAccess(st.Spec.Access).MatchesEnvironment(project.Name, project.Labels, env.Labels) {
+			continue
+		}
+
+		secretName := v1alpha1.StoreSecretsSecret(st.Name)
+		var src corev1.Secret
+		err := r.Get(ctx, client.ObjectKey{Namespace: r.OperatorNamespace, Name: secretName}, &src)
+		if apierrors.IsNotFound(err) || (err == nil && len(src.Data) == 0) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if src.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
+			continue
+		}
+
+		mirrorLabels := make(map[string]string, len(envLabels)+2)
+		for k, v := range envLabels {
+			mirrorLabels[k] = v
+		}
+		mirrorLabels[v1alpha1.LabelSecretScope] = "store"
+		mirrorLabels[v1alpha1.LabelSecretStore] = st.Name
+
+		mirrorApply := corev1ac.Secret(secretName, envNS).
+			WithLabels(mirrorLabels).
+			WithType(corev1.SecretTypeOpaque).
+			WithData(src.Data)
+		if err := r.Apply(ctx, mirrorApply, client.FieldOwner(v1alpha1.FieldManager), client.ForceOwnership); err != nil {
+			return err
+		}
+		wantActive[st.Name] = struct{}{}
+	}
+
+	var existing corev1.SecretList
+	if err := r.List(ctx, &existing, client.InNamespace(envNS), client.MatchingLabels{
+		v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
+		v1alpha1.LabelSecretScope: "store",
+	}); err != nil {
+		return err
+	}
+	for i := range existing.Items {
+		sec := &existing.Items[i]
+		storeName := sec.Labels[v1alpha1.LabelSecretStore]
+		if _, ok := wantActive[storeName]; ok {
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Delete(ctx, sec)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *EnvironmentReconciler) enqueueAllEnvironments(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list v1alpha1.EnvironmentList
+	if err := r.List(ctx, &list); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "list environments for shared secret store update")
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
 // SetupWithManager registers the reconciler. Changes to an Environment's
-// namespace or variables Secret requeue it, and Project changes requeue all
-// the Project's Environments so variables stay current.
+// namespace, variables Secret, mirrored Project secrets, or matching shared
+// SecretStores requeue it, and Project / Project secret changes requeue all
+// the Project's Environments.
 func (r *EnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	byLabels := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		if secret, ok := obj.(*corev1.Secret); ok && secret.Name != v1alpha1.EnvironmentVariablesSecret {
-			return nil
+	byLabels := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		if secret, ok := obj.(*corev1.Secret); ok {
+			// Source Project secrets live in <project> (no environment label) and
+			// must fan out to every Environment of that Project.
+			if secret.Name == v1alpha1.ProjectSecretsSecret && secret.Labels[v1alpha1.LabelEnvironment] == "" {
+				envs, err := environmentsOf(ctx, r, secret.Namespace)
+				if err != nil {
+					ctrl.LoggerFrom(ctx).Error(err, "list environments for project secrets", "project", secret.Namespace)
+					return nil
+				}
+				reqs := make([]reconcile.Request, 0, len(envs))
+				for _, env := range envs {
+					reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&env)})
+				}
+				return reqs
+			}
+			// Source shared SecretStore unsealed Secrets live in OperatorNamespace
+			// (no environment label) and fan out to all Environments.
+			if r.OperatorNamespace != "" && secret.Namespace == r.OperatorNamespace &&
+				secret.Labels[v1alpha1.LabelEnvironment] == "" &&
+				strings.HasPrefix(secret.Name, v1alpha1.StoreSecretsPrefix) &&
+				strings.HasSuffix(secret.Name, v1alpha1.StoreSecretsSuffix) {
+				return r.enqueueAllEnvironments(ctx, obj)
+			}
+			isStoreMirror := strings.HasPrefix(secret.Name, v1alpha1.StoreSecretsPrefix) &&
+				strings.HasSuffix(secret.Name, v1alpha1.StoreSecretsSuffix)
+			if secret.Name != v1alpha1.EnvironmentVariablesSecret &&
+				secret.Name != v1alpha1.ProjectSecretsSecret &&
+				!isStoreMirror {
+				return nil
+			}
 		}
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: obj.GetLabels()}}
 		key, ok := environmentForNamespace(ns)
@@ -203,6 +372,7 @@ func (r *EnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Environment{}).
 		Watches(&corev1.Namespace{}, byLabels).
 		Watches(&corev1.Secret{}, byLabels).
+		Watches(&v1alpha1.SecretStore{}, handler.EnqueueRequestsFromMapFunc(r.enqueueAllEnvironments)).
 		Watches(&v1alpha1.Project{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				envs, err := environmentsOf(ctx, r, obj.GetName())

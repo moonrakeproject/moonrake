@@ -29,6 +29,7 @@ import (
 	"github.com/moonrakeproject/moonrake/packages/core/oci"
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
 	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/k8sbackend"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/secrets"
 	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/workload"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
@@ -467,14 +468,20 @@ func (r *InstanceReconciler) reconcilePlugin(
 		return ctrl.Result{}, nil
 	}
 
-	extraEnv, waiting, err := r.resolvedWorkloadEnv(ctx, inst, comp)
+	extraEnv, secretAtt, waitReason, waiting, err := r.resolvedWorkloadEnv(ctx, inst, comp, project, env.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if waiting != "" {
-		st.wait(v1alpha1.ReasonDependencyNotReady, waiting)
+		if waitReason == "" {
+			waitReason = v1alpha1.ReasonDependencyNotReady
+		} else {
+			st.secretsReady(false, waitReason, waiting)
+		}
+		st.wait(waitReason, waiting)
 		return ctrl.Result{}, nil
 	}
+	st.secretsReady(true, v1alpha1.ReasonReconciled, "")
 
 	effectiveOutputs := resolved.componentType.EffectiveOutputs(selectedProv)
 
@@ -584,21 +591,22 @@ func (r *InstanceReconciler) reconcilePlugin(
 
 	default:
 		res, wErr := workload.Reconcile(ctx, workload.ReconcileArgs{
-			Client:        r.Client,
-			APIReader:     r.APIReader,
-			Scheme:        r.Scheme(),
-			Instance:      inst,
-			Component:     comp,
-			Environment:   env.Name,
-			Project:       project,
-			Plugin:        comp.Spec.Plugin,
-			Spec:          *selectedProv.Workload,
-			Outputs:       effectiveOutputs,
-			Settings:      resolvedSettings,
-			ExtraEnv:      extraEnv,
-			VariablesHash: varsHash,
-			GatewayAPI:    r.gatewayAPI,
-			Gateway:       gwCfg,
+			Client:         r.Client,
+			APIReader:      r.APIReader,
+			Scheme:         r.Scheme(),
+			Instance:       inst,
+			Component:      comp,
+			Environment:    env.Name,
+			Project:        project,
+			Plugin:         comp.Spec.Plugin,
+			Spec:           *selectedProv.Workload,
+			Outputs:        effectiveOutputs,
+			Settings:       resolvedSettings,
+			ExtraEnv:       extraEnv,
+			VariablesHash:  varsHash,
+			PodAnnotations: secretAtt.PodAnnotations,
+			GatewayAPI:     r.gatewayAPI,
+			Gateway:        gwCfg,
 		})
 		if wErr != nil {
 			st.fail(v1alpha1.ReasonRolloutFailed, wErr.Error())
@@ -1073,19 +1081,42 @@ func (r *InstanceReconciler) resolvedWorkloadEnv(
 	ctx context.Context,
 	inst *v1alpha1.Instance,
 	comp *v1alpha1.Component,
-) (vars []corev1.EnvVar, waiting string, err error) {
+	project, envName string,
+) (vars []corev1.EnvVar, att secrets.PodAttachment, waitReason string, waiting string, err error) {
 	merged := mergeEnv(comp.Spec.Env, inst.Spec.Env)
-	vars = make([]corev1.EnvVar, 0, len(merged))
+	target := instanceSecretTarget(inst, project, envName)
+	sharedStores, err := r.matchingSharedStores(ctx, project, envName)
+	if err != nil {
+		return nil, secrets.PodAttachment{}, "", "", err
+	}
+	bindings, err := secrets.ResolveBindings(ctx, r.Client, target, merged, sharedStores...)
+	if err != nil {
+		if reason := secretErrorReason(err); reason != "" {
+			return nil, secrets.PodAttachment{}, reason, err.Error(), nil
+		}
+		return nil, secrets.PodAttachment{}, "", "", err
+	}
+	att, err = r.secretsBinder().Bind(ctx, secrets.DefaultStoreConfig(), target, bindings)
+	if err != nil {
+		return nil, secrets.PodAttachment{}, "", "", err
+	}
+	secretEnvByName := make(map[string]corev1.EnvVar, len(att.CoreEnv))
+	for _, ev := range att.CoreEnv {
+		secretEnvByName[ev.Name] = ev
+	}
+	emitted := make(map[string]struct{}, len(merged))
+
+	vars = make([]corev1.EnvVar, 0, len(merged)+len(att.CoreEnv))
 	for _, v := range merged {
 		switch {
 		case v.Value != nil:
 			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
 				out, err := r.lookupComponentOutput(ctx, inst.Namespace, m[1], m[2])
 				if err != nil {
-					return nil, "", err
+					return nil, secrets.PodAttachment{}, "", "", err
 				}
 				if !out.found {
-					return nil, fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
+					return nil, secrets.PodAttachment{}, "", fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
 				}
 				if out.sensitive {
 					vars = append(vars, corev1.EnvVar{
@@ -1097,39 +1128,37 @@ func (r *InstanceReconciler) resolvedWorkloadEnv(
 							},
 						},
 					})
+					emitted[v.Name] = struct{}{}
 					continue
 				}
 				vars = append(vars, corev1.EnvVar{Name: v.Name, Value: out.value})
+				emitted[v.Name] = struct{}{}
 				continue
 			}
 			resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
 			if err != nil {
-				return nil, "", err
+				return nil, secrets.PodAttachment{}, "", "", err
 			}
 			if waitMsg != "" {
-				return nil, fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
+				return nil, secrets.PodAttachment{}, "", fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
 			}
 			vars = append(vars, corev1.EnvVar{Name: v.Name, Value: resolved})
+			emitted[v.Name] = struct{}{}
 
 		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
-			vars = append(vars, corev1.EnvVar{
-				Name: v.Name,
-				ValueFrom: &corev1.EnvVarSource{
-					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: v.ValueFrom.SecretRef.Name},
-						Key:                  v.ValueFrom.SecretRef.Key,
-					},
-				},
-			})
+			if bound, ok := secretEnvByName[v.Name]; ok {
+				vars = append(vars, bound)
+				emitted[v.Name] = struct{}{}
+			}
 
 		case v.ValueFrom != nil && v.ValueFrom.ComponentRef != nil:
 			ref := v.ValueFrom.ComponentRef
 			out, err := r.lookupComponentOutput(ctx, inst.Namespace, ref.Name, string(ref.Output))
 			if err != nil {
-				return nil, "", err
+				return nil, secrets.PodAttachment{}, "", "", err
 			}
 			if !out.found {
-				return nil, fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
+				return nil, secrets.PodAttachment{}, "", fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
 			}
 			if out.sensitive {
 				vars = append(vars, corev1.EnvVar{
@@ -1141,12 +1170,20 @@ func (r *InstanceReconciler) resolvedWorkloadEnv(
 						},
 					},
 				})
+				emitted[v.Name] = struct{}{}
 				continue
 			}
 			vars = append(vars, corev1.EnvVar{Name: v.Name, Value: out.value})
+			emitted[v.Name] = struct{}{}
 		}
 	}
-	return vars, "", nil
+	for _, ev := range att.CoreEnv {
+		if _, already := emitted[ev.Name]; already {
+			continue
+		}
+		vars = append(vars, ev)
+	}
+	return vars, att, "", "", nil
 }
 
 // reconcilePluginComponent validates and migrates a plugin-backed Component's

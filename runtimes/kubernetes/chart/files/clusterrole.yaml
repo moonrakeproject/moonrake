@@ -109,10 +109,17 @@ rules:
 - apiGroups:
   - moonrake.io
   resources:
+  - '*'
+  verbs:
+  - execute
+- apiGroups:
+  - moonrake.io
+  resources:
   - components
   - environments
   - plugins
   - projects
+  - secretstores
   - tasks
   verbs:
   - get
@@ -138,6 +145,7 @@ rules:
   - instances/status
   - plugins/status
   - projects/status
+  - secretstores/status
   - tasks/status
   verbs:
   - get
@@ -155,12 +163,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - moonrake.io
-  resources:
-  - '*'
-  verbs:
-  - execute
 - apiGroups:
   - networking.k8s.io
   resources:

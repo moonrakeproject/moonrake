@@ -34,6 +34,11 @@ func (s *instanceStatus) source(ok bool, reason, message string) {
 	s.set(v1alpha1.ConditionSourceReady, ok, reason, message)
 }
 
+// secretsReady sets SecretsReady.
+func (s *instanceStatus) secretsReady(ok bool, reason, message string) {
+	s.set(v1alpha1.ConditionSecretsReady, ok, reason, message)
+}
+
 func (s *instanceStatus) sourceReady() bool {
 	return meta.IsStatusConditionTrue(s.Conditions, v1alpha1.ConditionSourceReady)
 }

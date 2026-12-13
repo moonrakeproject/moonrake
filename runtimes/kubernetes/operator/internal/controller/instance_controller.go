@@ -23,6 +23,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/moonrakeproject/moonrake/packages/core/schema"
+	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/secrets"
 	"github.com/moonrakeproject/moonrake/runtimes/kubernetes/operator/internal/workload"
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
@@ -42,10 +43,11 @@ type DigestResolver interface {
 type InstanceReconciler struct {
 	client.Client
 	// APIReader reads user Secrets, which are not cached.
-	APIReader client.Reader
-	Resolver  DigestResolver
-	Puller    PluginPuller
-	Validator *schema.Validator
+	APIReader     client.Reader
+	Resolver      DigestResolver
+	Puller        PluginPuller
+	Validator     *schema.Validator
+	SecretsBinder secrets.Binder
 	Options
 	// gatewayAPI is true when the cluster has the Gateway API CRDs.
 	gatewayAPI bool
@@ -140,23 +142,30 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
 
-	// 2. Resolve env.
-	envVars, waiting, err := r.containerEnv(ctx, inst, &comp)
+	// 2. Resolve env and scoped secrets.
+	envVars, secretAtt, waitReason, waiting, err := r.containerEnv(ctx, inst, &comp, project, env.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if waiting != "" {
-		st.wait(v1alpha1.ReasonDependencyNotReady, waiting)
+		if waitReason == "" {
+			waitReason = v1alpha1.ReasonDependencyNotReady
+		} else {
+			st.secretsReady(false, waitReason, waiting)
+		}
+		st.wait(waitReason, waiting)
 		return ctrl.Result{}, nil
 	}
+	st.secretsReady(true, v1alpha1.ReasonReconciled, "")
 
 	// 3. Deploy.
 	w := appWorkload{
-		instance:    inst,
-		component:   &comp,
-		environment: env.Name,
-		image:       st.Image,
-		env:         envVars,
+		instance:         inst,
+		component:        &comp,
+		environment:      env.Name,
+		image:            st.Image,
+		env:              envVars,
+		secretAttachment: secretAtt,
 	}
 	if w.variablesHash, err = r.variablesHash(ctx, inst.Namespace); err != nil {
 		return ctrl.Result{}, err
@@ -216,6 +225,9 @@ func (r *InstanceReconciler) reconcile(ctx context.Context, inst *v1alpha1.Insta
 	if !st.sourceReady() {
 		// Keep running the last good image and retry the registry.
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
+	}
+	if secretAtt.RequeueAfter > 0 {
+		return ctrl.Result{RequeueAfter: secretAtt.RequeueAfter}, nil
 	}
 	return ctrl.Result{}, nil
 }
@@ -328,24 +340,120 @@ func (r *InstanceReconciler) resolve(ctx context.Context, inst *v1alpha1.Instanc
 	st.source(true, v1alpha1.ReasonResolved, fmt.Sprintf("%s:%s resolved to %s", image, tag, digest))
 }
 
-// containerEnv resolves the merged env. waiting is set when a componentRef or
-// ${{ <component>.<OUTPUT> }} reference points at an output that does not exist
-// yet. Sensitive outputs are emitted as secretKeyRef pointing at
-// <targetComponent>-outputs so secret values are never inlined in Pod specs.
-func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.Instance, comp *v1alpha1.Component) (
-	vars []*corev1ac.EnvVarApplyConfiguration, waiting string, err error,
+func (r *InstanceReconciler) secretsBinder() secrets.Binder {
+	if r.SecretsBinder != nil {
+		return r.SecretsBinder
+	}
+	return &secrets.KubernetesBinder{Client: r.Client}
+}
+
+func secretErrorReason(err error) string {
+	switch {
+	case errors.Is(err, secrets.ErrKeyNotFound):
+		return v1alpha1.ReasonSecretKeyNotFound
+	case errors.Is(err, secrets.ErrAccessDenied):
+		return v1alpha1.ReasonSecretAccessDenied
+	case errors.Is(err, secrets.ErrAmbiguousKey):
+		return v1alpha1.ReasonAmbiguousSecretKey
+	default:
+		return ""
+	}
+}
+
+func instanceSecretTarget(inst *v1alpha1.Instance, project, envName string) secrets.Target {
+	controller := true
+	blockOwnerDeletion := true
+	return secrets.Target{
+		Namespace:   inst.Namespace,
+		Project:     project,
+		Environment: envName,
+		Instance:    inst.Name,
+		OwnerRef: metav1.OwnerReference{
+			APIVersion:         v1alpha1.GroupVersion.String(),
+			Kind:               "Instance",
+			Name:               inst.Name,
+			UID:                inst.UID,
+			Controller:         &controller,
+			BlockOwnerDeletion: &blockOwnerDeletion,
+		},
+	}
+}
+
+func (r *InstanceReconciler) matchingSharedStores(ctx context.Context, projectName, envName string) ([]string, error) {
+	var project v1alpha1.Project
+	if err := r.Get(ctx, client.ObjectKey{Name: projectName}, &project); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var env v1alpha1.Environment
+	if err := r.Get(ctx, client.ObjectKey{Namespace: projectName, Name: envName}, &env); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var stores v1alpha1.SecretStoreList
+	if err := r.List(ctx, &stores); err != nil {
+		return nil, err
+	}
+	matched := make([]string, 0)
+	for i := range stores.Items {
+		st := &stores.Items[i]
+		if !st.DeletionTimestamp.IsZero() || st.Spec.Provider != secrets.ProviderKubernetes {
+			continue
+		}
+		if toSpecSecretStoreAccess(st.Spec.Access).MatchesEnvironment(project.Name, project.Labels, env.Labels) {
+			matched = append(matched, st.Name)
+		}
+	}
+	slices.Sort(matched)
+	return matched, nil
+}
+
+// containerEnv resolves the merged env and binds scoped secrets via SecretsBinder.
+// waiting is set when a componentRef, ${{ <component>.<OUTPUT> }}, or secretRef
+// cannot be resolved yet.
+func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.Instance, comp *v1alpha1.Component, project, envName string) (
+	vars []*corev1ac.EnvVarApplyConfiguration, att secrets.PodAttachment, waitReason string, waiting string, err error,
 ) {
-	for _, v := range mergeEnv(comp.Spec.Env, inst.Spec.Env) {
+	merged := mergeEnv(comp.Spec.Env, inst.Spec.Env)
+	target := instanceSecretTarget(inst, project, envName)
+	sharedStores, err := r.matchingSharedStores(ctx, project, envName)
+	if err != nil {
+		return nil, secrets.PodAttachment{}, "", "", err
+	}
+	bindings, err := secrets.ResolveBindings(ctx, r.Client, target, merged, sharedStores...)
+	if err != nil {
+		if reason := secretErrorReason(err); reason != "" {
+			return nil, secrets.PodAttachment{}, reason, err.Error(), nil
+		}
+		return nil, secrets.PodAttachment{}, "", "", err
+	}
+	att, err = r.secretsBinder().Bind(ctx, secrets.DefaultStoreConfig(), target, bindings)
+	if err != nil {
+		return nil, secrets.PodAttachment{}, "", "", err
+	}
+	secretEnvByName := make(map[string]*corev1ac.EnvVarApplyConfiguration, len(att.Env))
+	for _, ev := range att.Env {
+		if ev.Name != nil {
+			secretEnvByName[*ev.Name] = ev
+		}
+	}
+	emitted := make(map[string]struct{}, len(merged))
+
+	for _, v := range merged {
 		ev := corev1ac.EnvVar().WithName(v.Name)
 		switch {
 		case v.Value != nil:
 			if m := exactVarRefPattern.FindStringSubmatch(*v.Value); m != nil {
 				out, err := r.lookupComponentOutput(ctx, inst.Namespace, m[1], m[2])
 				if err != nil {
-					return nil, "", err
+					return nil, secrets.PodAttachment{}, "", "", err
 				}
 				if !out.found {
-					return nil, fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
+					return nil, secrets.PodAttachment{}, "", fmt.Sprintf("waiting for output %s of component %q for %s", m[2], m[1], v.Name), nil
 				}
 				if out.sensitive {
 					ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
@@ -356,24 +464,27 @@ func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.In
 			} else {
 				resolved, waitMsg, err := r.resolveStringRefs(ctx, inst.Namespace, *v.Value)
 				if err != nil {
-					return nil, "", err
+					return nil, secrets.PodAttachment{}, "", "", err
 				}
 				if waitMsg != "" {
-					return nil, fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
+					return nil, secrets.PodAttachment{}, "", fmt.Sprintf("%s for %s", waitMsg, v.Name), nil
 				}
 				ev.WithValue(resolved)
 			}
 		case v.ValueFrom != nil && v.ValueFrom.SecretRef != nil:
-			ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
-				corev1ac.SecretKeySelector().WithName(v.ValueFrom.SecretRef.Name).WithKey(v.ValueFrom.SecretRef.Key)))
+			if bound, ok := secretEnvByName[v.Name]; ok {
+				ev = bound
+			} else {
+				continue
+			}
 		case v.ValueFrom != nil && v.ValueFrom.ComponentRef != nil:
 			ref := v.ValueFrom.ComponentRef
 			out, err := r.lookupComponentOutput(ctx, inst.Namespace, ref.Name, string(ref.Output))
 			if err != nil {
-				return nil, "", err
+				return nil, secrets.PodAttachment{}, "", "", err
 			}
 			if !out.found {
-				return nil, fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
+				return nil, secrets.PodAttachment{}, "", fmt.Sprintf("waiting for output %s of component %q for %s", ref.Output, ref.Name, v.Name), nil
 			}
 			if out.sensitive {
 				ev.WithValueFrom(corev1ac.EnvVarSource().WithSecretKeyRef(
@@ -385,8 +496,19 @@ func (r *InstanceReconciler) containerEnv(ctx context.Context, inst *v1alpha1.In
 			continue
 		}
 		vars = append(vars, ev)
+		emitted[v.Name] = struct{}{}
 	}
-	return vars, "", nil
+	// Append auto-injected Instance-scoped secret bindings that were not explicitly declared.
+	for _, ev := range att.Env {
+		if ev.Name == nil {
+			continue
+		}
+		if _, already := emitted[*ev.Name]; already {
+			continue
+		}
+		vars = append(vars, ev)
+	}
+	return vars, att, "", "", nil
 }
 
 // variablesHash hashes the Environment's variables Secret, so pods roll
@@ -539,11 +661,36 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			})).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetName() != v1alpha1.EnvironmentVariablesSecret &&
-					!strings.HasSuffix(obj.GetName(), v1alpha1.OutputsSecretSuffix) {
+				name := obj.GetName()
+				if strings.HasPrefix(name, v1alpha1.InstanceSecretsPrefix) && strings.HasSuffix(name, v1alpha1.InstanceSecretsSuffix) {
+					instName := strings.TrimSuffix(strings.TrimPrefix(name, v1alpha1.InstanceSecretsPrefix), v1alpha1.InstanceSecretsSuffix)
+					if instName != "" {
+						return []reconcile.Request{{NamespacedName: client.ObjectKey{
+							Namespace: obj.GetNamespace(),
+							Name:      instName,
+						}}}
+					}
+				}
+				isStoreMirror := obj.GetLabels()[v1alpha1.LabelEnvironment] != "" &&
+					strings.HasPrefix(name, v1alpha1.StoreSecretsPrefix) &&
+					strings.HasSuffix(name, v1alpha1.StoreSecretsSuffix)
+				if name != v1alpha1.EnvironmentVariablesSecret &&
+					name != v1alpha1.EnvironmentSecretsSecret &&
+					name != v1alpha1.ProjectSecretsSecret &&
+					!isStoreMirror &&
+					!strings.HasSuffix(name, v1alpha1.OutputsSecretSuffix) {
 					return nil
 				}
 				return r.namespaceInstances(ctx, obj.GetNamespace())
+			})).
+		Watches(&v1alpha1.SecretStore{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, _ client.Object) []reconcile.Request {
+				var list v1alpha1.InstanceList
+				if err := r.List(ctx, &list); err != nil {
+					ctrl.LoggerFrom(ctx).Error(err, "list instances for secret store update")
+					return nil
+				}
+				return requests(list.Items)
 			})).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(
 			func(_ context.Context, obj client.Object) []reconcile.Request {
