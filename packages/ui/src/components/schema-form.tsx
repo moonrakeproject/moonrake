@@ -8,7 +8,7 @@ import {
   VariableIcon,
 } from "lucide-react";
 import type * as React from "react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { cn } from "../lib/utils";
 import { Button } from "./button";
 import { CodeEditor } from "./code-editor";
@@ -559,6 +559,7 @@ function SchemaForm({
   onReset,
   className,
 }: SchemaFormProps) {
+  const formId = useId();
   const [revealedSecrets, setRevealedSecrets] = useState<Set<string>>(
     () => new Set(),
   );
@@ -682,7 +683,7 @@ function SchemaForm({
                 isImmutableLocked ||
                 (isEnvOverrideMode && !isOverridden);
 
-              const inputId = `schema-field-${name}`;
+              const inputId = `${formId}-schema-field-${name}`;
 
               return (
                 <Field

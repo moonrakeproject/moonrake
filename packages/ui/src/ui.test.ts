@@ -191,6 +191,109 @@ describe("schemaForm helpers", () => {
     assert.ok(html.includes("disabled"));
     assert.ok(html.includes("Gi"));
   });
+
+  it("scopes field DOM ids per SchemaForm instance so side-by-side forms have no duplicate ids", () => {
+    const sharedSchema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        host: { type: "string", title: "Host" },
+        port: { type: "integer", title: "Port" },
+        secret: { type: "string", title: "Secret", writeOnly: true },
+        mode: { type: "string", title: "Mode", enum: ["fast", "safe"] },
+        tls: { type: "boolean", title: "TLS" },
+        confirm: { type: "boolean", title: "Confirm", widget: "checkbox" },
+        notes: { type: "string", title: "Notes", widget: "textarea" },
+      },
+    };
+    const fieldNames = Object.keys(sharedSchema.properties ?? {});
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        "div",
+        null,
+        React.createElement(SchemaForm, {
+          schema: sharedSchema,
+          values: { host: "db.local", port: 5432, mode: "safe", tls: true },
+          onChange: () => {},
+          scope: "component",
+          mode: "edit",
+        }),
+        React.createElement(SchemaForm, {
+          schema: sharedSchema,
+          values: { host: "db.prod" },
+          baseValues: { host: "db.local", port: 5432, mode: "safe", tls: true },
+          onChange: () => {},
+          scope: "environment",
+          mode: "edit",
+        }),
+      ),
+    );
+
+    const forms = html.match(/<form[\s\S]*?<\/form>/g) ?? [];
+    assert.equal(forms.length, 2);
+
+    const extractAttr = (markup: string, attr: "id" | "for"): string[] =>
+      Array.from(
+        markup.matchAll(new RegExp(`\\b${attr}="([^"]+)"`, "g")),
+        (match) => match[1] ?? "",
+      );
+
+    const allIds = extractAttr(html, "id");
+    assert.equal(allIds.length, fieldNames.length * 2);
+    assert.equal(
+      new Set(allIds).size,
+      allIds.length,
+      `expected unique DOM ids, got: ${allIds.join(", ")}`,
+    );
+
+    const form1Markup = forms[0] ?? "";
+    const form2Markup = forms[1] ?? "";
+    const form1Ids = extractAttr(form1Markup, "id");
+    const form2Ids = extractAttr(form2Markup, "id");
+    const form1Fors = extractAttr(form1Markup, "for");
+    const form2Fors = extractAttr(form2Markup, "for");
+
+    assert.equal(form1Ids.length, fieldNames.length);
+    assert.equal(form2Ids.length, fieldNames.length);
+
+    const form1IdSet = new Set(form1Ids);
+    const form2IdSet = new Set(form2Ids);
+
+    for (const id of form1Ids) {
+      assert.ok(
+        !form2IdSet.has(id),
+        `id ${id} must not be shared across forms`,
+      );
+    }
+
+    for (const fieldName of fieldNames) {
+      const suffix = `-schema-field-${fieldName}`;
+      const match1 = form1Ids.filter(
+        (id) => id.endsWith(suffix) && id.length > suffix.length,
+      );
+      const match2 = form2Ids.filter(
+        (id) => id.endsWith(suffix) && id.length > suffix.length,
+      );
+      assert.equal(match1.length, 1);
+      assert.equal(match2.length, 1);
+      assert.notEqual(match1[0], match2[0]);
+      assert.ok(form1Fors.includes(match1[0] ?? ""));
+      assert.ok(form2Fors.includes(match2[0] ?? ""));
+    }
+
+    for (const htmlFor of form1Fors) {
+      assert.ok(
+        form1IdSet.has(htmlFor),
+        `form 1 label for="${htmlFor}" should match a control id in form 1`,
+      );
+    }
+    for (const htmlFor of form2Fors) {
+      assert.ok(
+        form2IdSet.has(htmlFor),
+        `form 2 label for="${htmlFor}" should match a control id in form 2`,
+      );
+    }
+  });
 });
 
 describe("treeView, fileBrowser, logViewer, and chartUtils helpers", () => {
