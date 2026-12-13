@@ -36,6 +36,7 @@ export interface SetServerAuthArgs {
   config: CliConfig;
   serverUrl: string;
   auth: StoredAuth;
+  setCurrent?: boolean;
 }
 
 export interface ClearServerAuthArgs {
@@ -215,8 +216,10 @@ function setServerAuth(args: SetServerAuthArgs): CliConfig {
     url,
     auth: { ...args.auth },
   };
+  const nextCurrent =
+    args.setCurrent === false ? args.config.currentServer : url;
   return {
-    currentServer: url,
+    ...(nextCurrent ? { currentServer: nextCurrent } : {}),
     servers: {
       ...args.config.servers,
       [url]: updated,
