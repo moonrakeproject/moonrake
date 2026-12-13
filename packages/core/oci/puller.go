@@ -193,28 +193,7 @@ func (a *CachedArtifact) ReadRuntimeFile(runtimeName, relPath string) ([]byte, e
 		return nil, os.ErrNotExist
 	}
 
-	absDir, err := filepath.Abs(rtDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve runtime dir: %w", err)
-	}
-	target := filepath.Join(absDir, filepath.FromSlash(cleaned))
-	rel, err := filepath.Rel(absDir, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, fmt.Errorf("%w: %q escapes runtime bundle directory", ErrPathTraversal, relPath)
-	}
-
-	info, err := os.Lstat(target)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: symlinks are not allowed in runtime bundle", ErrPathTraversal)
-	}
-	if info.IsDir() {
-		return nil, os.ErrNotExist
-	}
-
-	return os.ReadFile(target)
+	return readFileInRoot(rtDir, cleaned)
 }
 
 // ReadUIFile safely reads a relative file path from the unpacked UI bundle,
@@ -245,28 +224,39 @@ func (a *CachedArtifact) ReadUIFile(relPath string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 
-	absUIDir, err := filepath.Abs(uiDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve ui dir: %w", err)
-	}
-	target := filepath.Join(absUIDir, filepath.FromSlash(cleaned))
-	rel, err := filepath.Rel(absUIDir, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, fmt.Errorf("%w: %q escapes ui bundle directory", ErrPathTraversal, relPath)
-	}
+	return readFileInRoot(uiDir, cleaned)
+}
 
-	info, err := os.Lstat(target)
+func readFileInRoot(dir, cleaned string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: symlinks are not allowed in ui bundle", ErrPathTraversal)
-	}
-	if info.IsDir() {
-		return nil, os.ErrNotExist
+	defer func() {
+		_ = root.Close()
+	}()
+
+	var sub string
+	parts := strings.Split(cleaned, "/")
+	for i, part := range parts {
+		if i == 0 {
+			sub = part
+		} else {
+			sub = filepath.Join(sub, part)
+		}
+		info, err := root.Lstat(sub)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: symlinks are not allowed in artifact bundle", ErrPathTraversal)
+		}
+		if i == len(parts)-1 && info.IsDir() {
+			return nil, os.ErrNotExist
+		}
 	}
 
-	return os.ReadFile(target)
+	return root.ReadFile(sub)
 }
 
 // Inspect resolves ref to an immutable digest, fetches only the plugin manifest
