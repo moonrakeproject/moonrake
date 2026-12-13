@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, getEventListeners } from "node:events";
 import { describe, it } from "node:test";
 import {
   ActionValidationError,
@@ -6,6 +7,14 @@ import {
   type PluginErrorCode,
 } from "@moonrake/plugin";
 import { testPlugin } from "@moonrake/plugin/test";
+import type { ClientConfig } from "pg";
+import {
+  createWithPg,
+  PG_CONNECT_TIMEOUT_MS,
+  PG_QUERY_TIMEOUT_MS,
+  type PgClientLike,
+  resolvePgConfig,
+} from "../components/database/index.ts";
 import plugin from "../plugin.ts";
 
 describe("@moonrake/plugins (database)", () => {
@@ -274,5 +283,223 @@ describe("@moonrake/plugins (database)", () => {
       assert.equal(mapped.code, expectedCode);
       assert.ok(mapped.message.includes(`platform error ${httpStatus}`));
     }
+  });
+
+  it("sets connection and query timeouts in resolvePgConfig for both URL and discrete configs", () => {
+    const urlConfig = resolvePgConfig({
+      serviceHost: "orders-db.acme-prod.svc",
+      settings: { database: "orders", username: "appuser" },
+      outputs: {
+        DATABASE_URL:
+          "postgresql://appuser:secret@orders-db.acme-prod.svc:5432/orders",
+      },
+    });
+    assert.deepEqual(urlConfig, {
+      connectionString:
+        "postgresql://appuser:secret@orders-db.acme-prod.svc:5432/orders",
+      connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+      query_timeout: PG_QUERY_TIMEOUT_MS,
+    });
+
+    const discreteConfig = resolvePgConfig({
+      serviceHost: "orders-db.acme-prod.svc",
+      settings: { database: "orders", username: "appuser" },
+      outputs: {
+        DATABASE_URL: "   ",
+        PGHOST: "db.internal",
+        PGPORT: "5433",
+        PGDATABASE: "custom_db",
+        PGUSER: "custom_user",
+        PGPASSWORD: "pw",
+      },
+    });
+    assert.deepEqual(discreteConfig, {
+      host: "db.internal",
+      port: 5433,
+      database: "custom_db",
+      user: "custom_user",
+      password: "pw",
+      connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+      query_timeout: PG_QUERY_TIMEOUT_MS,
+    });
+  });
+
+  it("attaches an error listener to pg.Client and propagates connection errors cleanly", async () => {
+    class FakePgClient extends EventEmitter implements PgClientLike {
+      connectCalls = 0;
+      endCalls = 0;
+
+      async connect(): Promise<void> {
+        this.connectCalls += 1;
+      }
+
+      async end(): Promise<void> {
+        this.endCalls += 1;
+      }
+    }
+
+    const controller = new AbortController();
+    const seenConfigs: ClientConfig[] = [];
+    let activeClient: FakePgClient | undefined;
+
+    const withPg = createWithPg({
+      config: {
+        host: "127.0.0.1",
+        connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+        query_timeout: PG_QUERY_TIMEOUT_MS,
+      },
+      signal: controller.signal,
+      createClient: (cfg) => {
+        seenConfigs.push(cfg);
+        activeClient = new FakePgClient();
+        return activeClient;
+      },
+    });
+
+    const firstDisconnect = new Error(
+      "terminating connection due to admin command",
+    );
+    const secondDisconnect = new Error("socket closed");
+
+    await assert.rejects(
+      () =>
+        withPg(async (client) => {
+          assert.equal(getEventListeners(client, "error").length, 1);
+          assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+          // Emitting "error" must not throw as an unhandled EventEmitter error.
+          client.emit("error", firstDisconnect);
+          client.emit("error", secondDisconnect);
+          throw new Error("Connection terminated unexpectedly");
+        }),
+      (err: unknown) => err === firstDisconnect,
+    );
+
+    assert.equal(seenConfigs.length, 1);
+    assert.equal(activeClient?.connectCalls, 1);
+    assert.equal(activeClient?.endCalls, 1);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+
+    // Late async socket error emitted after completion must still be caught safely.
+    assert.doesNotThrow(() => {
+      activeClient?.emit("error", new Error("late ECONNRESET"));
+    });
+  });
+
+  it("fails immediately on pre-aborted signal without constructing or connecting a client", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    let createCalls = 0;
+    const withPg = createWithPg({
+      config: { host: "127.0.0.1" },
+      signal: controller.signal,
+      createClient: () => {
+        createCalls += 1;
+        throw new Error("should not be called");
+      },
+    });
+
+    let fnCalled = false;
+    await assert.rejects(
+      () =>
+        withPg(async () => {
+          fnCalled = true;
+          return "ok";
+        }),
+      (err: unknown) =>
+        err instanceof PluginError &&
+        err.code === "UNAVAILABLE" &&
+        err.message === "Request aborted",
+    );
+
+    assert.equal(createCalls, 0);
+    assert.equal(fnCalled, false);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  });
+
+  it("ends the client once and cleans up abort listener on mid-flight abort", async () => {
+    let rejectQuery: ((err: Error) => void) | undefined;
+
+    class HangingPgClient extends EventEmitter implements PgClientLike {
+      connectCalls = 0;
+      endCalls = 0;
+
+      async connect(): Promise<void> {
+        this.connectCalls += 1;
+      }
+
+      async end(): Promise<void> {
+        this.endCalls += 1;
+        rejectQuery?.(new Error("Connection terminated"));
+      }
+    }
+
+    const controller = new AbortController();
+    let clientRef: HangingPgClient | undefined;
+
+    const withPg = createWithPg({
+      config: { host: "127.0.0.1" },
+      signal: controller.signal,
+      createClient: () => {
+        clientRef = new HangingPgClient();
+        return clientRef;
+      },
+    });
+
+    const queryPromise = withPg(async () => {
+      return await new Promise<string>((_resolve, reject) => {
+        rejectQuery = reject;
+        assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+        controller.abort();
+      });
+    });
+
+    await assert.rejects(
+      () => queryPromise,
+      (err: unknown) =>
+        err instanceof Error && err.message === "Connection terminated",
+    );
+
+    assert.equal(clientRef?.connectCalls, 1);
+    assert.equal(clientRef?.endCalls, 1);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  });
+
+  it("aborts cleanly if signal aborts while connect() is in flight", async () => {
+    const controller = new AbortController();
+    let endCalls = 0;
+
+    class SlowConnectClient extends EventEmitter implements PgClientLike {
+      async connect(): Promise<void> {
+        controller.abort();
+      }
+
+      async end(): Promise<void> {
+        endCalls += 1;
+      }
+    }
+
+    const withPg = createWithPg({
+      config: { host: "127.0.0.1" },
+      signal: controller.signal,
+      createClient: () => new SlowConnectClient(),
+    });
+
+    let fnCalled = false;
+    await assert.rejects(
+      () =>
+        withPg(async () => {
+          fnCalled = true;
+          return "should not run";
+        }),
+      (err: unknown) =>
+        err instanceof PluginError &&
+        err.code === "UNAVAILABLE" &&
+        err.message === "Request aborted",
+    );
+
+    assert.equal(fnCalled, false);
+    assert.equal(endCalls, 1);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
   });
 });
