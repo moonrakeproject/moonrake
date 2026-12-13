@@ -6,20 +6,20 @@ on:
   issue_comment: # zizmor: ignore[dangerous-triggers] CLA check never checks out untrusted PR code
     types: [created]
 
-permissions:
-  contents: write
-  pull-requests: write
-  statuses: write
+permissions: {}
 
 jobs:
   cla:
     name: Contributor License Agreement
     runs-on: ubuntu-latest
     if: ${{ github.repository == 'moonrakeproject/moonrake' && (github.event_name == 'pull_request_target' || github.event.issue.pull_request) }}
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
     steps:
       - name: Check CLA signature
-        # zizmor: ignore[archived-uses] pinned to immutable commit SHA for CLA signatures
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # zizmor: ignore[archived-uses] v2.6.1 pinned to immutable commit SHA for CLA signatures
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
