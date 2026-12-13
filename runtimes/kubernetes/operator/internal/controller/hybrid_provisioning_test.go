@@ -20,19 +20,17 @@ import (
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
 )
 
-func pushTestPluginWithBundles(t *testing.T, repoTag string, manifest *oci.Manifest, runtimeBundles map[string][]byte) (ref, digest string) {
+func pushTestPluginWithBundles(t *testing.T, repoTag string, manifest *oci.Manifest, runtimeBundles map[string][]byte) string {
 	t.Helper()
 	input := oci.ArtifactInput{
 		Manifest:       manifest,
 		RuntimeBundles: runtimeBundles,
 	}
-	ref = registryHost + "/" + repoTag
-	var err error
-	digest, err = oci.Push(t.Context(), ref, input, oci.PushOptions{Insecure: true})
-	if err != nil {
+	ref := registryHost + "/" + repoTag
+	if _, err := oci.Push(t.Context(), ref, input, oci.PushOptions{Insecure: true}); err != nil {
 		t.Fatalf("push plugin %s: %v", ref, err)
 	}
-	return ref, digest
+	return ref
 }
 
 func TestHybridPluginK8sManifestsApplyPruneAndOutputs(t *testing.T) {
@@ -139,7 +137,7 @@ data:
 		},
 	}
 
-	ref, _ := pushTestPluginWithBundles(t, "plugins/hyb-manifests:1.0.0", manifest, map[string][]byte{
+	ref := pushTestPluginWithBundles(t, "plugins/hyb-manifests:1.0.0", manifest, map[string][]byte{
 		k8sbackend.RuntimeName: k8sTarGz,
 	})
 
@@ -472,7 +470,7 @@ spec:
 		},
 	}
 
-	ref, _ := pushTestPluginWithBundles(t, "plugins/hyb-batch:1.0.0", manifest, map[string][]byte{
+	ref := pushTestPluginWithBundles(t, "plugins/hyb-batch:1.0.0", manifest, map[string][]byte{
 		k8sbackend.RuntimeName: k8sTarGz,
 	})
 	plugin := &v1alpha1.Plugin{
