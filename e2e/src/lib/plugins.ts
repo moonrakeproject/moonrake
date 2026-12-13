@@ -131,7 +131,12 @@ function readString(
 }
 
 function normalizeRegistryBase(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+  const trimmed = raw.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed[end - 1] === "/") {
+    end--;
+  }
+  return trimmed.slice(0, end);
 }
 
 function getPluginRegistry(args: PluginRegistryEnvArgs = {}): string | null {

@@ -41,7 +41,6 @@ export async function loginWithDex(
     await page.locator("button[type=submit]").click();
   }
   await page.waitForURL((url) => !url.pathname.startsWith("/dex"));
-  await expect(page).toHaveURL(
-    new RegExp(`${redirect.replace(/[/?]/g, "\\$&")}$`),
-  );
+  const escapedRedirect = redirect.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await expect(page).toHaveURL(new RegExp(`${escapedRedirect}$`));
 }
