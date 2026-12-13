@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
 import { z } from "zod";
 import {
@@ -7,6 +8,8 @@ import {
   definePanels,
   definePlugin,
   PluginError,
+  resource,
+  workload,
 } from "../dist/index.js";
 import { evalWhen, renderTemplate, testPlugin } from "../dist/test.js";
 
@@ -275,5 +278,198 @@ describe("testPlugin harness", () => {
       () => testPlugin(brokenPlugin).validate(),
       /unknown key "\.settings\.nonExistentTag"/,
     );
+  });
+
+  it("preserves the selected non-default provider across start() for schema validation, outputs, and live .with()", async () => {
+    const coreSettings = z
+      .object({
+        engine: z.literal("core").default("core"),
+      })
+      .strict();
+
+    const customSettings = z
+      .object({
+        engine: z.literal("custom").default("custom"),
+        tag: z.string().default("1.0"),
+        customOption: z.string().min(1),
+      })
+      .strict();
+
+    const multiProviderCache = defineComponent({
+      displayName: "Multi-Provider Cache",
+      provision: [
+        resource.kv({
+          id: "core",
+          settings: coreSettings,
+          outputs: {
+            PROVIDER_NAME: { value: "core" },
+            CORE_HOST: { value: "{{ .service.host }}" },
+          },
+        }),
+        workload({
+          id: "custom",
+          kind: "stateful",
+          image: "custom-cache:{{ .settings.tag }}",
+          ports: [{ name: "custom", port: 6380 }],
+          settings: customSettings,
+          outputs: {
+            PROVIDER_NAME: { value: "custom" },
+            CUSTOM_HOST: { value: "{{ .service.host }}" },
+            CUSTOM_PORT: { value: "{{ .service.port.custom }}" },
+          },
+        }),
+      ],
+    });
+
+    const multiPlugin = definePlugin({
+      name: "multi-provider-test",
+      version: "1.0.0",
+      components: { cache: multiProviderCache },
+      actions: {
+        inspect: multiProviderCache.query.handler(({ ctx }) => ({
+          settings: { ...ctx.settings },
+          outputs: { ...ctx.outputs },
+        })),
+      },
+    });
+
+    const stubUrl = "testcontainers-stub:///index.mjs";
+    const stubSource = `
+export const Wait = {
+  forListeningPorts() {
+    return {};
+  },
+  forHttp() {
+    return {
+      forStatusCodeMatching() {
+        return {};
+      },
+    };
+  },
+};
+
+export class GenericContainer {
+  constructor(image) {
+    this.image = image;
+    this.ports = [];
+  }
+  withExposedPorts(...ports) {
+    this.ports.push(...ports);
+    return this;
+  }
+  withEntrypoint() { return this; }
+  withCommand() { return this; }
+  withEnvironment() { return this; }
+  withCopyContentToContainer() { return this; }
+  withWaitStrategy() { return this; }
+  withStartupTimeout() { return this; }
+  async start() {
+    const image = this.image;
+    const ports = [...this.ports];
+    return {
+      getHost() {
+        return "127.0.0.1";
+      },
+      getMappedPort(port) {
+        return 40000 + port;
+      },
+      async exec() {
+        return {
+          exitCode: 0,
+          output: JSON.stringify({ image, ports }),
+        };
+      },
+      async stop() {},
+    };
+  }
+}
+`;
+
+    const hooks = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === "testcontainers") {
+          return {
+            shortCircuit: true,
+            url: stubUrl,
+          };
+        }
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        if (url === stubUrl) {
+          return {
+            shortCircuit: true,
+            format: "module",
+            source: stubSource,
+          };
+        }
+        return nextLoad(url, context);
+      },
+    });
+
+    try {
+      const live = await testPlugin(multiPlugin)
+        .component("cache")
+        .with({
+          provider: "custom",
+          settings: {
+            engine: "custom",
+            tag: "2.0",
+            customOption: "enabled",
+          },
+        })
+        .start();
+
+      try {
+        const containerInfo = await live.container.exec(["inspect"]);
+        assert.deepEqual(JSON.parse(containerInfo.output), {
+          image: "custom-cache:2.0",
+          ports: [6380],
+        });
+
+        assert.equal(live.workload.image, "custom-cache:2.0");
+        assert.deepEqual(live.settings, {
+          engine: "custom",
+          tag: "2.0",
+          customOption: "enabled",
+        });
+        assert.deepEqual(live.outputs, {
+          PROVIDER_NAME: "custom",
+          CUSTOM_HOST: "127.0.0.1",
+          CUSTOM_PORT: "46380",
+        });
+
+        const inspected = await live.actions.inspect();
+        assert.deepEqual(inspected, {
+          settings: {
+            engine: "custom",
+            tag: "2.0",
+            customOption: "enabled",
+          },
+          outputs: {
+            PROVIDER_NAME: "custom",
+            CUSTOM_HOST: "127.0.0.1",
+            CUSTOM_PORT: "46380",
+          },
+        });
+
+        const viewerLive = live.with({ role: "viewer" });
+        assert.equal(viewerLive.workload.image, "custom-cache:2.0");
+        assert.deepEqual(viewerLive.settings, {
+          engine: "custom",
+          tag: "2.0",
+          customOption: "enabled",
+        });
+        assert.deepEqual(viewerLive.outputs, {
+          PROVIDER_NAME: "custom",
+          CUSTOM_HOST: "127.0.0.1",
+          CUSTOM_PORT: "46380",
+        });
+      } finally {
+        await live.close();
+      }
+    } finally {
+      hooks.deregister();
+    }
   });
 });
