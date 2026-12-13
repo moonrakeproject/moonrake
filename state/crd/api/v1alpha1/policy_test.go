@@ -11,10 +11,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1alpha1 "github.com/moonrakeproject/moonrake/state/crd/api/v1alpha1"
@@ -588,6 +592,285 @@ func TestChartAdmissionPolicies(t *testing.T) {
 			_ = k8s.Delete(context.Background(), valid)
 		})
 	})
+
+	t.Run("moonrake-instance-deployer-fields", func(t *testing.T) {
+		const (
+			envNS      = "acme-staging"
+			samplePin  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			samplePin2 = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+			msgEditor  = "users without update permission on instances"
+			msgDeploy  = "requires update permission on instances/deploy or instances"
+			msgScale   = "requires update permission on instances/scale or instances"
+		)
+
+		// Full instance with every spec field populated, so we verify both that
+		// leaving complex fields untouched succeeds on deployer patches and that
+		// mutating or clearing any of them is denied.
+		fullInst := &v1alpha1.Instance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "vap-full",
+				Namespace: envNS,
+				Annotations: map[string]string{
+					v1alpha1.AnnotationResolveRequested: "initial-req",
+				},
+			},
+			Spec: v1alpha1.InstanceSpec{
+				Component:     "vap-full",
+				Provider:      "core",
+				Release:       v1alpha1.Release{Type: v1alpha1.ReleaseTrack, Config: &v1alpha1.ReleaseConfig{Tag: "main"}},
+				SchemaVersion: 1,
+				Settings:      &apiextensionsv1.JSON{Raw: []byte(`{"version":"16","nested":{"flags":[1,"a"],"enabled":true}}`)},
+				Replicas:      ptr.To[int32](1),
+				Resources: &v1alpha1.Resources{
+					CPU:    ptr.To(resource.MustParse("250m")),
+					Memory: ptr.To(resource.MustParse("256Mi")),
+				},
+				Env: []v1alpha1.EnvVar{
+					{Name: "MODE", Value: ptr.To("prod")},
+					{Name: "SECRET_KEY", ValueFrom: &v1alpha1.EnvVarSource{
+						SecretRef: &v1alpha1.SecretKeyRef{Name: "app-secret", Key: "key"},
+					}},
+				},
+				Domains: []string{"web.example.com"},
+			},
+		}
+		if err := k8s.Create(ctx, fullInst); err != nil {
+			t.Fatalf("create full instance: %v", err)
+		}
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), fullInst) })
+
+		// Minimal instance with optional fields omitted, to test adding fields from unset.
+		minInst := &v1alpha1.Instance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "vap-minimal",
+				Namespace: envNS,
+			},
+			Spec: v1alpha1.InstanceSpec{
+				Component: "vap-minimal",
+			},
+		}
+		if err := k8s.Create(ctx, minInst); err != nil {
+			t.Fatalf("create minimal instance: %v", err)
+		}
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), minInst) })
+
+		// Bind test identities with least-privilege RBAC in acme-staging.
+		deployerClient := bindUserInNamespace(t, envNS, "alice-deployer", []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "list", "watch", "patch"}},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances/deploy", "instances/scale"}, Verbs: []string{"update"}},
+		})
+		editorClient := bindUserInNamespace(t, envNS, "bob-editor", []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "list", "watch", "update", "patch"}},
+		})
+		deployOnlyClient := bindUserInNamespace(t, envNS, "carol-deploy-only", []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "patch"}},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances/deploy"}, Verbs: []string{"update"}},
+		})
+		scaleOnlyClient := bindUserInNamespace(t, envNS, "dave-scale-only", []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "patch"}},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances/scale"}, Verbs: []string{"update"}},
+		})
+		patchOnlyClient := bindUserInNamespace(t, envNS, "eve-patch-only", []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "patch"}},
+		})
+		namedEditorClient := bindUserInNamespace(t, envNS, "frank-named-editor", []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, ResourceNames: []string{fullInst.Name}, Verbs: []string{"get", "update", "patch"}},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, ResourceNames: []string{minInst.Name}, Verbs: []string{"get", "patch"}},
+		})
+		// Operator SA without system:masters and with only patch permission proves
+		// the explicit operator ServiceAccount username exemption works.
+		opPatchClient := bindUserInNamespace(t, envNS, testOperatorUser, []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "patch"}},
+		})
+
+		patchRaw := func(cl client.Client, name, body string) error {
+			obj := &v1alpha1.Instance{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: envNS}}
+			return cl.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(body)))
+		}
+
+		t.Run("deployer allowed patches on full instance", func(t *testing.T) {
+			allowed := []struct {
+				name  string
+				patch string
+			}{
+				{
+					name:  "promote pin release with last-actor",
+					patch: `{"metadata":{"annotations":{"moonrake.io/last-actor":"alice-deployer"}},"spec":{"release":{"type":"pin","config":{"tag":null,"digest":"` + samplePin + `"}}}}`,
+				},
+				{
+					name:  "switch back to track release",
+					patch: `{"spec":{"release":{"type":"track","config":{"digest":null,"tag":"main"}}}}`,
+				},
+				{
+					name:  "scale replicas up with last-actor",
+					patch: `{"metadata":{"annotations":{"moonrake.io/last-actor":"alice-deployer"}},"spec":{"replicas":3}}`,
+				},
+				{
+					name:  "clear replicas",
+					patch: `{"spec":{"replicas":null}}`,
+				},
+				{
+					name:  "redeploy resolve-requested annotation",
+					patch: `{"metadata":{"annotations":{"moonrake.io/resolve-requested":"redeploy-1","moonrake.io/last-actor":"alice-deployer"}}}`,
+				},
+			}
+			for _, tc := range allowed {
+				t.Run(tc.name, func(t *testing.T) {
+					if err := patchRaw(deployerClient, fullInst.Name, tc.patch); err != nil {
+						t.Fatalf("deployer patch %s unexpectedly rejected: %v", tc.name, err)
+					}
+				})
+			}
+		})
+
+		t.Run("deployer allowed patches on minimal instance", func(t *testing.T) {
+			if err := patchRaw(deployerClient, minInst.Name, `{"spec":{"replicas":2}}`); err != nil {
+				t.Fatalf("deployer setting replicas on minimal instance rejected: %v", err)
+			}
+			if err := patchRaw(deployerClient, minInst.Name, `{"spec":{"release":{"type":"track","config":{"tag":"v1"}}}}`); err != nil {
+				t.Fatalf("deployer setting release on minimal instance rejected: %v", err)
+			}
+			if err := patchRaw(deployerClient, minInst.Name, `{"metadata":{"annotations":{"moonrake.io/resolve-requested":"min-1"}}}`); err != nil {
+				t.Fatalf("deployer setting resolve-requested on minimal instance rejected: %v", err)
+			}
+		})
+
+		t.Run("deployer denied mutating or clearing editor fields on full instance", func(t *testing.T) {
+			denied := []struct {
+				name    string
+				patch   string
+				wantErr string
+			}{
+				{name: "modify env", patch: `{"spec":{"env":[{"name":"MODE","value":"pwned"}]}}`, wantErr: msgEditor},
+				{name: "clear env", patch: `{"spec":{"env":null}}`, wantErr: msgEditor},
+				{name: "modify domains", patch: `{"spec":{"domains":["evil.example.com"]}}`, wantErr: msgEditor},
+				{name: "clear domains", patch: `{"spec":{"domains":null}}`, wantErr: msgEditor},
+				{name: "modify resources", patch: `{"spec":{"resources":{"cpu":"2","memory":"4Gi"}}}`, wantErr: msgEditor},
+				{name: "clear resources", patch: `{"spec":{"resources":null}}`, wantErr: msgEditor},
+				{name: "modify settings value", patch: `{"spec":{"settings":{"version":"17","nested":{"flags":[1,"a"],"enabled":true}}}}`, wantErr: msgEditor},
+				{name: "change settings JSON shape", patch: `{"spec":{"settings":{"version":17}}}`, wantErr: msgEditor},
+				{name: "clear settings", patch: `{"spec":{"settings":null}}`, wantErr: msgEditor},
+				{name: "modify provider", patch: `{"spec":{"provider":"cnpg"}}`, wantErr: msgEditor},
+				{name: "clear provider", patch: `{"spec":{"provider":null}}`, wantErr: msgEditor},
+				{name: "modify schemaVersion", patch: `{"spec":{"schemaVersion":2}}`, wantErr: msgEditor},
+				{name: "clear schemaVersion", patch: `{"spec":{"schemaVersion":null}}`, wantErr: msgEditor},
+				{name: "modify component", patch: `{"spec":{"component":"other"}}`, wantErr: "immutable"},
+				{name: "combined allowed replicas and disallowed env", patch: `{"spec":{"replicas":5,"env":[{"name":"INJECT","value":"1"}]}}`, wantErr: msgEditor},
+			}
+			for _, tc := range denied {
+				t.Run(tc.name, func(t *testing.T) {
+					assertRejected(t, patchRaw(deployerClient, fullInst.Name, tc.patch), tc.wantErr)
+				})
+			}
+		})
+
+		t.Run("deployer denied adding editor fields on minimal instance", func(t *testing.T) {
+			denied := []struct {
+				name  string
+				patch string
+			}{
+				{name: "add env", patch: `{"spec":{"env":[{"name":"A","value":"1"}]}}`},
+				{name: "add domains", patch: `{"spec":{"domains":["a.example.com"]}}`},
+				{name: "add resources", patch: `{"spec":{"resources":{"cpu":"500m"}}}`},
+				{name: "add settings", patch: `{"spec":{"settings":{"foo":"bar"}}}`},
+				{name: "add provider", patch: `{"spec":{"provider":"cnpg"}}`},
+				{name: "add schemaVersion", patch: `{"spec":{"schemaVersion":1}}`},
+			}
+			for _, tc := range denied {
+				t.Run(tc.name, func(t *testing.T) {
+					assertRejected(t, patchRaw(deployerClient, minInst.Name, tc.patch), msgEditor)
+				})
+			}
+		})
+
+		t.Run("deploy-only user can deploy but cannot scale or edit", func(t *testing.T) {
+			if err := patchRaw(deployOnlyClient, fullInst.Name, `{"spec":{"release":{"type":"pin","config":{"tag":null,"digest":"`+samplePin2+`"}}}}`); err != nil {
+				t.Fatalf("deploy-only release patch rejected: %v", err)
+			}
+			if err := patchRaw(deployOnlyClient, fullInst.Name, `{"metadata":{"annotations":{"moonrake.io/resolve-requested":"deploy-only-1"}}}`); err != nil {
+				t.Fatalf("deploy-only resolve-requested patch rejected: %v", err)
+			}
+			assertRejected(t, patchRaw(deployOnlyClient, fullInst.Name, `{"spec":{"replicas":4}}`), msgScale)
+			assertRejected(t, patchRaw(deployOnlyClient, fullInst.Name, `{"spec":{"env":[{"name":"X","value":"1"}]}}`), msgEditor)
+		})
+
+		t.Run("scale-only user can scale but cannot deploy or edit", func(t *testing.T) {
+			if err := patchRaw(scaleOnlyClient, fullInst.Name, `{"spec":{"replicas":4}}`); err != nil {
+				t.Fatalf("scale-only replicas patch rejected: %v", err)
+			}
+			assertRejected(t, patchRaw(scaleOnlyClient, fullInst.Name, `{"spec":{"release":{"type":"track","config":{"digest":null,"tag":"v2"}}}}`), msgDeploy)
+			assertRejected(t, patchRaw(scaleOnlyClient, fullInst.Name, `{"metadata":{"annotations":{"moonrake.io/resolve-requested":"scale-only-1"}}}`), msgDeploy)
+			assertRejected(t, patchRaw(scaleOnlyClient, fullInst.Name, `{"spec":{"domains":["s.example.com"]}}`), msgEditor)
+		})
+
+		t.Run("patch-only user without subresources cannot mutate any protected field", func(t *testing.T) {
+			assertRejected(t, patchRaw(patchOnlyClient, fullInst.Name, `{"spec":{"release":{"type":"track","config":{"digest":null,"tag":"v3"}}}}`), msgDeploy)
+			assertRejected(t, patchRaw(patchOnlyClient, fullInst.Name, `{"metadata":{"annotations":{"moonrake.io/resolve-requested":"patch-only-1"}}}`), msgDeploy)
+			assertRejected(t, patchRaw(patchOnlyClient, fullInst.Name, `{"spec":{"replicas":9}}`), msgScale)
+			assertRejected(t, patchRaw(patchOnlyClient, fullInst.Name, `{"spec":{"env":[{"name":"X","value":"1"}]}}`), msgEditor)
+		})
+
+		t.Run("editor with instances update can mutate all fields", func(t *testing.T) {
+			patch := `{"metadata":{"annotations":{"moonrake.io/resolve-requested":"editor-1"}},"spec":{"provider":"cnpg","schemaVersion":2,"settings":{"version":"17"},"replicas":2,"resources":{"cpu":"500m","memory":"512Mi"},"env":[{"name":"MODE","value":"staging"}],"domains":["staging.example.com"],"release":{"type":"track","config":{"digest":null,"tag":"v2"}}}}`
+			if err := patchRaw(editorClient, fullInst.Name, patch); err != nil {
+				t.Fatalf("editor patch rejected: %v", err)
+			}
+		})
+
+		t.Run("operator SA can mutate editor fields even without update RBAC", func(t *testing.T) {
+			patch := `{"spec":{"schemaVersion":3,"settings":{"version":"18"},"env":[{"name":"MANAGED","value":"true"}]}}`
+			if err := patchRaw(opPatchClient, fullInst.Name, patch); err != nil {
+				t.Fatalf("operator SA patch rejected: %v", err)
+			}
+		})
+
+		t.Run("resource-named update permission scopes to named instance only", func(t *testing.T) {
+			if err := patchRaw(namedEditorClient, fullInst.Name, `{"spec":{"domains":["named.example.com"]}}`); err != nil {
+				t.Fatalf("named editor patch on allowed instance rejected: %v", err)
+			}
+			assertRejected(t, patchRaw(namedEditorClient, minInst.Name, `{"spec":{"domains":["other.example.com"]}}`), msgEditor)
+		})
+	})
+}
+
+func bindUserInNamespace(t *testing.T, ns, username string, rules []rbacv1.PolicyRule) client.Client {
+	t.Helper()
+	ctx := t.Context()
+	safeName := "vap-test-" + strings.NewReplacer(":", "-", "_", "-").Replace(username)
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: safeName, Namespace: ns},
+		Rules:      rules,
+	}
+	if err := k8s.Create(ctx, role); err != nil {
+		t.Fatalf("create role %s: %v", safeName, err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), role) })
+
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: safeName, Namespace: ns},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     role.Name,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:     rbacv1.UserKind,
+			APIGroup: rbacv1.GroupName,
+			Name:     username,
+		}},
+	}
+	if err := k8s.Create(ctx, rb); err != nil {
+		t.Fatalf("create rolebinding %s: %v", safeName, err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), rb) })
+
+	cfg := rest.CopyConfig(restCfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: username}
+	cl, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatalf("create impersonated client for %s: %v", username, err)
+	}
+	return cl
 }
 
 func renderChartPolicies(t *testing.T) []*unstructured.Unstructured {
@@ -631,6 +914,20 @@ func renderChartPolicies(t *testing.T) []*unstructured.Unstructured {
 func waitForChartPolicies(t *testing.T, opClient client.Client) {
 	t.Helper()
 	ctx := t.Context()
+
+	probeInst := &v1alpha1.Instance{
+		ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-inst", Namespace: "acme-staging"},
+		Spec:       v1alpha1.InstanceSpec{Component: "policy-probe-inst"},
+	}
+	if err := k8s.Create(ctx, probeInst); err != nil {
+		t.Fatalf("create probe instance: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), probeInst) })
+
+	probeDeployer := bindUserInNamespace(t, "acme-staging", "policy-probe-deployer", []rbacv1.PolicyRule{
+		{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"instances"}, Verbs: []string{"get", "patch"}},
+	})
+
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		nsErr := k8s.Create(ctx, &corev1.Namespace{
@@ -663,9 +960,18 @@ func waitForChartPolicies(t *testing.T, opClient client.Client) {
 		if rbErr == nil {
 			_ = opClient.Delete(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-role", Namespace: "default"}})
 		}
+		instErr := probeDeployer.Patch(ctx, &v1alpha1.Instance{
+			ObjectMeta: metav1.ObjectMeta{Name: probeInst.Name, Namespace: probeInst.Namespace},
+		}, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"provider":"probe"}}`)))
+		if instErr == nil {
+			_ = k8s.Patch(ctx, &v1alpha1.Instance{
+				ObjectMeta: metav1.ObjectMeta{Name: probeInst.Name, Namespace: probeInst.Namespace},
+			}, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"provider":null}}`)))
+		}
 		if nsErr != nil && strings.Contains(nsErr.Error(), "only the Moonrake operator") &&
 			crErr != nil && strings.Contains(crErr.Error(), "virtual instances/plugin") &&
-			rbErr != nil && strings.Contains(rbErr.Error(), "matching Moonrake plugin namespace") {
+			rbErr != nil && strings.Contains(rbErr.Error(), "matching Moonrake plugin namespace") &&
+			instErr != nil && strings.Contains(instErr.Error(), "users without update permission on instances") {
 			return
 		}
 		time.Sleep(250 * time.Millisecond)

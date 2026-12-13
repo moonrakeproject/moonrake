@@ -173,3 +173,72 @@ metadata:
 spec:
   policyName: moonrake-plugin-rbac-bounds
   validationActions: [Deny]
+---
+# Users without update permission on instances (such as moonrake-deployer, which
+# only holds patch on instances plus update on instances/deploy and
+# instances/scale) may not mutate editor-only Instance fields directly via the
+# Kubernetes API.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: moonrake-instance-deployer-fields
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [moonrake.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [instances]
+  variables:
+    - name: canUpdate
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "moonrake.serviceAccountName" . }}' ||
+        authorizer.group('moonrake.io').resource('instances').namespace(request.namespace).name(request.name).check('update').allowed()
+    - name: canDeploy
+      expression: >-
+        variables.canUpdate ||
+        authorizer.group('moonrake.io').resource('instances').subresource('deploy').namespace(request.namespace).name(request.name).check('update').allowed()
+    - name: canScale
+      expression: >-
+        variables.canUpdate ||
+        authorizer.group('moonrake.io').resource('instances').subresource('scale').namespace(request.namespace).name(request.name).check('update').allowed()
+    - name: newAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldAnnotations
+      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+  validations:
+    - expression: >-
+        variables.canUpdate || (
+          object.spec.component == oldObject.spec.component &&
+          (has(object.spec.env) == has(oldObject.spec.env) && (!has(object.spec.env) || object.spec.env == oldObject.spec.env)) &&
+          (has(object.spec.domains) == has(oldObject.spec.domains) && (!has(object.spec.domains) || object.spec.domains == oldObject.spec.domains)) &&
+          (has(object.spec.resources) == has(oldObject.spec.resources) && (!has(object.spec.resources) || object.spec.resources == oldObject.spec.resources)) &&
+          (has(object.spec.settings) == has(oldObject.spec.settings) && (!has(object.spec.settings) || object.spec.settings == oldObject.spec.settings)) &&
+          (has(object.spec.provider) == has(oldObject.spec.provider) && (!has(object.spec.provider) || object.spec.provider == oldObject.spec.provider)) &&
+          (has(object.spec.schemaVersion) == has(oldObject.spec.schemaVersion) && (!has(object.spec.schemaVersion) || object.spec.schemaVersion == oldObject.spec.schemaVersion))
+        )
+      message: users without update permission on instances may only modify release, replicas, or resolve-requested annotation
+    - expression: >-
+        variables.canDeploy || (
+          (has(object.spec.release) == has(oldObject.spec.release) && (!has(object.spec.release) || object.spec.release == oldObject.spec.release)) &&
+          (('moonrake.io/resolve-requested' in variables.newAnnotations) == ('moonrake.io/resolve-requested' in variables.oldAnnotations) &&
+           (!('moonrake.io/resolve-requested' in variables.newAnnotations) || variables.newAnnotations['moonrake.io/resolve-requested'] == variables.oldAnnotations['moonrake.io/resolve-requested']))
+        )
+      message: modifying spec.release or moonrake.io/resolve-requested requires update permission on instances/deploy or instances
+    - expression: >-
+        variables.canScale ||
+        (has(object.spec.replicas) == has(oldObject.spec.replicas) && (!has(object.spec.replicas) || object.spec.replicas == oldObject.spec.replicas))
+      message: modifying spec.replicas requires update permission on instances/scale or instances
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: moonrake-instance-deployer-fields
+  labels:
+    {{- include "moonrake.labels" . | nindent 4 }}
+spec:
+  policyName: moonrake-instance-deployer-fields
+  validationActions: [Deny]
