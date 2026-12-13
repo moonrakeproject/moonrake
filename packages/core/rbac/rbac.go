@@ -33,6 +33,7 @@ const (
 	ActionPluginsRead      = "plugins.read"
 	ActionTasksRead        = "tasks.read"
 	ActionChangesetsRead   = "changesets.read"
+	ActionChangesetsWatch  = "changesets.watch"
 	ActionLogsRead         = "logs.read"
 	ActionEventsRead       = "events.read"
 	ActionEventsWatch      = "events.watch"
@@ -101,6 +102,7 @@ var actionMinRole = map[string]Role{
 	ActionPluginsRead:      RoleViewer,
 	ActionTasksRead:        RoleViewer,
 	ActionChangesetsRead:   RoleViewer,
+	ActionChangesetsWatch:  RoleViewer,
 	ActionLogsRead:         RoleViewer,
 	ActionEventsRead:       RoleViewer,
 	ActionEventsWatch:      RoleViewer,

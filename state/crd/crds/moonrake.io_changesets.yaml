@@ -1,0 +1,109 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: changesets.moonrake.io
+spec:
+  group: moonrake.io
+  names:
+    categories:
+    - moonrake
+    kind: Changeset
+    listKind: ChangesetList
+    plural: changesets
+    shortNames:
+    - mr-cs
+    singular: changeset
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Changeset holds pending staged edits for a single Environment prior to deploy.
+          It lives in the Environment's namespace under the singleton name "pending".
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ChangesetSpec is the desired state of a Changeset.
+            properties:
+              changes:
+                description: Changes lists pending staged edits to apply when the
+                  Changeset is deployed.
+                items:
+                  description: StagedChange records one pending edit inside an Environment
+                    Changeset prior to deploy.
+                  properties:
+                    actor:
+                      description: Actor is the username that last staged or updated
+                        this change.
+                      type: string
+                    kind:
+                      description: Kind is the Moonrake resource kind targeted by
+                        this staged edit.
+                      enum:
+                      - component
+                      - instance
+                      - secret
+                      - environment
+                      type: string
+                    name:
+                      description: Name is the target resource name.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    operation:
+                      description: Operation is the mutation to apply on deploy (create,
+                        update, or delete).
+                      enum:
+                      - create
+                      - update
+                      - delete
+                      type: string
+                    patch:
+                      description: |-
+                        Patch holds non-secret fields to apply on deploy. For secrets, Patch stores
+                        key names only and never secret values.
+                      x-kubernetes-preserve-unknown-fields: true
+                    secretRef:
+                      description: SecretRef references the companion Secret holding
+                        staged secret values.
+                      type: string
+                    updatedAt:
+                      description: UpdatedAt is when this staged change was last updated.
+                      format: date-time
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - operation
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

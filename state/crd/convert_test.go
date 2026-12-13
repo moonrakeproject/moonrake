@@ -313,3 +313,51 @@ func TestPluginAndTaskConvertRoundTrip(t *testing.T) {
 		t.Fatalf("VarRef round-trip = %+v, want %+v", back, vr)
 	}
 }
+
+func TestChangesetConvertRoundTrip(t *testing.T) {
+	t.Parallel()
+	created := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	updated := time.Now().UTC().Truncate(time.Second)
+
+	in := spec.Changeset{
+		Name:            spec.PendingChangesetName,
+		Project:         "acme",
+		Environment:     "staging",
+		ResourceVersion: "7",
+		CreatedAt:       created,
+		Changes: []spec.StagedChange{
+			{
+				Kind:      spec.StagedKindComponent,
+				Name:      "api",
+				Operation: spec.StagedChangeUpdate,
+				Patch:     json.RawMessage(`{"port":9090}`),
+				Actor:     "alice",
+				UpdatedAt: created,
+			},
+			{
+				Kind:      spec.StagedKindSecret,
+				Name:      "app-secrets",
+				Operation: spec.StagedChangeCreate,
+				Patch:     json.RawMessage(`{"keys":["API_KEY"]}`),
+				SecretRef: "changeset-pending-secrets",
+				Actor:     "bob",
+				UpdatedAt: updated,
+			},
+		},
+	}
+
+	obj := crd.ChangesetToCRD(in)
+	if obj.Namespace != "acme-staging" || obj.Name != "pending" {
+		t.Fatalf("unexpected object meta: %s/%s", obj.Namespace, obj.Name)
+	}
+	got := crd.ChangesetFromCRD(obj, "", "")
+	if got.Project != "acme" || got.Environment != "staging" || got.Name != "pending" || got.ResourceVersion != "7" {
+		t.Fatalf("round-trip metadata mismatch: %+v", got)
+	}
+	if !got.UpdatedAt.Equal(updated) {
+		t.Fatalf("UpdatedAt = %v, want %v", got.UpdatedAt, updated)
+	}
+	if len(got.Changes) != 2 || string(got.Changes[0].Patch) != `{"port":9090}` || got.Changes[1].SecretRef != "changeset-pending-secrets" {
+		t.Fatalf("round-trip changes mismatch: %+v", got.Changes)
+	}
+}

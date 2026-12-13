@@ -336,6 +336,45 @@ func TestChartAdmissionPolicies(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("moonrake-environment-namespace protects Changesets", func(t *testing.T) {
+		for _, ns := range []string{"default", "acme", testReleaseNamespace} {
+			cs := &v1alpha1.Changeset{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "pending",
+					Namespace: ns,
+				},
+				Spec: v1alpha1.ChangesetSpec{
+					Changes: []v1alpha1.StagedChange{{
+						Kind:      v1alpha1.StagedChangeKindComponent,
+						Name:      "api",
+						Operation: v1alpha1.StagedChangeUpdate,
+					}},
+				},
+			}
+			assertRejected(t, k8s.Create(ctx, cs), "must be created in a Moonrake environment namespace")
+		}
+
+		valid := &v1alpha1.Changeset{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      v1alpha1.ChangesetPendingName,
+				Namespace: "acme-production",
+			},
+			Spec: v1alpha1.ChangesetSpec{
+				Changes: []v1alpha1.StagedChange{{
+					Kind:      v1alpha1.StagedChangeKindComponent,
+					Name:      "api",
+					Operation: v1alpha1.StagedChangeCreate,
+				}},
+			},
+		}
+		if err := k8s.Create(ctx, valid); err != nil {
+			t.Fatalf("valid Changeset in environment namespace rejected: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = k8s.Delete(context.Background(), valid)
+		})
+	})
 }
 
 func renderChartPolicies(t *testing.T) []*unstructured.Unstructured {

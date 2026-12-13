@@ -2,6 +2,7 @@ import {
   Button,
   CopyButton,
   DangerZone,
+  EmptyState,
   ErrorState,
   Field,
   FieldLabel,
@@ -16,6 +17,7 @@ import {
   Select,
   Separator,
   Spinner,
+  StatusBadge,
   Textarea,
   schemaForm,
 } from "@moonrake/ui";
@@ -23,6 +25,7 @@ import { ArrowUpRight, Eye, Plus, Trash } from "@phosphor-icons/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { changesetUtils } from "@/components/changeset";
 import { envLabel } from "@/components/project/env-switcher";
 import { PullSecretSelect } from "@/components/component/pull-secret-select";
 import * as api from "@/lib/api";
@@ -121,13 +124,16 @@ function CreateComponentDrawer({
   onCreated: () => void;
 }) {
   const createComponent = useMutation(api.components.create);
+  const stageChange = useMutation(api.changesets.stage);
+  const can = useCan(project, env);
+  const canStage = Boolean(env) && can("changesets.write");
   const prefs = useUserPreferences();
 
   const { data: plugins = [] } = useQuery({
     ...api.plugins.list(project),
     enabled: Boolean(project),
   });
-  const { data: existingComponents = [] } = useQuery({
+  const { data: liveComponents = [] } = useQuery({
     ...api.components.list(project),
     enabled: Boolean(project),
   });
@@ -135,6 +141,19 @@ function CreateComponentDrawer({
     ...api.instances.list(project, env),
     enabled: Boolean(project && env),
   });
+  const { data: changeset } = useQuery({
+    ...api.changesets.get(project, env),
+    enabled: Boolean(project && env && can("changesets.read")),
+  });
+
+  const existingComponents = useMemo(
+    () =>
+      changesetUtils.mergeComponents({
+        live: liveComponents,
+        changes: changeset?.changes ?? [],
+      }),
+    [liveComponents, changeset?.changes],
+  );
 
   const pluginTypeOptions = useMemo<PluginComponentTypeOption[]>(() => {
     const out: PluginComponentTypeOption[] = [];
@@ -258,17 +277,39 @@ function CreateComponentDrawer({
         }
       }
       try {
-        await createComponent.mutateAsync({
-          project,
-          name: cleanName,
-          displayName: displayName.trim() || undefined,
-          position: createPosition,
-          plugin: selectedPluginOption.plugin.name,
-          componentType: selectedPluginOption.componentType.id,
-          schemaVersion: selectedPluginOption.componentType.schemaVersion,
-          settings: pluginSettings,
-        });
-        toast.success("Component created");
+        if (canStage) {
+          await stageChange.mutateAsync({
+            project,
+            env,
+            kind: "component",
+            name: cleanName,
+            operation: "create",
+            patch: {
+              name: cleanName,
+              ...(displayName.trim()
+                ? { displayName: displayName.trim() }
+                : {}),
+              ...(createPosition ? { position: createPosition } : {}),
+              plugin: selectedPluginOption.plugin.name,
+              componentType: selectedPluginOption.componentType.id,
+              schemaVersion: selectedPluginOption.componentType.schemaVersion,
+              settings: pluginSettings,
+            },
+          });
+          toast.success(`Staged ${cleanName} — deploy to apply`);
+        } else {
+          await createComponent.mutateAsync({
+            project,
+            name: cleanName,
+            displayName: displayName.trim() || undefined,
+            position: createPosition,
+            plugin: selectedPluginOption.plugin.name,
+            componentType: selectedPluginOption.componentType.id,
+            schemaVersion: selectedPluginOption.componentType.schemaVersion,
+            settings: pluginSettings,
+          });
+          toast.success("Component created");
+        }
         onCreated();
       } catch (err) {
         toast.error(
@@ -285,27 +326,55 @@ function CreateComponentDrawer({
       return;
     }
     try {
-      await createComponent.mutateAsync({
-        project,
-        name: cleanName,
-        displayName: displayName.trim() || undefined,
-        position: createPosition,
-        port: parsedPort,
-        replicas: Number.isNaN(parsedReplicas) ? 1 : parsedReplicas,
-        healthCheck: healthPath.trim()
-          ? { path: healthPath.trim() }
-          : undefined,
-        source: {
-          type: "github",
-          config: {
-            repo: repo.trim(),
-            image: image.trim(),
-            tag: tag.trim() || "latest",
-            pullSecret,
-          },
+      const resolvedReplicas = Number.isNaN(parsedReplicas)
+        ? 1
+        : parsedReplicas;
+      const resolvedHealthCheck = healthPath.trim()
+        ? { path: healthPath.trim() }
+        : undefined;
+      const resolvedSource: api.Source = {
+        type: "github",
+        config: {
+          repo: repo.trim(),
+          image: image.trim(),
+          tag: tag.trim() || "latest",
+          pullSecret,
         },
-      });
-      toast.success("Component created");
+      };
+
+      if (canStage) {
+        await stageChange.mutateAsync({
+          project,
+          env,
+          kind: "component",
+          name: cleanName,
+          operation: "create",
+          patch: {
+            name: cleanName,
+            ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+            ...(createPosition ? { position: createPosition } : {}),
+            port: parsedPort,
+            replicas: resolvedReplicas,
+            ...(resolvedHealthCheck
+              ? { healthCheck: resolvedHealthCheck }
+              : {}),
+            source: resolvedSource,
+          },
+        });
+        toast.success(`Staged ${cleanName} — deploy to apply`);
+      } else {
+        await createComponent.mutateAsync({
+          project,
+          name: cleanName,
+          displayName: displayName.trim() || undefined,
+          position: createPosition,
+          port: parsedPort,
+          replicas: resolvedReplicas,
+          healthCheck: resolvedHealthCheck,
+          source: resolvedSource,
+        });
+        toast.success("Component created");
+      }
       onCreated();
     } catch (err) {
       toast.error(
@@ -591,8 +660,9 @@ function CreateComponentDrawer({
     },
   ];
 
+  const isCreating = createComponent.isPending || stageChange.isPending;
   const disableSubmit =
-    createComponent.isPending ||
+    isCreating ||
     (selectedPluginOption !== null &&
       (schemaQuery.isPending || schemaQuery.isError));
 
@@ -623,7 +693,7 @@ function CreateComponentDrawer({
             isDisabled={disableSubmit}
             data-testid="component-create-submit"
           >
-            {createComponent.isPending && <Spinner className="size-3.5" />}
+            {isCreating && <Spinner className="size-3.5" />}
             Create component
           </Button>
         </div>
@@ -647,19 +717,58 @@ function InspectComponentDrawer({
   initialTab?: string;
   onClose: () => void;
 }) {
+  const can = useCan(project, env);
+  const canReadChangesets = can("changesets.read");
+
   const { data: projectInfo } = useQuery({
     ...api.projects.get(project),
     enabled: Boolean(project),
   });
-  const { data: component } = useQuery(
-    api.components.get(project, componentName),
+  const { data: allLiveComponents = [] } = useQuery(
+    api.components.list(project),
   );
-  const { data: instance } = useQuery({
+  const { data: changeset } = useQuery({
+    ...api.changesets.get(project, env),
+    enabled: Boolean(project && env && canReadChangesets),
+  });
+
+  const stagedChanges = useMemo(
+    () => changeset?.changes ?? [],
+    [changeset?.changes],
+  );
+  const stagedCompChange = useMemo(
+    () =>
+      changesetUtils.findChange({
+        changes: stagedChanges,
+        kind: "component",
+        name: componentName,
+      }),
+    [stagedChanges, componentName],
+  );
+  const stagedInstChange = useMemo(
+    () =>
+      changesetUtils.findChange({
+        changes: stagedChanges,
+        kind: "instance",
+        name: componentName,
+      }),
+    [stagedChanges, componentName],
+  );
+  const liveFromList = useMemo(
+    () => allLiveComponents.find((c) => c.name === componentName),
+    [allLiveComponents, componentName],
+  );
+  const isStagedNew = !liveFromList && stagedCompChange?.operation === "create";
+
+  const { data: liveComponentQuery } = useQuery({
+    ...api.components.get(project, componentName),
+    enabled: Boolean(project && componentName) && !isStagedNew,
+  });
+  const { data: liveInstance } = useQuery({
     ...api.instances.get(project, env, componentName),
-    enabled: Boolean(env),
+    enabled: Boolean(project && env && componentName) && !isStagedNew,
   });
   const { data: environments = [] } = useQuery(api.environments.list(project));
-  const { data: allComponents = [] } = useQuery(api.components.list(project));
   const { data: allInstances = [] } = useQuery({
     ...api.instances.list(project, env),
     enabled: Boolean(project && env),
@@ -669,12 +778,59 @@ function InspectComponentDrawer({
     enabled: Boolean(project),
   });
 
-  const can = useCan(project, env);
+  const component = useMemo<api.Component | undefined>(() => {
+    const live = liveComponentQuery ?? liveFromList;
+    if (live) {
+      if (stagedCompChange && stagedCompChange.operation !== "delete") {
+        return changesetUtils.applyComponentPatch({
+          component: live,
+          patch: stagedCompChange.patch,
+        });
+      }
+      return live;
+    }
+    if (stagedCompChange && stagedCompChange.operation === "create") {
+      return changesetUtils.synthesizeStagedComponent({
+        change: stagedCompChange,
+      });
+    }
+    return undefined;
+  }, [liveComponentQuery, liveFromList, stagedCompChange]);
+
+  const instance = useMemo<api.Instance | undefined>(() => {
+    if (!liveInstance) return undefined;
+    if (stagedInstChange && stagedInstChange.operation !== "delete") {
+      return changesetUtils.applyInstancePatch({
+        instance: liveInstance,
+        patch: stagedInstChange.patch,
+      });
+    }
+    return liveInstance;
+  }, [liveInstance, stagedInstChange]);
+
+  const allComponents = useMemo(
+    () =>
+      changesetUtils.mergeComponents({
+        live: allLiveComponents,
+        changes: stagedChanges,
+      }),
+    [allLiveComponents, stagedChanges],
+  );
+
+  const stagedOp = useMemo(
+    () =>
+      changesetUtils.getComponentStagedOp({
+        name: componentName,
+        changes: stagedChanges,
+      }),
+    [componentName, stagedChanges],
+  );
+
   const prefs = useUserPreferences();
   const loadedPluginEntries = useLoadedPluginEntries(plugins);
 
   const pluginBacked = isPluginBackedComponent(component);
-  const defaultTab = pluginBacked ? "settings" : "overview";
+  const defaultTab = isStagedNew || pluginBacked ? "settings" : "overview";
   const [activeTab, setActiveTab] = useState(initialTab ?? defaultTab);
 
   const title = component?.spec.displayName || componentName;
@@ -685,13 +841,14 @@ function InspectComponentDrawer({
   const desiredCount =
     instance?.spec.replicas ?? component?.spec.replicas ?? 1;
 
-  const instancesByName = useMemo(() => {
-    const map = new Map<string, api.Instance>();
-    for (const inst of allInstances) {
-      map.set(inst.name, inst);
-    }
-    return map;
-  }, [allInstances]);
+  const instancesByName = useMemo(
+    () =>
+      changesetUtils.mergeInstances({
+        live: allInstances,
+        changes: stagedChanges,
+      }),
+    [allInstances, stagedChanges],
+  );
 
   const otherComponents = useMemo(
     () => allComponents.filter((c) => c.name !== componentName),
@@ -729,7 +886,7 @@ function InspectComponentDrawer({
   );
 
   const panelResolution = useMemo(() => {
-    if (!component) return null;
+    if (!component || isStagedNew) return null;
     return pluginPanels.resolveDrawerPluginPanels({
       plugins,
       loadedEntries: loadedPluginEntries,
@@ -742,6 +899,7 @@ function InspectComponentDrawer({
     });
   }, [
     component,
+    isStagedNew,
     plugins,
     loadedPluginEntries,
     project,
@@ -777,7 +935,16 @@ function InspectComponentDrawer({
     [allMatchedPanels, prefs],
   );
 
-  const statusMeta = (
+  const statusMeta = isStagedNew ? (
+    <div
+      className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground"
+      data-testid="instance-phase"
+    >
+      <StatusBadge tone="success" size="sm">
+        New &middot; Staged
+      </StatusBadge>
+    </div>
+  ) : (
     <div
       className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground"
       data-testid="instance-phase"
@@ -818,6 +985,39 @@ function InspectComponentDrawer({
     </div>
   );
 
+  const stagedVersionKey = `${stagedCompChange?.updatedAt ?? ""}:${stagedInstChange?.updatedAt ?? ""}:${JSON.stringify(stagedCompChange?.patch ?? null)}:${JSON.stringify(stagedInstChange?.patch ?? null)}`;
+
+  const stagedNotDeployedEmpty = (
+    <div className="flex h-full items-center justify-center px-5 py-8">
+      <EmptyState
+        compact
+        title="Not deployed yet"
+        description="Deploy to view live status and logs"
+      />
+    </div>
+  );
+
+  const stagedBanner = stagedOp ? (
+    <div
+      className={cn(
+        "flex items-center justify-between gap-2 border-b border-border px-5 py-2 text-xs",
+        stagedOp === "delete"
+          ? "bg-severity-critical/8 text-severity-critical-text"
+          : stagedOp === "create"
+            ? "bg-severity-success/8 text-severity-success-text"
+            : "bg-severity-warning/8 text-severity-warning-text",
+      )}
+    >
+      <span>
+        {stagedOp === "create"
+          ? "Staged for creation — deploy to apply and view live status."
+          : stagedOp === "delete"
+            ? "Scheduled for removal — deploy to permanently delete this component."
+            : "Staged changes pending — deploy to apply updates."}
+      </span>
+    </div>
+  ) : undefined;
+
   const builtinTabs: DrawerTab[] = pluginBacked
     ? [
         {
@@ -827,50 +1027,68 @@ function InspectComponentDrawer({
           content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <PluginSettingsTab
-                key={`${env}-${component.name}-${component.status.observedGeneration ?? 0}-${instance?.status.observedGeneration ?? 0}`}
+                key={`${env}-${component.name}-${component.status.observedGeneration ?? 0}-${instance?.status.observedGeneration ?? 0}-${stagedVersionKey}`}
                 project={project}
                 env={env}
                 component={component}
                 instance={instance}
                 plugins={plugins}
                 siblingOutputs={siblingOutputs}
+                isStagedNew={isStagedNew}
                 onDeleted={onClose}
               />
             </div>
           ) : null,
         },
-        {
-          id: "logs",
-          label: "Logs",
-          content: (
-            <LogsPanel
-              project={project}
-              env={env}
-              component={componentName}
-              flush
-            />
-          ),
-        },
-        {
-          id: "events",
-          label: "Events",
-          content: (
-            <div className="h-full px-5 py-4">
-              <EventsTab
-                project={project}
-                env={env}
-                component={componentName}
-              />
-            </div>
-          ),
-        },
+        ...(isStagedNew
+          ? [
+              {
+                id: "logs",
+                label: "Logs",
+                content: stagedNotDeployedEmpty,
+              },
+              {
+                id: "events",
+                label: "Events",
+                content: stagedNotDeployedEmpty,
+              },
+            ]
+          : [
+              {
+                id: "logs",
+                label: "Logs",
+                content: (
+                  <LogsPanel
+                    project={project}
+                    env={env}
+                    component={componentName}
+                    flush
+                  />
+                ),
+              },
+              {
+                id: "events",
+                label: "Events",
+                content: (
+                  <div className="h-full px-5 py-4">
+                    <EventsTab
+                      project={project}
+                      env={env}
+                      component={componentName}
+                    />
+                  </div>
+                ),
+              },
+            ]),
       ]
     : [
         {
           id: "overview",
           label: "Overview",
           headerRight: statusMeta,
-          content: (
+          content: isStagedNew ? (
+            stagedNotDeployedEmpty
+          ) : (
             <OverviewTab
               project={project}
               env={env}
@@ -883,7 +1101,9 @@ function InspectComponentDrawer({
         {
           id: "logs",
           label: "Logs",
-          content: (
+          content: isStagedNew ? (
+            stagedNotDeployedEmpty
+          ) : (
             <LogsPanel
               project={project}
               env={env}
@@ -895,7 +1115,9 @@ function InspectComponentDrawer({
         {
           id: "events",
           label: "Events",
-          content: (
+          content: isStagedNew ? (
+            stagedNotDeployedEmpty
+          ) : (
             <div className="h-full px-5 py-4">
               <EventsTab
                 project={project}
@@ -908,15 +1130,18 @@ function InspectComponentDrawer({
         {
           id: "settings",
           label: "Settings",
+          headerRight: isStagedNew ? statusMeta : undefined,
           content: component ? (
             <div className="h-full px-5 pt-4 pb-4">
               <SettingsTab
-                key={component.name}
+                key={`${component.name}-${stagedVersionKey}`}
                 project={project}
                 env={env}
                 component={component}
                 instance={instance}
                 otherComponents={otherComponents}
+                isStagedNew={isStagedNew}
+                stagedInstanceKey={stagedVersionKey}
                 onDeleted={onClose}
               />
             </div>
@@ -1004,6 +1229,7 @@ function InspectComponentDrawer({
       }
       tabs={tabs}
       defaultTab={defaultTab}
+      banner={stagedBanner}
       tabBarRight={
         allMatchedPanels.length > 0 ? (
           <CustomizeVisibilityPopover
@@ -1179,6 +1405,8 @@ function SettingsTab({
   component,
   instance,
   otherComponents,
+  isStagedNew = false,
+  stagedInstanceKey = "",
   onDeleted,
 }: {
   project: string;
@@ -1186,13 +1414,17 @@ function SettingsTab({
   component: api.Component;
   instance?: api.Instance;
   otherComponents: api.Component[];
+  isStagedNew?: boolean;
+  stagedInstanceKey?: string;
   onDeleted: () => void;
 }) {
   const { data: registries = [] } = useQuery(api.registries.available(project));
   const updateComponent = useMutation(api.components.update);
   const deleteComponent = useMutation(api.components.remove);
+  const stageChange = useMutation(api.changesets.stage);
   const can = useCan(project, env);
   const canEditComponent = can("components.update");
+  const canStage = Boolean(env) && can("changesets.write");
 
   const sourceConfig = component.spec.source?.config;
 
@@ -1252,35 +1484,69 @@ function SettingsTab({
     const parsedPort = Number.parseInt(port, 10);
     const parsedReplicas = Number.parseInt(replicas, 10);
     const hasResources = Boolean(cpu.trim() || memory.trim());
+    const resolvedPort = Number.isNaN(parsedPort)
+      ? component.spec.port
+      : parsedPort;
+    const resolvedReplicas = Number.isNaN(parsedReplicas) ? 1 : parsedReplicas;
+    const resolvedHealthCheck = healthPath.trim()
+      ? { path: healthPath.trim() }
+      : undefined;
+    const resolvedResources = hasResources
+      ? {
+          cpu: cpu.trim() || undefined,
+          memory: memory.trim() || undefined,
+        }
+      : undefined;
+    const resolvedSource: api.Source = {
+      ...component.spec.source,
+      type: "github",
+      config: {
+        repo: repo.trim(),
+        image: image.trim(),
+        tag: tag.trim() || "latest",
+        pullSecret,
+      },
+    };
+
     try {
-      await updateComponent.mutateAsync({
-        project,
-        component: component.name,
-        displayName: displayName.trim(),
-        port: Number.isNaN(parsedPort) ? component.spec.port : parsedPort,
-        replicas: Number.isNaN(parsedReplicas) ? 1 : parsedReplicas,
-        healthCheck: healthPath.trim() ? { path: healthPath.trim() } : undefined,
-        clearHealthCheck: !healthPath.trim(),
-        resources: hasResources
-          ? {
-              cpu: cpu.trim() || undefined,
-              memory: memory.trim() || undefined,
-            }
-          : undefined,
-        clearResources: !hasResources,
-        source: {
-          ...component.spec.source,
-          type: "github",
-          config: {
-            repo: repo.trim(),
-            image: image.trim(),
-            tag: tag.trim() || "latest",
-            pullSecret,
+      if (canStage) {
+        await stageChange.mutateAsync({
+          project,
+          env,
+          kind: "component",
+          name: component.name,
+          operation: "update",
+          patch: {
+            displayName: displayName.trim(),
+            ...(resolvedPort !== undefined ? { port: resolvedPort } : {}),
+            replicas: resolvedReplicas,
+            ...(resolvedHealthCheck
+              ? { healthCheck: resolvedHealthCheck }
+              : {}),
+            clearHealthCheck: !healthPath.trim(),
+            ...(resolvedResources ? { resources: resolvedResources } : {}),
+            clearResources: !hasResources,
+            source: resolvedSource,
+            env: compEnv,
           },
-        },
-        env: compEnv,
-      });
-      toast.success("Component settings saved");
+        });
+        toast.success(`Staged changes for ${component.name}`);
+      } else {
+        await updateComponent.mutateAsync({
+          project,
+          component: component.name,
+          displayName: displayName.trim(),
+          port: resolvedPort,
+          replicas: resolvedReplicas,
+          healthCheck: resolvedHealthCheck,
+          clearHealthCheck: !healthPath.trim(),
+          resources: resolvedResources,
+          clearResources: !hasResources,
+          source: resolvedSource,
+          env: compEnv,
+        });
+        toast.success("Component settings saved");
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -1289,6 +1555,8 @@ function SettingsTab({
       );
     }
   };
+
+  const isSaving = updateComponent.isPending || stageChange.isPending;
 
   return (
     <ScrollArea className="h-full -mr-5">
@@ -1462,7 +1730,7 @@ function SettingsTab({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    isDisabled={updateComponent.isPending}
+                    isDisabled={isSaving}
                     onPress={resetComponent}
                   >
                     Discard
@@ -1471,13 +1739,11 @@ function SettingsTab({
                 <Button
                   size="sm"
                   variant={isDirty ? "default" : "outline"}
-                  isDisabled={updateComponent.isPending}
+                  isDisabled={isSaving}
                   onPress={saveComponent}
                   data-testid="component-settings-save"
                 >
-                  {updateComponent.isPending && (
-                    <Spinner className="size-3.5" />
-                  )}
+                  {isSaving && <Spinner className="size-3.5" />}
                   Save changes
                 </Button>
               </div>
@@ -1487,7 +1753,7 @@ function SettingsTab({
 
         {instance && (
           <InstanceOverridesSection
-            key={`${env}-${instance.name}-${instance.status.observedGeneration ?? 0}`}
+            key={`${env}-${instance.name}-${instance.status.observedGeneration ?? 0}-${stagedInstanceKey}`}
             project={project}
             env={env}
             component={component}
@@ -1500,16 +1766,37 @@ function SettingsTab({
             title="Delete component"
             description="Removes this Component and its Instances across all environments."
             action="Delete component"
-            disabled={deleteComponent.isPending}
+            disabled={deleteComponent.isPending || stageChange.isPending}
             onAction={async () => {
-              await deleteComponent.mutateAsync({
-                project,
-                component: component.name,
-              });
+              if (canStage) {
+                await stageChange.mutateAsync({
+                  project,
+                  env,
+                  kind: "component",
+                  name: component.name,
+                  operation: "delete",
+                });
+                toast.success(
+                  isStagedNew
+                    ? `Discarded ${component.name}`
+                    : `Staged deletion of ${component.name}`,
+                );
+              } else {
+                await deleteComponent.mutateAsync({
+                  project,
+                  component: component.name,
+                });
+              }
               onDeleted();
             }}
             confirmTitle="Delete component?"
-            confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
+            confirmDescription={
+              canStage
+                ? isStagedNew
+                  ? `This will discard the staged creation of ${component.name}.`
+                  : `This will stage ${component.name} for deletion when the changeset is deployed.`
+                : `This will permanently delete ${component.name} and all its running instances.`
+            }
             confirmInput={component.name}
           />
         )}
@@ -1530,10 +1817,12 @@ function InstanceOverridesSection({
   instance: api.Instance;
 }) {
   const updateInstance = useMutation(api.instances.update);
+  const stageChange = useMutation(api.changesets.stage);
   const can = useCan(project, env);
   const canDeploy = can("instances.deploy");
   const canScale = can("instances.scale");
   const canUpdate = can("instances.update");
+  const canStage = Boolean(env) && can("changesets.write");
 
   const serverDomainsText = (instance.spec.domains ?? []).join("\n");
   const serverReplicas =
@@ -1585,24 +1874,44 @@ function InstanceOverridesSection({
             config: releaseTag.trim() ? { tag: releaseTag.trim() } : undefined,
           };
 
+    const resolvedReplicas =
+      canScale && parsedReplicas !== undefined && !Number.isNaN(parsedReplicas)
+        ? parsedReplicas
+        : undefined;
+    const resolvedClearReplicas = canScale && trimmedReplicas === "";
+
     try {
-      // Send only what the user may change: deploy covers the release,
-      // scale the replicas, and editing everything else.
-      await updateInstance.mutateAsync({
-        project,
-        env,
-        component: component.name,
-        release: canDeploy ? release : undefined,
-        domains: canUpdate ? domains : undefined,
-        replicas:
-          canScale &&
-          parsedReplicas !== undefined &&
-          !Number.isNaN(parsedReplicas)
-            ? parsedReplicas
-            : undefined,
-        clearReplicas: canScale && trimmedReplicas === "",
-      });
-      toast.success("Environment overrides saved");
+      // Editors/Admins with changesets.write stage instance config changes;
+      // Deployers without changesets.write apply scale/release immediately.
+      if (canStage) {
+        await stageChange.mutateAsync({
+          project,
+          env,
+          kind: "instance",
+          name: component.name,
+          operation: "update",
+          patch: {
+            ...(canDeploy ? { release } : {}),
+            ...(canUpdate ? { domains } : {}),
+            ...(resolvedReplicas !== undefined
+              ? { replicas: resolvedReplicas }
+              : {}),
+            ...(resolvedClearReplicas ? { clearReplicas: true } : {}),
+          },
+        });
+        toast.success(`Staged changes for ${component.name}`);
+      } else {
+        await updateInstance.mutateAsync({
+          project,
+          env,
+          component: component.name,
+          release: canDeploy ? release : undefined,
+          domains: canUpdate ? domains : undefined,
+          replicas: resolvedReplicas,
+          clearReplicas: resolvedClearReplicas,
+        });
+        toast.success("Environment overrides saved");
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -1611,6 +1920,8 @@ function InstanceOverridesSection({
       );
     }
   };
+
+  const isSaving = updateInstance.isPending || stageChange.isPending;
 
   const canSaveAny = canDeploy || canScale || canUpdate;
 
@@ -1705,7 +2016,7 @@ function InstanceOverridesSection({
                 type="button"
                 variant="ghost"
                 size="sm"
-                isDisabled={updateInstance.isPending}
+                isDisabled={isSaving}
                 onPress={resetInstance}
               >
                 Discard
@@ -1713,11 +2024,11 @@ function InstanceOverridesSection({
             )}
             <Button
               size="sm"
-              isDisabled={!isDirty || updateInstance.isPending}
+              isDisabled={!isDirty || isSaving}
               onPress={saveInstance}
               data-testid="instance-settings-save"
             >
-              {updateInstance.isPending && <Spinner className="size-3.5" />}
+              {isSaving && <Spinner className="size-3.5" />}
               Save environment overrides
             </Button>
           </div>

@@ -31,6 +31,7 @@ import {
 } from "@phosphor-icons/react";
 import { AnimatePresence } from "motion/react";
 import { toast } from "sonner";
+import { ChangesetBar, changesetUtils } from "@/components/changeset";
 import {
   envLabel,
   useActiveEnvironment,
@@ -44,6 +45,7 @@ import { useHeaderActions } from "@/components/layout";
 import { Button, Spinner, Tooltip, TooltipTrigger } from "@moonrake/ui";
 import * as api from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { useChangesetStream } from "@/lib/api/changeset-stream";
 import { useEnvStatusStream } from "@/lib/api/status-stream";
 import { canvasEdges } from "@/lib/canvas/edges";
 
@@ -117,6 +119,9 @@ function ComponentsCanvas() {
     nodeId: string;
   } | null>(null);
 
+  const canReadChangesets = can("changesets.read");
+  const canWriteChangesets = can("changesets.write");
+
   const componentsQuery = useQuery({
     ...api.components.list(project),
     enabled: !!project,
@@ -125,20 +130,42 @@ function ComponentsCanvas() {
     ...api.instances.list(project, envName),
     enabled: !!project && !!envName,
   });
+  const changesetQuery = useQuery({
+    ...api.changesets.get(project, envName),
+    enabled: !!project && !!envName && canReadChangesets,
+  });
 
   useEnvStatusStream(project, envName);
+  useChangesetStream(project, envName, canReadChangesets);
 
-  const components = useMemo(
+  const liveComponents = useMemo(
     () => componentsQuery.data ?? [],
     [componentsQuery.data],
   );
-  const instancesByName = useMemo(() => {
-    const map = new Map<string, api.Instance>();
-    for (const inst of instancesQuery.data ?? []) {
-      map.set(inst.name, inst);
-    }
-    return map;
-  }, [instancesQuery.data]);
+  const liveComponentNames = useMemo(
+    () => new Set(liveComponents.map((c) => c.name)),
+    [liveComponents],
+  );
+  const stagedChanges = useMemo(
+    () => changesetQuery.data?.changes ?? [],
+    [changesetQuery.data?.changes],
+  );
+  const components = useMemo(
+    () =>
+      changesetUtils.mergeComponents({
+        live: liveComponents,
+        changes: stagedChanges,
+      }),
+    [liveComponents, stagedChanges],
+  );
+  const instancesByName = useMemo(
+    () =>
+      changesetUtils.mergeInstances({
+        live: instancesQuery.data ?? [],
+        changes: stagedChanges,
+      }),
+    [instancesQuery.data, stagedChanges],
+  );
 
   const { edges, connectedSources, connectedTargets } = useMemo(() => {
     const derived = canvasEdges.deriveComponentEdges({
@@ -166,6 +193,8 @@ function ComponentsCanvas() {
   const removeComponent = useMutation(api.components.remove);
   const redeployInstance = useMutation(api.instances.redeploy);
   const promoteInstance = useMutation(api.instances.promote);
+  const stageChange = useMutation(api.changesets.stage);
+  const deployChangeset = useMutation(api.changesets.deploy);
   const [deployingAll, setDeployingAll] = useState(false);
   const [promotingAll, setPromotingAll] = useState(false);
 
@@ -174,14 +203,14 @@ function ComponentsCanvas() {
       !project ||
       !envName ||
       !promoteSource ||
-      components.length === 0 ||
+      liveComponents.length === 0 ||
       promotingAll
     )
       return;
     setPromotingAll(true);
     try {
       await Promise.all(
-        components.map((comp) =>
+        liveComponents.map((comp) =>
           promoteInstance.mutateAsync({
             project,
             env: envName,
@@ -191,7 +220,7 @@ function ComponentsCanvas() {
         ),
       );
       toast.success(
-        `Promoted ${components.length} ${components.length === 1 ? "component" : "components"} from ${envLabel(promoteSource)}`,
+        `Promoted ${liveComponents.length} ${liveComponents.length === 1 ? "component" : "components"} from ${envLabel(promoteSource)}`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Promote failed");
@@ -202,17 +231,35 @@ function ComponentsCanvas() {
     project,
     envName,
     promoteSource,
-    components,
+    liveComponents,
     promotingAll,
     promoteInstance,
   ]);
 
   const handleDeployAll = useCallback(async () => {
-    if (!project || !envName || components.length === 0 || deployingAll) return;
+    if (!project || !envName || deployingAll) return;
+    if (stagedChanges.length > 0 && canWriteChangesets) {
+      setDeployingAll(true);
+      try {
+        const res = await deployChangeset.mutateAsync({
+          project,
+          env: envName,
+        });
+        toast.success(
+          `Deployed ${res.applied} ${res.applied === 1 ? "change" : "changes"}`,
+        );
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Deploy failed");
+      } finally {
+        setDeployingAll(false);
+      }
+      return;
+    }
+    if (liveComponents.length === 0) return;
     setDeployingAll(true);
     try {
       await Promise.all(
-        components.map((comp) =>
+        liveComponents.map((comp) =>
           redeployInstance.mutateAsync({
             project,
             env: envName,
@@ -221,14 +268,23 @@ function ComponentsCanvas() {
         ),
       );
       toast.success(
-        `Deploy requested for ${components.length} ${components.length === 1 ? "component" : "components"}`,
+        `Deploy requested for ${liveComponents.length} ${liveComponents.length === 1 ? "component" : "components"}`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Deploy failed");
     } finally {
       setDeployingAll(false);
     }
-  }, [project, envName, components, deployingAll, redeployInstance]);
+  }, [
+    project,
+    envName,
+    deployingAll,
+    stagedChanges.length,
+    canWriteChangesets,
+    deployChangeset,
+    liveComponents,
+    redeployInstance,
+  ]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
 
@@ -242,14 +298,20 @@ function ComponentsCanvas() {
 
   useEffect(() => {
     setNodes((current) => {
-      const byId = new Map(current.map((n) => [n.id, n] as const));
+      const byId = new Map(current.map((n) => [n.id, n]));
       return components.map((comp, idx) => {
         const inst = instancesByName.get(comp.name);
+        const stagedOp = changesetUtils.getComponentStagedOp({
+          name: comp.name,
+          changes: stagedChanges,
+        });
+        const isStagedNew =
+          !liveComponentNames.has(comp.name) && stagedOp === "create";
         const readyCond = inst?.status.conditions?.find(
           (c) => c.type === "Ready",
         );
         const message =
-          readyCond && readyCond.status !== "True"
+          !isStagedNew && readyCond && readyCond.status !== "True"
             ? readyCond.message
             : undefined;
         const sourceConfig = comp.spec.source?.config;
@@ -266,7 +328,7 @@ function ComponentsCanvas() {
               ? `${comp.spec.plugin}/${comp.spec.componentType}`
               : undefined),
           status: {
-            state: phaseToState(inst?.status.phase),
+            state: isStagedNew ? "unknown" : phaseToState(inst?.status.phase),
             message,
           },
           deployedAt: inst?.status.lastDeployedAt,
@@ -274,6 +336,7 @@ function ComponentsCanvas() {
           replicas: inst?.spec.replicas ?? comp.spec.replicas,
           publicUrl: inst?.status.url,
           selected: selectedComponent === comp.name,
+          stagedOp,
           hasTarget: connectedTargets.has(comp.name),
           hasSource: connectedSources.has(comp.name),
           onActivate: () => openComponent(comp.name),
@@ -291,6 +354,8 @@ function ComponentsCanvas() {
   }, [
     components,
     instancesByName,
+    stagedChanges,
+    liveComponentNames,
     selectedComponent,
     connectedSources,
     connectedTargets,
@@ -307,11 +372,23 @@ function ComponentsCanvas() {
     setNodes(laid);
     if (canUpdateComponent) {
       for (const node of laid) {
-        updateComponent.mutate({
-          project,
-          component: node.id,
-          position: { x: node.position.x, y: node.position.y },
-        });
+        const position = { x: node.position.x, y: node.position.y };
+        if (liveComponentNames.has(node.id)) {
+          updateComponent.mutate({
+            project,
+            component: node.id,
+            position,
+          });
+        } else if (canWriteChangesets && envName) {
+          stageChange.mutate({
+            project,
+            env: envName,
+            kind: "component",
+            name: node.id,
+            operation: "update",
+            patch: { position },
+          });
+        }
       }
     }
     requestAnimationFrame(() =>
@@ -322,7 +399,11 @@ function ComponentsCanvas() {
     edges,
     setNodes,
     canUpdateComponent,
+    liveComponentNames,
     updateComponent,
+    canWriteChangesets,
+    envName,
+    stageChange,
     fitView,
     project,
   ]);
@@ -330,13 +411,33 @@ function ComponentsCanvas() {
   const onNodeDragStop = useCallback(
     (_: MouseEvent | TouchEvent, node: Node) => {
       if (!canUpdateComponent) return;
-      updateComponent.mutate({
-        project,
-        component: node.id,
-        position: { x: node.position.x, y: node.position.y },
-      });
+      const position = { x: node.position.x, y: node.position.y };
+      if (liveComponentNames.has(node.id)) {
+        updateComponent.mutate({
+          project,
+          component: node.id,
+          position,
+        });
+      } else if (canWriteChangesets && envName) {
+        stageChange.mutate({
+          project,
+          env: envName,
+          kind: "component",
+          name: node.id,
+          operation: "update",
+          patch: { position },
+        });
+      }
     },
-    [canUpdateComponent, updateComponent, project],
+    [
+      canUpdateComponent,
+      liveComponentNames,
+      updateComponent,
+      canWriteChangesets,
+      envName,
+      stageChange,
+      project,
+    ],
   );
 
   const openCreate = () => {
@@ -434,23 +535,26 @@ function ComponentsCanvas() {
                     <span>New</span>
                   </button>
                 )}
-                {promoteSource && can("instances.deploy") && (
-                  <button
-                    type="button"
-                    disabled={promotingAll}
-                    onClick={handlePromoteAll}
-                    data-testid="component.canvas.promote"
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground hover:bg-black/[0.045] hover:text-foreground transition-colors disabled:opacity-50 dark:hover:bg-white/[0.06]"
-                  >
-                    {promotingAll ? (
-                      <CircleNotch className="size-3 animate-spin" />
-                    ) : (
-                      <ArrowUpRight className="size-3.5" weight="regular" />
-                    )}
-                    <span>Promote</span>
-                  </button>
-                )}
-                {can("instances.deploy") && (
+                {promoteSource &&
+                  can("instances.deploy") &&
+                  liveComponents.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={promotingAll}
+                      onClick={handlePromoteAll}
+                      data-testid="component.canvas.promote"
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] px-2 text-[12px] font-medium text-muted-foreground hover:bg-black/[0.045] hover:text-foreground transition-colors disabled:opacity-50 dark:hover:bg-white/[0.06]"
+                    >
+                      {promotingAll ? (
+                        <CircleNotch className="size-3 animate-spin" />
+                      ) : (
+                        <ArrowUpRight className="size-3.5" weight="regular" />
+                      )}
+                      <span>Promote</span>
+                    </button>
+                  )}
+                {(can("instances.deploy") ||
+                  (stagedChanges.length > 0 && canWriteChangesets)) && (
                   <button
                     type="button"
                     disabled={deployingAll}
@@ -520,6 +624,14 @@ function ComponentsCanvas() {
         </>
       )}
 
+      {envName && (
+        <ChangesetBar
+          project={project}
+          env={envName}
+          className="absolute bottom-3.5 left-1/2 z-30 -translate-x-1/2"
+        />
+      )}
+
       <AnimatePresence>
         {(selectedComponent || creatingComponent) && (
           <Suspense fallback={null}>
@@ -570,12 +682,43 @@ function ComponentsCanvas() {
             onDelete={
               can("components.delete")
                 ? () => {
-                    removeComponent.mutate({
-                      project,
-                      component: nodeMenu.nodeId,
-                    });
-                    if (selectedComponent === nodeMenu.nodeId)
-                      setSelectedComponent(null);
+                    const targetId = nodeMenu.nodeId;
+                    const isStagedNew = !liveComponentNames.has(targetId);
+                    if (canWriteChangesets && envName) {
+                      stageChange.mutate(
+                        {
+                          project,
+                          env: envName,
+                          kind: "component",
+                          name: targetId,
+                          operation: "delete",
+                        },
+                        {
+                          onSuccess: () =>
+                            toast.success(
+                              isStagedNew
+                                ? `Discarded ${targetId}`
+                                : `Staged deletion of ${targetId}`,
+                            ),
+                          onError: (err) =>
+                            toast.error(
+                              err instanceof Error
+                                ? err.message
+                                : "Failed to stage deletion",
+                            ),
+                        },
+                      );
+                      if (selectedComponent === targetId && isStagedNew) {
+                        setSelectedComponent(null);
+                      }
+                    } else {
+                      removeComponent.mutate({
+                        project,
+                        component: targetId,
+                      });
+                      if (selectedComponent === targetId)
+                        setSelectedComponent(null);
+                    }
                     setNodeMenu(null);
                   }
                 : undefined

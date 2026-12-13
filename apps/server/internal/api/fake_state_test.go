@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -150,6 +151,8 @@ type fakeState struct {
 	plugins           map[string]spec.Plugin
 	tasks             map[string]spec.Task
 	changesets        map[string]spec.Changeset
+	changesetSecrets  map[string]map[string]map[string]string
+	changesetRV       int64
 	secrets           map[string]spec.Secret
 	operatorSecrets   map[string]bool
 	componentOutputs  map[string]map[string][]byte
@@ -164,8 +167,11 @@ type fakeState struct {
 	failDelete map[string]error
 	outputsErr error
 
+	onCreateComponent func(comp spec.Component)
+
 	lastUpdatedPlugin map[string]spec.Plugin
 	instWatchers      map[string][]chan driver.WatchEvent[spec.Instance]
+	changesetWatchers map[string][]chan driver.WatchEvent[spec.Changeset]
 }
 
 func newFakeState(policy testPolicy, items ...any) *fakeState {
@@ -179,6 +185,7 @@ func newFakeState(policy testPolicy, items ...any) *fakeState {
 		plugins:           make(map[string]spec.Plugin),
 		tasks:             make(map[string]spec.Task),
 		changesets:        make(map[string]spec.Changeset),
+		changesetSecrets:  make(map[string]map[string]map[string]string),
 		secrets:           make(map[string]spec.Secret),
 		operatorSecrets:   make(map[string]bool),
 		componentOutputs:  make(map[string]map[string][]byte),
@@ -192,6 +199,7 @@ func newFakeState(policy testPolicy, items ...any) *fakeState {
 		failDelete:        make(map[string]error),
 		lastUpdatedPlugin: make(map[string]spec.Plugin),
 		instWatchers:      make(map[string][]chan driver.WatchEvent[spec.Instance]),
+		changesetWatchers: make(map[string][]chan driver.WatchEvent[spec.Changeset]),
 	}
 	s.az = &fakeAuthorizer{
 		state:              s,
@@ -244,6 +252,12 @@ func (s *fakeState) seed(item any) {
 	case *spec.Task:
 		if v != nil {
 			s.tasks[instKey(v.Project, v.Environment, v.Name)] = *v
+		}
+	case spec.Changeset:
+		s.changesets[envKey(v.Project, v.Environment)] = cloneChangeset(v)
+	case *spec.Changeset:
+		if v != nil {
+			s.changesets[envKey(v.Project, v.Environment)] = cloneChangeset(*v)
 		}
 	case spec.Secret:
 		s.secrets[instKey(v.Project, v.Environment, v.Name)] = v
@@ -307,6 +321,8 @@ func (s *fakeState) snapshot() string {
 		Instances         map[string]spec.Instance
 		Plugins           map[string]spec.Plugin
 		Tasks             map[string]spec.Task
+		Changesets        map[string]spec.Changeset
+		ChangesetSecrets  map[string]map[string]map[string]string
 		Secrets           map[string]spec.Secret
 		ClusterRegistries map[string]spec.Registry
 		ProjectRegistries map[string]spec.Registry
@@ -318,6 +334,8 @@ func (s *fakeState) snapshot() string {
 		Instances:         s.instances,
 		Plugins:           s.plugins,
 		Tasks:             s.tasks,
+		Changesets:        s.changesets,
+		ChangesetSecrets:  s.changesetSecrets,
 		Secrets:           s.secrets,
 		ClusterRegistries: s.clusterRegistries,
 		ProjectRegistries: s.projectRegistries,
@@ -480,6 +498,9 @@ func (e *fakeEnvStore) Update(ctx context.Context, env spec.Environment) (spec.E
 	}
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
+	if err := e.s.failUpdate["environment"]; err != nil {
+		return spec.Environment{}, err
+	}
 	k := envKey(env.Project, env.Name)
 	if _, exists := e.s.envs[k]; !exists {
 		return spec.Environment{}, fmt.Errorf("%w: environment %q not found", driver.ErrNotFound, env.Name)
@@ -544,18 +565,24 @@ func (c *fakeCompStore) Create(ctx context.Context, comp spec.Component) (spec.C
 		return spec.Component{}, err
 	}
 	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
 	if err := c.s.failCreate["component"]; err != nil {
+		c.s.mu.Unlock()
 		return spec.Component{}, err
 	}
 	k := compKey(comp.Project, comp.Name)
 	if _, exists := c.s.components[k]; exists {
+		c.s.mu.Unlock()
 		return spec.Component{}, fmt.Errorf("%w: component %q already exists", driver.ErrAlreadyExists, comp.Name)
 	}
 	if comp.CreatedAt.IsZero() {
 		comp.CreatedAt = time.Now().UTC()
 	}
 	c.s.components[k] = comp
+	cb := c.s.onCreateComponent
+	c.s.mu.Unlock()
+	if cb != nil {
+		cb(comp)
+	}
 	return comp, nil
 }
 
@@ -565,6 +592,9 @@ func (c *fakeCompStore) Update(ctx context.Context, comp spec.Component) (spec.C
 	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
+	if err := c.s.failUpdate["component"]; err != nil {
+		return spec.Component{}, err
+	}
 	k := compKey(comp.Project, comp.Name)
 	if _, exists := c.s.components[k]; !exists {
 		return spec.Component{}, fmt.Errorf("%w: component %q not found", driver.ErrNotFound, comp.Name)
@@ -583,6 +613,9 @@ func (c *fakeCompStore) Delete(ctx context.Context, project, name string) error 
 	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
+	if err := c.s.failDelete["component"]; err != nil {
+		return err
+	}
 	k := compKey(project, name)
 	if _, exists := c.s.components[k]; !exists {
 		return fmt.Errorf("%w: component %q not found", driver.ErrNotFound, name)
@@ -651,6 +684,9 @@ func (i *fakeInstStore) Update(ctx context.Context, inst spec.Instance) (spec.In
 	}
 	i.s.mu.Lock()
 	defer i.s.mu.Unlock()
+	if err := i.s.failUpdate["instance"]; err != nil {
+		return spec.Instance{}, err
+	}
 	k := instKey(inst.Project, inst.Environment, inst.Name)
 	if _, exists := i.s.instances[k]; !exists {
 		return spec.Instance{}, fmt.Errorf("%w: instance %q not found", driver.ErrNotFound, inst.Name)
@@ -881,34 +917,174 @@ func (t *fakeTaskStore) Watch(ctx context.Context, _, _ string) (<-chan driver.W
 
 type fakeChangesetStore struct{ s *fakeState }
 
-func (c *fakeChangesetStore) Get(_ context.Context, project, env string) (spec.Changeset, error) {
+func cloneChangeset(cs spec.Changeset) spec.Changeset {
+	out := cs
+	if cs.Changes != nil {
+		out.Changes = make([]spec.StagedChange, len(cs.Changes))
+		for i, ch := range cs.Changes {
+			if ch.Patch != nil {
+				ch.Patch = append(json.RawMessage(nil), ch.Patch...)
+			}
+			out.Changes[i] = ch
+		}
+	}
+	return out
+}
+
+func cloneStagedSecrets(in map[string]map[string]string) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(in))
+	for name, kv := range in {
+		out[name] = maps.Clone(kv)
+	}
+	return out
+}
+
+func (c *fakeChangesetStore) Get(ctx context.Context, project, env string) (spec.Changeset, error) {
+	if err := c.s.checkUser(ctx, "get", "changeset"); err != nil {
+		return spec.Changeset{}, err
+	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	obj, ok := c.s.changesets[envKey(project, env)]
 	if !ok {
 		return spec.Changeset{}, fmt.Errorf("%w: changeset not found", driver.ErrNotFound)
 	}
-	return obj, nil
+	return cloneChangeset(obj), nil
 }
 
-func (c *fakeChangesetStore) Upsert(_ context.Context, cs spec.Changeset) (spec.Changeset, error) {
+func (c *fakeChangesetStore) Upsert(
+	ctx context.Context,
+	cs spec.Changeset,
+	stagedSecrets map[string]map[string]string,
+) (spec.Changeset, error) {
+	ek := envKey(cs.Project, cs.Environment)
+	c.s.mu.Lock()
+	_, existed := c.s.changesets[ek]
+	c.s.mu.Unlock()
+
+	op := "create"
+	if existed {
+		op = "update"
+	}
+	if err := c.s.checkUser(ctx, op, "changeset"); err != nil {
+		return spec.Changeset{}, err
+	}
+
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	c.s.changesets[envKey(cs.Project, cs.Environment)] = cs
-	return cs, nil
+
+	existing, exists := c.s.changesets[ek]
+	if exists {
+		if err := c.s.failUpdate["changeset"]; err != nil {
+			return spec.Changeset{}, err
+		}
+		if cs.ResourceVersion != "" && existing.ResourceVersion != cs.ResourceVersion {
+			return spec.Changeset{}, fmt.Errorf("%w: changeset resourceVersion mismatch", driver.ErrConflict)
+		}
+		cs.CreatedAt = existing.CreatedAt
+	} else {
+		if err := c.s.failCreate["changeset"]; err != nil {
+			return spec.Changeset{}, err
+		}
+		if cs.ResourceVersion != "" {
+			return spec.Changeset{}, fmt.Errorf("%w: changeset no longer exists", driver.ErrConflict)
+		}
+		if cs.CreatedAt.IsZero() {
+			cs.CreatedAt = time.Now().UTC()
+		}
+	}
+
+	c.s.changesetRV++
+	cs.Name = spec.PendingChangesetName
+	cs.ResourceVersion = strconv.FormatInt(c.s.changesetRV, 10)
+	if cs.UpdatedAt.IsZero() {
+		cs.UpdatedAt = time.Now().UTC()
+	}
+
+	stored := cloneChangeset(cs)
+	c.s.changesets[ek] = stored
+
+	if stagedSecrets != nil {
+		if len(stagedSecrets) == 0 {
+			delete(c.s.changesetSecrets, ek)
+		} else {
+			c.s.changesetSecrets[ek] = cloneStagedSecrets(stagedSecrets)
+		}
+	}
+
+	evType := driver.WatchAdded
+	if exists {
+		evType = driver.WatchModified
+	}
+	c.broadcastLocked(cs.Project, cs.Environment, evType, cloneChangeset(stored))
+	return cloneChangeset(stored), nil
 }
 
-func (c *fakeChangesetStore) Delete(_ context.Context, project, env string) error {
+func (c *fakeChangesetStore) GetStagedSecrets(ctx context.Context, project, env string) (map[string]map[string]string, error) {
+	if err := c.s.checkUser(ctx, "get", "changeset-secret"); err != nil {
+		return nil, err
+	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	delete(c.s.changesets, envKey(project, env))
+	secMap, ok := c.s.changesetSecrets[envKey(project, env)]
+	if !ok {
+		return map[string]map[string]string{}, nil
+	}
+	return cloneStagedSecrets(secMap), nil
+}
+
+func (c *fakeChangesetStore) Delete(ctx context.Context, project, env string) error {
+	if err := c.s.checkUser(ctx, "delete", "changeset"); err != nil {
+		return err
+	}
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if err := c.s.failDelete["changeset"]; err != nil {
+		return err
+	}
+	ek := envKey(project, env)
+	delete(c.s.changesetSecrets, ek)
+	obj, exists := c.s.changesets[ek]
+	if !exists {
+		return fmt.Errorf("%w: changeset not found", driver.ErrNotFound)
+	}
+	delete(c.s.changesets, ek)
+	c.broadcastLocked(project, env, driver.WatchDeleted, cloneChangeset(obj))
 	return nil
 }
 
-func (c *fakeChangesetStore) Watch(ctx context.Context, _, _ string) (<-chan driver.WatchEvent[spec.Changeset], error) {
-	ch := make(chan driver.WatchEvent[spec.Changeset])
-	go func() { <-ctx.Done(); close(ch) }()
+func (c *fakeChangesetStore) Watch(ctx context.Context, project, env string) (<-chan driver.WatchEvent[spec.Changeset], error) {
+	if err := c.s.checkUser(ctx, "watch", "changeset"); err != nil {
+		return nil, err
+	}
+	ch := make(chan driver.WatchEvent[spec.Changeset], 16)
+	ek := envKey(project, env)
+	c.s.mu.Lock()
+	c.s.changesetWatchers[ek] = append(c.s.changesetWatchers[ek], ch)
+	c.s.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		c.s.mu.Lock()
+		list := c.s.changesetWatchers[ek]
+		for idx, w := range list {
+			if w == ch {
+				c.s.changesetWatchers[ek] = append(list[:idx], list[idx+1:]...)
+				break
+			}
+		}
+		c.s.mu.Unlock()
+		close(ch)
+	}()
 	return ch, nil
+}
+
+func (c *fakeChangesetStore) broadcastLocked(project, env string, typ driver.WatchEventType, cs spec.Changeset) {
+	for _, ch := range c.s.changesetWatchers[envKey(project, env)] {
+		select {
+		case ch <- driver.WatchEvent[spec.Changeset]{Type: typ, Object: cs}:
+		default:
+		}
+	}
 }
 
 // --- Secrets ---
@@ -982,6 +1158,15 @@ func (sec *fakeSecretStore) Upsert(ctx context.Context, sObj spec.Secret) (spec.
 
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
+	if exists {
+		if err := sec.s.failUpdate["secret"]; err != nil {
+			return spec.Secret{}, err
+		}
+	} else {
+		if err := sec.s.failCreate["secret"]; err != nil {
+			return spec.Secret{}, err
+		}
+	}
 	if sObj.CreatedAt.IsZero() {
 		sObj.CreatedAt = time.Now().UTC()
 	}
@@ -996,6 +1181,9 @@ func (sec *fakeSecretStore) Delete(ctx context.Context, project, env, name strin
 	}
 	sec.s.mu.Lock()
 	defer sec.s.mu.Unlock()
+	if err := sec.s.failDelete["secret"]; err != nil {
+		return err
+	}
 	k := instKey(project, env, name)
 	if sec.s.operatorSecrets[k] {
 		return fmt.Errorf("%w: cannot delete operator-managed secret %q", driver.ErrForbidden, name)

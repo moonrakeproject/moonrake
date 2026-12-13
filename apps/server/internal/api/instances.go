@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -149,23 +151,13 @@ func (req patchInstanceRequest) permissions(r *http.Request) []driver.Permission
 	return perms
 }
 
-func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
-	st, err := h.requireState()
-	if err != nil {
-		return err
-	}
-	var req patchInstanceRequest
-	if err := httpx.DecodeJSON(r, &req); err != nil {
-		return err
-	}
-	if err := h.require(r.Context(), req.permissions(r)...); err != nil {
-		return err
-	}
-	si, err := h.loadInstance(r, r.PathValue("env"))
-	if err != nil {
-		return err
-	}
-
+func (h *Handler) applyInstancePatch(
+	ctx context.Context,
+	project string,
+	si spec.Instance,
+	req patchInstanceRequest,
+	id spec.Identity,
+) (spec.Instance, error) {
 	if req.Release != nil {
 		rel := *req.Release
 		si.Spec.Release = &rel
@@ -173,25 +165,24 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 	if req.ClearSettings {
 		si.Spec.Settings = nil
 	} else if req.Settings != nil {
-		project := r.PathValue("project")
-		comp, err := h.requireComponent(r.Context(), project, r.PathValue("instance"))
+		comp, err := h.requireComponent(ctx, project, si.Name)
 		if err != nil {
-			return err
+			return spec.Instance{}, err
 		}
 		if comp.Spec.Plugin == "" || comp.Spec.ComponentType == "" {
-			return apierr.BadRequest("settings can only be updated on plugin-backed components")
+			return spec.Instance{}, apierr.BadRequest("settings can only be updated on plugin-backed components")
 		}
 		normalizedOverride, err := schema.NormalizeObject(*req.Settings)
 		if err != nil {
-			return apierr.BadRequest("invalid settings: " + err.Error())
+			return spec.Instance{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
 		mergedSettings, err := schema.DeepMergeObjects(comp.Spec.Settings, normalizedOverride)
 		if err != nil {
-			return apierr.BadRequest("invalid settings: " + err.Error())
+			return spec.Instance{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, comp.Spec.Plugin, comp.Spec.ComponentType, mergedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, comp.Spec.Plugin, comp.Spec.ComponentType, mergedSettings)
 		if err != nil {
-			return err
+			return spec.Instance{}, err
 		}
 		si.Spec.Settings = normalizedOverride
 		if schemaVersion > 0 {
@@ -214,7 +205,30 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 	if req.Domains != nil {
 		si.Spec.Domains = *req.Domains
 	}
-	setLastActor(&si, identity(r.Context()))
+	setLastActor(&si, id)
+	return si, nil
+}
+
+func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	var req patchInstanceRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		return err
+	}
+	if err := h.require(r.Context(), req.permissions(r)...); err != nil {
+		return err
+	}
+	si, err := h.loadInstance(r, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+	si, err = h.applyInstancePatch(r.Context(), r.PathValue("project"), si, req, identity(r.Context()))
+	if err != nil {
+		return err
+	}
 
 	updated, err := st.Instances().Update(r.Context(), si)
 	if err != nil {
@@ -231,20 +245,28 @@ func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	si, err := h.loadInstance(r, r.PathValue("env"))
-	if err != nil {
-		return err
-	}
-	si.Annotations = maps.Clone(si.Annotations)
-	if si.Annotations == nil {
-		si.Annotations = map[string]string{}
-	}
-	si.Annotations[annotationResolveRequested] = uuid.NewString()
-	setLastActor(&si, identity(r.Context()))
+	reqID := uuid.NewString()
+	id := identity(r.Context())
+	var updated spec.Instance
+	for attempt := range 3 {
+		si, err := h.loadInstance(r, r.PathValue("env"))
+		if err != nil {
+			return err
+		}
+		si.Annotations = maps.Clone(si.Annotations)
+		if si.Annotations == nil {
+			si.Annotations = map[string]string{}
+		}
+		si.Annotations[annotationResolveRequested] = reqID
+		setLastActor(&si, id)
 
-	updated, err := st.Instances().Update(r.Context(), si)
-	if err != nil {
-		return apierr.FromDriver(err)
+		updated, err = st.Instances().Update(r.Context(), si)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, driver.ErrConflict) || attempt == 2 {
+			return apierr.FromDriver(err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
 	return nil
@@ -284,18 +306,26 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	if src.Status.Digest == "" {
 		return apierr.Conflict(fmt.Sprintf("component %q in %q has no resolved digest to promote", instanceName, req.FromEnvironment))
 	}
-	dst, err := h.loadInstance(r, r.PathValue("env"))
-	if err != nil {
-		return err
-	}
-	dst.Spec.Release = &spec.Release{
-		Type:   spec.ReleasePin,
-		Config: &spec.ReleaseConfig{Digest: src.Status.Digest},
-	}
-	setLastActor(&dst, identity(r.Context()))
-	updated, err := st.Instances().Update(r.Context(), dst)
-	if err != nil {
-		return apierr.FromDriver(err)
+
+	id := identity(r.Context())
+	var updated spec.Instance
+	for attempt := range 3 {
+		dst, err := h.loadInstance(r, r.PathValue("env"))
+		if err != nil {
+			return err
+		}
+		dst.Spec.Release = &spec.Release{
+			Type:   spec.ReleasePin,
+			Config: &spec.ReleaseConfig{Digest: src.Status.Digest},
+		}
+		setLastActor(&dst, id)
+		updated, err = st.Instances().Update(r.Context(), dst)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, driver.ErrConflict) || attempt == 2 {
+			return apierr.FromDriver(err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(updated))
 	return nil

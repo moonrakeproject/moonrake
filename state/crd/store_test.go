@@ -267,15 +267,27 @@ func TestStoreResourceCRUDAndWatch(t *testing.T) {
 		t.Fatalf("Tasks.List: %+v, err=%v", tasks, err)
 	}
 
-	// Changesets return ErrUnsupported until Changeset CRD lands.
-	if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrUnsupported) {
-		t.Fatalf("Changesets.Get = %v, want ErrUnsupported", err)
+	// Changesets CRUD
+	if _, err := store.Changesets().Get(ctx, "acme", "staging"); !errors.Is(err, driver.ErrNotFound) {
+		t.Fatalf("Changesets.Get = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Changesets().Upsert(ctx, spec.Changeset{}); !errors.Is(err, driver.ErrUnsupported) {
-		t.Fatalf("Changesets.Upsert = %v, want ErrUnsupported", err)
+	if _, err := store.Changesets().Upsert(ctx, spec.Changeset{
+		Project:     "acme",
+		Environment: "staging",
+		Changes: []spec.StagedChange{{
+			Kind:      spec.StagedKindComponent,
+			Name:      "api",
+			Operation: spec.StagedChangeUpdate,
+			Actor:     "alice",
+		}},
+	}, nil); err != nil {
+		t.Fatalf("Changesets.Upsert: %v", err)
 	}
-	if err := store.Changesets().Delete(ctx, "acme", "staging"); !errors.Is(err, driver.ErrUnsupported) {
-		t.Fatalf("Changesets.Delete = %v, want ErrUnsupported", err)
+	if gotCS, err := store.Changesets().Get(ctx, "acme", "staging"); err != nil || len(gotCS.Changes) != 1 || gotCS.Name != spec.PendingChangesetName {
+		t.Fatalf("Changesets.Get = %+v, err=%v", gotCS, err)
+	}
+	if err := store.Changesets().Delete(ctx, "acme", "staging"); err != nil {
+		t.Fatalf("Changesets.Delete: %v", err)
 	}
 
 	// Deletes & NotFound mapping

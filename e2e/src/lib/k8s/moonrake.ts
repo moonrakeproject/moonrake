@@ -112,6 +112,25 @@ export async function createObject(
   });
 }
 
+export async function getObject(
+  namespace: string,
+  plural: string,
+  name: string,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const raw: unknown = await custom().getNamespacedCustomObject({
+      group,
+      version,
+      namespace,
+      plural,
+      name,
+    });
+    return isRecord(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteObject(
   namespace: string,
   plural: string,

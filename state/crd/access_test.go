@@ -201,3 +201,104 @@ func TestAuthorizerRoleBindings(t *testing.T) {
 		t.Fatalf("expected ErrInvalid deleting propagated binding, got %v", err)
 	}
 }
+
+func TestAuthorizerChangesetSARs(t *testing.T) {
+	t.Parallel()
+
+	var recorded []authorizationv1.ResourceAttributes
+	cs := k8sfake.NewClientset()
+	cs.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		createAction := action.(k8stesting.CreateAction)
+		sar := createAction.GetObject().(*authorizationv1.SubjectAccessReview).DeepCopy()
+		ra := sar.Spec.ResourceAttributes
+		if ra != nil {
+			recorded = append(recorded, *ra)
+			if ra.Group == "moonrake.io" && ra.Resource == "changesets" && ra.Namespace == "acme-staging" {
+				switch sar.Spec.User {
+				case "viewer":
+					sar.Status.Allowed = ra.Verb == "list" || ra.Verb == "get" || ra.Verb == "watch"
+				case "editor":
+					sar.Status.Allowed = ra.Verb == "list" || ra.Verb == "get" || ra.Verb == "watch" || ra.Verb == "update"
+				}
+			}
+		}
+		return true, sar, nil
+	})
+
+	az := crd.NewAuthorizer(crd.AuthorizerOptions{
+		Clientset:         cs,
+		Discovery:         newTestFakeClient(),
+		OperatorNamespace: "moonrake",
+	})
+
+	envScope := driver.Scope{Level: driver.ScopeEnvironment, Project: "acme", Environment: "staging"}
+	viewerCtx := spec.WithIdentity(t.Context(), spec.Identity{User: "viewer"})
+	editorCtx := spec.WithIdentity(t.Context(), spec.Identity{User: "editor"})
+
+	checks := []struct {
+		name     string
+		ctx      func() (bool, error)
+		wantOK   bool
+		wantVerb string
+		wantName string
+	}{
+		{
+			name: "viewer list changesets",
+			ctx: func() (bool, error) {
+				return az.Can(viewerCtx, driver.Permission{Action: rbac.ActionChangesetsRead, Scope: envScope})
+			},
+			wantOK:   true,
+			wantVerb: "list",
+		},
+		{
+			name: "viewer get pending changeset",
+			ctx: func() (bool, error) {
+				return az.Can(viewerCtx, driver.Permission{Action: rbac.ActionChangesetsRead, Scope: envScope, Resource: "pending"})
+			},
+			wantOK:   true,
+			wantVerb: "get",
+			wantName: "pending",
+		},
+		{
+			name: "viewer watch changesets",
+			ctx: func() (bool, error) {
+				return az.Can(viewerCtx, driver.Permission{Action: rbac.ActionChangesetsWatch, Scope: envScope})
+			},
+			wantOK:   true,
+			wantVerb: "watch",
+		},
+		{
+			name: "viewer write changesets denied",
+			ctx: func() (bool, error) {
+				return az.Can(viewerCtx, driver.Permission{Action: rbac.ActionChangesetsWrite, Scope: envScope, Resource: "pending"})
+			},
+			wantOK:   false,
+			wantVerb: "update",
+			wantName: "pending",
+		},
+		{
+			name: "editor write changesets allowed",
+			ctx: func() (bool, error) {
+				return az.Can(editorCtx, driver.Permission{Action: rbac.ActionChangesetsWrite, Scope: envScope, Resource: "pending"})
+			},
+			wantOK:   true,
+			wantVerb: "update",
+			wantName: "pending",
+		},
+	}
+
+	for i, tc := range checks {
+		ok, err := tc.ctx()
+		if err != nil {
+			t.Fatalf("%s: err=%v", tc.name, err)
+		}
+		if ok != tc.wantOK {
+			t.Fatalf("%s: allowed=%v, want %v", tc.name, ok, tc.wantOK)
+		}
+		got := recorded[i]
+		if got.Group != "moonrake.io" || got.Resource != "changesets" || got.Namespace != "acme-staging" || got.Verb != tc.wantVerb || got.Name != tc.wantName {
+			t.Fatalf("%s: SAR ResourceAttributes = %+v, want group=moonrake.io resource=changesets ns=acme-staging verb=%q name=%q",
+				tc.name, got, tc.wantVerb, tc.wantName)
+		}
+	}
+}

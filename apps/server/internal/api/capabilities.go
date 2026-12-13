@@ -96,6 +96,8 @@ var (
 		"instances.update":   patchInstances,
 		"secrets.list":       listEnvSecrets,
 		"secrets.manage":     createEnvSecrets,
+		"changesets.read":    readChangeset,
+		"changesets.write":   writeChangeset,
 		"logs.read":          readLogs,
 	}
 )

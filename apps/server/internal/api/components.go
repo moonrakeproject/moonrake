@@ -91,6 +91,104 @@ type createComponentRequest struct {
 	Env           []spec.EnvVar     `json:"env,omitempty"`
 }
 
+func (h *Handler) buildComponentFromCreate(
+	ctx context.Context,
+	project string,
+	req createComponentRequest,
+) (spec.Component, createComponentRequest, error) {
+	name := strings.TrimSpace(strings.ToLower(req.Name))
+	if name == "" {
+		return spec.Component{}, createComponentRequest{}, apierr.BadRequest("name is required")
+	}
+
+	var annotations map[string]string
+	if req.Position != nil {
+		annotations = map[string]string{annotationUIPosition: formatPosition(*req.Position)}
+	}
+
+	displayName := strings.TrimSpace(req.DisplayName)
+	pluginName := strings.TrimSpace(strings.ToLower(req.Plugin))
+	componentType := strings.TrimSpace(firstNonEmpty(req.ComponentType, req.Type))
+	isPluginComponent := pluginName != "" || componentType != ""
+
+	normalized := req
+	normalized.Name = name
+	normalized.DisplayName = displayName
+
+	if isPluginComponent {
+		if pluginName == "" || componentType == "" {
+			return spec.Component{}, createComponentRequest{}, apierr.BadRequest("plugin and componentType must both be provided")
+		}
+		if req.Source != nil || req.Port != 0 {
+			return spec.Component{}, createComponentRequest{}, apierr.BadRequest("plugin and componentType cannot be combined with source or port")
+		}
+
+		normalizedSettings, err := schema.NormalizeObject(req.Settings)
+		if err != nil {
+			return spec.Component{}, createComponentRequest{}, apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, normalizedSettings)
+		if err != nil {
+			return spec.Component{}, createComponentRequest{}, err
+		}
+
+		normalized.Plugin = pluginName
+		normalized.ComponentType = componentType
+		normalized.Type = ""
+		normalized.Settings = normalizedSettings
+
+		comp := spec.Component{
+			Name:        name,
+			Project:     project,
+			Labels:      map[string]string{labelPlugin: pluginName},
+			Annotations: annotations,
+			Spec: spec.ComponentSpec{
+				DisplayName:   displayName,
+				Plugin:        pluginName,
+				ComponentType: componentType,
+				SchemaVersion: schemaVersion,
+				Settings:      normalizedSettings,
+				HealthCheck:   req.HealthCheck,
+				Replicas:      req.Replicas,
+				Resources:     req.Resources,
+				Env:           req.Env,
+				Position:      req.Position,
+			},
+		}
+		return comp, normalized, nil
+	}
+
+	var src spec.Source
+	if req.Source != nil {
+		src = *req.Source
+	}
+	if src.Type == "" {
+		src.Type = spec.SourceGitHub
+	}
+	normalized.Plugin = ""
+	normalized.ComponentType = ""
+	normalized.Type = ""
+	normalized.Settings = nil
+	normalized.Source = &src
+
+	comp := spec.Component{
+		Name:        name,
+		Project:     project,
+		Annotations: annotations,
+		Spec: spec.ComponentSpec{
+			DisplayName: displayName,
+			Source:      &src,
+			Port:        req.Port,
+			HealthCheck: req.HealthCheck,
+			Replicas:    req.Replicas,
+			Resources:   req.Resources,
+			Env:         req.Env,
+			Position:    req.Position,
+		},
+	}
+	return comp, normalized, nil
+}
+
 func (h *Handler) createComponent(w http.ResponseWriter, r *http.Request) error {
 	st, err := h.requireState()
 	if err != nil {
@@ -104,79 +202,9 @@ func (h *Handler) createComponent(w http.ResponseWriter, r *http.Request) error 
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-	name := strings.TrimSpace(strings.ToLower(req.Name))
-	if name == "" {
-		return apierr.BadRequest("name is required")
-	}
-
-	var annotations map[string]string
-	if req.Position != nil {
-		annotations = map[string]string{annotationUIPosition: formatPosition(*req.Position)}
-	}
-
-	pluginName := strings.TrimSpace(strings.ToLower(req.Plugin))
-	componentType := strings.TrimSpace(firstNonEmpty(req.ComponentType, req.Type))
-	isPluginComponent := pluginName != "" || componentType != ""
-
-	var comp spec.Component
-	if isPluginComponent {
-		if pluginName == "" || componentType == "" {
-			return apierr.BadRequest("plugin and componentType must both be provided")
-		}
-		if req.Source != nil || req.Port != 0 {
-			return apierr.BadRequest("plugin and componentType cannot be combined with source or port")
-		}
-
-		normalizedSettings, err := schema.NormalizeObject(req.Settings)
-		if err != nil {
-			return apierr.BadRequest("invalid settings: " + err.Error())
-		}
-		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, pluginName, componentType, normalizedSettings)
-		if err != nil {
-			return err
-		}
-
-		comp = spec.Component{
-			Name:        name,
-			Project:     project,
-			Labels:      map[string]string{labelPlugin: pluginName},
-			Annotations: annotations,
-			Spec: spec.ComponentSpec{
-				DisplayName:   strings.TrimSpace(req.DisplayName),
-				Plugin:        pluginName,
-				ComponentType: componentType,
-				SchemaVersion: schemaVersion,
-				Settings:      normalizedSettings,
-				HealthCheck:   req.HealthCheck,
-				Replicas:      req.Replicas,
-				Resources:     req.Resources,
-				Env:           req.Env,
-				Position:      req.Position,
-			},
-		}
-	} else {
-		var src spec.Source
-		if req.Source != nil {
-			src = *req.Source
-		}
-		if src.Type == "" {
-			src.Type = spec.SourceGitHub
-		}
-		comp = spec.Component{
-			Name:        name,
-			Project:     project,
-			Annotations: annotations,
-			Spec: spec.ComponentSpec{
-				DisplayName: strings.TrimSpace(req.DisplayName),
-				Source:      &src,
-				Port:        req.Port,
-				HealthCheck: req.HealthCheck,
-				Replicas:    req.Replicas,
-				Resources:   req.Resources,
-				Env:         req.Env,
-				Position:    req.Position,
-			},
-		}
+	comp, _, err := h.buildComponentFromCreate(r.Context(), project, req)
+	if err != nil {
+		return err
 	}
 
 	created, err := st.Components().Create(r.Context(), comp)
@@ -210,21 +238,12 @@ type patchComponentRequest struct {
 	Env              *[]spec.EnvVar    `json:"env,omitempty"`
 }
 
-func (h *Handler) patchComponent(w http.ResponseWriter, r *http.Request) error {
-	st, err := h.requireState()
-	if err != nil {
-		return err
-	}
-	var req patchComponentRequest
-	if err := httpx.DecodeJSON(r, &req); err != nil {
-		return err
-	}
-	project := r.PathValue("project")
-	comp, err := h.requireComponent(r.Context(), project, r.PathValue("component"))
-	if err != nil {
-		return err
-	}
-
+func (h *Handler) applyComponentPatch(
+	ctx context.Context,
+	project string,
+	comp spec.Component,
+	req patchComponentRequest,
+) (spec.Component, error) {
 	if req.DisplayName != nil {
 		comp.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
@@ -239,15 +258,15 @@ func (h *Handler) patchComponent(w http.ResponseWriter, r *http.Request) error {
 	}
 	if req.Settings != nil {
 		if comp.Spec.Plugin == "" || comp.Spec.ComponentType == "" {
-			return apierr.BadRequest("settings can only be updated on plugin-backed components")
+			return spec.Component{}, apierr.BadRequest("settings can only be updated on plugin-backed components")
 		}
 		normalizedSettings, err := schema.NormalizeObject(*req.Settings)
 		if err != nil {
-			return apierr.BadRequest("invalid settings: " + err.Error())
+			return spec.Component{}, apierr.BadRequest("invalid settings: " + err.Error())
 		}
-		schemaVersion, err := h.validatePluginComponentSettings(r.Context(), project, comp.Spec.Plugin, comp.Spec.ComponentType, normalizedSettings)
+		schemaVersion, err := h.validatePluginComponentSettings(ctx, project, comp.Spec.Plugin, comp.Spec.ComponentType, normalizedSettings)
 		if err != nil {
-			return err
+			return spec.Component{}, err
 		}
 		comp.Spec.Settings = normalizedSettings
 		if schemaVersion > 0 {
@@ -279,6 +298,27 @@ func (h *Handler) patchComponent(w http.ResponseWriter, r *http.Request) error {
 	}
 	if req.Env != nil {
 		comp.Spec.Env = *req.Env
+	}
+	return comp, nil
+}
+
+func (h *Handler) patchComponent(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	var req patchComponentRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		return err
+	}
+	project := r.PathValue("project")
+	comp, err := h.requireComponent(r.Context(), project, r.PathValue("component"))
+	if err != nil {
+		return err
+	}
+	comp, err = h.applyComponentPatch(r.Context(), project, comp, req)
+	if err != nil {
+		return err
 	}
 
 	updated, err := st.Components().Update(r.Context(), comp)

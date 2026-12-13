@@ -47,13 +47,17 @@ func (s *secretStore) namespaceFor(project, env string) string {
 
 // isOperatorManagedSecret identifies Secrets users must not view or modify
 // through environment/project secret endpoints: the merged variables Secret,
-// operator-managed Secrets (such as <instance>-outputs or <instance>-secrets),
-// and non-Opaque Secrets (such as copied dockerconfigjson pull secrets).
+// staged changeset companion Secrets, operator-managed Secrets (such as
+// <instance>-outputs or <instance>-secrets), and non-Opaque Secrets (such as
+// copied dockerconfigjson pull secrets).
 func isOperatorManagedSecret(sec *corev1.Secret) bool {
-	if sec.Name == v1alpha1.EnvironmentVariablesSecret {
+	if sec.Name == v1alpha1.EnvironmentVariablesSecret || sec.Name == v1alpha1.ChangesetSecretsName {
 		return true
 	}
 	if sec.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue {
+		return true
+	}
+	if sec.Labels[LabelSecretType] == v1alpha1.SecretTypeChangeset {
 		return true
 	}
 	return sec.Type != corev1.SecretTypeOpaque && sec.Type != ""
@@ -128,7 +132,7 @@ func (s *secretStore) List(ctx context.Context, project, env string) ([]spec.Sec
 
 func (s *secretStore) Upsert(ctx context.Context, secret spec.Secret) (spec.Secret, error) {
 	name := strings.TrimSpace(strings.ToLower(secret.Name))
-	if name == "" || name == v1alpha1.EnvironmentVariablesSecret {
+	if name == "" || name == v1alpha1.EnvironmentVariablesSecret || name == v1alpha1.ChangesetSecretsName {
 		return spec.Secret{}, fmt.Errorf("%w: invalid secret name %q", driver.ErrInvalid, secret.Name)
 	}
 	cl, err := s.store.userClient(ctx)

@@ -309,18 +309,19 @@ func (p *Proxy) handleRPCError(parentCtx context.Context, plugin string, err err
 
 	var ce *connect.Error
 	if errors.As(err, &ce) {
+		// Any client-synthesized Connect error (when the caller did not cancel
+		// parentCtx) reflects a transport/connection failure (e.g. EOF,
+		// connection refused, or HTTP/2 stream cancel on server shutdown).
+		if !connect.IsWireError(err) {
+			p.breaker.RecordFailure(plugin)
+			return fmt.Errorf("%w: %w", ErrPluginUnavailable, err)
+		}
 		switch ce.Code() {
 		case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
 			p.breaker.RecordFailure(plugin)
 			return fmt.Errorf("%w: %w", ErrPluginUnavailable, err)
 		case connect.CodeInternal, connect.CodeUnknown:
 			p.breaker.RecordFailure(plugin)
-			// Client-synthesized errors (e.g. EOF, connection reset, or closed
-			// keep-alive socket) have IsWireError == false and indicate the
-			// plugin backend is unavailable rather than an application 500.
-			if !connect.IsWireError(err) {
-				return fmt.Errorf("%w: %w", ErrPluginUnavailable, err)
-			}
 			return err
 		default:
 			// Application-level 4xx responses mean the plugin backend is

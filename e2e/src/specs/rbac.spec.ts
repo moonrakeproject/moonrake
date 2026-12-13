@@ -247,13 +247,15 @@ test("environment bindings: edit staging, only view production", async ({
       await b.post(`${base}/environments/staging/instances/web/redeploy`)
     ).status(),
   ).toBe(200);
-  expect(
-    (
-      await b.patch(`${base}/environments/staging`, {
-        data: { variables: [{ name: "X", value: "1" }] },
-      })
-    ).status(),
-  ).toBe(200);
+  await eventuallyStatus(
+    async () =>
+      (
+        await b.patch(`${base}/environments/staging`, {
+          data: { variables: [{ name: "X", value: "1" }] },
+        })
+      ).status(),
+    200,
+  );
   expect(
     (
       await b.put(`${base}/environments/production/secrets/app`, {

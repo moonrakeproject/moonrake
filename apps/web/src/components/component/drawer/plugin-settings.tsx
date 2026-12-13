@@ -329,6 +329,7 @@ export function PluginSettingsTab({
   instance,
   plugins,
   siblingOutputs,
+  isStagedNew = false,
   onDeleted,
 }: {
   project: string;
@@ -337,6 +338,7 @@ export function PluginSettingsTab({
   instance?: api.Instance;
   plugins: readonly api.Plugin[];
   siblingOutputs: readonly SiblingComponentOutputRef[];
+  isStagedNew?: boolean;
   onDeleted: () => void;
 }) {
   const pluginName = component.spec.plugin ?? "";
@@ -354,9 +356,11 @@ export function PluginSettingsTab({
   const updateComponent = useMutation(api.components.update);
   const updateInstance = useMutation(api.instances.update);
   const deleteComponent = useMutation(api.components.remove);
+  const stageChange = useMutation(api.changesets.stage);
   const can = useCan(project, env);
   const canEditComponent = can("components.update");
   const canEditInstance = can("instances.update");
+  const canStage = Boolean(env) && can("changesets.write");
 
   const serverDisplayName = component.spec.displayName ?? "";
   const serverComponentSettings = component.spec.settings ?? {};
@@ -388,16 +392,33 @@ export function PluginSettingsTab({
   const handleSaveComponentDefaults = async (
     values: Record<string, unknown>,
   ) => {
+    const schemaVersion =
+      componentTypeSummary?.schemaVersion ?? component.spec.schemaVersion;
     try {
-      await updateComponent.mutateAsync({
-        project,
-        component: component.name,
-        displayName: displayName.trim(),
-        schemaVersion:
-          componentTypeSummary?.schemaVersion ?? component.spec.schemaVersion,
-        settings: values,
-      });
-      toast.success("Component settings saved");
+      if (canStage) {
+        await stageChange.mutateAsync({
+          project,
+          env,
+          kind: "component",
+          name: component.name,
+          operation: "update",
+          patch: {
+            displayName: displayName.trim(),
+            ...(schemaVersion !== undefined ? { schemaVersion } : {}),
+            settings: values,
+          },
+        });
+        toast.success(`Staged changes for ${component.name}`);
+      } else {
+        await updateComponent.mutateAsync({
+          project,
+          component: component.name,
+          displayName: displayName.trim(),
+          schemaVersion,
+          settings: values,
+        });
+        toast.success("Component settings saved");
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -409,12 +430,24 @@ export function PluginSettingsTab({
 
   const handleSaveDisplayNameOnly = async () => {
     try {
-      await updateComponent.mutateAsync({
-        project,
-        component: component.name,
-        displayName: displayName.trim(),
-      });
-      toast.success("Display name saved");
+      if (canStage) {
+        await stageChange.mutateAsync({
+          project,
+          env,
+          kind: "component",
+          name: component.name,
+          operation: "update",
+          patch: { displayName: displayName.trim() },
+        });
+        toast.success(`Staged changes for ${component.name}`);
+      } else {
+        await updateComponent.mutateAsync({
+          project,
+          component: component.name,
+          displayName: displayName.trim(),
+        });
+        toast.success("Display name saved");
+      }
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to save display name",
@@ -425,16 +458,32 @@ export function PluginSettingsTab({
   const handleSaveInstanceOverrides = async (
     values: Record<string, unknown>,
   ) => {
+    const schemaVersion =
+      componentTypeSummary?.schemaVersion ?? instance?.spec.schemaVersion;
     try {
-      await updateInstance.mutateAsync({
-        project,
-        env,
-        component: component.name,
-        schemaVersion:
-          componentTypeSummary?.schemaVersion ?? instance?.spec.schemaVersion,
-        settings: values,
-      });
-      toast.success("Environment overrides saved");
+      if (canStage) {
+        await stageChange.mutateAsync({
+          project,
+          env,
+          kind: "instance",
+          name: component.name,
+          operation: "update",
+          patch: {
+            ...(schemaVersion !== undefined ? { schemaVersion } : {}),
+            settings: values,
+          },
+        });
+        toast.success(`Staged changes for ${component.name}`);
+      } else {
+        await updateInstance.mutateAsync({
+          project,
+          env,
+          component: component.name,
+          schemaVersion,
+          settings: values,
+        });
+        toast.success("Environment overrides saved");
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -481,11 +530,13 @@ export function PluginSettingsTab({
                     size="sm"
                     variant="outline"
                     isDisabled={
-                      !isDisplayNameDirty || updateComponent.isPending
+                      !isDisplayNameDirty ||
+                      updateComponent.isPending ||
+                      stageChange.isPending
                     }
                     onPress={handleSaveDisplayNameOnly}
                   >
-                    {updateComponent.isPending && (
+                    {(updateComponent.isPending || stageChange.isPending) && (
                       <Spinner className="size-3.5" />
                     )}
                     Save name
@@ -537,7 +588,9 @@ export function PluginSettingsTab({
                   scope="component"
                   mode="edit"
                   disabled={!canEditComponent}
-                  isSubmitting={updateComponent.isPending}
+                  isSubmitting={
+                    updateComponent.isPending || stageChange.isPending
+                  }
                   submitLabel="Save changes"
                   showSubmit={canEditComponent}
                   dirty={isComponentDirty}
@@ -574,7 +627,7 @@ export function PluginSettingsTab({
                 scope="environment"
                 mode="edit"
                 disabled={!canEditInstance}
-                isSubmitting={updateInstance.isPending}
+                isSubmitting={updateInstance.isPending || stageChange.isPending}
                 submitLabel="Save environment overrides"
                 showSubmit={canEditInstance}
                 dirty={isInstanceDirty}
@@ -599,16 +652,37 @@ export function PluginSettingsTab({
             title="Delete component"
             description="Removes this Component and its Instances across all environments."
             action="Delete component"
-            disabled={deleteComponent.isPending}
+            disabled={deleteComponent.isPending || stageChange.isPending}
             onAction={async () => {
-              await deleteComponent.mutateAsync({
-                project,
-                component: component.name,
-              });
+              if (canStage) {
+                await stageChange.mutateAsync({
+                  project,
+                  env,
+                  kind: "component",
+                  name: component.name,
+                  operation: "delete",
+                });
+                toast.success(
+                  isStagedNew
+                    ? `Discarded ${component.name}`
+                    : `Staged deletion of ${component.name}`,
+                );
+              } else {
+                await deleteComponent.mutateAsync({
+                  project,
+                  component: component.name,
+                });
+              }
               onDeleted();
             }}
             confirmTitle="Delete component?"
-            confirmDescription={`This will permanently delete ${component.name} and all its running instances.`}
+            confirmDescription={
+              canStage
+                ? isStagedNew
+                  ? `This will discard the staged creation of ${component.name}.`
+                  : `This will stage ${component.name} for deletion when the changeset is deployed.`
+                : `This will permanently delete ${component.name} and all its running instances.`
+            }
             confirmInput={component.name}
           />
         )}

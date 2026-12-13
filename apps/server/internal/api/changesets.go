@@ -1,0 +1,1406 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/apierr"
+	"github.com/moonrakeproject/moonrake/apps/server/internal/platform/httpx"
+	"github.com/moonrakeproject/moonrake/packages/core/driver"
+	"github.com/moonrakeproject/moonrake/packages/core/rbac"
+	"github.com/moonrakeproject/moonrake/packages/core/schema"
+	"github.com/moonrakeproject/moonrake/packages/core/spec"
+)
+
+const (
+	changesetSecretsName       = "changeset-pending-secrets"
+	legacyEnvVarsSecretName    = "moonrake-env-vars"
+)
+
+var (
+	instanceReadyTimeout  = 10 * time.Second
+	instanceReadyInterval = 200 * time.Millisecond
+)
+
+// ChangesetResponse is returned by the Changeset GET, stage, discard, and SSE endpoints.
+type ChangesetResponse struct {
+	Name            string              `json:"name"`
+	Project         string              `json:"project"`
+	Environment     string              `json:"environment"`
+	ResourceVersion string              `json:"resourceVersion,omitempty"`
+	Changes         []spec.StagedChange `json:"changes"`
+	CreatedAt       *time.Time          `json:"createdAt,omitempty"`
+	UpdatedAt       *time.Time          `json:"updatedAt,omitempty"`
+}
+
+// DeployChangesetResponse is returned by POST .../changeset/deploy on success.
+type DeployChangesetResponse struct {
+	Applied int `json:"applied"`
+}
+
+// DeployChangeRef identifies one staged change in deploy failure details.
+type DeployChangeRef struct {
+	Kind      string              `json:"kind"`
+	Name      string              `json:"name"`
+	Operation spec.StagedChangeOp `json:"operation"`
+}
+
+// DeployChangesetFailure is attached as APIError.Details when deploy fails partway through.
+type DeployChangesetFailure struct {
+	Applied   []DeployChangeRef `json:"applied"`
+	Failed    DeployChangeRef   `json:"failed"`
+	Remaining []DeployChangeRef `json:"remaining"`
+}
+
+type stageChangeRequest struct {
+	Operation  spec.StagedChangeOp `json:"operation"`
+	Patch      json.RawMessage     `json:"patch,omitempty"`
+	SecretData map[string]string   `json:"secretData,omitempty"`
+}
+
+type secretKeysSummary struct {
+	Keys []string `json:"keys"`
+}
+
+func emptyChangesetResponse(project, env string) ChangesetResponse {
+	return ChangesetResponse{
+		Name:        spec.PendingChangesetName,
+		Project:     project,
+		Environment: env,
+		Changes:     make([]spec.StagedChange, 0),
+	}
+}
+
+func toChangesetResponse(cs spec.Changeset) ChangesetResponse {
+	name := cs.Name
+	if name == "" {
+		name = spec.PendingChangesetName
+	}
+	changes := make([]spec.StagedChange, 0, len(cs.Changes))
+	for _, ch := range cs.Changes {
+		ch.Patch = cloneRawJSON(ch.Patch)
+		changes = append(changes, ch)
+	}
+	resp := ChangesetResponse{
+		Name:            name,
+		Project:         cs.Project,
+		Environment:     cs.Environment,
+		ResourceVersion: cs.ResourceVersion,
+		Changes:         changes,
+	}
+	if !cs.CreatedAt.IsZero() {
+		t := cs.CreatedAt
+		resp.CreatedAt = &t
+	}
+	if !cs.UpdatedAt.IsZero() {
+		t := cs.UpdatedAt
+		resp.UpdatedAt = &t
+	}
+	return resp
+}
+
+func isValidStagedKind(kind string) bool {
+	switch kind {
+	case spec.StagedKindComponent, spec.StagedKindInstance, spec.StagedKindSecret, spec.StagedKindEnvironment:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidStagedOp(op spec.StagedChangeOp) bool {
+	switch op {
+	case spec.StagedChangeCreate, spec.StagedChangeUpdate, spec.StagedChangeDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func isReservedSecretName(name string) bool {
+	return name == envVariablesSecretName || name == legacyEnvVarsSecretName || name == changesetSecretsName
+}
+
+func decodeStrictJSON(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return apierr.BadRequest("patch is required")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return apierr.BadRequest("invalid patch JSON: " + err.Error())
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return apierr.BadRequest("invalid patch JSON: unexpected trailing data")
+	}
+	return nil
+}
+
+func findStagedChange(changes []spec.StagedChange, kind, name string) int {
+	for i := range changes {
+		if changes[i].Kind == kind && changes[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func removeStagedChange(changes []spec.StagedChange, kind, name string) []spec.StagedChange {
+	idx := findStagedChange(changes, kind, name)
+	if idx < 0 {
+		return changes
+	}
+	return append(changes[:idx], changes[idx+1:]...)
+}
+
+func marshalSecretKeysPatch(data map[string]string) (json.RawMessage, error) {
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	raw, err := json.Marshal(secretKeysSummary{Keys: keys})
+	if err != nil {
+		return nil, apierr.Internal(err)
+	}
+	return raw, nil
+}
+
+func (h *Handler) getEnvChangeset(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if _, err := h.requireEnvironment(r.Context(), project, env); err != nil {
+		return err
+	}
+	cs, err := st.Changesets().Get(r.Context(), project, env)
+	if err != nil {
+		if errors.Is(err, driver.ErrNotFound) {
+			httpx.WriteJSON(w, http.StatusOK, emptyChangesetResponse(project, env))
+			return nil
+		}
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, toChangesetResponse(cs))
+	return nil
+}
+
+func (h *Handler) stageEnvChange(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	project, env := r.PathValue("project"), r.PathValue("env")
+	kind := strings.TrimSpace(strings.ToLower(r.PathValue("kind")))
+	name := strings.TrimSpace(strings.ToLower(r.PathValue("name")))
+
+	if !isValidStagedKind(kind) {
+		return apierr.BadRequest(fmt.Sprintf("invalid change kind %q", kind))
+	}
+	if name == "" {
+		return apierr.BadRequest("name is required")
+	}
+	if kind == spec.StagedKindEnvironment && name != strings.TrimSpace(strings.ToLower(env)) {
+		return apierr.BadRequest(fmt.Sprintf("environment change name %q must match environment %q", name, env))
+	}
+
+	var req stageChangeRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		return err
+	}
+	op := spec.StagedChangeOp(strings.TrimSpace(strings.ToLower(string(req.Operation))))
+	if !isValidStagedOp(op) {
+		return apierr.BadRequest(fmt.Sprintf("invalid operation %q", req.Operation))
+	}
+
+	// Staging a secret additionally requires secrets.write in this environment so
+	// custom roles with changesets.write alone cannot stage secret values.
+	if kind == spec.StagedKindSecret {
+		if err := h.require(ctx, driver.Permission{
+			Action: rbac.ActionSecretsWrite,
+			Scope:  driver.Scope{Level: driver.ScopeEnvironment, Project: project, Environment: env},
+		}); err != nil {
+			return err
+		}
+		if isReservedSecretName(name) {
+			return apierr.BadRequest(fmt.Sprintf("secret name %q is reserved", name))
+		}
+	}
+
+	if _, err := h.requireEnvironment(ctx, project, env); err != nil {
+		return err
+	}
+
+	cs, err := st.Changesets().Get(ctx, project, env)
+	if err != nil {
+		if errors.Is(err, driver.ErrNotFound) {
+			cs = spec.Changeset{
+				Name:        spec.PendingChangesetName,
+				Project:     project,
+				Environment: env,
+			}
+		} else {
+			return apierr.FromDriver(err)
+		}
+	}
+
+	id := identity(ctx)
+	now := time.Now().UTC()
+	var secretsToSync map[string]map[string]string
+
+	switch kind {
+	case spec.StagedKindSecret:
+		stagedSecrets, err := st.Changesets().GetStagedSecrets(ctx, project, env)
+		if err != nil {
+			return apierr.FromDriver(err)
+		}
+		if stagedSecrets == nil {
+			stagedSecrets = map[string]map[string]string{}
+		}
+		if err := h.stageSecretChange(ctx, st, project, env, name, op, req, &cs, stagedSecrets, id.User, now); err != nil {
+			return err
+		}
+		secretsToSync = stagedSecrets
+
+	case spec.StagedKindComponent:
+		if err := h.stageComponentChange(ctx, st, project, name, op, req, &cs, id.User, now); err != nil {
+			return err
+		}
+
+	case spec.StagedKindInstance:
+		if err := h.stageInstanceChange(ctx, project, name, op, req, &cs, id.User, now); err != nil {
+			return err
+		}
+
+	case spec.StagedKindEnvironment:
+		if err := h.stageEnvironmentChange(name, op, req, &cs, id.User, now); err != nil {
+			return err
+		}
+	}
+
+	if len(cs.Changes) == 0 {
+		if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+			return apierr.FromDriver(err)
+		}
+		httpx.WriteJSON(w, http.StatusOK, emptyChangesetResponse(project, env))
+		return nil
+	}
+
+	cs.Name = spec.PendingChangesetName
+	cs.Project = project
+	cs.Environment = env
+	cs.UpdatedAt = now
+
+	saved, err := st.Changesets().Upsert(ctx, cs, secretsToSync)
+	if err != nil {
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, toChangesetResponse(saved))
+	return nil
+}
+
+func (h *Handler) stageSecretChange(
+	ctx context.Context,
+	st driver.State,
+	project, env, name string,
+	op spec.StagedChangeOp,
+	req stageChangeRequest,
+	cs *spec.Changeset,
+	stagedSecrets map[string]map[string]string,
+	actor string,
+	now time.Time,
+) error {
+	if op == spec.StagedChangeCreate || op == spec.StagedChangeUpdate {
+		if len(req.SecretData) == 0 {
+			return apierr.BadRequest("secretData must contain at least one key")
+		}
+		for k := range req.SecretData {
+			if strings.TrimSpace(k) == "" {
+				return apierr.BadRequest("secretData keys must not be empty")
+			}
+		}
+	}
+
+	idx := findStagedChange(cs.Changes, spec.StagedKindSecret, name)
+	if idx < 0 {
+		if op == spec.StagedChangeDelete {
+			delete(stagedSecrets, name)
+			cs.Changes = append(cs.Changes, spec.StagedChange{
+				Kind:      spec.StagedKindSecret,
+				Name:      name,
+				Operation: spec.StagedChangeDelete,
+				Actor:     actor,
+				UpdatedAt: now,
+			})
+			return nil
+		}
+		data := maps.Clone(req.SecretData)
+		patch, err := marshalSecretKeysPatch(data)
+		if err != nil {
+			return err
+		}
+		stagedSecrets[name] = data
+		cs.Changes = append(cs.Changes, spec.StagedChange{
+			Kind:      spec.StagedKindSecret,
+			Name:      name,
+			Operation: op,
+			Patch:     patch,
+			SecretRef: changesetSecretsName,
+			Actor:     actor,
+			UpdatedAt: now,
+		})
+		return nil
+	}
+
+	existing := cs.Changes[idx]
+	switch existing.Operation {
+	case spec.StagedChangeCreate:
+		switch op {
+		case spec.StagedChangeDelete:
+			cs.Changes = append(cs.Changes[:idx], cs.Changes[idx+1:]...)
+			delete(stagedSecrets, name)
+			return nil
+		case spec.StagedChangeUpdate:
+			merged := maps.Clone(stagedSecrets[name])
+			if merged == nil {
+				merged = map[string]string{}
+			}
+			maps.Copy(merged, req.SecretData)
+			patch, err := marshalSecretKeysPatch(merged)
+			if err != nil {
+				return err
+			}
+			stagedSecrets[name] = merged
+			cs.Changes[idx] = spec.StagedChange{
+				Kind:      spec.StagedKindSecret,
+				Name:      name,
+				Operation: spec.StagedChangeCreate,
+				Patch:     patch,
+				SecretRef: changesetSecretsName,
+				Actor:     actor,
+				UpdatedAt: now,
+			}
+			return nil
+		default: // create
+			data := maps.Clone(req.SecretData)
+			patch, err := marshalSecretKeysPatch(data)
+			if err != nil {
+				return err
+			}
+			stagedSecrets[name] = data
+			cs.Changes[idx] = spec.StagedChange{
+				Kind:      spec.StagedKindSecret,
+				Name:      name,
+				Operation: spec.StagedChangeCreate,
+				Patch:     patch,
+				SecretRef: changesetSecretsName,
+				Actor:     actor,
+				UpdatedAt: now,
+			}
+			return nil
+		}
+
+	case spec.StagedChangeUpdate:
+		if op == spec.StagedChangeDelete {
+			delete(stagedSecrets, name)
+			cs.Changes[idx] = spec.StagedChange{
+				Kind:      spec.StagedKindSecret,
+				Name:      name,
+				Operation: spec.StagedChangeDelete,
+				Actor:     actor,
+				UpdatedAt: now,
+			}
+			return nil
+		}
+		// Replacing full secret data matches PUT /secrets/{name} semantics.
+		data := maps.Clone(req.SecretData)
+		patch, err := marshalSecretKeysPatch(data)
+		if err != nil {
+			return err
+		}
+		stagedSecrets[name] = data
+		cs.Changes[idx] = spec.StagedChange{
+			Kind:      spec.StagedKindSecret,
+			Name:      name,
+			Operation: spec.StagedChangeUpdate,
+			Patch:     patch,
+			SecretRef: changesetSecretsName,
+			Actor:     actor,
+			UpdatedAt: now,
+		}
+		return nil
+
+	case spec.StagedChangeDelete:
+		if op == spec.StagedChangeDelete {
+			delete(stagedSecrets, name)
+			cs.Changes[idx] = spec.StagedChange{
+				Kind:      spec.StagedKindSecret,
+				Name:      name,
+				Operation: spec.StagedChangeDelete,
+				Actor:     actor,
+				UpdatedAt: now,
+			}
+			return nil
+		}
+		newOp := spec.StagedChangeUpdate
+		if _, err := st.Secrets().Get(ctx, project, env, name); err != nil {
+			if errors.Is(err, driver.ErrNotFound) {
+				newOp = spec.StagedChangeCreate
+			} else if !errors.Is(err, driver.ErrForbidden) {
+				return apierr.FromDriver(err)
+			}
+		}
+		data := maps.Clone(req.SecretData)
+		patch, err := marshalSecretKeysPatch(data)
+		if err != nil {
+			return err
+		}
+		stagedSecrets[name] = data
+		cs.Changes[idx] = spec.StagedChange{
+			Kind:      spec.StagedKindSecret,
+			Name:      name,
+			Operation: newOp,
+			Patch:     patch,
+			SecretRef: changesetSecretsName,
+			Actor:     actor,
+			UpdatedAt: now,
+		}
+		return nil
+	}
+	return nil
+}
+
+func (h *Handler) stageComponentChange(
+	ctx context.Context,
+	st driver.State,
+	project, name string,
+	op spec.StagedChangeOp,
+	req stageChangeRequest,
+	cs *spec.Changeset,
+	actor string,
+	now time.Time,
+) error {
+	idx := findStagedChange(cs.Changes, spec.StagedKindComponent, name)
+
+	// Delete handling.
+	if op == spec.StagedChangeDelete {
+		if idx >= 0 && cs.Changes[idx].Operation == spec.StagedChangeCreate {
+			cs.Changes = append(cs.Changes[:idx], cs.Changes[idx+1:]...)
+			cs.Changes = removeStagedChange(cs.Changes, spec.StagedKindInstance, name)
+			return nil
+		}
+		if _, err := h.requireComponent(ctx, project, name); err != nil {
+			return err
+		}
+		entry := spec.StagedChange{
+			Kind:      spec.StagedKindComponent,
+			Name:      name,
+			Operation: spec.StagedChangeDelete,
+			Actor:     actor,
+			UpdatedAt: now,
+		}
+		if idx < 0 {
+			cs.Changes = append(cs.Changes, entry)
+		} else {
+			cs.Changes[idx] = entry
+		}
+		return nil
+	}
+
+	// Create handling.
+	if op == spec.StagedChangeCreate {
+		var createReq createComponentRequest
+		if err := decodeStrictJSON(req.Patch, &createReq); err != nil {
+			return err
+		}
+		if trimmed := strings.TrimSpace(strings.ToLower(createReq.Name)); trimmed != "" && trimmed != name {
+			return apierr.BadRequest(fmt.Sprintf("component patch name %q does not match path %q", createReq.Name, name))
+		}
+		createReq.Name = name
+
+		// If replacing a staged delete (or update) on a still-existing live component,
+		// coalesce into an update patch instead of a conflicting create.
+		if idx >= 0 && (cs.Changes[idx].Operation == spec.StagedChangeDelete || cs.Changes[idx].Operation == spec.StagedChangeUpdate) {
+			liveComp, getErr := st.Components().Get(ctx, project, name)
+			switch {
+			case getErr == nil:
+				patchReq := createToPatchComponent(createReq)
+				if cs.Changes[idx].Operation == spec.StagedChangeUpdate {
+					var existingPatch patchComponentRequest
+					if err := decodeStrictJSON(cs.Changes[idx].Patch, &existingPatch); err != nil {
+						return err
+					}
+					var mergeErr error
+					patchReq, mergeErr = mergeComponentPatches(existingPatch, patchReq)
+					if mergeErr != nil {
+						return mergeErr
+					}
+				}
+				if _, err := h.applyComponentPatch(ctx, project, liveComp, patchReq); err != nil {
+					return err
+				}
+				raw, err := json.Marshal(patchReq)
+				if err != nil {
+					return apierr.Internal(err)
+				}
+				cs.Changes[idx] = spec.StagedChange{
+					Kind:      spec.StagedKindComponent,
+					Name:      name,
+					Operation: spec.StagedChangeUpdate,
+					Patch:     raw,
+					Actor:     actor,
+					UpdatedAt: now,
+				}
+				return nil
+			case !errors.Is(getErr, driver.ErrNotFound):
+				return apierr.FromDriver(getErr)
+			}
+		}
+
+		_, normalizedReq, err := h.buildComponentFromCreate(ctx, project, createReq)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(normalizedReq)
+		if err != nil {
+			return apierr.Internal(err)
+		}
+		entry := spec.StagedChange{
+			Kind:      spec.StagedKindComponent,
+			Name:      name,
+			Operation: spec.StagedChangeCreate,
+			Patch:     raw,
+			Actor:     actor,
+			UpdatedAt: now,
+		}
+		if idx < 0 {
+			cs.Changes = append(cs.Changes, entry)
+		} else {
+			cs.Changes[idx] = entry
+		}
+		return nil
+	}
+
+	// Update handling.
+	var incomingPatch patchComponentRequest
+	if err := decodeStrictJSON(req.Patch, &incomingPatch); err != nil {
+		return err
+	}
+
+	// Existing create + incoming update => merge into create patch and keep operation=create.
+	if idx >= 0 && cs.Changes[idx].Operation == spec.StagedChangeCreate {
+		var existingCreate createComponentRequest
+		if err := decodeStrictJSON(cs.Changes[idx].Patch, &existingCreate); err != nil {
+			return err
+		}
+		existingCreate.Name = name
+		mergedCreate, err := mergePatchIntoCreateComponent(existingCreate, incomingPatch)
+		if err != nil {
+			return err
+		}
+		_, normalizedReq, err := h.buildComponentFromCreate(ctx, project, mergedCreate)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(normalizedReq)
+		if err != nil {
+			return apierr.Internal(err)
+		}
+		cs.Changes[idx] = spec.StagedChange{
+			Kind:      spec.StagedKindComponent,
+			Name:      name,
+			Operation: spec.StagedChangeCreate,
+			Patch:     raw,
+			Actor:     actor,
+			UpdatedAt: now,
+		}
+		return nil
+	}
+
+	mergedPatch := incomingPatch
+	if idx >= 0 && cs.Changes[idx].Operation == spec.StagedChangeUpdate {
+		var existingPatch patchComponentRequest
+		if err := decodeStrictJSON(cs.Changes[idx].Patch, &existingPatch); err != nil {
+			return err
+		}
+		var err error
+		mergedPatch, err = mergeComponentPatches(existingPatch, incomingPatch)
+		if err != nil {
+			return err
+		}
+	}
+
+	liveComp, err := h.requireComponent(ctx, project, name)
+	if err != nil {
+		return err
+	}
+	if mergedPatch.Settings != nil {
+		if liveComp.Spec.Plugin == "" || liveComp.Spec.ComponentType == "" {
+			return apierr.BadRequest("settings can only be updated on plugin-backed components")
+		}
+		normalizedSettings, err := schema.NormalizeObject(*mergedPatch.Settings)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		normRaw := json.RawMessage(normalizedSettings)
+		mergedPatch.Settings = &normRaw
+	}
+	if _, err := h.applyComponentPatch(ctx, project, liveComp, mergedPatch); err != nil {
+		return err
+	}
+
+	raw, err := json.Marshal(mergedPatch)
+	if err != nil {
+		return apierr.Internal(err)
+	}
+	entry := spec.StagedChange{
+		Kind:      spec.StagedKindComponent,
+		Name:      name,
+		Operation: spec.StagedChangeUpdate,
+		Patch:     raw,
+		Actor:     actor,
+		UpdatedAt: now,
+	}
+	if idx < 0 {
+		cs.Changes = append(cs.Changes, entry)
+	} else {
+		cs.Changes[idx] = entry
+	}
+	return nil
+}
+
+func (h *Handler) stageInstanceChange(
+	ctx context.Context,
+	project, name string,
+	op spec.StagedChangeOp,
+	req stageChangeRequest,
+	cs *spec.Changeset,
+	actor string,
+	now time.Time,
+) error {
+	if op != spec.StagedChangeUpdate {
+		return apierr.BadRequest("instance changes only support update operation")
+	}
+	var incomingPatch patchInstanceRequest
+	if err := decodeStrictJSON(req.Patch, &incomingPatch); err != nil {
+		return err
+	}
+
+	idx := findStagedChange(cs.Changes, spec.StagedKindInstance, name)
+	mergedPatch := incomingPatch
+	if idx >= 0 {
+		var existingPatch patchInstanceRequest
+		if err := decodeStrictJSON(cs.Changes[idx].Patch, &existingPatch); err != nil {
+			return err
+		}
+		var err error
+		mergedPatch, err = mergeInstancePatches(existingPatch, incomingPatch)
+		if err != nil {
+			return err
+		}
+	}
+
+	if mergedPatch.Settings != nil && !mergedPatch.ClearSettings {
+		pluginName, componentType, baseSettings, err := h.resolveEffectiveComponentForInstance(ctx, project, name, cs.Changes)
+		if err != nil {
+			return err
+		}
+		if pluginName == "" || componentType == "" {
+			return apierr.BadRequest("settings can only be updated on plugin-backed components")
+		}
+		normalizedOverride, err := schema.NormalizeObject(*mergedPatch.Settings)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		mergedSettings, err := schema.DeepMergeObjects(baseSettings, normalizedOverride)
+		if err != nil {
+			return apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		if _, err := h.validatePluginComponentSettings(ctx, project, pluginName, componentType, mergedSettings); err != nil {
+			return err
+		}
+		normRaw := json.RawMessage(normalizedOverride)
+		mergedPatch.Settings = &normRaw
+	}
+
+	raw, err := json.Marshal(mergedPatch)
+	if err != nil {
+		return apierr.Internal(err)
+	}
+	entry := spec.StagedChange{
+		Kind:      spec.StagedKindInstance,
+		Name:      name,
+		Operation: spec.StagedChangeUpdate,
+		Patch:     raw,
+		Actor:     actor,
+		UpdatedAt: now,
+	}
+	if idx < 0 {
+		cs.Changes = append(cs.Changes, entry)
+	} else {
+		cs.Changes[idx] = entry
+	}
+	return nil
+}
+
+func (h *Handler) resolveEffectiveComponentForInstance(
+	ctx context.Context,
+	project, name string,
+	changes []spec.StagedChange,
+) (pluginName, componentType string, baseSettings json.RawMessage, err error) {
+	if compIdx := findStagedChange(changes, spec.StagedKindComponent, name); compIdx >= 0 {
+		stagedComp := changes[compIdx]
+		if stagedComp.Operation == spec.StagedChangeCreate {
+			var createReq createComponentRequest
+			if err := decodeStrictJSON(stagedComp.Patch, &createReq); err != nil {
+				return "", "", nil, err
+			}
+			return createReq.Plugin, firstNonEmpty(createReq.ComponentType, createReq.Type), createReq.Settings, nil
+		}
+	}
+
+	comp, err := h.requireComponent(ctx, project, name)
+	if err != nil {
+		return "", "", nil, err
+	}
+	settings := comp.Spec.Settings
+	if compIdx := findStagedChange(changes, spec.StagedKindComponent, name); compIdx >= 0 && changes[compIdx].Operation == spec.StagedChangeUpdate {
+		var patchReq patchComponentRequest
+		if err := decodeStrictJSON(changes[compIdx].Patch, &patchReq); err == nil && patchReq.Settings != nil {
+			settings = *patchReq.Settings
+		}
+	}
+	return comp.Spec.Plugin, comp.Spec.ComponentType, settings, nil
+}
+
+func (h *Handler) stageEnvironmentChange(
+	name string,
+	op spec.StagedChangeOp,
+	req stageChangeRequest,
+	cs *spec.Changeset,
+	actor string,
+	now time.Time,
+) error {
+	if op != spec.StagedChangeUpdate {
+		return apierr.BadRequest("environment changes only support update operation")
+	}
+	var incomingPatch patchEnvironmentRequest
+	if err := decodeStrictJSON(req.Patch, &incomingPatch); err != nil {
+		return err
+	}
+
+	idx := findStagedChange(cs.Changes, spec.StagedKindEnvironment, name)
+	mergedPatch := incomingPatch
+	if idx >= 0 {
+		var existingPatch patchEnvironmentRequest
+		if err := decodeStrictJSON(cs.Changes[idx].Patch, &existingPatch); err != nil {
+			return err
+		}
+		if incomingPatch.DisplayName != nil {
+			dn := strings.TrimSpace(*incomingPatch.DisplayName)
+			existingPatch.DisplayName = &dn
+		}
+		if incomingPatch.Variables != nil {
+			vars := slices.Clone(*incomingPatch.Variables)
+			existingPatch.Variables = &vars
+		}
+		mergedPatch = existingPatch
+	} else if mergedPatch.DisplayName != nil {
+		dn := strings.TrimSpace(*mergedPatch.DisplayName)
+		mergedPatch.DisplayName = &dn
+	}
+
+	raw, err := json.Marshal(mergedPatch)
+	if err != nil {
+		return apierr.Internal(err)
+	}
+	entry := spec.StagedChange{
+		Kind:      spec.StagedKindEnvironment,
+		Name:      name,
+		Operation: spec.StagedChangeUpdate,
+		Patch:     raw,
+		Actor:     actor,
+		UpdatedAt: now,
+	}
+	if idx < 0 {
+		cs.Changes = append(cs.Changes, entry)
+	} else {
+		cs.Changes[idx] = entry
+	}
+	return nil
+}
+
+func (h *Handler) discardEnvChange(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	project, env := r.PathValue("project"), r.PathValue("env")
+	kind := strings.TrimSpace(strings.ToLower(r.PathValue("kind")))
+	name := strings.TrimSpace(strings.ToLower(r.PathValue("name")))
+
+	if !isValidStagedKind(kind) {
+		return apierr.BadRequest(fmt.Sprintf("invalid change kind %q", kind))
+	}
+	if name == "" {
+		return apierr.BadRequest("name is required")
+	}
+	if _, err := h.requireEnvironment(ctx, project, env); err != nil {
+		return err
+	}
+
+	cs, err := st.Changesets().Get(ctx, project, env)
+	if err != nil {
+		if errors.Is(err, driver.ErrNotFound) {
+			httpx.WriteJSON(w, http.StatusOK, emptyChangesetResponse(project, env))
+			return nil
+		}
+		return apierr.FromDriver(err)
+	}
+
+	idx := findStagedChange(cs.Changes, kind, name)
+	if idx < 0 {
+		httpx.WriteJSON(w, http.StatusOK, toChangesetResponse(cs))
+		return nil
+	}
+
+	removedOp := cs.Changes[idx].Operation
+	cs.Changes = append(cs.Changes[:idx], cs.Changes[idx+1:]...)
+	if kind == spec.StagedKindComponent && removedOp == spec.StagedChangeCreate {
+		cs.Changes = removeStagedChange(cs.Changes, spec.StagedKindInstance, name)
+	}
+
+	if len(cs.Changes) == 0 {
+		if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+			return apierr.FromDriver(err)
+		}
+		httpx.WriteJSON(w, http.StatusOK, emptyChangesetResponse(project, env))
+		return nil
+	}
+
+	var secretsToSync map[string]map[string]string
+	if kind == spec.StagedKindSecret {
+		stagedSecrets, err := st.Changesets().GetStagedSecrets(ctx, project, env)
+		if err != nil {
+			return apierr.FromDriver(err)
+		}
+		if stagedSecrets == nil {
+			stagedSecrets = map[string]map[string]string{}
+		}
+		delete(stagedSecrets, name)
+		secretsToSync = stagedSecrets
+	}
+
+	cs.UpdatedAt = time.Now().UTC()
+	saved, err := st.Changesets().Upsert(ctx, cs, secretsToSync)
+	if err != nil {
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, toChangesetResponse(saved))
+	return nil
+}
+
+func (h *Handler) discardEnvChangeset(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if _, err := h.requireEnvironment(ctx, project, env); err != nil {
+		return err
+	}
+	if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+		return apierr.FromDriver(err)
+	}
+	httpx.NoContent(w)
+	return nil
+}
+
+func changeDeployPriority(ch spec.StagedChange) int {
+	switch ch.Kind {
+	case spec.StagedKindEnvironment:
+		return 1
+	case spec.StagedKindSecret:
+		if ch.Operation == spec.StagedChangeDelete {
+			return 3
+		}
+		return 2
+	case spec.StagedKindComponent:
+		switch ch.Operation {
+		case spec.StagedChangeCreate:
+			return 4
+		case spec.StagedChangeUpdate:
+			return 5
+		default:
+			return 7
+		}
+	case spec.StagedKindInstance:
+		return 6
+	default:
+		return 8
+	}
+}
+
+func sortChangesForDeploy(changes []spec.StagedChange) []spec.StagedChange {
+	ordered := slices.Clone(changes)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		pi, pj := changeDeployPriority(ordered[i]), changeDeployPriority(ordered[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return ordered[i].Name < ordered[j].Name
+	})
+	return ordered
+}
+
+func toDeployChangeRef(ch spec.StagedChange) DeployChangeRef {
+	return DeployChangeRef{
+		Kind:      ch.Kind,
+		Name:      ch.Name,
+		Operation: ch.Operation,
+	}
+}
+
+func toDeployChangeRefs(changes []spec.StagedChange) []DeployChangeRef {
+	out := make([]DeployChangeRef, 0, len(changes))
+	for _, ch := range changes {
+		out = append(out, toDeployChangeRef(ch))
+	}
+	return out
+}
+
+func (h *Handler) deployEnvChangeset(w http.ResponseWriter, r *http.Request) error {
+	st, err := h.requireState()
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if _, err := h.requireEnvironment(ctx, project, env); err != nil {
+		return err
+	}
+
+	cs, err := st.Changesets().Get(ctx, project, env)
+	if err != nil {
+		if errors.Is(err, driver.ErrNotFound) {
+			httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: 0})
+			return nil
+		}
+		return apierr.FromDriver(err)
+	}
+	if len(cs.Changes) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: 0})
+		return nil
+	}
+
+	var stagedSecrets map[string]map[string]string
+	needSecrets := false
+	for _, ch := range cs.Changes {
+		if ch.Kind == spec.StagedKindSecret && ch.Operation != spec.StagedChangeDelete {
+			needSecrets = true
+			break
+		}
+	}
+	if needSecrets {
+		stagedSecrets, err = st.Changesets().GetStagedSecrets(ctx, project, env)
+		if err != nil {
+			return apierr.FromDriver(err)
+		}
+	}
+
+	ordered := sortChangesForDeploy(cs.Changes)
+	id := identity(ctx)
+	createdComponents := make(map[string]bool)
+	applied := make([]spec.StagedChange, 0, len(ordered))
+
+	for i, ch := range ordered {
+		applyErr := h.applyStagedChange(ctx, st, project, env, ch, stagedSecrets, createdComponents, id)
+		if applyErr != nil {
+			remaining := ordered[i:]
+			if len(applied) > 0 {
+				var secretsToSync map[string]map[string]string
+				if stagedSecrets != nil {
+					appliedSecret := false
+					for _, a := range applied {
+						if a.Kind == spec.StagedKindSecret && a.Operation != spec.StagedChangeDelete {
+							appliedSecret = true
+							break
+						}
+					}
+					if appliedSecret {
+						secretsToSync = make(map[string]map[string]string)
+						for _, rem := range remaining {
+							if rem.Kind == spec.StagedKindSecret && rem.Operation != spec.StagedChangeDelete {
+								if kv, ok := stagedSecrets[rem.Name]; ok {
+									secretsToSync[rem.Name] = maps.Clone(kv)
+								}
+							}
+						}
+					}
+				}
+				partial := cs
+				partial.Changes = slices.Clone(remaining)
+				partial.UpdatedAt = time.Now().UTC()
+				if _, upsertErr := st.Changesets().Upsert(ctx, partial, secretsToSync); upsertErr != nil {
+					slog.WarnContext(ctx, "failed to persist remaining changeset after partial deploy failure",
+						"project", project, "environment", env, "error", upsertErr)
+				}
+			}
+
+			ae := apierr.FromDriver(applyErr)
+			ae.Details = DeployChangesetFailure{
+				Applied:   toDeployChangeRefs(applied),
+				Failed:    toDeployChangeRef(ch),
+				Remaining: toDeployChangeRefs(remaining),
+			}
+			return ae
+		}
+		applied = append(applied, ch)
+	}
+
+	if err := st.Changesets().Delete(ctx, project, env); err != nil && !errors.Is(err, driver.ErrNotFound) {
+		return apierr.FromDriver(err)
+	}
+	httpx.WriteJSON(w, http.StatusOK, DeployChangesetResponse{Applied: len(applied)})
+	return nil
+}
+
+func (h *Handler) applyStagedChange(
+	ctx context.Context,
+	st driver.State,
+	project, env string,
+	ch spec.StagedChange,
+	stagedSecrets map[string]map[string]string,
+	createdComponents map[string]bool,
+	id spec.Identity,
+) error {
+	switch ch.Kind {
+	case spec.StagedKindEnvironment:
+		var req patchEnvironmentRequest
+		if err := decodeStrictJSON(ch.Patch, &req); err != nil {
+			return err
+		}
+		envObj, err := h.requireEnvironment(ctx, project, env)
+		if err != nil {
+			return err
+		}
+		envObj = applyEnvironmentPatch(envObj, req)
+		_, err = st.Environments().Update(ctx, envObj)
+		return err
+
+	case spec.StagedKindSecret:
+		if ch.Operation == spec.StagedChangeDelete {
+			return st.Secrets().Delete(ctx, project, env, ch.Name)
+		}
+		kv, ok := stagedSecrets[ch.Name]
+		if !ok || len(kv) == 0 {
+			return apierr.BadRequest(fmt.Sprintf("staged secret data for %q is missing", ch.Name))
+		}
+		data := make(map[string][]byte, len(kv))
+		for k, v := range kv {
+			data[k] = []byte(v)
+		}
+		_, err := st.Secrets().Upsert(ctx, spec.Secret{
+			Name:        ch.Name,
+			Project:     project,
+			Environment: env,
+			Data:        data,
+		})
+		return err
+
+	case spec.StagedKindComponent:
+		switch ch.Operation {
+		case spec.StagedChangeCreate:
+			var req createComponentRequest
+			if err := decodeStrictJSON(ch.Patch, &req); err != nil {
+				return err
+			}
+			req.Name = ch.Name
+			comp, _, err := h.buildComponentFromCreate(ctx, project, req)
+			if err != nil {
+				return err
+			}
+			if _, err := st.Components().Create(ctx, comp); err != nil {
+				return err
+			}
+			createdComponents[ch.Name] = true
+			return nil
+
+		case spec.StagedChangeUpdate:
+			var req patchComponentRequest
+			if err := decodeStrictJSON(ch.Patch, &req); err != nil {
+				return err
+			}
+			comp, err := h.requireComponent(ctx, project, ch.Name)
+			if err != nil {
+				return err
+			}
+			comp, err = h.applyComponentPatch(ctx, project, comp, req)
+			if err != nil {
+				return err
+			}
+			_, err = st.Components().Update(ctx, comp)
+			return err
+
+		case spec.StagedChangeDelete:
+			return st.Components().Delete(ctx, project, ch.Name)
+
+		default:
+			return apierr.BadRequest(fmt.Sprintf("unsupported component operation %q", ch.Operation))
+		}
+
+	case spec.StagedKindInstance:
+		var req patchInstanceRequest
+		if err := decodeStrictJSON(ch.Patch, &req); err != nil {
+			return err
+		}
+		var (
+			inst spec.Instance
+			err  error
+		)
+		if createdComponents[ch.Name] {
+			inst, err = waitForInstance(ctx, st, project, env, ch.Name)
+		} else {
+			inst, err = st.Instances().Get(ctx, project, env, ch.Name)
+		}
+		if err != nil {
+			return err
+		}
+		inst, err = h.applyInstancePatch(ctx, project, inst, req, id)
+		if err != nil {
+			return err
+		}
+		_, err = st.Instances().Update(ctx, inst)
+		return err
+
+	default:
+		return apierr.BadRequest(fmt.Sprintf("unsupported staged change kind %q", ch.Kind))
+	}
+}
+
+func waitForInstance(ctx context.Context, st driver.State, project, env, name string) (spec.Instance, error) {
+	inst, err := st.Instances().Get(ctx, project, env, name)
+	if err == nil || !errors.Is(err, driver.ErrNotFound) {
+		return inst, err
+	}
+
+	deadline := time.NewTimer(instanceReadyTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(instanceReadyInterval)
+	defer ticker.Stop()
+
+	lastErr := err
+	for {
+		select {
+		case <-ctx.Done():
+			return spec.Instance{}, ctx.Err()
+		case <-deadline.C:
+			return spec.Instance{}, lastErr
+		case <-ticker.C:
+			inst, err := st.Instances().Get(ctx, project, env, name)
+			if err == nil || !errors.Is(err, driver.ErrNotFound) {
+				return inst, err
+			}
+			lastErr = err
+		}
+	}
+}
+
+func createToPatchComponent(c createComponentRequest) patchComponentRequest {
+	p := patchComponentRequest{
+		Position:    c.Position,
+		Source:      c.Source,
+		HealthCheck: c.HealthCheck,
+		Replicas:    c.Replicas,
+		Resources:   c.Resources,
+	}
+	if c.DisplayName != "" {
+		dn := c.DisplayName
+		p.DisplayName = &dn
+	}
+	if len(bytes.TrimSpace(c.Settings)) > 0 {
+		s := cloneRawJSON(c.Settings)
+		p.Settings = &s
+	}
+	if c.Port != 0 {
+		port := c.Port
+		p.Port = &port
+	}
+	if c.Env != nil {
+		env := slices.Clone(c.Env)
+		p.Env = &env
+	}
+	return p
+}
+
+func mergePatchIntoCreateComponent(base createComponentRequest, patch patchComponentRequest) (createComponentRequest, error) {
+	if patch.DisplayName != nil {
+		base.DisplayName = strings.TrimSpace(*patch.DisplayName)
+	}
+	if patch.Position != nil {
+		pos := *patch.Position
+		base.Position = &pos
+	}
+	if patch.Settings != nil {
+		if base.Plugin == "" && base.ComponentType == "" && base.Type == "" {
+			return createComponentRequest{}, apierr.BadRequest("settings can only be updated on plugin-backed components")
+		}
+		mergedSettings, err := schema.DeepMergeObjects(base.Settings, *patch.Settings)
+		if err != nil {
+			return createComponentRequest{}, apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		base.Settings = mergedSettings
+	}
+	if patch.Source != nil {
+		src := *patch.Source
+		base.Source = &src
+	}
+	if patch.Port != nil {
+		base.Port = *patch.Port
+	}
+	if patch.ClearHealthCheck {
+		base.HealthCheck = nil
+	} else if patch.HealthCheck != nil {
+		hc := *patch.HealthCheck
+		base.HealthCheck = &hc
+	}
+	if patch.Replicas != nil {
+		r := *patch.Replicas
+		base.Replicas = &r
+	}
+	if patch.ClearResources {
+		base.Resources = nil
+	} else if patch.Resources != nil {
+		res := *patch.Resources
+		base.Resources = &res
+	}
+	if patch.Env != nil {
+		base.Env = slices.Clone(*patch.Env)
+	}
+	return base, nil
+}
+
+func mergeComponentPatches(base, incoming patchComponentRequest) (patchComponentRequest, error) {
+	if incoming.DisplayName != nil {
+		dn := strings.TrimSpace(*incoming.DisplayName)
+		base.DisplayName = &dn
+	}
+	if incoming.Position != nil {
+		pos := *incoming.Position
+		base.Position = &pos
+	}
+	if incoming.Settings != nil {
+		var merged []byte
+		var err error
+		if base.Settings != nil {
+			merged, err = schema.DeepMergeObjects(*base.Settings, *incoming.Settings)
+		} else {
+			merged, err = schema.NormalizeObject(*incoming.Settings)
+		}
+		if err != nil {
+			return patchComponentRequest{}, apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		raw := json.RawMessage(merged)
+		base.Settings = &raw
+	}
+	if incoming.Source != nil {
+		src := *incoming.Source
+		base.Source = &src
+	}
+	if incoming.Port != nil {
+		p := *incoming.Port
+		base.Port = &p
+	}
+	if incoming.ClearHealthCheck {
+		base.HealthCheck = nil
+		base.ClearHealthCheck = true
+	} else if incoming.HealthCheck != nil {
+		hc := *incoming.HealthCheck
+		base.HealthCheck = &hc
+		base.ClearHealthCheck = false
+	}
+	if incoming.Replicas != nil {
+		r := *incoming.Replicas
+		base.Replicas = &r
+	}
+	if incoming.ClearResources {
+		base.Resources = nil
+		base.ClearResources = true
+	} else if incoming.Resources != nil {
+		res := *incoming.Resources
+		base.Resources = &res
+		base.ClearResources = false
+	}
+	if incoming.Env != nil {
+		env := slices.Clone(*incoming.Env)
+		base.Env = &env
+	}
+	return base, nil
+}
+
+func mergeInstancePatches(base, incoming patchInstanceRequest) (patchInstanceRequest, error) {
+	if incoming.Release != nil {
+		rel := *incoming.Release
+		base.Release = &rel
+	}
+	if incoming.ClearSettings {
+		base.Settings = nil
+		base.ClearSettings = true
+	} else if incoming.Settings != nil {
+		var merged []byte
+		var err error
+		if base.Settings != nil {
+			merged, err = schema.DeepMergeObjects(*base.Settings, *incoming.Settings)
+		} else {
+			merged, err = schema.NormalizeObject(*incoming.Settings)
+		}
+		if err != nil {
+			return patchInstanceRequest{}, apierr.BadRequest("invalid settings: " + err.Error())
+		}
+		raw := json.RawMessage(merged)
+		base.Settings = &raw
+		base.ClearSettings = false
+	}
+	if incoming.ClearReplicas {
+		base.Replicas = nil
+		base.ClearReplicas = true
+	} else if incoming.Replicas != nil {
+		r := *incoming.Replicas
+		base.Replicas = &r
+		base.ClearReplicas = false
+	}
+	if incoming.ClearResources {
+		base.Resources = nil
+		base.ClearResources = true
+	} else if incoming.Resources != nil {
+		res := *incoming.Resources
+		base.Resources = &res
+		base.ClearResources = false
+	}
+	if incoming.Env != nil {
+		env := slices.Clone(*incoming.Env)
+		base.Env = &env
+	}
+	if incoming.Domains != nil {
+		dom := slices.Clone(*incoming.Domains)
+		base.Domains = &dom
+	}
+	return base, nil
+}

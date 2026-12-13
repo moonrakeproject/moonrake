@@ -26,6 +26,8 @@ const (
 	LabelSecretType = "moonrake.io/secret-type"
 	// SecretTypeRegistry labels container registry pull secrets.
 	SecretTypeRegistry = "registry"
+	// SecretTypeChangeset labels companion Secrets holding staged changeset secret values.
+	SecretTypeChangeset = v1alpha1.SecretTypeChangeset
 )
 
 // ParsePosition decodes the moonrake.io/ui-position annotation into a spec.Position.
@@ -1108,6 +1110,102 @@ func TaskToCRD(t spec.Task) *v1alpha1.Task {
 			Failed:             t.Status.Failed,
 			Message:            t.Status.Message,
 			ObservedGeneration: t.Status.ObservedGeneration,
+		},
+	}
+}
+
+// ChangesetFromCRD converts a v1alpha1.Changeset to a spec.Changeset.
+// If project or env are empty, they are read from Moonrake labels on the object.
+func ChangesetFromCRD(obj *v1alpha1.Changeset, project, env string) spec.Changeset {
+	if project == "" {
+		project = obj.Labels[v1alpha1.LabelProject]
+	}
+	if env == "" {
+		env = obj.Labels[v1alpha1.LabelEnvironment]
+	}
+
+	var changes []spec.StagedChange
+	updatedAt := obj.CreationTimestamp.Time
+	if len(obj.Spec.Changes) > 0 {
+		changes = make([]spec.StagedChange, len(obj.Spec.Changes))
+		for i, ch := range obj.Spec.Changes {
+			t := ch.UpdatedAt.Time
+			if t.After(updatedAt) {
+				updatedAt = t
+			}
+			changes[i] = spec.StagedChange{
+				Kind:      string(ch.Kind),
+				Name:      ch.Name,
+				Operation: spec.StagedChangeOp(ch.Operation),
+				Patch:     rawJSONFromCRD(ch.Patch),
+				SecretRef: ch.SecretRef,
+				Actor:     ch.Actor,
+				UpdatedAt: t,
+			}
+		}
+	}
+
+	return spec.Changeset{
+		Name:            obj.Name,
+		Project:         project,
+		Environment:     env,
+		ResourceVersion: obj.ResourceVersion,
+		Changes:         changes,
+		CreatedAt:       obj.CreationTimestamp.Time,
+		UpdatedAt:       updatedAt,
+	}
+}
+
+// ChangesetToCRD converts a spec.Changeset to a v1alpha1.Changeset.
+func ChangesetToCRD(cs spec.Changeset) *v1alpha1.Changeset {
+	name := cs.Name
+	if name == "" {
+		name = v1alpha1.ChangesetPendingName
+	}
+	var labels map[string]string
+	if cs.Project != "" || cs.Environment != "" {
+		labels = map[string]string{}
+		if cs.Project != "" {
+			labels[v1alpha1.LabelProject] = cs.Project
+		}
+		if cs.Environment != "" {
+			labels[v1alpha1.LabelEnvironment] = cs.Environment
+		}
+	}
+	ns := ""
+	if cs.Project != "" && cs.Environment != "" {
+		ns = v1alpha1.EnvironmentNamespace(cs.Project, cs.Environment)
+	}
+
+	var changes []v1alpha1.StagedChange
+	if len(cs.Changes) > 0 {
+		changes = make([]v1alpha1.StagedChange, len(cs.Changes))
+		for i, ch := range cs.Changes {
+			sc := v1alpha1.StagedChange{
+				Kind:      v1alpha1.StagedChangeKind(ch.Kind),
+				Name:      ch.Name,
+				Operation: v1alpha1.StagedChangeOp(ch.Operation),
+				Patch:     rawJSONToCRD(ch.Patch),
+				SecretRef: ch.SecretRef,
+				Actor:     ch.Actor,
+			}
+			if !ch.UpdatedAt.IsZero() {
+				sc.UpdatedAt = metav1.NewTime(ch.UpdatedAt)
+			}
+			changes[i] = sc
+		}
+	}
+
+	return &v1alpha1.Changeset{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              name,
+			Namespace:         ns,
+			Labels:            labels,
+			ResourceVersion:   cs.ResourceVersion,
+			CreationTimestamp: metav1.NewTime(cs.CreatedAt),
+		},
+		Spec: v1alpha1.ChangesetSpec{
+			Changes: changes,
 		},
 	}
 }

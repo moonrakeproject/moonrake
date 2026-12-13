@@ -95,6 +95,16 @@ type patchEnvironmentRequest struct {
 	Variables   *[]spec.EnvVar `json:"variables,omitempty"`
 }
 
+func applyEnvironmentPatch(env spec.Environment, req patchEnvironmentRequest) spec.Environment {
+	if req.DisplayName != nil {
+		env.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
+	}
+	if req.Variables != nil {
+		env.Spec.Variables = *req.Variables
+	}
+	return env
+}
+
 func (h *Handler) patchEnvironment(w http.ResponseWriter, r *http.Request) error {
 	st, err := h.requireState()
 	if err != nil {
@@ -108,12 +118,7 @@ func (h *Handler) patchEnvironment(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	if req.DisplayName != nil {
-		env.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
-	}
-	if req.Variables != nil {
-		env.Spec.Variables = *req.Variables
-	}
+	env = applyEnvironmentPatch(env, req)
 	updated, err := st.Environments().Update(r.Context(), env)
 	if err != nil {
 		return apierr.FromDriver(err)
