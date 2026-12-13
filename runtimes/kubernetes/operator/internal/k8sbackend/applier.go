@@ -346,12 +346,23 @@ func prepareObjectForApply(
 	}
 	obj.SetLabels(existingLabels)
 
-	// Inject Moonrake discovery labels into Pod templates so default logs/events work.
+	// Inject Moonrake discovery labels into Pod templates and disable
+	// ServiceAccount token automounting on all workload PodSpecs.
 	switch obj.GetKind() {
-	case "Deployment", "StatefulSet", "Job":
+	case "Pod":
+		if err := unstructured.SetNestedField(obj.Object, false, "spec", "automountServiceAccountToken"); err != nil {
+			return fmt.Errorf("disable automountServiceAccountToken on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
+	case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "DaemonSet", "Job":
 		mergeNestedLabels(obj, labels, "spec", "template", "metadata", "labels")
+		if err := unstructured.SetNestedField(obj.Object, false, "spec", "template", "spec", "automountServiceAccountToken"); err != nil {
+			return fmt.Errorf("disable automountServiceAccountToken on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
 	case "CronJob":
 		mergeNestedLabels(obj, labels, "spec", "jobTemplate", "spec", "template", "metadata", "labels")
+		if err := unstructured.SetNestedField(obj.Object, false, "spec", "jobTemplate", "spec", "template", "spec", "automountServiceAccountToken"); err != nil {
+			return fmt.Errorf("disable automountServiceAccountToken on %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
 	}
 
 	if err := controllerutil.SetControllerReference(inst, obj, scheme); err != nil {
