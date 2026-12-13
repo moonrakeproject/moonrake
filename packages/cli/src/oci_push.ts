@@ -314,6 +314,9 @@ export function buildOciImageManifest(args: {
   };
 }
 
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 export async function pushArtifact(
   args: PushArtifactArgs,
 ): Promise<PushArtifactResult> {
@@ -331,10 +334,117 @@ export async function pushArtifact(
   const registryOrigin = new URL(baseUrl).origin;
   let cachedAuthHeader: string | undefined;
 
+  const parseAllowedRegistryUrl = (
+    rawUrl: string,
+    label: string,
+    base?: string,
+    requireHttps = parsed.scheme === "https",
+  ): URL => {
+    let resolved: URL;
+    try {
+      resolved = base ? new URL(rawUrl, base) : new URL(rawUrl);
+    } catch {
+      throw new CliError(`Invalid ${label} URL returned by OCI registry.`);
+    }
+    if (resolved.protocol !== "https:" && resolved.protocol !== "http:") {
+      throw new CliError(
+        `Unsupported protocol "${resolved.protocol}" in OCI registry ${label} URL.`,
+      );
+    }
+    if (requireHttps && resolved.protocol !== "https:") {
+      throw new CliError(
+        `Refusing insecure HTTP downgrade for OCI registry ${label} URL "${resolved.origin}".`,
+      );
+    }
+    return resolved;
+  };
+
+  const fetchWithRedirects = async (
+    initialUrl: string,
+    init: {
+      method: string;
+      headers: Record<string, string>;
+      body?: Buffer;
+    },
+  ): Promise<{ response: Response; finalOrigin: string }> => {
+    let currentUrl = initialUrl;
+    let currentMethod = init.method;
+    let currentHeaders: Record<string, string> = { ...init.headers };
+    let currentBody: Uint8Array<ArrayBuffer> | undefined =
+      init.body !== undefined ? new Uint8Array(init.body) : undefined;
+
+    for (let redirects = 0; ; redirects++) {
+      const res = await fetchFn(currentUrl, {
+        method: currentMethod,
+        headers: currentHeaders,
+        body: currentBody,
+        redirect: "manual",
+      });
+
+      const currentParsedUrl = new URL(currentUrl);
+      if (!REDIRECT_STATUSES.has(res.status)) {
+        return { response: res, finalOrigin: currentParsedUrl.origin };
+      }
+
+      const location = res.headers.get("location")?.trim();
+      if (!location) {
+        return { response: res, finalOrigin: currentParsedUrl.origin };
+      }
+
+      await res.body?.cancel().catch(() => {});
+
+      if (redirects >= MAX_REDIRECTS) {
+        throw new CliError(
+          `Too many redirects (${MAX_REDIRECTS}) from OCI registry.`,
+        );
+      }
+
+      const nextUrl = parseAllowedRegistryUrl(
+        location,
+        "redirect Location",
+        currentUrl,
+        parsed.scheme === "https" || currentParsedUrl.protocol === "https:",
+      );
+
+      if (nextUrl.origin !== currentParsedUrl.origin) {
+        const stripped: Record<string, string> = {};
+        for (const [key, value] of Object.entries(currentHeaders)) {
+          if (key.toLowerCase() !== "authorization") {
+            stripped[key] = value;
+          }
+        }
+        currentHeaders = stripped;
+      }
+
+      if (
+        (res.status === 303 &&
+          currentMethod !== "GET" &&
+          currentMethod !== "HEAD") ||
+        ((res.status === 301 || res.status === 302) && currentMethod === "POST")
+      ) {
+        currentMethod = "GET";
+        currentBody = undefined;
+        const stripped: Record<string, string> = {};
+        for (const [key, value] of Object.entries(currentHeaders)) {
+          const lower = key.toLowerCase();
+          if (lower !== "content-type" && lower !== "content-length") {
+            stripped[key] = value;
+          }
+        }
+        currentHeaders = stripped;
+      }
+
+      currentUrl = nextUrl.toString();
+    }
+  };
+
   const exchangeBearerToken = async (
     challenge: BearerChallenge,
   ): Promise<string> => {
-    const tokenUrl = new URL(challenge.realm);
+    const tokenUrl = parseAllowedRegistryUrl(
+      challenge.realm,
+      "WWW-Authenticate realm",
+    );
     if (challenge.service) {
       tokenUrl.searchParams.set("service", challenge.service);
     }
@@ -347,7 +457,7 @@ export async function pushArtifact(
     if (creds) {
       headers["Authorization"] = encodeBasicAuth(creds);
     }
-    const res = await fetchFn(tokenUrl.toString(), {
+    const { response: res } = await fetchWithRedirects(tokenUrl.toString(), {
       method: "GET",
       headers,
     });
@@ -388,16 +498,18 @@ export async function pushArtifact(
       return headers;
     };
 
-    const bodyPayload =
-      init.body !== undefined ? new Uint8Array(init.body) : undefined;
-    let res = await fetchFn(url, {
+    let result = await fetchWithRedirects(url, {
       method: init.method,
       headers: buildHeaders(cachedAuthHeader),
-      body: bodyPayload,
+      body: init.body,
     });
 
-    if (res.status === 401 && isSameOrigin) {
-      const wwwAuth = res.headers.get("www-authenticate") ?? "";
+    if (
+      result.response.status === 401 &&
+      isSameOrigin &&
+      result.finalOrigin === registryOrigin
+    ) {
+      const wwwAuth = result.response.headers.get("www-authenticate") ?? "";
       const bearer = parseBearerChallenge(wwwAuth);
       if (bearer) {
         cachedAuthHeader = await exchangeBearerToken(bearer);
@@ -408,14 +520,14 @@ export async function pushArtifact(
           `Registry ${parsed.registry} requires authentication. Pass "--username" and "--password", set GITHUB_TOKEN, or log in with Docker.`,
         );
       }
-      res = await fetchFn(url, {
+      result = await fetchWithRedirects(url, {
         method: init.method,
         headers: buildHeaders(cachedAuthHeader),
-        body: bodyPayload,
+        body: init.body,
       });
     }
 
-    return res;
+    return result.response;
   };
 
   const uploadBlob = async (data: Buffer, digest: string): Promise<void> => {
@@ -434,13 +546,17 @@ export async function pushArtifact(
       );
     }
 
-    const location = startRes.headers.get("location");
+    const location = startRes.headers.get("location")?.trim();
     if (!location) {
       throw new CliError(
         `OCI registry ${parsed.registry} did not return a Location header for blob upload.`,
       );
     }
-    const uploadUrl = new URL(location, baseUrl);
+    const uploadUrl = parseAllowedRegistryUrl(
+      location,
+      "blob upload Location",
+      baseUrl,
+    );
     uploadUrl.searchParams.set("digest", digest);
 
     const putHeaders: Record<string, string> = {
@@ -454,11 +570,13 @@ export async function pushArtifact(
             headers: putHeaders,
             body: data,
           })
-        : await fetchFn(uploadUrl.toString(), {
-            method: "PUT",
-            headers: putHeaders,
-            body: new Uint8Array(data),
-          });
+        : (
+            await fetchWithRedirects(uploadUrl.toString(), {
+              method: "PUT",
+              headers: putHeaders,
+              body: data,
+            })
+          ).response;
     if (putRes.status !== 201 && putRes.status !== 200) {
       const text = await putRes.text().catch(() => "");
       throw new CliError(
