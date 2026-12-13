@@ -51,19 +51,42 @@ func (r *registryStore) DeleteCluster(ctx context.Context, name string) error {
 	return r.del(ctx, r.store.operatorNS, name)
 }
 
+func (r *registryStore) requireProject(project string) error {
+	if strings.TrimSpace(project) == "" {
+		return fmt.Errorf("%w: project is required", driver.ErrInvalid)
+	}
+	return nil
+}
+
+func isOperatorManagedRegistrySecret(sec *corev1.Secret) bool {
+	return sec.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue
+}
+
 func (r *registryStore) GetProject(ctx context.Context, project, name string) (spec.Registry, error) {
+	if err := r.requireProject(project); err != nil {
+		return spec.Registry{}, err
+	}
 	return r.get(ctx, project, spec.RegistryScopeProject, project, name)
 }
 
 func (r *registryStore) ListProject(ctx context.Context, project string) ([]spec.Registry, error) {
+	if err := r.requireProject(project); err != nil {
+		return nil, err
+	}
 	return r.list(ctx, project, spec.RegistryScopeProject, project)
 }
 
 func (r *registryStore) UpsertProject(ctx context.Context, project string, reg spec.Registry) (spec.Registry, error) {
+	if err := r.requireProject(project); err != nil {
+		return spec.Registry{}, err
+	}
 	return r.upsert(ctx, project, spec.RegistryScopeProject, project, reg)
 }
 
 func (r *registryStore) DeleteProject(ctx context.Context, project, name string) error {
+	if err := r.requireProject(project); err != nil {
+		return err
+	}
 	return r.del(ctx, project, name)
 }
 
@@ -76,7 +99,7 @@ func (r *registryStore) get(ctx context.Context, namespace string, scope spec.Re
 	if err := cl.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &sec); err != nil {
 		return spec.Registry{}, MapError(err)
 	}
-	if sec.Type != corev1.SecretTypeDockerConfigJson || sec.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue {
+	if sec.Type != corev1.SecretTypeDockerConfigJson || isOperatorManagedRegistrySecret(&sec) {
 		return spec.Registry{}, fmt.Errorf("%w: registry secret %q not found", driver.ErrNotFound, name)
 	}
 	return registryFromSecret(&sec, scope, project), nil
@@ -94,7 +117,7 @@ func (r *registryStore) list(ctx context.Context, namespace string, scope spec.R
 	out := make([]spec.Registry, 0, len(list.Items))
 	for i := range list.Items {
 		sec := &list.Items[i]
-		if sec.Type != corev1.SecretTypeDockerConfigJson || sec.Labels[v1alpha1.LabelManagedBy] == v1alpha1.ManagedByValue {
+		if sec.Type != corev1.SecretTypeDockerConfigJson || isOperatorManagedRegistrySecret(sec) {
 			continue
 		}
 		out = append(out, registryFromSecret(sec, scope, project))
@@ -150,6 +173,9 @@ func (r *registryStore) upsert(ctx context.Context, namespace string, scope spec
 		if existing.Type != corev1.SecretTypeDockerConfigJson {
 			return spec.Registry{}, fmt.Errorf("%w: secret %q already exists with a different type", driver.ErrConflict, name)
 		}
+		if isOperatorManagedRegistrySecret(&existing) {
+			return spec.Registry{}, fmt.Errorf("%w: cannot modify operator-managed registry secret %q", driver.ErrForbidden, name)
+		}
 		if existing.Labels == nil {
 			existing.Labels = map[string]string{}
 		}
@@ -198,6 +224,9 @@ func (r *registryStore) del(ctx context.Context, namespace, name string) error {
 	}
 	if existing.Type != corev1.SecretTypeDockerConfigJson {
 		return fmt.Errorf("%w: registry secret %q not found", driver.ErrNotFound, name)
+	}
+	if isOperatorManagedRegistrySecret(&existing) {
+		return fmt.Errorf("%w: cannot delete operator-managed registry secret %q", driver.ErrForbidden, name)
 	}
 	return MapError(cl.Delete(ctx, &existing))
 }
