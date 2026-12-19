@@ -50,7 +50,7 @@
   },
   "devDependencies": {
     "@moonrake/cli": "^0.1.0-alpha.2",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.11.10",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
