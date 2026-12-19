@@ -40,7 +40,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@nx/js": "24.1.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "nx": "^24.1.1",
     "typescript": "~6.0.3"
   }
