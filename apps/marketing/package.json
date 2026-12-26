@@ -11,11 +11,11 @@
     "astro": "astro"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.2",
     "@fontsource/geist-mono": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@moonrake/ui": "workspace:*",
-    "astro": "^7.4.14",
+    "astro": "^7.5.2",
     "tailwindcss": "^4.3.5"
   }
 }
