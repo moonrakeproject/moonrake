@@ -9,11 +9,11 @@
     "e2e:site": "playwright test -c playwright.site.config.ts"
   },
   "dependencies": {
-    "@kubernetes/client-node": "^2.0.2",
-    "@playwright/test": "^1.65.2"
+    "@kubernetes/client-node": "^2.0.3",
+    "@playwright/test": "^1.66.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "~6.0.3"
   }
 }
