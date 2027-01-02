@@ -16,9 +16,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.1",
-    "@fontsource/geist-mono": "^5.3.1",
-    "@fontsource/newsreader": "^5.3.1",
+    "@fontsource-variable/geist": "^6.0.0",
+    "@fontsource/geist-mono": "^6.0.0",
+    "@fontsource/newsreader": "^6.0.0",
     "@moonrake/plugin": "workspace:*",
     "@moonrake/ui": "workspace:*",
     "@phosphor-icons/react": "^2.1.10",
@@ -42,7 +42,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "typescript": "~6.0.3",
+    "typescript": "~7.1.2",
     "vite": "^8.4.2"
   }
 }

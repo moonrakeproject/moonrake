@@ -11,8 +11,8 @@
   "dependencies": {
     "@astrojs/markdown-satteri": "^0.4.10",
     "@astrojs/starlight": "^0.43.2",
-    "@fontsource-variable/inter": "^5.3.1",
-    "@fontsource/geist-mono": "^5.3.1",
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource/geist-mono": "^6.0.0",
     "@moonrake/ui": "workspace:*",
     "astro": "^7.4.14",
     "sharp": "^0.35.6",
